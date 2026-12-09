@@ -534,6 +534,11 @@ def _detector(
     workspace_routes: WorkspaceRoutesClient | None = None,
     # The workspaces whose machine the forward recorded as keeping its gateway.
     machine_recreation_required_agent_ids: frozenset[AgentId] = frozenset(),
+    # The workspaces whose machine no provisioning pass has finished on yet.
+    machine_unread_agent_ids: frozenset[AgentId] = frozenset(),
+    # In place of the two sets above, for a record that changes while a sweep reads it.
+    is_machine_recreation_required_for: Callable[[AgentId], bool] | None = None,
+    is_machine_read_for: Callable[[AgentId], bool] | None = None,
 ) -> WorkspaceUpdateDetector:
     armed_ids = armed if armed is not None else []
     return WorkspaceUpdateDetector(
@@ -557,7 +562,16 @@ def _detector(
         arm_for_auto_update=armed_ids.append,
         kernel_transport_for=lambda _agent_id: kernel_transport,
         read_kernel_probe=(read_kernel_probe if read_kernel_probe is not None else lambda _agent_id, _transport: None),
-        is_machine_recreation_required_for=lambda agent_id: agent_id in machine_recreation_required_agent_ids,
+        is_machine_recreation_required_for=(
+            is_machine_recreation_required_for
+            if is_machine_recreation_required_for is not None
+            else lambda agent_id: agent_id in machine_recreation_required_agent_ids
+        ),
+        is_machine_read_for=(
+            is_machine_read_for
+            if is_machine_read_for is not None
+            else lambda agent_id: agent_id not in machine_unread_agent_ids
+        ),
     )
 
 
@@ -2084,6 +2098,82 @@ def test_the_sweep_arms_a_behind_workspace_under_auto_update_and_shows_a_stopped
 
     assert armed == [behind_id]
     assert store.get(stopped_id).is_scheduled is False
+
+
+@pytest.mark.witnesses("workspace-updates.machine-recreation-not-auto-scheduled")
+def test_the_sweep_holds_the_auto_update_arm_until_the_machine_is_read_and_never_arms_one_that_keeps_its_gateway(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup
+) -> None:
+    """The forward records a machine that keeps its gateway only once it has read it, so until then nothing is armed."""
+    agent_id = AgentId.generate()
+    resolver = _WorkspacesResolver(url_by_agent_and_service={}, host_state_by_agent={agent_id: HostState.RUNNING})
+    caller = _VersionReadingMngrCaller(version_by_agent={str(agent_id): "minds-v0.3.12"})
+    armed: list[AgentId] = []
+    store = make_update_state_store(tmp_path)
+    unread = _detector(
+        tmp_path,
+        resolver,
+        caller,
+        root_concurrency_group,
+        store=store,
+        auto_update_policy=_ENABLED,
+        armed=armed,
+        machine_unread_agent_ids=frozenset({agent_id}),
+    )
+
+    unread.run_pass()
+    is_offered_while_unread = store.get(agent_id).is_update_offered
+    armed_while_unread = list(armed)
+    read_as_keeping_gateway = _detector(
+        tmp_path,
+        resolver,
+        caller,
+        root_concurrency_group,
+        store=store,
+        auto_update_policy=_ENABLED,
+        armed=armed,
+        machine_recreation_required_agent_ids=frozenset({agent_id}),
+    )
+    read_as_keeping_gateway.run_pass()
+
+    assert is_offered_while_unread
+    assert armed_while_unread == []
+    assert store.get(agent_id).availability is UpdateAvailability.NEEDS_RECREATION
+    assert armed == []
+
+
+@pytest.mark.witnesses("workspace-updates.machine-recreation-not-auto-scheduled")
+def test_the_sweep_arms_nothing_when_the_forwards_pass_lands_between_its_reads_of_the_machine(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup
+) -> None:
+    """The forward writes the gateway record and then the finished pass: a pass landing mid-sweep must not pair an
+    old gateway reading with a new finished one."""
+    agent_id = AgentId.generate()
+    resolver = _WorkspacesResolver(url_by_agent_and_service={}, host_state_by_agent={agent_id: HostState.RUNNING})
+    caller = _VersionReadingMngrCaller(version_by_agent={str(agent_id): "minds-v0.3.12"})
+    armed: list[AgentId] = []
+    finished_pass_agent_ids: set[AgentId] = set()
+
+    def read_gateway_record_as_the_pass_lands(read_agent_id: AgentId) -> bool:
+        is_recorded_as_keeping_gateway = read_agent_id in finished_pass_agent_ids
+        finished_pass_agent_ids.add(read_agent_id)
+        return is_recorded_as_keeping_gateway
+
+    detector = _detector(
+        tmp_path,
+        resolver,
+        caller,
+        root_concurrency_group,
+        auto_update_policy=_ENABLED,
+        armed=armed,
+        is_machine_recreation_required_for=read_gateway_record_as_the_pass_lands,
+        is_machine_read_for=lambda read_agent_id: read_agent_id in finished_pass_agent_ids,
+    )
+
+    detector.run_pass()
+
+    assert finished_pass_agent_ids == {agent_id}
+    assert armed == []
 
 
 @pytest.mark.witnesses("workspace-updates.alpha-takes-every-release", partial="the reading and arming only")

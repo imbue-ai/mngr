@@ -128,6 +128,7 @@ def _build_service(
             kernel_transport_for=lambda _agent_id: None,
             read_kernel_probe=lambda _agent_id, _transport: None,
             is_machine_recreation_required_for=lambda _agent_id: False,
+            is_machine_read_for=lambda _agent_id: True,
         ),
         apply_window=apply_window,
         mngr_caller=caller,

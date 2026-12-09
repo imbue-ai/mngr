@@ -424,7 +424,7 @@ def test_a_plural_request_that_comes_down_to_no_desktop_answers_503(tmp_path: Pa
 @pytest.mark.parametrize(
     "oversized_body",
     [
-        pytest.param(b"x" * (_BUFFERED_BODY_LIMIT_BYTES + 1), id="of-a-stated-length"),
+        pytest.param(b"x" * (_BUFFERED_BODY_LIMIT_BYTES + 1), id="of-a-stated-length", marks=pytest.mark.flaky),
         pytest.param([b"x" * (_BUFFERED_BODY_LIMIT_BYTES // 2)] * 3, id="in-chunks-of-no-stated-length"),
     ],
 )

@@ -11,12 +11,14 @@ from pydantic import SkipValidation
 
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
 from imbue.imbue_common.mutable_model import MutableModel
+from imbue.minds.desktop_client.agent_creator import provider_instance_name_for_launch
 from imbue.minds.desktop_client.latchkey.machine_access import MACHINE_NEWER_FAILURE
 from imbue.minds.desktop_client.latchkey.machine_access import MachineAccess
 from imbue.minds.desktop_client.latchkey.machine_access import MachineRecordedAsNewerError
 from imbue.minds.desktop_client.latchkey.machine_access import MachineUnreachableError
 from imbue.minds.desktop_client.latchkey.machine_access import _load_provider_context
 from imbue.minds.desktop_client.latchkey.machine_access import is_workspace_machine_recorded_as_keeping_gateway
+from imbue.minds.desktop_client.latchkey.machine_access import is_workspace_machine_recorded_as_read
 from imbue.minds.desktop_client.latchkey.machine_operations import MachineOperationError
 from imbue.minds.desktop_client.latchkey.machine_operations import MachineOperator
 from imbue.minds.desktop_client.latchkey.machine_operations import describe_machine_failure
@@ -25,6 +27,7 @@ from imbue.minds.desktop_client.latchkey.testing import FixedHostBackendResolver
 from imbue.minds.desktop_client.latchkey.testing import machine_access_over_one_remote_workspace
 from imbue.minds.desktop_client.testing import device_id_for_test
 from imbue.minds.desktop_client.ui_models import ErrorRemedy
+from imbue.minds.primitives import LaunchMode
 from imbue.mngr.api.providers import reset_provider_instances
 from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.config.pre_readers import get_user_config_path
@@ -37,6 +40,7 @@ from imbue.mngr.primitives import HostId
 from imbue.mngr.primitives import ProviderInstanceName
 from imbue.mngr_latchkey.remote._mirror import record_machine_as_keeping_gateway
 from imbue.mngr_latchkey.remote._mirror import record_machine_as_newer
+from imbue.mngr_latchkey.remote._mirror import record_machine_pass_as_finished
 
 
 class _StubProvider(MutableModel):
@@ -277,6 +281,58 @@ def test_a_workspace_whose_machine_the_forward_left_on_its_gateway_reads_as_need
     assert not is_workspace_machine_recorded_as_keeping_gateway(data_dir, resolver, AgentId())
     # The record says nothing of the machine's generation: the app still opens it.
     assert not access.is_workspace_machine_recorded_as_newer(agent_id)
+
+
+def test_only_a_workspace_on_a_machine_that_could_run_the_doorway_waits_for_a_finished_pass_to_read_as_read(
+    tmp_path: Path,
+) -> None:
+    """Before the forward's first pass, a machine that keeps its gateway is not yet recorded as one."""
+    data_dir = tmp_path / "plugin"
+    host_id = HostId.generate()
+    cloud_agent_id = AgentId()
+    docker_agent_id = AgentId()
+    nameless_agent_id = AgentId()
+
+    def resolver_for(agent_id: AgentId, provider_name: str | None) -> FixedHostBackendResolver:
+        return FixedHostBackendResolver(
+            url_by_agent_and_service={},
+            fixed_host_id=host_id,
+            known_agent_ids=(agent_id,),
+            provider_name=provider_name,
+        )
+
+    cloud = resolver_for(cloud_agent_id, "imbue_cloud_a003f406-f977-4c1f-958e-d7243eaa81cd")
+    docker = resolver_for(docker_agent_id, provider_instance_name_for_launch(LaunchMode.DOCKER))
+    nameless = resolver_for(nameless_agent_id, None)
+
+    is_cloud_read_before = is_workspace_machine_recorded_as_read(data_dir, cloud, cloud_agent_id)
+    is_docker_read_before = is_workspace_machine_recorded_as_read(data_dir, docker, docker_agent_id)
+    record_machine_pass_as_finished(data_dir, host_id)
+
+    assert not is_cloud_read_before
+    assert is_docker_read_before
+    assert is_workspace_machine_recorded_as_read(data_dir, cloud, cloud_agent_id)
+    assert not is_workspace_machine_recorded_as_read(data_dir, cloud, AgentId())
+    assert not is_workspace_machine_recorded_as_read(data_dir, nameless, nameless_agent_id)
+
+
+def test_a_workspace_on_a_machine_recorded_as_newer_reads_as_read_with_no_finished_pass(tmp_path: Path) -> None:
+    """The forward leaves a newer machine alone and never finishes a pass on it, so the newer record is all it gets."""
+    data_dir = tmp_path / "plugin"
+    host_id = HostId.generate()
+    agent_id = AgentId()
+    resolver = FixedHostBackendResolver(
+        url_by_agent_and_service={},
+        fixed_host_id=host_id,
+        known_agent_ids=(agent_id,),
+        provider_name="imbue_cloud_a003f406-f977-4c1f-958e-d7243eaa81cd",
+    )
+
+    is_read_before = is_workspace_machine_recorded_as_read(data_dir, resolver, agent_id)
+    record_machine_as_newer(data_dir, host_id)
+
+    assert not is_read_before
+    assert is_workspace_machine_recorded_as_read(data_dir, resolver, agent_id)
 
 
 def test_a_host_never_provisioned_from_here_whose_machine_is_newer_still_has_a_machine_of_its_own(

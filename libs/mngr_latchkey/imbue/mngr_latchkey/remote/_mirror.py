@@ -20,6 +20,8 @@ The machine store is the per-host directory this plugin already owns::
                                       of a newer generation          (owned)
         machine_keeps_gateway         present when the machine cannot be moved
                                       to the doorway                 (owned)
+        machine_pass_finished         present once a provisioning pass from
+                                      here has finished              (owned)
         config.json                   the desktop's settings, with the
                                       machine's own custom services (owned)
         plugins/                   -> the desktop's latchkey plugins
@@ -151,6 +153,13 @@ _MACHINE_NEWER_MARKER_FILENAME: Final[str] = "machine_newer"
 # desktop app, which never runs a pass itself, reads it to say the host needs
 # recreating. Empty: its presence is the record.
 _MACHINE_KEEPS_GATEWAY_MARKER_FILENAME: Final[str] = "machine_keeps_gateway"
+
+# Marks a host a provisioning pass from this computer has finished, so the
+# marker above says as much about the machine as this computer can know. Until
+# it is there, a machine that keeps its gateway is not yet recorded as one, and
+# the desktop app holds back what depends on the answer. Empty: its presence is
+# the record.
+_MACHINE_PASS_FINISHED_MARKER_FILENAME: Final[str] = "machine_pass_finished"
 
 # Same 32 random bytes, URL-safe base64, that ``load_or_create_encryption_key``
 # mints for the desktop.
@@ -298,6 +307,37 @@ def forget_machine_recorded_as_keeping_gateway(data_dir: Path, host_id: HostId) 
     except OSError as e:
         raise LatchkeyStoreError(
             f"Failed to drop the record of host {host_id}'s machine as keeping its gateway at {path}: {e}"
+        ) from e
+
+
+def machine_pass_finished_marker_path(data_dir: Path, host_id: HostId) -> Path:
+    """Return the path of the marker recording a finished provisioning pass on ``host_id``'s machine."""
+    return machine_store_dir(data_dir, host_id) / _MACHINE_PASS_FINISHED_MARKER_FILENAME
+
+
+def is_machine_pass_recorded_as_finished(data_dir: Path, host_id: HostId) -> bool:
+    """Whether a provisioning pass from this computer has finished on ``host_id``'s machine.
+
+    Once one has, :func:`is_machine_recorded_as_keeping_gateway` answers for
+    the machine; before, a machine that keeps its gateway reads as one that
+    does not.
+    """
+    return machine_pass_finished_marker_path(data_dir, host_id).is_file()
+
+
+def record_machine_pass_as_finished(data_dir: Path, host_id: HostId) -> None:
+    """Record that a provisioning pass from this computer has finished on ``host_id``'s machine.
+
+    Raises:
+        LatchkeyStoreError: when the marker cannot be written.
+    """
+    path = machine_pass_finished_marker_path(data_dir, host_id)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    except OSError as e:
+        raise LatchkeyStoreError(
+            f"Failed to record a finished provisioning pass of host {host_id} at {path}: {e}"
         ) from e
 
 

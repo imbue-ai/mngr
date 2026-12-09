@@ -366,9 +366,10 @@ describe("the Updates tab, for every update state", () => {
     },
   };
 
-  it("names the machine when a workspace on a current template still needs recreating", () => {
+  it("names the machine, with no version jump, when a workspace on an in-place template still needs recreating", () => {
+    const update: UiWorkspaceUpdate = { ...BEHIND, current_version: "minds-v0.4.0", availability: "NEEDS_RECREATION" };
     const status = updateTabStatusFor(
-      { ...CURRENT, availability: "NEEDS_RECREATION" },
+      update,
       false,
       false,
       false,
@@ -379,12 +380,11 @@ describe("the Updates tab, for every update state", () => {
     expect(status.title).toBe(MACHINE_RECREATION_TITLE);
     expect(status.line).toBe(MACHINE_RECREATION_LINE);
     expect(status.title).toBe("This workspace's machine can't take the new permissions system.");
+    expect(status.versions).toBeNull();
     // The same action as the template's reason: both end in a new workspace.
-    expect(
-      updateTabActionsFor({ ...CURRENT, availability: "NEEDS_RECREATION" }, status, false, "").map(
-        (action) => action.label,
-      ),
-    ).toEqual(["Create a new workspace"]);
+    expect(updateTabActionsFor(update, status, false, "").map((action) => action.label)).toEqual([
+      "Create a new workspace",
+    ]);
   });
 
   it.each(Object.keys(STATES))("%s", (state) => {

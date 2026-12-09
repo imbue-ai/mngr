@@ -264,12 +264,12 @@ export interface UpdateTabStatus {
 }
 
 /** What the status block says of a workspace whose machine keeps the gateway it has, so that only a new
- * workspace takes the doorway. The template is current; the machine is what cannot move. */
+ * workspace takes the doorway. The template can update in place; the machine is what cannot move. */
 export const MACHINE_RECREATION_TITLE = "This workspace's machine can't take the new permissions system.";
 export const MACHINE_RECREATION_LINE =
-  "Its machine was set up before Imbue Studio could update a machine in place, so it keeps the software it has. " +
-  "Your work is safe and the workspace keeps updating. To get everything new, create a new workspace and ask its " +
-  "agent to move your work across.";
+  "Its machine was configured in an older way that can no longer be updated in place. Your work is safe, and its " +
+  "agent can still update the workspace when you ask, but the machine keeps the software it has. To get " +
+  "everything new, create a new workspace and ask its agent to move your work across.";
 
 /** Where to go when a run ended without landing: its own chat has the details. */
 const CHECK_IN_LINE = "Check in with the update agent in the update chat.";
@@ -480,6 +480,8 @@ export function updateTabStatusFor(
           icon: "alert",
           title: MACHINE_RECREATION_TITLE,
           line: MACHINE_RECREATION_LINE,
+          // A jump to the supported version would read as an offer of what the machine cannot take.
+          versions: null,
         };
       return {
         ...base,

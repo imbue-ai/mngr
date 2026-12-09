@@ -49,6 +49,8 @@ from pydantic import PrivateAttr
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
 from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.mutable_model import MutableModel
+from imbue.minds.desktop_client.agent_creator import is_doorway_available_for_launch
+from imbue.minds.desktop_client.agent_creator import launch_mode_for_provider_name
 from imbue.minds.desktop_client.backend_resolver import BackendResolverInterface
 from imbue.minds.desktop_client.latchkey.permission_overview import resolve_workspace_host_id
 from imbue.minds.desktop_client.provider_display import friendly_provider_label
@@ -74,6 +76,7 @@ from imbue.mngr_latchkey.core import Latchkey
 from imbue.mngr_latchkey.core import LatchkeyError
 from imbue.mngr_latchkey.remote.credentials import MachineCredentials
 from imbue.mngr_latchkey.remote.credentials import has_machine_of_its_own
+from imbue.mngr_latchkey.remote.credentials import is_machine_pass_recorded_as_finished
 from imbue.mngr_latchkey.remote.credentials import is_machine_recorded_as_keeping_gateway
 from imbue.mngr_latchkey.remote.credentials import is_machine_recorded_as_newer
 from imbue.mngr_latchkey.store import LatchkeyStoreError
@@ -189,6 +192,33 @@ def is_workspace_machine_recorded_as_keeping_gateway(
     """
     host_id = resolve_workspace_host_id(backend_resolver, str(workspace_agent_id))
     return host_id is not None and is_machine_recorded_as_keeping_gateway(data_dir, host_id)
+
+
+def is_workspace_machine_recorded_as_read(
+    data_dir: Path, backend_resolver: BackendResolverInterface, workspace_agent_id: AgentId
+) -> bool:
+    """Whether this computer knows as much as it can of the machine ``workspace_agent_id`` runs on.
+
+    For a workspace whose machine could run the doorway, that is once the
+    forward has finished a provisioning pass on it, or has recorded the
+    machine as newer than this build (a machine it then leaves alone and
+    never finishes a pass on). Before either, a machine that keeps its
+    gateway is not yet recorded as one
+    (:func:`is_workspace_machine_recorded_as_keeping_gateway`). Every other
+    workspace has nothing to wait for: its gateway is this computer's, or it
+    is on a provider Imbue Studio does not create on. ``False`` for a
+    workspace discovery has not placed on a host yet.
+    """
+    info = backend_resolver.get_agent_display_info(workspace_agent_id)
+    if info is None or info.provider_name is None:
+        return False
+    launch_mode = launch_mode_for_provider_name(info.provider_name)
+    if launch_mode is None or not is_doorway_available_for_launch(launch_mode):
+        return True
+    host_id = resolve_workspace_host_id(backend_resolver, str(workspace_agent_id))
+    return host_id is not None and (
+        is_machine_pass_recorded_as_finished(data_dir, host_id) or is_machine_recorded_as_newer(data_dir, host_id)
+    )
 
 
 class MachineAccess(MutableModel):

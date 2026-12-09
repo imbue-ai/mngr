@@ -1347,6 +1347,13 @@ class WorkspaceUpdateDetector(MutableModel):
         "good (the marker beside its machine store), so the workspace takes the new permissions system only by "
         "being recreated",
     )
+    is_machine_read_for: Callable[[AgentId], bool] = Field(
+        frozen=True,
+        description="Whether this computer knows as much as it can of the workspace's machine: for one that could "
+        "run the doorway, whether the forward has finished a provisioning pass on it (before which a machine "
+        "that keeps its gateway is not yet recorded as one) or recorded it as newer than this build. Auto-update "
+        "arms nothing until it does.",
+    )
     interval_seconds: float = Field(default=_DETECTION_INTERVAL_SECONDS, description="Seconds between backstop sweeps")
     unanswered_retry_seconds: float = Field(
         default=_UNANSWERED_RETRY_SECONDS,
@@ -1593,6 +1600,8 @@ class WorkspaceUpdateDetector(MutableModel):
             if is_host_readable and is_asked
             else None
         )
+        # Read before the recreation record: once a finished pass is recorded, that record is the one it left.
+        is_machine_read = self.is_machine_read_for(agent_id)
         is_machine_recreation_required = self.is_machine_recreation_required_for(agent_id)
         self.store.record_detection(
             agent_id,
@@ -1623,11 +1632,14 @@ class WorkspaceUpdateDetector(MutableModel):
         self.store.record_schedule(
             agent_id, schedule=facts.schedule, last_dispatch=facts.last_dispatch, is_signed_in=facts.is_signed_in
         )
-        if should_auto_arm(
-            self.store.get(agent_id), self.read_auto_update_policy(agent_id), supported_version, facts.last_dispatch
-        ):
+        state = self.store.get(agent_id)
+        if not should_auto_arm(state, self.read_auto_update_policy(agent_id), supported_version, facts.last_dispatch):
+            return
+        if is_machine_read:
             logger.info("Arming the update of {} under auto-update", agent_id)
             self.arm_for_auto_update(agent_id)
+        else:
+            logger.debug("Holding the auto-update arm of {} until this computer has read its machine", agent_id)
 
     def _detect_front_end_read(
         self,

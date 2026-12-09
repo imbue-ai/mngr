@@ -108,6 +108,7 @@ from imbue.mngr_latchkey.remote._mirror import forget_machine_recorded_as_keepin
 from imbue.mngr_latchkey.remote._mirror import forget_machine_recorded_as_newer
 from imbue.mngr_latchkey.remote._mirror import record_machine_as_keeping_gateway
 from imbue.mngr_latchkey.remote._mirror import record_machine_as_newer
+from imbue.mngr_latchkey.remote._mirror import record_machine_pass_as_finished
 from imbue.mngr_latchkey.remote.credentials import operations_named_by_machine
 from imbue.mngr_latchkey.remote.credentials import record_operations_named_by_machine
 from imbue.mngr_latchkey.remote.doorway_owner import DEVICES_ANNOUNCE_OPERATION
@@ -1123,17 +1124,23 @@ class LatchkeyDiscoveryHandler(MutableModel):
         says the host has to be recreated), and the refusal is said once per
         host. A machine found running the doorway drops the record. A pass
         with no installer to move the machine says nothing of it either way.
+        Once that record stands as the pass left it, the pass is recorded as
+        finished, which is what tells the app the record can be read.
         """
         host_id_str = str(host_id)
+        is_gateway_record_current = True
         match outcome:
-            case None | MachinePassOutcome.GATEWAY_WITHOUT_INSTALLER:
+            case None:
                 return
+            case MachinePassOutcome.GATEWAY_WITHOUT_INSTALLER:
+                pass
             case MachinePassOutcome.DOORWAY:
                 with self._remote_hosts_lock:
                     self._gateway_keeping_hosts.discard(host_id_str)
                 try:
                     forget_machine_recorded_as_keeping_gateway(self.latchkey.plugin_data_dir, host_id)
                 except LatchkeyStoreError as e:
+                    is_gateway_record_current = False
                     logger.warning(
                         "Could not drop the record of host {}'s machine as keeping its gateway; the desktop app "
                         "will keep saying its host has to be recreated: {}",
@@ -1147,6 +1154,7 @@ class LatchkeyDiscoveryHandler(MutableModel):
                 try:
                     record_machine_as_keeping_gateway(self.latchkey.plugin_data_dir, host_id)
                 except LatchkeyStoreError as e:
+                    is_gateway_record_current = False
                     logger.warning(
                         "Could not record the machine of host {} as keeping its gateway; the desktop app will not "
                         "know to say its host has to be recreated: {}",
@@ -1163,6 +1171,17 @@ class LatchkeyDiscoveryHandler(MutableModel):
                     )
             case _ as unreachable:
                 assert_never(unreachable)
+        if not is_gateway_record_current:
+            return
+        try:
+            record_machine_pass_as_finished(self.latchkey.plugin_data_dir, host_id)
+        except LatchkeyStoreError as e:
+            logger.warning(
+                "Could not record the finished provisioning pass of host {}; the desktop app will hold its "
+                "workspace's automatic updates until a later pass records one: {}",
+                host_id,
+                e,
+            )
 
     def _record_wiring_step_success(self, host_id: HostId, step: _RemoteWiringStep) -> None:
         """Forget a host's transient-failure streak for a step that just succeeded, and note when it did."""

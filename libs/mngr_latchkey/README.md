@@ -699,6 +699,13 @@ finds.** The pass's first command reads it.
   nothing and says nothing of it; one whose directory cannot be read, or holds
   packages for other architectures than the machine's alone, warns and moves
   nothing, so such a directory costs the machine its move and not its pass.
+  Once the pass's record of the marker stands, discovery records the pass as
+  finished in a `machine_pass_finished` marker beside it
+  (`record_machine_pass_as_finished`, read through
+  `is_machine_pass_recorded_as_finished`): before the first one, a machine
+  that keeps its gateway is not yet recorded as one, so the desktop app holds
+  the workspace's automatic updates until it is there. A pass that could not
+  write or remove `machine_keeps_gateway` records no finished pass.
 - For generation 2 it runs the doorway's own installer, read from the
   directory the forward was given (`--doorway-package-directory`, see
   [How generation 2 is installed](#how-generation-2-is-installed)). Installing

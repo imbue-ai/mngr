@@ -122,8 +122,10 @@ from imbue.mngr_latchkey.encryption_key import load_or_create_encryption_key
 from imbue.mngr_latchkey.remote._machine import OUTCOME_MACHINE_NEWER_MARKER
 from imbue.mngr_latchkey.remote._machine import REMOTE_COMMAND_NAME
 from imbue.mngr_latchkey.remote._machine import _ANNOUNCE_DEVICE_SUBCOMMAND
+from imbue.mngr_latchkey.remote._mirror import is_machine_pass_recorded_as_finished
 from imbue.mngr_latchkey.remote._mirror import is_machine_recorded_as_keeping_gateway
 from imbue.mngr_latchkey.remote._mirror import is_machine_recorded_as_newer
+from imbue.mngr_latchkey.remote._mirror import machine_store_dir
 from imbue.mngr_latchkey.remote.credentials import operations_named_by_machine
 from imbue.mngr_latchkey.remote.credentials import record_operations_named_by_machine
 from imbue.mngr_latchkey.remote.doorway_owner import OUTCOME_NO_DOORWAY_MARKER
@@ -3824,6 +3826,49 @@ def test_a_pass_that_leaves_a_machine_on_its_gateway_records_it_once_and_a_doorw
     assert len(notices) == 2
     assert all("vps-tunnelled-6174" in notice for notice in notices)
     assert not any(level in ("WARNING", "ERROR") for level, _ in captured)
+
+
+@pytest.mark.parametrize(
+    ("outcome", "is_gateway_record_stuck", "is_finished_expected", "is_kept_expected"),
+    [
+        (MachinePassOutcome.GATEWAY_FOR_TUNNEL, False, True, True),
+        (MachinePassOutcome.DOORWAY, False, True, False),
+        (MachinePassOutcome.GATEWAY_WITHOUT_INSTALLER, False, True, False),
+        (None, False, False, False),
+        (MachinePassOutcome.DOORWAY, True, False, False),
+    ],
+    ids=["kept-gateway", "doorway", "no-installer", "local-host", "gateway-record-not-dropped"],
+)
+def test_a_pass_is_recorded_as_finished_only_once_its_gateway_record_stands(
+    tmp_path: Path,
+    temp_mngr_ctx: MngrContext,
+    outcome: MachinePassOutcome | None,
+    is_gateway_record_stuck: bool,
+    is_finished_expected: bool,
+    is_kept_expected: bool,
+) -> None:
+    """The app holds a workspace's automatic updates until this record says the gateway record can be read."""
+    fake_binary = _make_fake_latchkey_binary(tmp_path)
+    manager = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(fake_binary))
+    host_id = HostId()
+    outer, _machine = scripted_outer(name="vps-finished-pass-5813")
+    if is_gateway_record_stuck:
+        # A directory where the gateway marker belongs cannot be unlinked, so a doorway pass cannot drop it.
+        (machine_store_dir(manager.plugin_data_dir, host_id) / "machine_keeps_gateway" / "held").mkdir(parents=True)
+    with ConcurrencyGroup(name=f"test-{uuid4().hex}") as cg:
+        handler = LatchkeyDiscoveryHandler(
+            latchkey=manager,
+            tunnel_manager=_RecordingTunnelManager(),
+            concurrency_group=cg,
+            mngr_ctx=temp_mngr_ctx,
+            device=_DEVICE,
+        )
+        is_finished_before = is_machine_pass_recorded_as_finished(manager.plugin_data_dir, host_id)
+        handler._record_machine_software(outer, host_id, outcome)
+
+    assert not is_finished_before
+    assert is_machine_pass_recorded_as_finished(manager.plugin_data_dir, host_id) is is_finished_expected
+    assert is_machine_recorded_as_keeping_gateway(manager.plugin_data_dir, host_id) is is_kept_expected
 
 
 def test_an_announcement_that_meets_a_newer_machine_stops_announcing_to_it(

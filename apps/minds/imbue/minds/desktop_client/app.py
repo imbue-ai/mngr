@@ -117,6 +117,7 @@ from imbue.minds.desktop_client.latchkey.handlers.resolution import gateway_appr
 from imbue.minds.desktop_client.latchkey.latchkey_access import LatchkeyAccess
 from imbue.minds.desktop_client.latchkey.local_doorway import LocalDoorway
 from imbue.minds.desktop_client.latchkey.machine_access import is_workspace_machine_recorded_as_keeping_gateway
+from imbue.minds.desktop_client.latchkey.machine_access import is_workspace_machine_recorded_as_read
 from imbue.minds.desktop_client.latchkey.machine_operations import MachineOperationError
 from imbue.minds.desktop_client.latchkey.machine_operations import MachineOperator
 from imbue.minds.desktop_client.latchkey.machine_operations import describe_machine_failure
@@ -2687,6 +2688,12 @@ def _build_workspace_update_service(
         is_machine_recreation_required_for=lambda agent_id: (
             latchkey_access is not None
             and is_workspace_machine_recorded_as_keeping_gateway(
+                latchkey_access.latchkey.plugin_data_dir, backend_resolver, agent_id
+            )
+        ),
+        is_machine_read_for=lambda agent_id: (
+            latchkey_access is None
+            or is_workspace_machine_recorded_as_read(
                 latchkey_access.latchkey.plugin_data_dir, backend_resolver, agent_id
             )
         ),

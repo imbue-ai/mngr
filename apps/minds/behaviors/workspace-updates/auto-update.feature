@@ -36,6 +36,14 @@ Feature: Automatic workspace updates
     And a workspace below the security floor is scheduled the same way, for its next window, however small its gap
     And a workspace with only a patch available is not scheduled
 
+  @machine-recreation-not-auto-scheduled
+  Scenario: Auto-update never schedules a workspace whose machine has to be recreated
+    A machine configured in an older way that can no longer be updated in place keeps the software it has. Its workspace can still be updated when the user asks its agent to, but Studio never starts that by itself.
+    Given auto-update is on
+    And a running workspace on a remote machine is read as a minor release behind
+    Then that workspace is not scheduled until this computer has read which software its machine runs
+    And a workspace whose machine keeps the software it has is never scheduled
+
   @per-workspace-auto-update-setting
   Scenario Outline: A workspace's own setting decides whether it is auto-updated, whatever Studio's switch says
     Given Studio's auto-update switch is <studio>
