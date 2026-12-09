@@ -12,9 +12,10 @@ remote stdout from mngr's own output.
 
 The workspace's latchkey gateway (remote workspaces run one on their outer
 host) logs outside the container, so the resident collector cannot see it. A
-second, cheap ``mngr exec --outer`` mirrors its tail into the latchkey plugin
-data dir, where the existing latchkey attachment groups sweep it onto every
-event -- see ``refresh_remote_gateway_log_mirror``.
+second ``mngr exec --outer``, run beside the collector's, reads its tail. The
+tail is staged for the report collected now, and mirrored into the latchkey
+plugin data dir, where the existing latchkey attachment groups sweep it onto
+later events -- see ``refresh_remote_gateway_log_mirror``.
 
 The Electron shell's console tail is not this module's concern: it is the
 shell's own output, staged app-side by ``report_collector`` without any
@@ -53,7 +54,10 @@ from loguru import logger
 from pydantic import Field
 from pydantic import PrivateAttr
 
+from imbue.concurrency_group.concurrency_group import ConcurrencyExceptionGroup
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
+from imbue.concurrency_group.errors import ConcurrencyGroupError
+from imbue.concurrency_group.thread_utils import ObservableThread
 from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.mutable_model import MutableModel
 from imbue.minds.config.data_types import MNGR_BINARY
@@ -66,6 +70,7 @@ from imbue.minds.errors import MngrCommandTimeoutError
 from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import HostId
 from imbue.mngr.primitives import HostState
+from imbue.mngr.utils.thread_cleanup import start_mngr_thread
 from imbue.mngr_latchkey.remote.provisioning import REMOTE_GATEWAY_LOG_FILENAME
 from imbue.mngr_latchkey.remote.provisioning import REMOTE_LATCHKEY_DIR_NAME
 from imbue.mngr_latchkey.remote.provisioning import REMOTE_LOG_DIR
@@ -79,10 +84,10 @@ WORKSPACE_COLLECTOR_PATH: Final[str] = "/home/user/workspace/system/scripts/coll
 # Whole-collection budget. Passed to ``mngr exec --timeout`` and used as the
 # outer subprocess timeout, so a wedged workspace cannot hold a bug report's
 # collection open beyond this. Neither stops the collector inside the
-# workspace: an exec that ends early leaves it to finish on its own, bounded by
-# its own step timeouts. The collector carries its own, shorter
-# scanner timeout so a slow secret scan degrades to a withheld-content note
-# instead of blowing the whole budget.
+# workspace, which is why the collector is also handed most of this budget
+# (``--budget-seconds``) and works to it: it stops gathering in time to scan
+# and print what it has, so the exec returns a partial archive rather than
+# timing out with nothing.
 #
 # Nobody waits on this: reports are filed immediately and collect on a
 # background strand, and a workspace that is simply down is short-circuited by
@@ -92,13 +97,19 @@ WORKSPACE_COLLECTOR_PATH: Final[str] = "/home/user/workspace/system/scripts/coll
 # precisely to keep a healthy collection far inside this.
 WORKSPACE_DIAGNOSTICS_TIMEOUT_SECONDS: Final[float] = 300.0
 
-# The slice of the collection budget the in-container secret scan may spend, so
-# a slow scan degrades to withheld content instead of timing out the whole
-# exec. A fraction rather than a constant: when a test runs collection under a
-# longer budget (a shared CI sandbox is several times slower than the user
-# machines the production budget is policy for), the scanner's share must
-# stretch with it, or the scan starves while the exec idles.
+# The most the in-container secret scan may spend (also each mngr call's cap in
+# the collector), so a slow scan degrades to withheld content instead of timing
+# out the whole exec. A collector that takes ``--budget-seconds`` further bounds
+# the scan by what its budget has left, so for it this is only a cap; for one
+# that predates the flag it is the whole bound. A fraction rather than a
+# constant, so the cap stretches when a test runs collection under a longer
+# budget (a shared CI sandbox is several times slower than user machines).
 _SCAN_TIMEOUT_FRACTION_OF_BUDGET: Final[float] = 0.6
+
+# The share of the collection budget the collector leaves to ``mngr exec``
+# itself: reaching the container before the collector starts, and carrying its
+# archive back after it prints. The collector's ``--budget-seconds`` is the rest.
+_EXEC_OVERHEAD_FRACTION_OF_BUDGET: Final[float] = 0.2
 
 # The staged archive's filename inside a report's own staging directory (a
 # fresh temp dir per report, so concurrent reports cannot collide and nothing
@@ -106,10 +117,16 @@ _SCAN_TIMEOUT_FRACTION_OF_BUDGET: Final[float] = 0.6
 # which reads it to know the archive is already compressed.
 STAGED_ZIP_FILENAME: Final[str] = "workspace.zip"
 
+# The outer host's gateway-log tail, staged beside the archive so the report it
+# was collected for carries it: a background report's event is captured before
+# its collection starts, so the latchkey-dir mirror below only ever rides later
+# events.
+STAGED_GATEWAY_TAIL_FILENAME: Final[str] = "gateway-tail.log"
+
 # Where collection mirrors the remote gateway tail, inside the latchkey plugin
 # data dir: the existing ``latchkey_raw_logs`` Sentry attachment group sweeps
-# every ``*.log`` there onto every event, so landing the tail in that dir IS
-# the whole attachment mechanism -- no staging, keys, or reservations.
+# every ``*.log`` there onto every event, so landing the tail in that dir is
+# all it takes for later events to carry it.
 REMOTE_GATEWAY_TAIL_MIRROR_FILENAME: Final[str] = "remote_gateway_tail.log"
 
 # How much of each remote gateway log's end the latchkey tail reads: enough for
@@ -146,10 +163,11 @@ _NOT_RUNNING_HOST_STATES: Final[frozenset[HostState]] = frozenset(
 class WorkspaceCollectionResult(FrozenModel):
     """What one workspace collection produced.
 
-    Exactly one of the two fields is set: the staged archive when collection
-    landed (whatever the collector withheld is explained inside it, in its
-    ``collection-notes.txt`` member), or a one-line plain-words note saying why
-    there is no archive at all.
+    Exactly one of ``staged_zip_path`` and ``note`` is set: the staged archive
+    when collection landed (whatever the collector withheld is explained inside
+    it, in its ``collection-notes.txt`` member), or a one-line plain-words note
+    saying why there is no archive at all. The gateway tail is independent of
+    both: it comes from the outer host, not the container.
     """
 
     staged_zip_path: Path | None = Field(
@@ -157,6 +175,10 @@ class WorkspaceCollectionResult(FrozenModel):
     )
     note: str | None = Field(
         default=None, description="Why there is no archive, in plain words; None when one was staged."
+    )
+    staged_gateway_tail_path: Path | None = Field(
+        default=None,
+        description="The outer host's latchkey gateway-log tail, staged under the report's staging dir; None when none was observed.",
     )
 
     model_config = {"arbitrary_types_allowed": True, "frozen": True, "extra": "forbid"}
@@ -273,6 +295,8 @@ def build_diagnostics_argv(
     if include_transcript:
         flags.append("--transcript")
     flags.append(f"--scan-timeout={int(timeout_seconds * _SCAN_TIMEOUT_FRACTION_OF_BUDGET)}")
+    # A template whose collector predates the flag ignores it and collects without a deadline.
+    flags.append(f"--budget-seconds={int(timeout_seconds * (1 - _EXEC_OVERHEAD_FRACTION_OF_BUDGET))}")
     command = f"python3 {WORKSPACE_COLLECTOR_PATH} {' '.join(flags)}"
     return [
         MNGR_BINARY,
@@ -340,17 +364,20 @@ def refresh_remote_gateway_log_mirror(
     concurrency_group: ConcurrencyGroup,
     env: dict[str, str],
     timeout_seconds: float,
-) -> None:
-    """Mirror the outer host's latchkey gateway tail into the latchkey plugin data dir.
+) -> str | None:
+    """Mirror the outer host's latchkey gateway tail into the latchkey plugin data dir, and return it.
 
     The existing ``latchkey_raw_logs`` Sentry attachment group sweeps every
-    ``*.log`` in that dir onto every event, so writing the tail there is the
-    entire attachment mechanism -- the same standing as the desktop gateway's
-    own logs, which already ride every report unscanned. A fresh observation of
+    ``*.log`` in that dir onto every event, so writing the tail there carries
+    it onto later events -- the same standing as the desktop gateway's own
+    logs, which already ride every report unscanned. A fresh observation of
     "nothing to tail" removes the mirror (a stale tail must not impersonate a
     current one); an exec that could not observe anything -- no reachable outer
     host, a failed run -- leaves whatever mirror exists. Never raises: the
     mirror is best-effort diagnostics.
+
+    Returns the tail it observed, or None when there was none to observe, so the
+    caller can attach it to the report it was collected for as well.
     """
     mirror_path = latchkey_plugin_data_dir / REMOTE_GATEWAY_TAIL_MIRROR_FILENAME
     argv = build_latchkey_logs_argv(workspace_address, timeout_seconds)
@@ -360,21 +387,22 @@ def refresh_remote_gateway_log_mirror(
         )
     except MngrCommandError as exc:
         logger.info("The latchkey gateway tail for {} could not be refreshed: {}", workspace_address, exc)
-        return
+        return None
     # ``--missing-outer ignore`` leaves the envelope's outer_results empty when
     # the workspace has no reachable outer host: nothing was observed.
     tail_text = extract_exec_stdout(stdout, results_key="outer_results")
     if tail_text is None:
-        return
+        return None
     tail_text = tail_text.strip()
     try:
         if not tail_text:
             mirror_path.unlink(missing_ok=True)
-            return
+            return None
         latchkey_plugin_data_dir.mkdir(parents=True, exist_ok=True)
         mirror_path.write_text(tail_text + "\n", encoding="utf-8")
     except OSError as exc:
         logger.warning("Could not write the latchkey gateway tail mirror at {}: {}", mirror_path, exc)
+    return tail_text
 
 
 def collect_workspace_diagnostics(
@@ -398,10 +426,13 @@ def collect_workspace_diagnostics(
     no archive at all.
 
     ``latchkey_plugin_data_dir`` (when latchkey is configured) receives a
-    mirror of the outer host's gateway-log tail via a second, cheap ``mngr exec
+    mirror of the outer host's gateway-log tail via a second ``mngr exec
     --outer`` -- see ``refresh_remote_gateway_log_mirror``; the existing
-    latchkey attachment groups sweep it from there, so it needs no staging or
-    bookkeeping here.
+    latchkey attachment groups sweep it from there onto later events. The same
+    tail is also staged as the result's ``staged_gateway_tail_path``, for the
+    report collected now. It runs beside the collector exec rather than ahead
+    of it, since the two are independent and a slow mirror would otherwise
+    spend the collector's time.
 
     The ``mngr`` subprocesses inherit this process's environment -- bootstrap
     owns ``MNGR_HOST_DIR`` -- exactly like every other desktop-client exec path
@@ -423,7 +454,58 @@ def collect_workspace_diagnostics(
         )
 
     env = dict(os.environ)
-    if latchkey_plugin_data_dir is not None:
+    tail_future: Future[str | None] = Future()
+    mirror_thread = _start_gateway_log_mirror_refresh(
+        workspace_address,
+        tail_future=tail_future,
+        latchkey_plugin_data_dir=latchkey_plugin_data_dir,
+        concurrency_group=concurrency_group,
+        env=env,
+        timeout_seconds=timeout_seconds,
+    )
+    try:
+        result = _run_collector_exec(
+            workspace_address,
+            include_logs=include_logs,
+            include_transcript=include_transcript,
+            staging_dir=staging_dir,
+            concurrency_group=concurrency_group,
+            env=env,
+            timeout_seconds=timeout_seconds,
+        )
+    finally:
+        if mirror_thread is not None:
+            mirror_thread.join_without_raising(timeout_seconds)
+    tail_text = tail_future.result() if tail_future.done() else None
+    return WorkspaceCollectionResult(
+        staged_zip_path=result.staged_zip_path,
+        note=result.note,
+        staged_gateway_tail_path=_stage_gateway_tail(tail_text, staging_dir) if tail_text else None,
+    )
+
+
+def _stage_gateway_tail(tail_text: str, staging_dir: Path) -> Path | None:
+    """Stage the gateway tail under the report's own staging dir; None when it could not be written."""
+    path = staging_dir / STAGED_GATEWAY_TAIL_FILENAME
+    try:
+        staging_dir.mkdir(parents=True, exist_ok=True)
+        path.write_text(tail_text + "\n", encoding="utf-8")
+    except OSError as exc:
+        logger.warning("Could not stage the latchkey gateway tail at {}: {}", path, exc)
+        return None
+    return path
+
+
+def _refresh_gateway_tail_into(
+    tail_future: Future[str | None],
+    workspace_address: str,
+    *,
+    latchkey_plugin_data_dir: Path,
+    concurrency_group: ConcurrencyGroup,
+    env: dict[str, str],
+    timeout_seconds: float,
+) -> None:
+    tail_future.set_result(
         refresh_remote_gateway_log_mirror(
             workspace_address,
             latchkey_plugin_data_dir=latchkey_plugin_data_dir,
@@ -431,7 +513,55 @@ def collect_workspace_diagnostics(
             env=env,
             timeout_seconds=timeout_seconds,
         )
+    )
 
+
+def _start_gateway_log_mirror_refresh(
+    workspace_address: str,
+    *,
+    tail_future: Future[str | None],
+    latchkey_plugin_data_dir: Path | None,
+    concurrency_group: ConcurrencyGroup,
+    env: dict[str, str],
+    timeout_seconds: float,
+) -> ObservableThread | None:
+    """Start ``refresh_remote_gateway_log_mirror`` on its own strand, its tail landing in ``tail_future``.
+
+    None when there is nothing to refresh. A group that refuses the strand costs
+    the tail only, which is best-effort.
+    """
+    if latchkey_plugin_data_dir is None:
+        return None
+    try:
+        return start_mngr_thread(
+            concurrency_group,
+            target=_refresh_gateway_tail_into,
+            args=(tail_future, workspace_address),
+            kwargs={
+                "latchkey_plugin_data_dir": latchkey_plugin_data_dir,
+                "concurrency_group": concurrency_group,
+                "env": env,
+                "timeout_seconds": timeout_seconds,
+            },
+            name=f"bug-report-gateway-mirror-{workspace_address}",
+            is_checked=False,
+        )
+    except (OSError, RuntimeError, ConcurrencyGroupError, ConcurrencyExceptionGroup) as exc:
+        logger.info("The latchkey gateway tail for {} could not be refreshed: {}", workspace_address, exc)
+        return None
+
+
+def _run_collector_exec(
+    workspace_address: str,
+    *,
+    include_logs: bool,
+    include_transcript: bool,
+    staging_dir: Path,
+    concurrency_group: ConcurrencyGroup,
+    env: dict[str, str],
+    timeout_seconds: float,
+) -> WorkspaceCollectionResult:
+    """Run the resident collector over ``mngr exec`` and stage its archive, or say in one line why not."""
     argv = build_diagnostics_argv(workspace_address, include_logs, include_transcript, timeout_seconds)
     try:
         stdout, _returncode, stderr = run_mngr_capturing(concurrency_group, argv, env, timeout_seconds=timeout_seconds)

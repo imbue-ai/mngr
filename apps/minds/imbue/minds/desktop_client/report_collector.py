@@ -9,29 +9,38 @@ What is collected depends on the report's context: the description and a handful
 context whenever the report was opened from a known workspace. Each collected value comes from an in-process source (build info, the session store, the
 backend resolver, the standard library), so collection is fast and side-effect free. The workspace
 logs and chat transcript a report can carry are the exception: they are collected out of process by
-:mod:`workspace_diagnostics` into one staged archive, and reach this module either as that staged
-file plus at most one plain-words note about it, or -- when the report was accepted before its
-collection finished -- as the S3 location the archive has been reserved at, with the note pointing
-at the status document that will record how the collection went.
+:mod:`workspace_diagnostics` into one staged archive (beside the outer host's gateway-log tail), and
+reach this module either as those staged files plus at most one plain-words note about the archive,
+or -- when the report was accepted before its collection finished -- as the S3 locations they have
+been reserved at, with the note pointing at the status document that will record how the collection
+went.
 """
 
 import os
 import platform
 import shutil
+from collections.abc import Callable
 from collections.abc import Mapping
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 from typing import Final
+from typing import assert_never
 
 from loguru import logger
 from pydantic import Field
+from tenacity import Retrying
+from tenacity import retry_if_result
+from tenacity import stop_before_delay
+from tenacity import wait_exponential
 
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
 from imbue.concurrency_group.errors import ConcurrencyGroupError
+from imbue.concurrency_group.event_utils import ShutdownEvent
 from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.sentry.core import ErrorAttachmentsS3Uploader
 from imbue.imbue_common.sentry.core import get_attachments_uploader
+from imbue.imbue_common.sentry.s3_uploader import UploadOutcome
 from imbue.minds.build_info import resolve_git_sha
 from imbue.minds.build_info import resolve_release_id
 from imbue.minds.desktop_client.agent_address import build_agent_address
@@ -271,17 +280,20 @@ def submit_bug_report(
     )
 
 
-# Extras names for the one-shot report files: the workspace archive, the
-# shell's captured console tail, and the details an error display attached.
-# The names are the ``uploaded_files_<name>`` suffixes Sentry queries key on.
+# Extras names for the one-shot report files: the workspace archive, the outer
+# host's gateway-log tail, the shell's captured console tail, and the details an
+# error display attached. The names are the ``uploaded_files_<name>`` suffixes
+# Sentry queries key on.
 _WORKSPACE_REPORT_FILE_NAME: Final[str] = "bug_report_workspace"
+_GATEWAY_TAIL_REPORT_FILE_NAME: Final[str] = "bug_report_gateway_tail"
 _CONSOLE_REPORT_FILE_NAME: Final[str] = "bug_report_console"
 _ERROR_DETAILS_REPORT_FILE_NAME: Final[str] = "bug_report_error_details"
 _ERROR_DETAILS_STAGED_FILENAME: Final[str] = "error-details.txt"
 
 # Extras name for the short document a background-path report finishes with,
-# recording what the workspace archive ended up doing. Following it is how a
-# report whose collection was still running at capture time becomes readable.
+# recording what the workspace archive and the gateway tail ended up doing.
+# Following it is how a report whose collection was still running at capture
+# time becomes readable.
 _REPORT_ATTACHMENT_STATUS_FILE_KEY: Final[str] = "bug_report_attachment_status"
 
 # The console tail's filename inside the report's staging dir. Plain text, so
@@ -293,6 +305,16 @@ _CONSOLE_STAGED_FILENAME: Final[str] = "console.log"
 _PENDING_COLLECTION_NOTE: Final[str] = (
     "the workspace archive is being collected in the background; its outcome is in bug_report_attachment_status"
 )
+
+# What the status document says when the collection itself raised; the traceback is in Imbue Studio's log.
+_COLLECTION_RAISED_NOTE: Final[str] = "workspace collection stopped on an unexpected error"
+
+# How long the background strand keeps trying to land each of a report's uploads (the archive, the
+# gateway tail, the status document), and how it spaces the tries. The event already published
+# their uris, so an upload dropped after one failure leaves the report with nothing to say why.
+_REPORT_UPLOAD_RETRY_SECONDS: Final[float] = 600.0
+_REPORT_UPLOAD_FIRST_RETRY_WAIT_SECONDS: Final[float] = 2.0
+_REPORT_UPLOAD_MAX_RETRY_WAIT_SECONDS: Final[float] = 120.0
 
 
 def _staged_console(logs_dir: Path | None, staging_dir: Path) -> Path | None:
@@ -331,7 +353,11 @@ class _PendingReportCollection(FrozenModel):
     concurrency_group: ConcurrencyGroup = Field(description="Group the collection strand runs in.")
     uploader: ErrorAttachmentsS3Uploader = Field(description="Uploader whose reserved keys the bytes go to.")
     reserved_zip_key: str = Field(description="Reserved S3 key the staged archive uploads to.")
+    reserved_gateway_tail_key: str = Field(description="Reserved S3 key the staged gateway-log tail uploads to.")
     status_key: str = Field(description="Reserved S3 key for the final status document.")
+    status_uri: str | None = Field(
+        description="Where the status document will be readable; None when no bucket is configured, so nothing uploads."
+    )
 
     model_config = {"arbitrary_types_allowed": True, "frozen": True, "extra": "forbid"}
 
@@ -414,10 +440,11 @@ def _plan_report_attachments(
     """Decide what this report can say about its attachments without making the user wait.
 
     Collection reaches into the workspace and takes seconds to minutes, so it
-    never runs on the request thread: the archive's S3 key is *reserved* --
-    minting one is purely local -- and the collection is left to a background
-    strand, letting the user have their report id now. The console needs no
-    collection, so it is staged and resolved here on every path.
+    never runs on the request thread: the S3 keys of the archive and the
+    gateway-log tail are *reserved* -- minting one is purely local -- and the
+    collection is left to a background strand, letting the user have their
+    report id now. The console needs no collection, so it is staged and
+    resolved here on every path.
 
     Either way the files are attached one-shot, by exact path or exact reserved
     key, to this report alone -- deliberately not via the process-global
@@ -469,20 +496,26 @@ def _plan_report_attachments(
             report_file_paths[_CONSOLE_REPORT_FILE_NAME] = console_path
         if result.staged_zip_path is not None:
             report_file_paths[_WORKSPACE_REPORT_FILE_NAME] = result.staged_zip_path
+        if result.staged_gateway_tail_path is not None:
+            report_file_paths[_GATEWAY_TAIL_REPORT_FILE_NAME] = result.staged_gateway_tail_path
         return _ReportAttachments(collection_note=result.note, report_file_paths=report_file_paths)
 
     console_path = _staged_console(logs_dir, staging_dir) if include_logs else None
     # Reserved with the ``.zip`` suffix the archive stages under, so the key
     # names the zip it will hold (uploaded as-is) instead of claiming a gzip a
     # reader would have to unwrap twice.
-    reservations = uploader.reserve_report_file_uploads({_WORKSPACE_REPORT_FILE_NAME: ".zip"})
+    reservations = uploader.reserve_report_file_uploads(
+        {_WORKSPACE_REPORT_FILE_NAME: ".zip", _GATEWAY_TAIL_REPORT_FILE_NAME: ".log"}
+    )
     zip_uri, zip_key = reservations[_WORKSPACE_REPORT_FILE_NAME]
+    gateway_tail_uri, gateway_tail_key = reservations[_GATEWAY_TAIL_REPORT_FILE_NAME]
     status_uri, status_key = uploader.reserve_text_upload(_REPORT_ATTACHMENT_STATUS_FILE_KEY)
     return _ReportAttachments(
         collection_note=_PENDING_COLLECTION_NOTE,
         report_file_paths={_CONSOLE_REPORT_FILE_NAME: console_path} if console_path is not None else {},
         report_file_uris={
             _WORKSPACE_REPORT_FILE_NAME: zip_uri,
+            _GATEWAY_TAIL_REPORT_FILE_NAME: gateway_tail_uri,
             _REPORT_ATTACHMENT_STATUS_FILE_KEY: status_uri,
         },
         pending_collection=_PendingReportCollection(
@@ -494,7 +527,9 @@ def _plan_report_attachments(
             concurrency_group=concurrency_group,
             uploader=uploader,
             reserved_zip_key=zip_key,
+            reserved_gateway_tail_key=gateway_tail_key,
             status_key=status_key,
+            status_uri=status_uri,
         ),
     )
 
@@ -524,35 +559,79 @@ def _start_pending_report_collection(attachments: _ReportAttachments, *, event_i
 
 
 def collect_and_upload_report_attachments(*, pending: _PendingReportCollection, event_id: str | None) -> None:
-    """Collect an already-accepted report's archive and upload it to its reserved key.
+    """Collect an already-accepted report's archive and gateway-log tail and upload each to its reserved key.
 
     Runs off the request thread, so nothing here can fail the report -- that
     was submitted before this started. A collection that produced no archive
     leaves the reserved object absent; the status document uploaded last is
-    what says which happened, either way.
-
-    The strand is unchecked, and anything that escapes here is logged with its
-    traceback by ``ObservableThread`` rather than surfacing anywhere the user
-    (or the root group) can see it.
+    what says which happened, either way -- including when the collection
+    raised, which still propagates afterwards so ``ObservableThread`` logs its
+    traceback.
     """
     logger.info("Collecting the bug-report workspace archive for event {} in the background", event_id)
-    result = pending.state.workspace_collection_queue.collect_fresh(
-        pending.workspace_agent_id,
-        pending.include_logs,
-        pending.include_transcript,
-        lambda: _collect_for_report(
-            pending.state,
-            workspace_agent_id=pending.workspace_agent_id,
-            include_logs=pending.include_logs,
-            include_transcript=pending.include_transcript,
-            staging_dir=pending.staging_dir,
-        ),
+    result = WorkspaceCollectionResult(note=_COLLECTION_RAISED_NOTE)
+    try:
+        result = pending.state.workspace_collection_queue.collect_fresh(
+            pending.workspace_agent_id,
+            pending.include_logs,
+            pending.include_transcript,
+            lambda: _collect_for_report(
+                pending.state,
+                workspace_agent_id=pending.workspace_agent_id,
+                include_logs=pending.include_logs,
+                include_transcript=pending.include_transcript,
+                staging_dir=pending.staging_dir,
+            ),
+        )
+    finally:
+        _upload_collection_outcome(result, pending=pending, event_id=event_id)
+
+
+def _upload_collection_outcome(
+    result: WorkspaceCollectionResult, *, pending: _PendingReportCollection, event_id: str | None
+) -> None:
+    """Upload the archive and the gateway tail (each when there is one) and then the status document."""
+    if pending.status_uri is None:
+        logger.info(
+            "No bug-report bucket is configured, so the outcome for event {} is not uploaded: {}",
+            event_id,
+            result.staged_zip_path or result.note,
+        )
+        return
+    archive_outcome = (
+        None
+        if result.staged_zip_path is None
+        else _upload_staged_file(
+            result.staged_zip_path,
+            pending.reserved_zip_key,
+            pending=pending,
+            what="the workspace archive",
+            event_id=event_id,
+        )
     )
-    if result.staged_zip_path is not None:
-        pending.uploader.upload_reserved_report_file(pending.reserved_zip_key, result.staged_zip_path)
-    pending.uploader.upload_reserved_text(
-        pending.status_key,
-        _report_attachment_status_document(result, workspace_agent_id=pending.workspace_agent_id, event_id=event_id),
+    gateway_tail_outcome = (
+        None
+        if result.staged_gateway_tail_path is None
+        else _upload_staged_file(
+            result.staged_gateway_tail_path,
+            pending.reserved_gateway_tail_key,
+            pending=pending,
+            what="the gateway-log tail",
+            event_id=event_id,
+        )
+    )
+    status = _report_attachment_status_document(
+        result,
+        archive_outcome=archive_outcome,
+        gateway_tail_outcome=gateway_tail_outcome,
+        workspace_agent_id=pending.workspace_agent_id,
+        event_id=event_id,
+    )
+    _upload_until_it_lands(
+        lambda: pending.uploader.upload_reserved_text(pending.status_key, status),
+        shutdown_event=pending.concurrency_group.shutdown_event,
+        what="the attachment status document",
+        event_id=event_id,
     )
     logger.info(
         "Background bug-report collection for event {} finished: {}",
@@ -561,20 +640,111 @@ def collect_and_upload_report_attachments(*, pending: _PendingReportCollection, 
     )
 
 
+def _upload_staged_file(
+    staged_path: Path, key: str, *, pending: _PendingReportCollection, what: str, event_id: str | None
+) -> UploadOutcome:
+    """Upload a staged file to its reserved key until it lands or cannot; FAILED when it could not even be read.
+
+    A read error is raised rather than reported as an outcome, so it is caught here: escaping, it would
+    skip the status document that says the file is not coming.
+    """
+    try:
+        return _upload_until_it_lands(
+            lambda: pending.uploader.upload_reserved_report_file(key, staged_path),
+            shutdown_event=pending.concurrency_group.shutdown_event,
+            what=what,
+            event_id=event_id,
+        )
+    except OSError as exc:
+        logger.warning("Could not read {} staged for bug report {}: {}", what, event_id, exc)
+        return UploadOutcome.FAILED
+
+
+def _upload_until_it_lands(
+    upload: Callable[[], UploadOutcome], *, shutdown_event: ShutdownEvent, what: str, event_id: str | None
+) -> UploadOutcome:
+    """Run ``upload`` again while it fails retryably, backing off, for up to _REPORT_UPLOAD_RETRY_SECONDS.
+
+    Only a retryable failure is tried again: a refusal from S3 itself would only repeat, and would hold the
+    status document behind it for the whole retry window. The app shutting down cuts the wait short and ends
+    the retries, so a quit is not held up by an unreachable bucket.
+    """
+    if shutdown_event.is_set():
+        # Already quitting: one try, with no retries to wait on.
+        outcome = upload()
+    else:
+        outcome = Retrying(
+            retry=retry_if_result(
+                lambda attempt: attempt == UploadOutcome.RETRYABLE_FAILURE and not shutdown_event.is_set()
+            ),
+            stop=stop_before_delay(_REPORT_UPLOAD_RETRY_SECONDS),
+            wait=wait_exponential(
+                multiplier=_REPORT_UPLOAD_FIRST_RETRY_WAIT_SECONDS, max=_REPORT_UPLOAD_MAX_RETRY_WAIT_SECONDS
+            ),
+            sleep=lambda seconds: _wait_unless_shutting_down(shutdown_event, seconds),
+            retry_error_callback=lambda state: state.outcome.result()
+            if state.outcome is not None
+            else UploadOutcome.FAILED,
+        )(
+            # tenacity attempts again after every wait, so a quit that cut the wait short is checked here.
+            lambda: UploadOutcome.RETRYABLE_FAILURE if shutdown_event.is_set() else upload()
+        )
+    match outcome:
+        case UploadOutcome.WRITTEN | UploadOutcome.NOTHING_TO_UPLOAD:
+            pass
+        case UploadOutcome.FAILED:
+            logger.warning("Gave up uploading {} for bug report {} (retrying would not help)", what, event_id)
+        case UploadOutcome.RETRYABLE_FAILURE:
+            reason = (
+                "the app is shutting down"
+                if shutdown_event.is_set()
+                else f"after {int(_REPORT_UPLOAD_RETRY_SECONDS)}s of retries"
+            )
+            logger.warning("Gave up uploading {} for bug report {} ({})", what, event_id, reason)
+        case _ as unreachable:
+            assert_never(unreachable)
+    return outcome
+
+
+def _wait_unless_shutting_down(shutdown_event: ShutdownEvent, seconds: float) -> None:
+    shutdown_event.wait(seconds)
+
+
+def _describe_upload(outcome: UploadOutcome | None, *, not_collected: str) -> str:
+    """One status-document value for an attachment the background strand owed."""
+    match outcome:
+        case None:
+            return not_collected
+        case UploadOutcome.WRITTEN:
+            return "attached"
+        case UploadOutcome.NOTHING_TO_UPLOAD:
+            return "collected, but the staged file was gone before it could be uploaded"
+        case UploadOutcome.RETRYABLE_FAILURE | UploadOutcome.FAILED:
+            return "collected, but could not be uploaded (Imbue Studio's log says why)"
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 def _report_attachment_status_document(
-    result: WorkspaceCollectionResult, *, workspace_agent_id: str, event_id: str | None
+    result: WorkspaceCollectionResult,
+    *,
+    archive_outcome: UploadOutcome | None,
+    gateway_tail_outcome: UploadOutcome | None,
+    workspace_agent_id: str,
+    event_id: str | None,
 ) -> str:
     """Render the background collection's outcome as readable text.
 
     The event that referenced these uploads was captured before the outcome was
-    known, so this document is where a reader learns whether the archive
-    arrived -- and, when it did not, the one-line why.
+    known, so this document is where a reader learns whether each attachment
+    arrived -- and, when the archive did not, the one-line why.
     """
-    if result.staged_zip_path is not None:
-        outcome = "attached"
-    else:
-        outcome = f"not attached ({result.note})"
-    return f"bug report event: {event_id}\nworkspace: {workspace_agent_id}\n\nworkspace archive: {outcome}\n"
+    archive = _describe_upload(archive_outcome, not_collected=f"not attached ({result.note})")
+    gateway_tail = _describe_upload(gateway_tail_outcome, not_collected="none observed")
+    return (
+        f"bug report event: {event_id}\nworkspace: {workspace_agent_id}\n\n"
+        f"workspace archive: {archive}\nlatchkey gateway-log tail: {gateway_tail}\n"
+    )
 
 
 def _collect_for_report(
@@ -623,11 +793,11 @@ def submit_report_with_attachments(*, body: Mapping[str, Any], state: DesktopCli
     look into a workspace without consent); the caller is responsible for
     validating that a description or an error's details are present.
 
-    The archive's S3 key is reserved BEFORE the event is captured, because a
-    Sentry event is immutable once sent -- there is no attaching a pointer to
-    it afterwards. Reserving is purely local (a timestamp plus a uuid4, no
-    network), so the event can publish where the archive will be readable while
-    the collection producing it has not started.
+    The S3 keys of the archive and the gateway-log tail are reserved BEFORE the
+    event is captured, because a Sentry event is immutable once sent -- there is
+    no attaching a pointer to it afterwards. Reserving is purely local (a
+    timestamp plus a uuid4, no network), so the event can publish where they
+    will be readable while the collection producing them has not started.
 
     Returns the Sentry event id (or None when Sentry is inactive / the event was
     dropped).

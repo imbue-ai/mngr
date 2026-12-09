@@ -4,14 +4,20 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from datetime import timezone
+from enum import auto
 from typing import Any
 
 import boto3
 from botocore import UNSIGNED
 from botocore.config import Config
+from botocore.exceptions import BotoCoreError
+from botocore.exceptions import ClientError
+from botocore.exceptions import ConnectionError as BotoConnectionError
+from botocore.exceptions import HTTPClientError
 from loguru import logger
 from pydantic import PrivateAttr
 
+from imbue.imbue_common.enums import UpperCaseStrEnum
 from imbue.imbue_common.frozen_model import FrozenModel
 
 EXTRAS_UPLOADED_FILES_KEY = "uploaded_files"
@@ -26,6 +32,29 @@ MAXIMUM_QUEUED_S3_UPLOADS = 50
 # to the pool default (min(32, cpu_count + 4)) because each worker holds its own client and, once it
 # has connected, its own copy of the CA bundle -- about 1MB of resident memory per worker.
 S3_UPLOAD_THREAD_COUNT = 8
+
+
+class UploadOutcome(UpperCaseStrEnum):
+    """What a confirmed upload came to."""
+
+    WRITTEN = auto()
+    # The request never got an answer (no connection, a timeout, a dropped connection), or S3 answered
+    # that it could not serve it right now (5xx, 408, 429): the same upload may well land later.
+    RETRYABLE_FAILURE = auto()
+    # S3 refused the request itself (a 403, an object too large, a malformed request): trying again
+    # only repeats the refusal.
+    FAILED = auto()
+    # There was nothing to upload: the staged file was never written, or was gone by the time it was read.
+    NOTHING_TO_UPLOAD = auto()
+
+
+# The HTTP statuses S3 answers with when the request may succeed if made again.
+_RETRYABLE_HTTP_STATUSES: frozenset[int] = frozenset({408, 429})
+
+
+def _is_retryable_client_error(error: ClientError) -> bool:
+    status = error.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+    return isinstance(status, int) and (status >= 500 or status in _RETRYABLE_HTTP_STATUSES)
 
 
 class _ThreadS3Client(threading.local):
@@ -121,6 +150,26 @@ class _S3Uploader(FrozenModel):
 
         return self.s3_uri_from_key(key)
 
+    def upload_now(self, key: str, contents: bytes) -> UploadOutcome:
+        """Write ``contents`` to ``key`` on the calling thread, and say whether it landed and, if not, whether it may later.
+
+        For a caller already off the request path that needs to know the upload landed so it can try
+        again (a bug report's background collection): ``upload_if_possible`` only queues the work, and
+        a queued upload that fails is logged and gone.
+        """
+        try:
+            self._client_for_current_thread().put_object(Bucket=self.bucket, Key=key, Body=contents)
+        except (BotoConnectionError, HTTPClientError) as e:
+            logger.warning("Failed to upload {} to S3: {}", key, e)
+            return UploadOutcome.RETRYABLE_FAILURE
+        except ClientError as e:
+            logger.warning("Failed to upload {} to S3: {}", key, e)
+            return UploadOutcome.RETRYABLE_FAILURE if _is_retryable_client_error(e) else UploadOutcome.FAILED
+        except BotoCoreError as e:
+            logger.warning("Failed to upload {} to S3: {}", key, e)
+            return UploadOutcome.FAILED
+        return UploadOutcome.WRITTEN
+
     def wait_for_all_uploads(self, timeout: float | None, is_shutting_down: bool) -> bool:
         """Waits for all the uploads that may still be in progress or queued.
 
@@ -215,6 +264,14 @@ def upload_to_s3_with_key(key: str, contents: bytes) -> str | None:
         logger.info("S3 upload settings not initialized. Skipping upload.")
         return None
     return _S3_UPLOADER.upload_if_possible(key, contents)
+
+
+def upload_to_s3_with_key_now(key: str, contents: bytes) -> UploadOutcome:
+    """Upload to S3 on the calling thread (see ``_S3Uploader.upload_now``); FAILED when uploads are not set up."""
+    if _S3_UPLOADER is None:
+        logger.info("S3 upload settings not initialized. Skipping upload.")
+        return UploadOutcome.FAILED
+    return _S3_UPLOADER.upload_now(key, contents)
 
 
 def upload_to_s3(key_prefix: str, key_suffix: str, contents: bytes) -> str | None:
