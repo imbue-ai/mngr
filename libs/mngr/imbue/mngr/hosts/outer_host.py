@@ -901,6 +901,14 @@ class OuterHost(OuterHostInterface):
     # lock, so the reconnect/channel-death checks it triggers do not recurse into it.
     _is_reacquiring_lock: bool = PrivateAttr(default=False)
 
+    # One SFTP channel kept open for the reads a follow repeats (tail reads, source scans) and reused
+    # across them, with the transport it was opened on. A follow tails each source once a second, and
+    # every new channel makes sshd start an sftp-server process on the host, which under gVisor is most
+    # of an idle workspace's SSH cost.
+    _kept_sftp_client: SFTPClient | None = PrivateAttr(default=None)
+    _kept_sftp_transport: Transport | None = PrivateAttr(default=None)
+    _kept_sftp_lock: threading.Lock = PrivateAttr(default_factory=threading.Lock)
+
     @property
     def is_local(self) -> bool:
         """Check if this host uses the local connector."""
@@ -1093,6 +1101,9 @@ class OuterHost(OuterHostInterface):
 
         Can block for several seconds while the transport's thread and the ProxyCommand child exit.
         """
+        # Without the lock: a reader blocked on a dead connection holds it, and closing the channel is what
+        # unblocks that reader.
+        self._close_kept_sftp_client()
         _close_pyinfra_host_paramiko_client(self.connector.host)
         if self.connector.host.connected:
             self.connector.host.disconnect()
@@ -1378,6 +1389,51 @@ class OuterHost(OuterHostInterface):
             yield sftp
         finally:
             sftp.close()
+
+    @contextmanager
+    def _kept_sftp_channel(self, timeout_seconds: float | None) -> Generator[SFTPClient, None, None]:
+        """The host's kept-open SFTP channel for repeated small reads, held by one reader at a time.
+
+        A new channel replaces it when there is none, when the transport changed (a reconnect), or
+        when the channel has closed. A connection or protocol error other than a missing file
+        closes it, since a read that failed part way may leave the channel's framing out of step. ``timeout_seconds``
+        bounds this use's silence, as in ``_open_sftp_channel``.
+        """
+        with self._kept_sftp_lock:
+            transport = self._get_paramiko_transport()
+            sftp = self._kept_sftp_client
+            channel = sftp.get_channel() if sftp is not None else None
+            if sftp is None or channel is None or channel.closed or self._kept_sftp_transport is not transport:
+                self._close_kept_sftp_client()
+                sftp = self._create_sftp_client(transport)
+                if sftp is None:
+                    raise HostConnectionError("Failed to create SFTP channel from transport")
+                self._kept_sftp_client = sftp
+                self._kept_sftp_transport = transport
+                channel = sftp.get_channel()
+            if channel is not None:
+                channel.settimeout(
+                    timeout_seconds if timeout_seconds is not None else SSH_CHANNEL_SILENCE_TIMEOUT_SECONDS
+                )
+            try:
+                yield sftp
+            except FileNotFoundError:
+                raise
+            except (OSError, SSHException, SFTPError, EOFError):
+                self._close_kept_sftp_client()
+                raise
+
+    def _close_kept_sftp_client(self) -> None:
+        """Close and forget the kept-open SFTP channel, if any."""
+        sftp = self._kept_sftp_client
+        self._kept_sftp_client = None
+        self._kept_sftp_transport = None
+        if sftp is None:
+            return
+        try:
+            sftp.close()
+        except (OSError, SSHException, EOFError) as e:
+            logger.debug("Closing the kept SFTP channel for {} failed: {}", self.id, e)
 
     def _put_file(
         self,
@@ -1674,8 +1730,8 @@ class OuterHost(OuterHostInterface):
         """Read a file's bytes from ``start_byte`` to EOF (at most ``max_byte_count``), plus the size seen by the same call.
 
         Raises FileNotFoundError if the file does not exist. Remote hosts serve
-        this with one SFTP channel (stat + ranged read) instead of transferring
-        the whole file.
+        this with a stat and a ranged read on one kept-open SFTP channel instead
+        of transferring the whole file.
         """
         if self.is_local:
             file_size = path.stat().st_size
@@ -1713,8 +1769,8 @@ class OuterHost(OuterHostInterface):
     def _read_file_tail_from_offset_via_paramiko(
         self, remote_filename: str, start_byte: int, max_byte_count: int | None, timeout_seconds: float | None
     ) -> FileTailRead:
-        """Stat and ranged-read a remote file on a dedicated paramiko SFTP channel."""
-        with self._open_sftp_channel(timeout_seconds) as sftp:
+        """Stat and ranged-read a remote file on the host's kept-open SFTP channel."""
+        with self._kept_sftp_channel(timeout_seconds) as sftp:
             try:
                 file_size = sftp.stat(remote_filename).st_size or 0
             except IOError as e:
@@ -1931,14 +1987,8 @@ class OuterHost(OuterHostInterface):
     def _list_directory_remote_with_retry(self, path: Path, recursive: bool) -> list[VolumeFile]:
         self._ensure_connected()
         self._reverify_lock_if_channel_died()
-        transport = self._get_paramiko_transport()
-        sftp = self._create_sftp_client(transport)
-        if sftp is None:
-            raise HostConnectionError("Failed to create SFTP channel from transport")
-        try:
+        with self._kept_sftp_channel(None) as sftp:
             return _sftp_walk(sftp, str(path), recursive)
-        finally:
-            sftp.close()
 
     def get_ssh_connection_info(self) -> tuple[str, str, int, Path] | None:
         """Get SSH connection info for this host if it's remote."""

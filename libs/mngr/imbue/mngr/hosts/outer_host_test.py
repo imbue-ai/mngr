@@ -21,6 +21,7 @@ from paramiko import SFTPError
 from paramiko import SSHException
 from paramiko import Transport
 from paramiko.ssh_exception import NoValidConnectionsError
+from pydantic import Field
 from pyinfra.api.command import StringCommand
 from pyinfra.api.exceptions import ConnectError
 from pyinfra.api.host import Host as PyinfraHost
@@ -1489,12 +1490,27 @@ class _FakeSftpFile:
         return data
 
 
+class _FakeSftpChannel:
+    """The channel under a fake SFTP client: whether it is closed, and its last timeout."""
+
+    def __init__(self) -> None:
+        self.closed = False
+        self.timeout: float | None = None
+
+    def settimeout(self, timeout: float | None) -> None:
+        self.timeout = timeout
+
+
 class _FakeSftpClient:
     """SFTP channel stand-in serving one in-memory file."""
 
     def __init__(self, content: bytes) -> None:
         self.content = content
         self.opened_files: list[_FakeSftpFile] = []
+        self.channel = _FakeSftpChannel()
+
+    def get_channel(self) -> _FakeSftpChannel:
+        return self.channel
 
     def stat(self, path: str) -> SFTPAttributes:
         attributes = SFTPAttributes()
@@ -1507,7 +1523,7 @@ class _FakeSftpClient:
         return opened
 
     def close(self) -> None:
-        pass
+        self.channel.closed = True
 
 
 class _GrowingFakeSftpClient(_FakeSftpClient):
@@ -1534,11 +1550,16 @@ class _OuterHostWithFakeSftp(OuterHost):
     """OuterHost whose SFTP channel is a fake, so the ranged read runs without a server."""
 
     fake_sftp: Any = None
+    created_sftp_clients: list[Any] = Field(default_factory=list)
 
     def _get_paramiko_transport(self) -> Transport:
         return cast(Transport, None)
 
     def _create_sftp_client(self, transport: Transport) -> SFTPClient | None:
+        # A closed fake is replaced by a fresh one serving the same file, as a reopened channel would be.
+        if self.fake_sftp.channel.closed:
+            self.fake_sftp.channel = _FakeSftpChannel()
+        self.created_sftp_clients.append(self.fake_sftp)
         return cast(SFTPClient, self.fake_sftp)
 
 
@@ -1688,3 +1709,81 @@ def test_read_file_tail_from_offset_raises_file_not_found_when_the_file_vanishes
 
     with pytest.raises(FileNotFoundError):
         outer._read_file_tail_from_offset_via_paramiko("/agent/events/events.jsonl", 0, None, None)
+
+
+def test_tail_reads_on_a_remote_host_reuse_one_sftp_channel(temp_mngr_ctx: MngrContext) -> None:
+    """Every new SFTP channel makes sshd start an sftp-server process, so a follow polling once a second must not open one per read."""
+    outer = _make_outer_host_with_fake_sftp(temp_mngr_ctx, _FakeSftpClient(b"first line\n"))
+
+    for _ in range(3):
+        tail = outer._read_file_tail_from_offset_via_paramiko("/agent/events/events.jsonl", 0, None, 5.0)
+        assert tail.content == b"first line\n"
+
+    assert len(outer.created_sftp_clients) == 1
+    assert outer.fake_sftp.channel.closed is False
+    assert outer.fake_sftp.channel.timeout == 5.0
+
+
+def test_a_tail_read_opens_a_new_sftp_channel_once_the_kept_one_has_closed(temp_mngr_ctx: MngrContext) -> None:
+    outer = _make_outer_host_with_fake_sftp(temp_mngr_ctx, _FakeSftpClient(b"first line\n"))
+    outer._read_file_tail_from_offset_via_paramiko("/agent/events/events.jsonl", 0, None, None)
+
+    outer.fake_sftp.channel.closed = True
+    tail = outer._read_file_tail_from_offset_via_paramiko("/agent/events/events.jsonl", 0, None, None)
+
+    assert tail.content == b"first line\n"
+    assert len(outer.created_sftp_clients) == 2
+
+
+def test_a_failed_tail_read_closes_the_kept_sftp_channel(temp_mngr_ctx: MngrContext) -> None:
+    """A read that fails part way can leave the channel's framing out of step, so the next read must not reuse it."""
+    outer = _make_outer_host_with_fake_sftp(temp_mngr_ctx, _FakeSftpClient(b"first line\n"))
+    outer._read_file_tail_from_offset_via_paramiko("/agent/events/events.jsonl", 0, None, None)
+    failing_channel = outer.fake_sftp.channel
+
+    with pytest.raises(EOFError):
+        with outer._kept_sftp_channel(None):
+            raise EOFError("stream ended mid-packet")
+
+    assert failing_channel.closed is True
+    outer._read_file_tail_from_offset_via_paramiko("/agent/events/events.jsonl", 0, None, None)
+    assert len(outer.created_sftp_clients) == 2
+
+
+def test_a_missing_file_keeps_the_sftp_channel(temp_mngr_ctx: MngrContext) -> None:
+    outer = _make_outer_host_with_fake_sftp(temp_mngr_ctx, _FakeSftpClientVanishingOnOpen(b"first line\n"))
+
+    for _ in range(2):
+        with pytest.raises(FileNotFoundError):
+            outer._read_file_tail_from_offset_via_paramiko("/agent/events/events.jsonl", 0, None, None)
+
+    assert len(outer.created_sftp_clients) == 1
+    assert outer.fake_sftp.channel.closed is False
+
+
+def test_disconnect_closes_the_kept_sftp_channel(temp_mngr_ctx: MngrContext) -> None:
+    outer = _make_outer_host_with_fake_sftp(temp_mngr_ctx, _FakeSftpClient(b"first line\n"))
+    outer._read_file_tail_from_offset_via_paramiko("/agent/events/events.jsonl", 0, None, None)
+
+    outer.disconnect()
+
+    assert outer.fake_sftp.channel.closed is True
+
+
+class _FakeSftpClientWithEmptyDirectory(_FakeSftpClient):
+    """Also lists every directory as empty."""
+
+    def listdir_attr(self, path: str) -> list[SFTPAttributes]:
+        return []
+
+
+def test_directory_listings_and_tail_reads_share_the_kept_sftp_channel(temp_mngr_ctx: MngrContext) -> None:
+    """A follow rescans its sources between tail reads; the rescans must not open channels of their own."""
+    outer = _make_outer_host_with_fake_sftp(temp_mngr_ctx, _FakeSftpClientWithEmptyDirectory(b"first line\n"))
+    outer.connector.host.connected = True
+
+    outer._read_file_tail_from_offset_via_paramiko("/agent/events/events.jsonl", 0, None, None)
+    assert outer._list_directory_remote_with_retry(Path("/agent/events"), True) == []
+    outer._read_file_tail_from_offset_via_paramiko("/agent/events/events.jsonl", 0, None, None)
+
+    assert len(outer.created_sftp_clients) == 1
