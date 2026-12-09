@@ -54,11 +54,13 @@ from imbue.imbue_common.sentry.loguru_handler import SentryLoguruLoggingLevels
 from imbue.imbue_common.sentry.loguru_handler import log_error_inside_sentry
 from imbue.imbue_common.sentry.loguru_handler import should_record_sentry_event
 from imbue.imbue_common.sentry.s3_uploader import EXTRAS_UPLOADED_FILES_KEY
+from imbue.imbue_common.sentry.s3_uploader import UploadOutcome
 from imbue.imbue_common.sentry.s3_uploader import get_s3_upload_key
 from imbue.imbue_common.sentry.s3_uploader import get_s3_upload_url
 from imbue.imbue_common.sentry.s3_uploader import setup_s3_uploads
 from imbue.imbue_common.sentry.s3_uploader import upload_to_s3
 from imbue.imbue_common.sentry.s3_uploader import upload_to_s3_with_key
+from imbue.imbue_common.sentry.s3_uploader import upload_to_s3_with_key_now
 from imbue.imbue_common.sentry.s3_uploader import wait_for_s3_uploads
 
 # suffix appended to the (gzip-compressed) S3 upload keys for log files
@@ -996,6 +998,25 @@ def _bug_report_description_bytes(description: str) -> bytes:
     return description.encode("utf-8", errors="backslashreplace")
 
 
+def _read_for_upload(key: str, file_path: Path, compress: bool) -> bytes | None:
+    """The bytes to upload for ``file_path`` (gzipped when ``compress``), or None when it is gone.
+
+    The path was chosen earlier and is only read now; a size-rotated live log can be renamed away by
+    its own sink in between. Only a missing file is skipped: the event's URI for it simply never
+    resolves, while any other read error stays loud.
+    """
+    try:
+        contents = file_path.read_bytes()
+    except FileNotFoundError:
+        logger.info("Sentry attachment vanished before upload for key {}: {}", key, file_path)
+        return None
+    if compress:
+        # The highest compression level that still uses the fast pass implementation.
+        # https://github.com/madler/zlib/blob/5a82f71ed1dfc0bec044d9702463dbdf84ea3b71/deflate.c#L117
+        contents = gzip.compress(contents, compresslevel=3)
+    return contents
+
+
 class ErrorAttachmentsS3Uploader(MutableModel):
     """Collects (and uploads) everything an error report carries out of band: its log files, its
     traceback, and -- for a manual bug report -- the user's own description.
@@ -1021,18 +1042,9 @@ class ErrorAttachmentsS3Uploader(MutableModel):
             upload_to_s3_with_key(key, tb_with_vars.encode())
 
     def _upload_file_cb(self, key: str, file_path: Path, compress: bool = False, immutable: bool = False) -> None:
-        # The path was chosen earlier and is only read now, on the handler's executor; a size-rotated
-        # live log can be renamed away by its own sink in between. Only a missing file is skipped: the
-        # event's URI for it simply never resolves, while any other read error stays loud.
-        try:
-            contents = file_path.read_bytes()
-        except FileNotFoundError:
-            logger.info("Sentry attachment vanished before upload for key {}: {}", key, file_path)
+        contents = _read_for_upload(key, file_path, compress)
+        if contents is None:
             return
-        if compress:
-            # The highest compression level that still uses the fast pass implementation.
-            # https://github.com/madler/zlib/blob/5a82f71ed1dfc0bec044d9702463dbdf84ea3b71/deflate.c#L117
-            contents = gzip.compress(contents, compresslevel=3)
         uri = upload_to_s3_with_key(key, contents)
         # Only cache immutable (e.g. rotated) files, whose contents never change, so a
         # later error report can reuse the same key instead of re-uploading them.
@@ -1142,8 +1154,8 @@ class ErrorAttachmentsS3Uploader(MutableModel):
         key = get_s3_upload_key(key_prefix, key_suffix)
         return get_s3_upload_url(key), key
 
-    def upload_reserved_report_file(self, key: str, file_path: Path) -> None:
-        """Upload ``file_path`` to a key reserved earlier by ``reserve_report_file_uploads``.
+    def upload_reserved_report_file(self, key: str, file_path: Path) -> UploadOutcome:
+        """Upload ``file_path`` to a key reserved earlier by ``reserve_report_file_uploads``, and say how it went.
 
         Whether the bytes are gzipped is read off the reserved key's own suffix rather than off the
         file, so the object can never contradict the uri that already went out on the event: a ``.gz``
@@ -1151,30 +1163,38 @@ class ErrorAttachmentsS3Uploader(MutableModel):
         holds the staged bytes verbatim. The one-shot path decides the same way from the same suffixes,
         so which of the two published a uri makes no difference to whoever follows it.
 
-        A missing file is logged and otherwise ignored: an
+        A missing file is logged and reported as NOTHING_TO_UPLOAD rather than raised: an
         attachment that was dropped (for secrets, or by a failed collection) simply never arrives, and
         raising here would take down the rest of a report's uploads with it.
+
+        Uploads on the calling thread and reports the outcome, so a caller -- the background strand
+        that owns a reserved key, and is already off the request path -- can try a retryable failure
+        again rather than leave the uri on a sent event pointing at nothing.
         """
         if not file_path.is_file():
             logger.info("Sentry attachment never materialized for reserved key {}: {}", key, file_path)
-            return
+            return UploadOutcome.NOTHING_TO_UPLOAD
         logger.info(
             "Sentry attachment selected for report file {}: {} ({} bytes)",
             key,
             file_path,
             _file_size_or_unknown(file_path),
         )
-        self._upload_file_cb(key=key, file_path=file_path, compress=_is_gzipped_upload_key(key))
+        contents = _read_for_upload(key, file_path, _is_gzipped_upload_key(key))
+        if contents is None:
+            return UploadOutcome.NOTHING_TO_UPLOAD
+        return upload_to_s3_with_key_now(key, contents)
 
     @staticmethod
-    def upload_reserved_text(key: str, text: str) -> None:
-        """Upload arbitrary text to a previously reserved key, uncompressed.
+    def upload_reserved_text(key: str, text: str) -> UploadOutcome:
+        """Upload arbitrary text to a previously reserved key, uncompressed, and say how it went.
 
         Mirrors ``_upload_description_cb`` (including its lenient encoding, since any text routed here
         may carry a lone surrogate that came in over JSON): a reader following the uri from the Sentry
-        event reads the document directly.
+        event reads the document directly. Uploads on the calling thread, like
+        ``upload_reserved_report_file``, so a failure can be retried.
         """
-        upload_to_s3_with_key(key, _bug_report_description_bytes(text))
+        return upload_to_s3_with_key_now(key, _bug_report_description_bytes(text))
 
     def collect_external_attachments(
         self, *, exception: BaseException | None, logs_folder: Path | None
