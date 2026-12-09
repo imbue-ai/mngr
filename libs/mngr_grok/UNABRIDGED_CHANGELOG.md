@@ -6,6 +6,16 @@ For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
 ## 2026-12-08
 
+Two grok release tests no longer fail on timing, and the docs say what grok does with a `Task` call's line.
+
+- Grok's transcript does not always hold a `Task` call's line while its subagent runs: grok 2.0.13 writes it before the subagent starts in some runs and only as the subagent ends in others. The subagent release test required the line to be absent, and failed whenever grok had written it. It now requires what mngr promises either way: the call is in the common transcript, once, while the subagent runs.
+
+- The tool-result contract test required each top-level call's result directly after the step that made the call. A subagent's own steps can land between its `Task` call and that call's result, so the test now reads the order within the root session's lane.
+
+- The background-subagent wake-turn release test is marked flaky: grok can end the subagent's session before the wake turn's marker is written.
+
+## 2026-12-08
+
 A grok agent's `config.toml` sets each grok setting under which mngr cannot create, message or read the agent: `[ui] multiline_default = false`, `compact_mode = false`, `screen_mode = "fullscreen"`, `follow_up_behavior = "queue"`, `combine_queued_prompts = false` and `default_selected_permission = "allow_once"`, `[keys] vim = "off"`, `[hints] new_session_worktree_mode = "never"` and `[sandbox] profile = "off"`. The agent's `memory` field also sets `[memory_v2] enabled`, which grok reads before `[memory] enabled`. A `managed_config.toml` in the grok home cannot change these; `settings_overrides` can, with the table merged in `__mngr_merge`.
 
 The launch removes `AGENT_CLI_EXIT_ON_COMPLETION`, which quits grok after a turn, and the `GROK_*` variables that override the settings mngr writes: `GROK_PROMPT_SUGGESTIONS`, `GROK_REMOTE_CONTROL`, `GROK_CLOUD_AGENTS`, `GROK_SHARED_DAEMON`, `GROK_SHARED_DAEMON_KEEP_ALIVE`, `GROK_MEMORY`, `GROK_DEFAULT_SELECTED_PERMISSION`, `GROK_SANDBOX`, `GROK_DOUBLE_PRESS_MS` and `GROK_DEFAULT_PERMISSION_MODE`. An existing agent picks up both on `mngr create <name> --reuse --update`.

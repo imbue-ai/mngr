@@ -1,1 +1,0 @@
-Restoring a workspace from a backup leaves the same folders out of its safety and restored-state snapshots as the workspace's hourly backups do. Two had gone missing from the restore's list after the workspace began leaving them out: the runtime Grok unpacks at its first start (about 380 MB) and the disk space a workspace keeps in reserve.

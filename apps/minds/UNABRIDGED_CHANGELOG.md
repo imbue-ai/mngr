@@ -6,6 +6,10 @@ For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
 ## 2026-12-08
 
+Restoring a workspace from a backup leaves the same folders out of its safety and restored-state snapshots as the workspace's hourly backups do. Two had gone missing from the restore's list after the workspace began leaving them out: the runtime Grok unpacks at its first start (about 380 MB) and the disk space a workspace keeps in reserve.
+
+## 2026-12-08
+
 A bug report's workspace collection no longer loses everything to a slow workspace. The collector exec now passes `--budget-seconds` (80% of the 300 s budget), so a template collector that supports it stops gathering in time to scan and ship a partial archive, with a note naming what it did not reach. The latchkey gateway-log exec runs beside the collector exec rather than before it; on a loaded workspace it had taken about three minutes of the five.
 
 The gateway-log tail that exec collects now rides the report it was collected for, as `bug_report_gateway_tail`. Before, it only reached the latchkey log mirror, which a report collected in the background never carries (its event is sent before the collection runs).
