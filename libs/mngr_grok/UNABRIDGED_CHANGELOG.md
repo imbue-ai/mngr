@@ -4,6 +4,26 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-08
+
+A grok agent's `config.toml` sets each grok setting under which mngr cannot create, message or read the agent: `[ui] multiline_default = false`, `compact_mode = false`, `screen_mode = "fullscreen"`, `follow_up_behavior = "queue"`, `combine_queued_prompts = false` and `default_selected_permission = "allow_once"`, `[keys] vim = "off"`, `[hints] new_session_worktree_mode = "never"` and `[sandbox] profile = "off"`. The agent's `memory` field also sets `[memory_v2] enabled`, which grok reads before `[memory] enabled`. A `managed_config.toml` in the grok home cannot change these; `settings_overrides` can, with the table merged in `__mngr_merge`.
+
+The launch removes `AGENT_CLI_EXIT_ON_COMPLETION`, which quits grok after a turn, and the `GROK_*` variables that override the settings mngr writes: `GROK_PROMPT_SUGGESTIONS`, `GROK_REMOTE_CONTROL`, `GROK_CLOUD_AGENTS`, `GROK_SHARED_DAEMON`, `GROK_SHARED_DAEMON_KEEP_ALIVE`, `GROK_MEMORY`, `GROK_DEFAULT_SELECTED_PERMISSION`, `GROK_SANDBOX`, `GROK_DOUBLE_PRESS_MS` and `GROK_DEFAULT_PERMISSION_MODE`. An existing agent picks up both on `mngr create <name> --reuse --update`.
+
+A grok agent's `config.toml` sets `[ui] single_ctrl_c_quit = false`, keeping grok's two-press quit: a Ctrl+C that lands on an idle grok just after a turn ends only arms quit, and grok and its background commands keep running. `settings_overrides` can set it to `true` (`"ui" = "extend"` in `__mngr_merge`). An existing agent picks it up on `mngr create <name> --reuse --update`.
+
+A command a grok agent's top-level call starts in the background is recorded in `background_tasks` (`SHELL`, native type `bash`) as soon as the call returns, so one that outlives a turn cancelled with Ctrl+C keeps the agent `RUNNING_BACKGROUND` until it ends; before, the agent read `WAITING` while it ran. The record goes at grok's `task_complete` notification once grok's terminal file for the task no longer reads `status: running`, with a `mngr/activity` event, so `mngr observe` reports the agent `WAITING` at once. Existing agents get this with `mngr upgrade <name>`.
+
+A grok agent's transcript shows a tool call within about a second of its tool starting, instead of once the next message arrives or the turn ends. mngr registers grok's `PreToolUse` hook for this: grok writes a call into its transcript before that hook runs, and only as the tool ends without one. The text of a message that calls a tool follows when the tool ends, as an agent step whose `extra.tool_call_ids` names the call, and the call is in one step, not two.
+
+A `Task` call appears as its subagent starts, taken from grok's `PreToolUse` hook, since grok takes the call's line out of its transcript while the subagent runs. The subagent's session and type are on the call's result (`extra.subagent_session_id`, `extra.subagent_type`), not on the call.
+
+A submitted prompt is a user step within about a second of grok's `UserPromptSubmit` hook, holding the prompt as that hook gives it, instead of once grok writes the prompt into its own transcript, which for a turn with no tool call is as the turn ends. The model's last message before it appears once the prompt is submitted, and a cancelled turn whose end grok reports after that submission, as with a message queued behind it, ends on an empty agent step after the prompt's step.
+
+A call grok did not run has a result with no `content`: `is_error` and `is_permission_denied` for one a permission rule denied, `is_error` and `is_result_missing` for one still without a result when its turn's next message arrives, as after a `PreToolUse` hook refuses it. Grok gives the reason to the model and to no hook, so the transcript has none.
+
+A turn cancelled while a tool ran carries its `finish_reason` on an empty agent step.
+
 ## 2026-12-07
 
 A grok agent's `config.toml` sets `[ui] cancel_subagents_on_turn_cancel = "always_stop"` instead of `"always_continue"`, so a Ctrl+C pressed through mngr stops the agent's running subagents with the turn, including a background subagent an earlier turn started, and the agent reads `WAITING` once the turn ends. Before, a subagent kept running, and one the cancelled turn had started kept the agent `RUNNING` until it ended and grok's follow-up turn finished. Background commands keep running, and a send-now still leaves subagents running. `settings_overrides` can set the key back (`"ui" = "extend"` in `__mngr_merge`). An existing agent keeps its `config.toml` until `mngr create <name> --reuse --update`.

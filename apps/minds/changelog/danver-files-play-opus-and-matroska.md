@@ -1,1 +1,0 @@
-The Files behaviors name Opus recordings (`.opus`), FLAC recordings (`.flac`) and Matroska videos (`.mkv`) among the types Files plays, and `test_files_e2e.py` witnesses each from a sample in `test_only_assets/files_e2e/`: the page's player must load the file with no media error.

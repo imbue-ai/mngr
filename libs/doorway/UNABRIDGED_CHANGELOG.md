@@ -4,6 +4,10 @@ Full, unedited changelog entries for the `doorway` project, consolidated nightly
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-08
+
+`scripts/build-package.mjs` takes `--with-program` beside `--no-packages`: it builds the doorway as well as the installer alone, which is what Imbue Studio started from a checkout needs against an env whose machines install a released doorway. A build that builds the doorway records what it read in `dist/inputs.sha256`, and with `--if-stale` the doorway is built again only once that has moved.
+
 ## 2026-12-07
 
 The doorway's package carries latchkey-curl-shims v0.8.1 (was v0.7.1). Its curl router reads the config file latchkey hands curl (`curl --config /dev/fd/3`), so a request marked `X-Imbue-Impersonate` gets Chrome impersonation and a desktop route is followed, where v0.7.1 sent every request to the system curl. Its `curl-impersonate` is built from upstream v2.3.3 (curl 8.23.0, brotli 1.2.1), which fixes published vulnerabilities in the bundled libraries.

@@ -6,6 +6,23 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+### Added
+
+- Added: A workspace's Permissions page has a Cloud connectors switch for whether its agents load the Claude/ChatGPT account's connectors, so the chat dialog's answer can be changed later; it applies to chats started or restarted afterwards.
+- Added: Folder sync warns, before starting and while running (row warning and activity feed entry), when it would leave the workspace's disk with under 500 MB free; it does not stop the sync.
+
+### Changed
+
+- Changed: Imbue Studio started from a checkout builds and runs the doorway (`pnpm start` runs `scripts/ensure-doorway.js`); a failed build does not block startup but shows a notice in the window.
+- Changed: The web client keeps an existing account out until one of its desktops has been seen on a current release, with a new "Open Imbue Studio on your computer first." page, and follows the connector's one-host-per-page layout; signing out on the accounts pages also clears the web client's keys.
+- Changed: Apps of a workspace shared with you are reached through the workspace and no longer listed separately under "Apps shared with you".
+
+### Fixed
+
+- Fixed: Imbue Studio no longer auto-starts the update of a workspace whose machine must be recreated (possible on the first launch after 0.11); the Updates tab's wording for such a workspace no longer contradicts itself.
+- Fixed: Bug-report workspace collection no longer loses everything to a slow workspace: the collector gets a time budget and ships a partial archive, the gateway-log tail rides the report, and failed uploads are retried for up to ten minutes.
+- Fixed: The workspace switcher's search field no longer stops text well short of a short shortcut hint, and its top-right corner no longer shows a notch under a full-width workspace button.
+
 ## [minds-v0.11.2] - 2026-12-07
 
 Imbue Studio 0.11.2 brings Imbue Studio to the browser, on the same front end as the desktop app. A workspace now holds its own settings, backups and update schedule, and its machine runs one program, the doorway, which is updated by the workspace's own update, so every computer and the web act on a workspace the same way. It also carries an optional master password per account, Allow once for permission requests, a Timezone page per workspace and app install links. Update Imbue Studio on every computer you run it on: an older desktop cannot manage the permissions of a workspace whose machine has moved to the doorway, and Imbue Studio on the web refuses an account while a computer signed in to it in the last fourteen days still runs a desktop older than 0.11. 0.11.0 and 0.11.1 were not released.

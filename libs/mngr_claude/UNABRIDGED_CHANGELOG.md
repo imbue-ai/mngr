@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-08
+
+A claude agent whose session file does not exist no longer spends a share of a core searching for it. This happens when a chat has never been messaged, or when Claude Code deleted an old session. `stream_transcript.sh` used to search every project under the config dir's `projects/` once a second. It now checks the work dir's project every second, and searches the rest of `projects/` only after each miss's delay, which runs 5 seconds after the first miss and doubles to a minute. The delay is shared with the turn-end flush. On a workspace with 3,216 projects, one such chat had been costing about a quarter of a core. An existing agent picks up the fix with `mngr upgrade`.
+
 ## 2026-12-07
 
 Pressing Esc in a claude agent's terminal 2 seconds or more into a turn the agent started by itself, such as one delivering a background task's completion notice, and before that turn's first reply, no longer leaves the agent reporting RUNNING until its next message. The interrupt heal in `stream_transcript.sh` read the dequeue that started such a turn as a queued prompt the interrupt was flushing. An existing agent picks up the fix with `mngr upgrade`.

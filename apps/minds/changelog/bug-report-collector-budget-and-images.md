@@ -1,5 +1,0 @@
-A bug report's workspace collection no longer loses everything to a slow workspace. The collector exec now passes `--budget-seconds` (80% of the 300 s budget), so a template collector that supports it stops gathering in time to scan and ship a partial archive, with a note naming what it did not reach. The latchkey gateway-log exec runs beside the collector exec rather than before it; on a loaded workspace it had taken about three minutes of the five.
-
-The gateway-log tail that exec collects now rides the report it was collected for, as `bug_report_gateway_tail`. Before, it only reached the latchkey log mirror, which a report collected in the background never carries (its event is sent before the collection runs).
-
-The background collection always ends with its `bug_report_attachment_status` document, even when the collection raises, and the document says what happened to the archive and the gateway tail. An upload that fails on the network or on a 5xx/408/429 answer is retried with backoff for up to ten minutes, so a brief outage no longer leaves a report with neither; an upload S3 refuses outright is given up at once.

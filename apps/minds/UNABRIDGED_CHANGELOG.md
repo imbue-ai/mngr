@@ -4,6 +4,60 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-08
+
+A bug report's workspace collection no longer loses everything to a slow workspace. The collector exec now passes `--budget-seconds` (80% of the 300 s budget), so a template collector that supports it stops gathering in time to scan and ship a partial archive, with a note naming what it did not reach. The latchkey gateway-log exec runs beside the collector exec rather than before it; on a loaded workspace it had taken about three minutes of the five.
+
+The gateway-log tail that exec collects now rides the report it was collected for, as `bug_report_gateway_tail`. Before, it only reached the latchkey log mirror, which a report collected in the background never carries (its event is sent before the collection runs).
+
+The background collection always ends with its `bug_report_attachment_status` document, even when the collection raises, and the document says what happened to the archive and the gateway tail. An upload that fails on the network or on a 5xx/408/429 answer is retried with backoff for up to ten minutes, so a brief outage no longer leaves a report with neither; an upload S3 refuses outright is given up at once.
+
+- The Files behaviors gain a feature per kind of file and name each type Files shows today: plain text beside PDF and Markdown; PNG, JPEG, GIF, WebP, AVIF, BMP, ICO and SVG pictures; MP3, WAV, Ogg, M4A and AAC recordings; MP4, M4V, MOV and WebM videos.
+
+- `test_files_e2e.py` witnesses each in a subtest of its own, from small sample files in `test_only_assets/files_e2e/` at the repository root, where nothing ships: a picture must decode, and a recording or a video must load in the page's player with no media error.
+
+The Files behaviors name Opus recordings (`.opus`), FLAC recordings (`.flac`) and Matroska videos (`.mkv`) among the types Files plays, and `test_files_e2e.py` witnesses each from a sample in `test_only_assets/files_e2e/`: the page's player must load the file with no media error.
+
+- The behavior corpus gains a `files/` folder for Files, the app inside every workspace: one scenario per file type states that a file of that type can be viewed and what its view page shows (`files.view-pdf`, `files.view-markdown`).
+
+- A test in the minds-snapshot stage, `test_files_e2e.py`, witnesses them on release dispatches: it creates a local Docker workspace through the desktop app, writes a sample of each type into it, opens the file's view page in a Files window, and requires the content drawn, each type a subtest named for its behavior.
+
+- A guard test fails when a behavior under `files/` has no test witnessing it, and `docs/testing-overview.md` (1.11) says how to add a file type.
+
+A workspace's Permissions page has a Cloud connectors section, below Client permissions in the desktop app and listed on the web too, with one switch for whether the workspace's agents load the connectors of the Claude or ChatGPT account each runs on (claude.ai connectors, ChatGPT apps). It reads and changes the setting the chat's "Use your Claude connectors?" dialog sets, through the workspace's own routes, so that answer can be changed afterwards. A change holds for chats that start or restart afterwards and restarts none, so once the switch is flipped the section warns that all existing chats must be restarted to pick it up. A workspace that is not running, or whose template is from before the setting, shows no switch and says the setting is available while the workspace is running and up to date.
+
+Imbue Studio no longer starts the update of a workspace whose machine has to be recreated. On the first launch after Imbue Studio 0.11, auto-update could schedule such a workspace in the seconds before this computer had read that its machine keeps the software it has, and the workspace then started the update by itself. Auto-update now waits until this computer has read a remote workspace's machine, and the user can still update such a workspace by asking its agent. The workspace's Updates tab no longer contradicts itself: it says its agent can still update the workspace when asked while the machine keeps its software, where it said the workspace keeps updating, and it drops the version jump that read as an offer of the new version.
+
+Deployment docs for the box work of 2026-12-08: the 0.11.2 history entry records the eleven Hillsboro boxes that went into service (two that had waited at `installing` and nine delivered in November that no registry held) and why the twelfth has not, `next_deploy.md` carries the fleet's numbers after it and the one box that still waits on OVH (ticket 796559), and `setup/order-boxes.md` describes clearing a TPM a previous tenant left owned and reading a box's serial console through OVH's API.
+
+Folder sync warns when it would leave the workspace's disk nearly full. Before a sync starts, the confirmation now asks the workspace how much room it has and how much of the folder it already holds, and adds a warning when what is still to come would leave less than 500 MB. A running sync checks again when it starts and after each large addition, shows the warning on its row, and posts a "Workspace disk nearly full" entry to the activity feed. It warns; it does not stop the sync.
+
+Imbue Studio started from a checkout now builds and uses the doorway, as a packaged app does (`specs/doorway-from-source/spec.md`). Before, a checkout held the doorway only after `just doorway-package` had been run in it, and an app started from one that had not ran the latchkey gateway and said so in one info-level log line.
+
+- `pnpm start`, and so `start-desktop.sh`, the Linux launcher and the `just minds-start` recipes, runs `scripts/ensure-doorway.js` before the UI build. It builds the doorway's program and its machine installer, and builds nothing again while they are current. Against an env that follows the dev repository it also builds a development package of the checkout's doorway; against any other env, production included, it builds none.
+
+- A build that fails does not stop the start. An app that then runs without the doorway logs it at warning level and shows a notice in its window.
+
+- A backend started with no Electron shell (`uv run minds run`) finds the doorway its checkout built, where the shell would have named it.
+
+- The end-to-end tests run the doorway: the snapshot image builds it in the checkout, so every app a test launches holds the program and the installer. `MINDS_RELEASE_E2E_DOORWAY_PACKAGE_DIR` is gone.
+
+The web client keeps an existing account out until one of its desktops has been seen on a current release, and follows the connector's new host layout (`specs/web-hosts-and-desktop-gate/spec.md`).
+
+- The web's gate has a new page, "Open Imbue Studio on your computer first.", for an account created before the web was open that no desktop at the minimum version has been seen of. Such an account was let through while its older desktop had not run since the connector's last deploy.
+
+- A tab that was open before a desktop was seen starts over at the gate when the connector refuses one of its requests with `desktop_update_required`.
+
+- A page opened at `/web/signed-out` with no session forgets the keys it keeps and goes on to the path its `next` names, or to the sign-in page, which is where a sign-out on the accounts pages now sends the browser. A page still signed in there shows the account's home page.
+
+- The smoke probes check that the web client's page and the sign-in pages each answer on one host, and that the others redirect.
+
+Recorded the services deploy of 2026-12-09 (the connector that serves each page on one host and enforces the web's gate on an account's desktops) in the deploy history of minds-v0.11.2, with what was checked on staging and on production, and took its item off the next-deploy checklist.
+
+A workspace shared with you now holds its apps: the workspace switcher, the home page's Apps tab, and the Settings › Workspace & apps picker no longer list an app of a workspace shared with you whole under "Apps shared with you", even when its owner also shared that app on its own. The app is reached through the workspace. Which was shared first makes no difference, and once the owner stops sharing the whole workspace, an app they still share on its own is listed again. While a shared workspace is open on one of its apps, the switcher marks the workspace's row as on screen, as it does for the account's own workspaces, and choosing that row keeps the app open.
+
+The workspace switcher's search field stops typed text the same 8px short of its shortcut hint as it starts from its left edge, whatever the hint's width; it reserved a fixed 96px for the hint, so long text stopped well short of a short hint like `⌘K`. Under a workspace button as wide as the switcher, which a long workspace name makes, the switcher's top-right corner is square where it meets the button's square corner, instead of rounded with a notch at the seam.
+
 ## 2026-12-07
 
 The pool-hosts runbook (`docs/deploy/ops/pool-hosts.md`) says the pool-stock Slack card ends with a `cc` line mentioning the Slack members `_POOL_ALERTING_BY_TIER` records for the tier, if any. The box-telemetry reference names `just provision-observability-alerts <instance-ip>` for provisioning the alerting with an activated env.

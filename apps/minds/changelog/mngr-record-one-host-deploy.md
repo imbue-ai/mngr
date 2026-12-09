@@ -1,1 +1,0 @@
-Recorded the services deploy of 2026-12-09 (the connector that serves each page on one host and enforces the web's gate on an account's desktops) in the deploy history of minds-v0.11.2, with what was checked on staging and on production, and took its item off the next-deploy checklist.

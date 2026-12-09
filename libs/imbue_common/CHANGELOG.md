@@ -29,6 +29,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Changed: The trailing-comments ratchet no longer counts a `#name` that ends at a string literal's closing quote (e.g. a CSS id or tmux format token).
 - Changed: `secret_wrapping.derive_kek` derives the key from the password's NFKC form, so differently typed accented or full-width characters unwrap the same key bundle.
 - Changed: The YAML ratchet no longer counts mentions of `pnpm-lock.yaml`.
+- Changed: `ErrorAttachmentsS3Uploader.upload_reserved_report_file` and `upload_reserved_text` upload on the calling thread and return an `UploadOutcome` (`WRITTEN`, `RETRYABLE_FAILURE`, `FAILED`, `NOTHING_TO_UPLOAD`) instead of queueing and only logging failures; new `upload_to_s3_with_key_now` does the same for any key.
 
 ### Removed
 

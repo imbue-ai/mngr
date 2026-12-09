@@ -51,6 +51,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Changed: `mngr create` records an `agent_started` activity event once a new agent is up (before an interactive agent's initial message), so a running `mngr observe` replaces a stale `STOPPED`, `DONE` or `REPLACED` state within moments instead of at the next five-minute snapshot.
 - Changed: `mngr start` (and `--restart`) waits for each started agent to be ready; an agent not ready in time is reported with its harness's reason (and under `failed_agents` in JSON/JSONL output) and the command exits 1, while other agents still start. Agent types without a readiness signal (e.g. `command`) are unaffected.
 - Changed: `compute_idle_seconds` and `seconds_since` move from `imbue.mngr.hosts.common` to `imbue.mngr.utils.activity_time`; idle seconds (`idle_seconds`, CEL `idle`) now come from this one function, with unchanged values.
+- Changed: Following a remote host's events reuses one kept-open SFTP channel per host instead of opening one per read and directory listing, which had made sshd spawn about 0.85 `sftp-server` processes a second and dominated an idle workspace's CPU under gVisor.
 
 ### Removed
 

@@ -1,1 +1,0 @@
-A codex agent's background supervisor now refreshes `activity/agent` while a turn is open or a background task is recorded, as claude and grok agents already do. `mngr list` now reports a codex agent's `agent_activity_time`, and a docker, lima, vps or modal host with idle detection on no longer stops while a codex agent is mid-turn or has work left running.

@@ -4,6 +4,16 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-08
+
+Added `install_background_task_library` and `write_stale_agent_activity` test helpers to `imbue.mngr.utils.testing`: the first installs the shared background task record library into a test agent's `commands/`, the second writes a backdated `activity/agent` (used by the codex and antigravity background-supervisor tests).
+
+The reference page of `mngr latchkey` (`docs/commands/secondary/latchkey.md`) says, for `forward` and `set-machine-generation`, that a package `--doorway-package-directory` holds is installed on a machine only with `--doorway-repository dev`, and is left alone with `release`.
+
+The agent release lifecycle test waits for the seed turn's token usage, where the agent type reports usage, before it stops the agent. An agent type whose transcript shows a tool's result before the turn ends, as grok's now does, would otherwise be stopped mid-turn and fail the usage check.
+
+Following a remote host's events (as Imbue Studio does for every connected workspace) now reuses one kept-open SFTP channel per host for its tail reads and source rescans, where it opened a new channel for every read and every directory listing. Every new channel made the host's sshd start an `sftp-server` process, about 0.85 a second per follow, which under gVisor was the largest part of an idle workspace's CPU; with the change a follow starts none. The kept channel is replaced when it closes, when the connection is rebuilt, or after a read fails part way, and `disconnect()` closes it.
+
 ## 2026-12-07
 
 The agent capability table in the agent capabilities docs lists antigravity's `waiting_reason_field` as supported. An antigravity agent reports `PERMISSIONS` while its confirmation dialog is open, and `END_OF_TURN` once its turn ends.

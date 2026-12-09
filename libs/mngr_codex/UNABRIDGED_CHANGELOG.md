@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-08
+
+A codex agent's background supervisor now refreshes `activity/agent` while a turn is open or a background task is recorded, as claude and grok agents already do. `mngr list` now reports a codex agent's `agent_activity_time`, and a docker, lima, vps or modal host with idle detection on no longer stops while a codex agent is mid-turn or has work left running.
+
 ## 2026-12-07
 
 The `cli_args` setting's description says the flags go to the codex daemon, before its `app-server` subcommand, not after `resume <id>`.

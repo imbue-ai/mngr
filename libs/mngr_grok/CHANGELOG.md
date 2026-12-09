@@ -14,6 +14,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Added: Helpers for programs on a grok agent's host: `grok_sessions.list_local_root_session_dirs`, `find_local_session_dir`, `grok_config.PROCESS_STARTED_MARKER_FILENAME` and `grok_config.write_pinned_grok_home_config`.
 - Added: grok agents record model and effort in `$MNGR_AGENT_STATE_DIR/model_state.json` via an mngr-installed status-line command, so `mngr message` confirms `/model` and `/effort` switches; older agents need `mngr create <name> --reuse --update`.
 - Added: grok transcripts record each top-level tool call's result as an observation (from `PostToolUse`/`PostToolUseFailure`) with `is_error`, `is_truncated`, `duration_ms` and `exit_code`; `Task` calls link to subagents by session id, and `CallDynamicTool` calls appear as the tool they name.
+- Added: A command a top-level call starts in the background is recorded in `background_tasks` (`SHELL`), so the agent reads `RUNNING_BACKGROUND` after a Ctrl+C-cancelled turn until it ends; existing agents need `mngr upgrade`.
 
 ### Changed
 
@@ -23,6 +24,8 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Changed: `mngr message` fails immediately with an explanation when grok's last turn hit a rate limit and grok shows no composer (e.g. the usage-limit card), instead of timing out after 30 seconds.
 - Changed: The prompt grok rewrites into its transcript after `/compact` shows as a system step in `mngr transcript`.
 - Changed: `mngr start` waits for grok's SessionStart hook, so a grok that exits at launch makes `mngr start` exit 1 and list the agent under `failed_agents`.
+- Changed: `config.toml` pins the grok settings mngr needs to drive the agent (e.g. `[ui] screen_mode`, `follow_up_behavior`, `single_ctrl_c_quit = false`, `[keys] vim`, `[sandbox] profile`), overridable only via `settings_overrides`, and the launch unsets `AGENT_CLI_EXIT_ON_COMPLETION` and the `GROK_*` variables that would override them; existing agents need `mngr create <name> --reuse --update`.
+- Changed: The transcript shows tool calls (including `Task` subagent calls) and submitted prompts within about a second, from grok's `PreToolUse` and `UserPromptSubmit` hooks; calls grok did not run get a content-less result marked `is_permission_denied` or `is_result_missing`.
 
 ### Removed
 

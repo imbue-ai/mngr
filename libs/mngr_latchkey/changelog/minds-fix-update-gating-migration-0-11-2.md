@@ -1,1 +1,0 @@
-`mngr latchkey forward` records each host whose machine it has finished a provisioning pass on (a `machine_pass_finished` marker beside `machine_keeps_gateway`), once the pass's record of whether the machine keeps its gateway is written. The desktop app reads it to know when that record can be trusted.

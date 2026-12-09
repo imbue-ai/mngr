@@ -4,6 +4,12 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-08
+
+`mngr latchkey forward` records each host whose machine it has finished a provisioning pass on (a `machine_pass_finished` marker beside `machine_keeps_gateway`), once the pass's record of whether the machine keeps its gateway is written. The desktop app reads it to know when that record can be trusted.
+
+A machine of an env that follows the release repository is given the doorway's installer and no local package. `mngr latchkey forward` uploaded and installed whatever package `--doorway-package-directory` held, so an app started from a checkout that had built a development package installed it on production machines. With `--doorway-repository release`, which is the default, the forward and `mngr latchkey set-machine-generation` now leave the directory's packages off every machine, which installs a released doorway from the repository, and log one warning that names the packages left alone. With `--doorway-repository dev` nothing changes.
+
 ## 2026-12-07
 
 The machine package installs latchkey-curl-shims v0.8.1 (was v0.7.1). Its curl router reads the config file latchkey 3.28 and later hand curl (`curl --config /dev/fd/3`), so the gateway's requests marked `X-Imbue-Impersonate` get Chrome impersonation again and desktop routes are followed again; with v0.7.1 every such request went to the system curl. Its `curl-impersonate` is built from upstream v2.3.3 (curl 8.23.0, brotli 1.2.1), which fixes published vulnerabilities in the bundled libraries. The package's version changes, so a machine takes the new shims on its next provisioning pass. The README says which router release latchkey 3.28 and later need.

@@ -23,6 +23,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Fixed: An agent's `statusline.sh` no longer re-invokes itself endlessly (exhausting a box's memory and CPU); existing agents stop looping after `mngr upgrade`.
 - Fixed: An agent created from a shell inside another agy agent reads the user's own `~/.gemini` settings, oauth token and conversation store, not the parent agent's per-agent home.
 - Fixed: agy launches when its `PATH` contains a space.
+- Fixed: The background supervisor refreshes `activity/agent` while a turn, background task or subagent is running, so `mngr list` reports `agent_activity_time` and an idle-detecting docker, lima, vps or modal host no longer stops mid-work.
 
 ## [v0.2.1] - 2026-10-28
 

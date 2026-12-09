@@ -4,6 +4,12 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-08
+
+`ErrorAttachmentsS3Uploader.upload_reserved_report_file` and `upload_reserved_text` now upload on the calling thread and return an `UploadOutcome` (`WRITTEN`, `RETRYABLE_FAILURE` for network errors and 5xx/408/429 answers, `FAILED` for a refusal, `NOTHING_TO_UPLOAD` for a missing staged file), so a caller can retry only what may still land; previously they queued the upload and a failure was only logged. The new `upload_to_s3_with_key_now` does the same for any key. `recording_s3_bucket(failing_uploads=N, refused_uploads=N)` lets a test make the first uploads fail either way.
+
+A `pytest --collect-only` session no longer runs the session-cleanup sweeps when it ends. It ran no test, so it has nothing of its own to sweep, and a collection started from inside a test (as `mngr behaviors matrix` does) no longer has the Docker sweep charged to that test by the resource guards.
+
 ## 2026-12-07
 
 The `sentry` extra requires `sentry-sdk` below 3. Version 3.0.0 removed `sentry_sdk.integrations.logging._IGNORED_LOGGERS`, which the loguru handler imports, so importing `imbue.imbue_common.sentry` failed wherever a fresh resolution installed it.

@@ -28,6 +28,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Fixed: A codex agent's `codex app-server` daemon and `--remote` TUI now go down together, so an agent whose daemon died (e.g. an out-of-memory shed) reads DONE and is relaunched by the next message instead of sitting on "Reconnecting to server…"; existing agents' launch commands are upgraded on their next start.
 - Fixed: `mngr message --start` to a stopped or DONE codex agent (and `connect`/`exec` to a stopped one) waits until it can take input, instead of failing its first delivery with "could not connect to the codex app-server".
 - Fixed: `mngr observe` notices a codex agent dying within seconds of a local start or restart, instead of up to five minutes later.
+- Fixed: The background supervisor refreshes `activity/agent` while a turn is open or a background task is recorded, so `mngr list` reports `agent_activity_time` and an idle-detecting docker, lima, vps or modal host no longer stops mid-work.
 
 ## [v0.2.1] - 2026-10-28
 
