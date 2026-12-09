@@ -350,7 +350,7 @@
         "description": "Whether the account may use the web, and which of its desktops stand in the way.",
         "properties": {
           "blocking_clients": {
-            "description": "The desktops that keep the account from the web; empty when it is allowed",
+            "description": "The desktops that keep the account from the web; empty when it is allowed, and when it is refused for having no current desktop",
             "items": {
               "$ref": "#/components/schemas/BlockingDesktopClient"
             },
@@ -360,6 +360,12 @@
           "is_allowed": {
             "description": "Whether the web is open to the account",
             "title": "Is Allowed",
+            "type": "boolean"
+          },
+          "is_current_desktop_required": {
+            "default": false,
+            "description": "Whether the account is refused because it was created before sightings were recorded and no desktop of it has been seen at the minimum version or later",
+            "title": "Is Current Desktop Required",
             "type": "boolean"
           },
           "minimum_desktop_version": {
@@ -3908,7 +3914,7 @@
     },
     "/account/web-access": {
       "get": {
-        "description": "Whether the web is open to the caller's account, and which of its desktops stand in the way.\n\nThe web refuses an account while a sign-in session of the account seen\nwithin the window is a desktop older than the tier's minimum, since such\na desktop would undo what the web does to a workspace they both manage\n(``specs/web-desktop-consolidation/phase_13_release.md``, section 4.6).\nThe desktops are read from the client sightings the middleware records,\none per session with the client it was last seen as, so a desktop that\nupdated does not block and another computer of the account, on its own\nsession, does. A session SuperTokens no longer holds never blocks, and\nits sighting is deleted here; a client that names no desktop release\nnever blocks. A SuperTokens outage answers the retryable 503, which\nneither allows nor refuses.",
+        "description": "Whether the web is open to the caller's account, and which of its desktops stand in the way.\n\nThe web refuses an account while a sign-in session of the account seen\nwithin the window is a desktop older than the tier's minimum, since such\na desktop would undo what the web does to a workspace they both manage\n(``specs/web-desktop-consolidation/phase_13_release.md``, section 4.6).\nThe desktops are read from the client sightings the middleware records,\none per session with the client it was last seen as, so a desktop that\nupdated does not block and another computer of the account, on its own\nsession, does. A session SuperTokens no longer holds never blocks, and\nits sighting is deleted here; a client that names no desktop release\nnever blocks. An account that no sighting blocks is still refused, with\n``is_current_desktop_required`` and no blocking client, when it was\ncreated before sightings were recorded and has no desktop at the minimum\nor later on record: the record says nothing of a desktop that has made no\nrequest since it began. A SuperTokens outage answers the retryable 503,\nwhich neither allows nor refuses.",
         "operationId": "get_account_web_access",
         "responses": {
           "200": {

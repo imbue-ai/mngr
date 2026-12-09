@@ -1,10 +1,12 @@
 """Read-only probes of the deployed surfaces a user reaches before signing in.
 
 The connector's and LLM proxy's liveness and version, the hosted accounts
-pages, the web chrome and its published-template trampoline, the redirects off
-the former chrome hosts, the public download redirect, and the release feed's
-channel manifests and installers. Nothing here needs a credential; the feed
-probes skip on a tier that publishes no feed (staging, dev envs).
+pages, the web chrome and its published-template trampoline, the redirects
+that send the web client and the sign-in pages each to the one host that
+serves them, the redirects off the former chrome hosts, the public download
+redirect, and the release feed's channel manifests and installers. Nothing
+here needs a credential; the feed probes skip on a tier that publishes no feed
+(staging, dev envs).
 """
 
 import tomllib
@@ -122,6 +124,42 @@ def test_web_chrome_origin_serves_the_chrome_and_the_open_page(
     if connector != chrome:
         misdirected = smoke_http_client.get(f"{connector}/open", params={"git_url": _PUBLISHED_TEMPLATE_GIT_URL})
         assert misdirected.status_code == 404, misdirected.text[:200]
+
+
+@pytest.mark.timeout(_TEST_TIMEOUT_SECONDS)
+def test_each_page_is_served_on_one_host_and_reached_from_the_others_by_a_redirect(
+    backend: SmokeBackend, smoke_http_client: httpx2.Client
+) -> None:
+    """The web client answers on the chrome origin alone and the sign-in pages on the accounts origin alone.
+
+    A workspace admits the chrome origin alone, and a sign-in completes on the
+    accounts origin alone, so a host that served either page itself would
+    serve one that cannot work.
+    """
+    if backend.chrome_origin is None:
+        pytest.skip(f"{backend.env_name} serves every page on one host")
+    chrome = origin_of(backend.chrome_origin)
+    accounts = origin_of(backend.accounts_origin)
+    connector = origin_of(backend.connector_url)
+    if chrome == accounts:
+        pytest.skip(f"{backend.env_name} serves the web client and the sign-in pages on one host")
+
+    web_address = "/web/settings?tab=account"
+    for other in sorted({accounts, connector} - {chrome}):
+        redirected = smoke_http_client.get(f"{other}{web_address}")
+        assert redirected.status_code == 302, f"{other}{web_address} answered {redirected.status_code}"
+        assert redirected.headers.get("location") == f"{chrome}{web_address}", redirected.headers
+
+    sign_in_address = "/login?next=%2Fweb"
+    for other in sorted({chrome, connector} - {accounts}):
+        redirected = smoke_http_client.get(f"{other}{sign_in_address}")
+        assert redirected.status_code == 302, f"{other}{sign_in_address} answered {redirected.status_code}"
+        assert redirected.headers.get("location") == f"{accounts}{sign_in_address}", redirected.headers
+
+    for origin, page_path in ((chrome, "/web"), (accounts, "/manage")):
+        root = smoke_http_client.get(f"{origin}/")
+        assert root.status_code == 302, f"{origin}/ answered {root.status_code}"
+        assert root.headers.get("location") == page_path, root.headers
 
 
 @pytest.mark.timeout(_TEST_TIMEOUT_SECONDS)

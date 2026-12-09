@@ -657,6 +657,89 @@ describe("opening the account", () => {
     expect(browser.reloadCount).toBe(0);
   });
 
+  it("keeps out an account that no current desktop was seen of, and does not load the page again for what it is refused meanwhile", async () => {
+    const world = new WebWorld();
+    world.connector.isCurrentDesktopRequired = true;
+    const browser = world.openBrowser();
+
+    expect(await browser.platform.account.access.read()).toEqual({
+      kind: "DESKTOP_REQUIRED",
+      minimumDesktopVersion: "0.11.0",
+    });
+    expect(tabKeyOf(browser)).toBeNull();
+    // The gate is already what the page shows: loading it again would find
+    // the same, and again.
+    await browser.platform.account.plan.get(OWNER_USER_ID);
+    expect(browser.reloadCount).toBe(0);
+  });
+
+  it("starts the page over, at the gate, when the connector refuses an open account for a desktop that has to update", async () => {
+    const world = new WebWorld();
+    const browser = await signedIn(world);
+    world.connector.isCurrentDesktopRequired = true;
+
+    await browser.platform.account.plan.get(OWNER_USER_ID);
+
+    expect(browser.reloadCount).toBe(1);
+  });
+
+  it("forgets the keys and leaves for the sign-in page when a sign-out on the accounts pages sent the browser to it", async () => {
+    const world = new WebWorld();
+    const first = await signedIn(world);
+    const keptKey = first.tabKeys.getItem("minds-web-dek");
+    expect(keptKey).not.toBeNull();
+    world.connector.isSignedIn = false;
+    // The browser used the web client before the sign-out, and still holds
+    // the account's key.
+    const landed = world.openBrowser("/web/signed-out");
+    landed.tabKeys.setItem("minds-web-dek", keptKey as string);
+    const elsewhere = world.openBrowser("/web/settings?tab=account");
+
+    expect((await landed.platform.account.access.read()).kind).toBe(
+      "SIGNED_OUT",
+    );
+    expect((await elsewhere.platform.account.access.read()).kind).toBe(
+      "SIGNED_OUT",
+    );
+
+    expect(tabKeyOf(landed)).toBeNull();
+    expect(landed.leftFor).toEqual(["/login"]);
+    expect(elsewhere.leftFor).toEqual([]);
+    expect(landed.reloadCount).toBe(0);
+  });
+
+  it("goes on from the signed-out address to the path of this site it names, and to the sign-in page for anything else", async () => {
+    const world = new WebWorld();
+    world.connector.isSignedIn = false;
+    const leftForAfterLandingAt = async (address: string): Promise<string[]> => {
+      const browser = world.openBrowser(address);
+      await browser.platform.account.access.read();
+      return browser.leftFor;
+    };
+
+    expect(
+      await leftForAfterLandingAt(
+        "/web/signed-out?next=%2Flogin%3Fnext%3D%252Faccounts%252Fauthorize%253Fstate%253Dab",
+      ),
+    ).toEqual(["/login?next=%2Faccounts%2Fauthorize%3Fstate%3Dab"]);
+    expect(
+      await leftForAfterLandingAt(
+        "/web/signed-out/?next=%2Finvite%3Fstatus%3Dother_account",
+      ),
+    ).toEqual(["/invite?status=other_account"]);
+    for (const elsewhere of [
+      "https%3A%2F%2Fother.example%2Flogin",
+      "%2F%2Fother.example%2Flogin",
+      "%2F%5Cother.example",
+      "login",
+    ]) {
+      expect(
+        await leftForAfterLandingAt(`/web/signed-out?next=${elsewhere}`),
+        elsewhere,
+      ).toEqual(["/login"]);
+    }
+  });
+
   it("names the sign-in page's choice of account as where the account is switched, coming back to the page it left", async () => {
     const world = new WebWorld();
     const browser = await signedIn(world);

@@ -16,7 +16,15 @@
 // An account used recently from a desktop older than the release the web
 // needs is kept out until that desktop updates: such a desktop would undo
 // what the web does to a workspace they both manage. The connector keeps the
-// record and judges it; the page asks, and draws the answer.
+// record and judges it; the page asks, and draws the answer. An account from
+// before the connector kept that record is kept out the same way until one of
+// its desktops has been seen on such a release.
+//
+// A sign-out on the accounts pages cannot reach what this origin's storage
+// holds, so it sends the browser through an address of this page. The read
+// that finds no session there forgets the keys as any does, and then leaves
+// for the page that sign-out would otherwise have ended on, which the address
+// names, or for the sign-in page when it names none.
 
 import type { AccountAccess, AccountAccessGate } from "../../account/access";
 import type { ConnectorWebAccess } from "../../connector/webAccess";
@@ -32,59 +40,74 @@ export function createWebAccess(
   /** Take the browser to another page of the connector's. */
   leaveFor: (url: string) => void,
   webAccess: ConnectorWebAccess,
+  /** Called with what each read answered. */
+  onRead: (access: AccountAccess) => void,
 ): AccountAccessGate {
-  return {
-    async read(): Promise<AccountAccess> {
-      const read = await session.read();
-      if (read.kind === "UNREACHABLE")
-        return {
-          kind: "UNREACHABLE",
-          detail: sessionFailureSentence(read.outcome),
-        };
-      if (read.kind === "SIGNED_OUT") {
-        // A sign-out, here or on the accounts pages, takes the device's keys
-        // with it, so the master password guards the secrets again for
-        // whoever signs in next.
+  async function readAccess(): Promise<AccountAccess> {
+    const read = await session.read();
+    if (read.kind === "UNREACHABLE")
+      return {
+        kind: "UNREACHABLE",
+        detail: sessionFailureSentence(read.outcome),
+      };
+    if (read.kind === "SIGNED_OUT") {
+      // A sign-out, here or on the accounts pages, takes the device's keys
+      // with it, so the master password guards the secrets again for
+      // whoever signs in next.
+      await dataKey.forget();
+      if (session.isSignedOutLanding())
+        leaveFor(session.signedOutContinuationUrl());
+      return { kind: "SIGNED_OUT", signInUrl: session.signInUrl() };
+    }
+    if (!read.account.is_email_verified) {
+      const verifyUrl = session.verifyEmailUrl();
+      leaveFor(verifyUrl);
+      return { kind: "UNVERIFIED", email: read.account.email, verifyUrl };
+    }
+    const gate = await webAccess.read();
+    if (!gate.ok) {
+      // A session revoked since it was read above is a sign-out, as the
+      // session read takes it, and not an outage.
+      if (gate.status === HTTP_UNAUTHORIZED) {
         await dataKey.forget();
         return { kind: "SIGNED_OUT", signInUrl: session.signInUrl() };
       }
-      if (!read.account.is_email_verified) {
-        const verifyUrl = session.verifyEmailUrl();
-        leaveFor(verifyUrl);
-        return { kind: "UNVERIFIED", email: read.account.email, verifyUrl };
-      }
-      const gate = await webAccess.read();
-      if (!gate.ok) {
-        // A session revoked since it was read above is a sign-out, as the
-        // session read takes it, and not an outage.
-        if (gate.status === HTTP_UNAUTHORIZED) {
-          await dataKey.forget();
-          return { kind: "SIGNED_OUT", signInUrl: session.signInUrl() };
-        }
-        return { kind: "UNREACHABLE", detail: sessionFailureSentence(gate) };
-      }
-      if (!gate.body.is_allowed)
-        return {
-          kind: "DESKTOP_TOO_OLD",
-          minimumDesktopVersion: gate.body.minimum_desktop_version,
-          blockingClients: gate.body.blocking_clients.map((client) => ({
-            version: client.version,
-            lastSeenAt: client.last_seen_at,
-          })),
-        };
-      const accountId = read.account.user_id;
-      const loaded = await dataKey.loadForAccount(accountId);
-      if (!loaded.ok)
-        return { kind: "UNREACHABLE", detail: sessionFailureSentence(loaded) };
-      if (loaded.body.key !== null) return { kind: "OPEN", accountId };
+      return { kind: "UNREACHABLE", detail: sessionFailureSentence(gate) };
+    }
+    if (!gate.body.is_allowed && gate.body.is_current_desktop_required === true)
       return {
-        kind:
-          loaded.body.keyState === "REMOVED_ELSEWHERE"
-            ? "MASTER_PASSWORD_REMOVED"
-            : "LOCKED",
-        accountId,
-        email: read.account.email,
+        kind: "DESKTOP_REQUIRED",
+        minimumDesktopVersion: gate.body.minimum_desktop_version,
       };
+    if (!gate.body.is_allowed)
+      return {
+        kind: "DESKTOP_TOO_OLD",
+        minimumDesktopVersion: gate.body.minimum_desktop_version,
+        blockingClients: gate.body.blocking_clients.map((client) => ({
+          version: client.version,
+          lastSeenAt: client.last_seen_at,
+        })),
+      };
+    const accountId = read.account.user_id;
+    const loaded = await dataKey.loadForAccount(accountId);
+    if (!loaded.ok)
+      return { kind: "UNREACHABLE", detail: sessionFailureSentence(loaded) };
+    if (loaded.body.key !== null) return { kind: "OPEN", accountId };
+    return {
+      kind:
+        loaded.body.keyState === "REMOVED_ELSEWHERE"
+          ? "MASTER_PASSWORD_REMOVED"
+          : "LOCKED",
+      accountId,
+      email: read.account.email,
+    };
+  }
+
+  return {
+    async read(): Promise<AccountAccess> {
+      const access = await readAccess();
+      onRead(access);
+      return access;
     },
   };
 }

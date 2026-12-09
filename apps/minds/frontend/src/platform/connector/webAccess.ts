@@ -1,6 +1,8 @@
 // Whether the web is open to the signed-in account: the connector refuses it
 // while a desktop the account was used from recently is older than the
-// release the web needs every computer of the account to run.
+// release the web needs every computer of the account to run, and refuses an
+// account from before it recorded desktops until one of them has been seen
+// on such a release.
 
 import type { components } from "../../generated/connector";
 import type { ClientResult } from "../result";

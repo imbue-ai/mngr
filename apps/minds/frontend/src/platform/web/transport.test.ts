@@ -26,6 +26,7 @@ function origin(
 ) {
   const sent: Sent[] = [];
   let sessionGoneCount = 0;
+  let desktopUpdateRequiredCount = 0;
   const page: Fetcher = async (path, init) => {
     const line = `${init?.method ?? "GET"} ${path}`;
     sent.push({ line, init });
@@ -37,12 +38,16 @@ function origin(
     onSessionGone: () => {
       sessionGoneCount += 1;
     },
+    onDesktopUpdateRequired: () => {
+      desktopUpdateRequiredCount += 1;
+    },
   });
   return {
     fetcher,
     sent,
     lines: () => sent.map((each) => each.line),
     sessionGoneCount: () => sessionGoneCount,
+    desktopUpdateRequiredCount: () => desktopUpdateRequiredCount,
   };
 }
 
@@ -242,5 +247,47 @@ describe("createWebConnectorFetcher", () => {
       answeredBy: "nobody",
     });
     expect(connectorReadFailureKindOf(result)).toBe("FAILED");
+  });
+
+  it("says so when the connector refuses a request for a desktop that has to update, and hands the refusal on whole", async () => {
+    const page = origin(() =>
+      jsonResponse(
+        {
+          detail: {
+            code: "desktop_update_required",
+            message: "Update Imbue Studio on your computers first.",
+          },
+        },
+        409,
+      ),
+    );
+
+    const result = failed(await requestJson(page.fetcher, "/hosts"));
+
+    expect(page.desktopUpdateRequiredCount()).toBe(1);
+    expect(result.status).toBe(409);
+    expect(connectorFailureOf(result)).toMatchObject({
+      code: "desktop_update_required",
+      message: "Update Imbue Studio on your computers first.",
+    });
+    // The refusal says nothing against the session, so nothing is renewed.
+    expect(page.lines()).toEqual(["GET /hosts"]);
+    expect(page.sessionGoneCount()).toBe(0);
+  });
+
+  it("reads no other conflict as a desktop that has to update", async () => {
+    const coded = origin(() =>
+      jsonResponse(
+        { detail: { code: "lease_active", message: "Still leased." } },
+        409,
+      ),
+    );
+    const worded = origin(() => jsonResponse({ detail: "A conflict." }, 409));
+    const unreadable = origin(() => new Response("<html>", { status: 409 }));
+
+    for (const page of [coded, worded, unreadable]) {
+      failed(await requestJson(page.fetcher, "/hosts"));
+      expect(page.desktopUpdateRequiredCount()).toBe(0);
+    }
   });
 });

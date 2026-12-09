@@ -6,6 +6,7 @@
 
 import m from "mithril";
 import { consumeWebLoginParams, webLogin } from "./models/webLogin";
+import { SIGNED_OUT_ROUTE } from "./platform/account/access";
 import type { Capabilities } from "./platform/capabilities";
 import { getPlatform } from "./platform/current";
 import { Shell } from "./views/shell/Shell";
@@ -126,6 +127,16 @@ export function mountRouter(root: Element, shell: ShellState): void {
       },
     };
   }
+
+  // A sign-out on the accounts pages passes through this address, where a page
+  // with no session leaves for the page that sign-out would have ended on
+  // before any route is drawn. A page that is signed in after all shows the
+  // account's home page.
+  resolvers[SIGNED_OUT_ROUTE] = {
+    onmatch() {
+      m.route.set(accountHubRoute(shell.accountId), undefined, { replace: true });
+    },
+  };
 
   // The URLs of the Manage Accounts page and the docked workspace options
   // panel, which Settings holds in their place. They were handed out (deep

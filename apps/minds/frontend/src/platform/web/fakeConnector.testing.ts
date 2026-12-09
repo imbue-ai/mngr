@@ -289,6 +289,10 @@ export class FakeConnector {
   isSignedIn = true;
   /** Whether the signed-in account's address was verified. */
   isEmailVerified = true;
+  /** Whether the account has yet to be seen from a desktop the web accepts:
+   * the gate's read says so, and every other request of the account's is
+   * refused for it. */
+  isCurrentDesktopRequired = false;
   /** The account the browser's session is for. */
   signedInUserId = OWNER_USER_ID;
   /** The signed-in account's display name and profile picture, as its profile routes hold them. */
@@ -541,14 +545,17 @@ export class FakeConnector {
         ? jsonResponse(this.identity())
         : jsonResponse({ signed_in: false }, 401);
     if (!this.isSignedIn) return detail("unauthorised", 401);
-    if (line === "GET /account") return jsonResponse(this.account());
     if (line === "GET /account/web-access")
       return jsonResponse({
-        is_allowed: true,
+        is_allowed: !this.isCurrentDesktopRequired,
         minimum_desktop_version: "0.11.0",
         window_days: 14,
         blocking_clients: [],
+        is_current_desktop_required: this.isCurrentDesktopRequired,
       });
+    if (this.isCurrentDesktopRequired)
+      return refusal("desktop_update_required", 409);
+    if (line === "GET /account") return jsonResponse(this.account());
     const profile = this.profileAnswer(line, body);
     if (profile !== null) return profile;
     const keyed = this.keyAnswer(line, body);

@@ -1056,14 +1056,19 @@ The page is served under a base (`routePrefix` on the adapter, `/web`), which th
 `account.access` (`account/access.ts`) says what stands between the page and its account, and `index.ts` draws the gate (`views/shell/AccountGate.ts`) until nothing does.
 A read that is not answered at once is waited for with the gate drawn as a spinner, so that a slow read does not leave the page blank.
 The desktop answers that nothing ever does.
-The web answers that the browser has no session (with where to sign in), that the account's email address is not verified (with where its emailed link is waited for), that the account is locked (it has a master password, and its key is not in the tab), that its master password was removed elsewhere (`MASTER_PASSWORD_REMOVED`: this browser has seen one for it, and the connector stores none), or that the connector could not be asked.
+The web answers that the browser has no session (with where to sign in), that the account's email address is not verified (with where its emailed link is waited for), that a desktop the account was used from recently is older than the release the web needs (`DESKTOP_TOO_OLD`, with those desktops), that the account is from before the connector recorded its desktops and none has been seen on such a release (`DESKTOP_REQUIRED`), that the account is locked (it has a master password, and its key is not in the tab), that its master password was removed elsewhere (`MASTER_PASSWORD_REMOVED`: this browser has seen one for it, and the connector stores none), or that the connector could not be asked.
 An account whose address is not verified is read no further: the read takes the browser to the connector's check-inbox page (`/check-inbox?next=<the page it left>`), which waits for the emailed link and comes back, and the gate links to the same page.
+The connector judges the account's desktops (`GET /account/web-access`), and for either answer about them the gate offers one button, which reads again.
 An account with no master password opens with no question: the tab reads its default key and holds it.
 The gate's one form enters the master password of a locked account, through `account.masterPassword.unlock`, and offers to remember the key on this device.
 For an account whose master password was removed elsewhere the gate says so and offers one button, which continues without one through `account.masterPassword.confirmRemoval`.
 A key the tab holds is handed out only for the account it was unlocked for (`currentFor`), and a page whose session turns out to be another account's than the one it was opened for is loaded again, so nothing is ever sealed for one account under the key of another.
 A page whose account loses its session while it is open is loaded again, and lands on the gate.
 So is a page whose account turns out to be locked when its key is checked: a master password was set on another device, or set anew.
+So is a page the gate had opened when the connector refuses one of its requests with a 409 that carries the code `desktop_update_required` (`web/transport.ts`): the connector holds every request of the browser's session to the answer about the account's desktops, and a desktop that has to update was seen since the page opened.
+A page the gate has not opened is not loaded again for that refusal, since the gate is what it already shows.
+A sign-out on the connector's accounts pages cannot reach the keys this page keeps in its own origin's storage, so it sends the browser to `<routePrefix>/signed-out` (`SIGNED_OUT_ROUTE` in `account/access.ts`): the read that finds no session there forgets the keys, as any such read does, and then leaves for the path of the connector's site that the address's `next` names, which is the page the sign-out would have ended on, or for the sign-in page when it names none or names anything else.
+A page that is signed in at that address is sent by the router to the account's hub.
 
 **The account client.**
 Every group is a connector call from the tab.

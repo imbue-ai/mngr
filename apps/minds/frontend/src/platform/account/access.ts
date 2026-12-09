@@ -19,6 +19,10 @@
  *   all understand the same workspaces. `blockingClients` are those
  *   desktops, the most recently used first. Reading again is what opens it,
  *   once they have updated.
+ * - `DESKTOP_REQUIRED`: the account is signed in and verified, was created
+ *   before the web was open, and no desktop of it has been seen at
+ *   `minimumDesktopVersion` or later. Reading again is what opens it, once
+ *   one has run.
  * - `LOCKED`: the account is signed in, has a master password, and its data
  *   key is not held here. Entering the password
  *   (`account.masterPassword.unlock`) is what opens it.
@@ -39,6 +43,10 @@ export type AccountAccess =
       readonly kind: "DESKTOP_TOO_OLD";
       readonly minimumDesktopVersion: string;
       readonly blockingClients: readonly BlockingDesktop[];
+    }
+  | {
+      readonly kind: "DESKTOP_REQUIRED";
+      readonly minimumDesktopVersion: string;
     }
   | {
       readonly kind: "LOCKED";
@@ -63,3 +71,10 @@ export interface BlockingDesktop {
 export interface AccountAccessGate {
   read(): Promise<AccountAccess>;
 }
+
+/** The route a sign-out on the connector's accounts pages sends the browser
+ * through, so that a platform which keeps an account's keys in the page's
+ * own storage forgets them. The connector names the same path
+ * (`_WEB_BUILD_SIGNED_OUT_PATH` in its accounts_web.py), so the two move
+ * together. A page that is still signed in there shows its home page. */
+export const SIGNED_OUT_ROUTE = "/signed-out";

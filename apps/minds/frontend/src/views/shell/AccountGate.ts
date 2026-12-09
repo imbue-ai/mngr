@@ -114,6 +114,23 @@ function desktopsUsed(desktops: readonly BlockingDesktop[]): m.Children {
   ];
 }
 
+/** The button that asks the connector about the account's desktops again. */
+function tryAgainButton(model: AccountGateModel): m.Children {
+  return m(
+    "div",
+    { class: "mt-4" },
+    m(
+      Button,
+      {
+        id: "account-gate-try-again",
+        variant: "primary",
+        onclick: () => void model.read(),
+      },
+      "Try again",
+    ),
+  );
+}
+
 function desktopTooOld(
   model: AccountGateModel,
   minimumDesktopVersion: string,
@@ -131,19 +148,26 @@ function desktopTooOld(
       { id: "account-gate-minimum", class: "mt-2 type-body text-secondary" },
       `The web needs every computer you use this account from to run Imbue Studio ${minimumDesktopVersion} or later, so that they all understand the same workspaces. Open Imbue Studio there and let it update, then try again.`,
     ),
+    tryAgainButton(model),
+  ];
+}
+
+function desktopRequired(
+  model: AccountGateModel,
+  minimumDesktopVersion: string,
+): m.Children {
+  return [
     m(
-      "div",
-      { class: "mt-4" },
-      m(
-        Button,
-        {
-          id: "account-gate-try-again",
-          variant: "primary",
-          onclick: () => void model.read(),
-        },
-        "Try again",
-      ),
+      "h1",
+      { class: "type-heading text-primary" },
+      "Open Imbue Studio on your computer first.",
     ),
+    m(
+      "p",
+      { id: "account-gate-minimum", class: "mt-2 type-body text-secondary" },
+      `The web needs every computer you use this account from to run Imbue Studio ${minimumDesktopVersion} or later. Open the app, let it update, then try again.`,
+    ),
+    tryAgainButton(model),
   ];
 }
 
@@ -261,6 +285,8 @@ export function AccountGate(): m.Component<AccountGateAttrs> {
                     state.minimumDesktopVersion,
                     state.blockingClients,
                   )
+                : state.kind === "DESKTOP_REQUIRED"
+                  ? desktopRequired(model, state.minimumDesktopVersion)
                 : state.kind === "UNREACHABLE"
                   ? [
                       m(

@@ -49,6 +49,12 @@ export interface WebSession {
   signOut(): Promise<RequestResult>;
   /** Where signing in happens, which brings the browser back to this page. */
   signInUrl(): string;
+  /** Where a page opened at the signed-out address goes on to: the path of
+   * this site its `next` names, or the sign-in page when it names none. */
+  signedOutContinuationUrl(): string;
+  /** Whether the page was opened at the address a sign-out on the accounts
+   * pages passes through, so that this origin's keys are forgotten too. */
+  isSignedOutLanding(): boolean;
   /** Where the account's emailed verification link is waited for, which
    * brings the browser back to this page once it was followed. */
   verifyEmailUrl(): string;
@@ -64,6 +70,9 @@ export interface WebSession {
 export interface WebSessionOptions {
   /** The path and query of the page, which a sign-in comes back to. */
   readonly currentAddress?: () => string;
+  /** The path a sign-out on the accounts pages passes through; none when
+   * left out. */
+  readonly signedOutLandingPath?: string;
   /** Called when a read answers another account than the one read before:
    * the browser's session changed hands under the open page (a sign-out and
    * a sign-in from another tab). */
@@ -82,6 +91,32 @@ export function sessionFailureSentence(outcome: RequestOutcome): string {
     connectorFailureOf(outcome).message ||
     `Imbue Studio could not read your account (HTTP ${outcome.status}).`
   );
+}
+
+// What a `next` value is resolved against to see where it points. No page is
+// served from it, so a value that resolves there points at this site.
+const NEXT_PROBE_ORIGIN = "https://next.invalid";
+const NEXT_PARAMETER = "next";
+
+/** `candidate` when it is a path of this site, else null. The URL parser is
+ * asked where it points, because it drops tabs and newlines and reads a
+ * backslash as a slash before it decides: "/\t/host" starts with one slash
+ * and still names another site. */
+function sameSitePathOrNull(candidate: string | null): string | null {
+  if (candidate === null || !candidate.startsWith("/")) return null;
+  let resolved: URL;
+  try {
+    resolved = new URL(candidate, NEXT_PROBE_ORIGIN);
+  } catch {
+    return null;
+  }
+  return resolved.origin === NEXT_PROBE_ORIGIN ? candidate : null;
+}
+
+/** The path of an address, without its query and with no slash at its end. */
+function pathOf(address: string): string {
+  const path = address.split("?")[0];
+  return path.length > 1 && path.endsWith("/") ? path.slice(0, -1) : path;
 }
 
 function textOrNull(value: unknown): string | null {
@@ -150,6 +185,16 @@ export function createWebSession(
     },
     signInUrl: () =>
       `${SIGN_IN_PATH}?next=${encodeURIComponent((options.currentAddress ?? pageAddress)())}`,
+    signedOutContinuationUrl: () =>
+      sameSitePathOrNull(
+        new URLSearchParams(
+          (options.currentAddress ?? pageAddress)().split("?")[1] ?? "",
+        ).get(NEXT_PARAMETER),
+      ) ?? SIGN_IN_PATH,
+    isSignedOutLanding: () =>
+      options.signedOutLandingPath !== undefined &&
+      pathOf((options.currentAddress ?? pageAddress)()) ===
+        options.signedOutLandingPath,
     verifyEmailUrl: () =>
       `${VERIFY_EMAIL_PATH}?next=${encodeURIComponent((options.currentAddress ?? pageAddress)())}`,
     chooseAccountUrl: () =>

@@ -4,6 +4,7 @@
 // opens as before. What the connector judges is its own (client_sightings.py).
 
 import { describe, expect, it, vi } from "vitest";
+import type { AccountAccess } from "../../account/access";
 import type { ClientResult } from "../../result";
 import type { AccountWebAccess } from "../../connector/webAccess";
 import { createWebAccess } from "./access";
@@ -26,6 +27,7 @@ const ALLOWED: AccountWebAccess = {
   minimum_desktop_version: "0.11.0",
   window_days: 14,
   blocking_clients: [],
+  is_current_desktop_required: false,
 };
 const REFUSED: AccountWebAccess = {
   is_allowed: false,
@@ -43,11 +45,20 @@ const REFUSED: AccountWebAccess = {
       last_seen_at: "2026-11-28T09:00:00Z",
     },
   ],
+  is_current_desktop_required: false,
+};
+const CURRENT_DESKTOP_REQUIRED: AccountWebAccess = {
+  is_allowed: false,
+  minimum_desktop_version: "0.11.0",
+  window_days: 14,
+  blocking_clients: [],
+  is_current_desktop_required: true,
 };
 
 function gateOver(
   webAccess: ClientResult<AccountWebAccess>,
   read: SessionRead = SIGNED_IN,
+  isSignedOutLanding = false,
 ) {
   const loadForAccount = vi.fn(() =>
     Promise.resolve({
@@ -58,20 +69,25 @@ function gateOver(
   );
   const forget = vi.fn(() => Promise.resolve());
   const webAccessRead = vi.fn(() => Promise.resolve(webAccess));
+  const leftFor: string[] = [];
+  const answered: AccountAccess[] = [];
   const gate = createWebAccess(
     {
       read: () => Promise.resolve(read),
-      signInUrl: () => "/login",
+      signInUrl: () => "/login?next=%2Fweb%2Fsigned-out",
+      signedOutContinuationUrl: () => "/login?next=%2Faccounts%2Fauthorize",
+      isSignedOutLanding: () => isSignedOutLanding,
       verifyEmailUrl: () => "/check-inbox",
     } as unknown as WebSession,
     {
       loadForAccount,
       forget,
     } as unknown as DataKeyStore,
-    () => undefined,
+    (url) => leftFor.push(url),
     { read: webAccessRead },
+    (access) => answered.push(access),
   );
-  return { gate, loadForAccount, forget, webAccessRead };
+  return { gate, loadForAccount, forget, webAccessRead, leftFor, answered };
 }
 
 describe("the web's account gate and the account's desktops", () => {
@@ -133,10 +149,28 @@ describe("the web's account gate and the account's desktops", () => {
 
     expect(await gate.read()).toEqual({
       kind: "SIGNED_OUT",
-      signInUrl: "/login",
+      signInUrl: "/login?next=%2Fweb%2Fsigned-out",
     });
     expect(forget).toHaveBeenCalledTimes(1);
     expect(loadForAccount).not.toHaveBeenCalled();
+  });
+
+  it("keeps out an account from before the web was open until a current desktop is seen, and asks for no key", async () => {
+    const { gate, loadForAccount, answered } = gateOver({
+      ok: true,
+      status: 200,
+      body: CURRENT_DESKTOP_REQUIRED,
+    });
+
+    const access = await gate.read();
+
+    expect(access).toEqual({
+      kind: "DESKTOP_REQUIRED",
+      minimumDesktopVersion: "0.11.0",
+    });
+    expect(loadForAccount).not.toHaveBeenCalled();
+    // Whoever follows the gate is told each answer, this one included.
+    expect(answered).toEqual([access]);
   });
 
   it("says the account could not be reached when the connector does not answer the gate", async () => {
@@ -153,5 +187,41 @@ describe("the web's account gate and the account's desktops", () => {
       kind: "UNREACHABLE",
       detail: "The gate is down.",
     });
+  });
+
+  it("forgets the device's keys and leaves for the sign-in page when a sign-out on the accounts pages sent the browser here", async () => {
+    const { gate, forget, leftFor } = gateOver(
+      { ok: true, status: 200, body: ALLOWED },
+      { kind: "SIGNED_OUT" },
+      true,
+    );
+
+    expect((await gate.read()).kind).toBe("SIGNED_OUT");
+    expect(forget).toHaveBeenCalledTimes(1);
+    // Where the sign-out would have ended, and never back at this address.
+    expect(leftFor).toEqual(["/login?next=%2Faccounts%2Fauthorize"]);
+  });
+
+  it("stays where it is for a browser that arrives signed out at any other address", async () => {
+    const { gate, forget, leftFor } = gateOver(
+      { ok: true, status: 200, body: ALLOWED },
+      { kind: "SIGNED_OUT" },
+    );
+
+    expect((await gate.read()).kind).toBe("SIGNED_OUT");
+    expect(forget).toHaveBeenCalledTimes(1);
+    expect(leftFor).toEqual([]);
+  });
+
+  it("opens the account of a browser that is still signed in at the address a sign-out passes through", async () => {
+    const { gate, forget, leftFor } = gateOver(
+      { ok: true, status: 200, body: ALLOWED },
+      SIGNED_IN,
+      true,
+    );
+
+    expect(await gate.read()).toEqual({ kind: "OPEN", accountId: ACCOUNT });
+    expect(forget).not.toHaveBeenCalled();
+    expect(leftFor).toEqual([]);
   });
 });

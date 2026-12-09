@@ -163,7 +163,8 @@ export class WebWorld {
     this.gateway.session = "OWNER";
   }
 
-  openBrowser(): Browser {
+  /** `address` is the path and query the page was opened at. */
+  openBrowser(address = "/web/"): Browser {
     const visibilityListeners = new Set<() => void>();
     const browser: Browser = {
       // Set below: the adapter's own callbacks name the browser.
@@ -228,7 +229,7 @@ export class WebWorld {
       now: this.clock.now,
       deployId: this.connector.deployId,
       routePrefix: "/web",
-      currentAddress: () => "/web/",
+      currentAddress: () => address,
       dataKey: {
         session: browser.tabKeys,
         seen,

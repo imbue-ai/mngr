@@ -9,8 +9,9 @@
 // connector's own and is given the same mark: a failure then reads as it
 // does on the desktop, and a request nothing answered still reads as nobody's.
 
+import { connectorFailureOf } from "../connector/failure";
 import { UPSTREAM_MARK_HEADER } from "../result";
-import type { Fetcher } from "../result";
+import type { Fetcher, JsonObject } from "../result";
 import { builtDeployId } from "./deploy";
 
 /** The header by which a client names itself to the connector, which records
@@ -19,6 +20,11 @@ export const CLIENT_HEADER = "X-Imbue-Client";
 
 const SESSION_REFRESH_PATH = "/accounts/auth/session/refresh";
 const HTTP_UNAUTHORIZED = 401;
+const HTTP_CONFLICT = 409;
+// The connector's refusal of a browser session whose account has a desktop
+// to update before the web is open to it (`DESKTOP_UPDATE_REQUIRED_CODE` in
+// its client_sightings.py).
+const DESKTOP_UPDATE_REQUIRED_CODE = "desktop_update_required";
 
 export interface WebConnectorFetcherOptions {
   /** How the page reaches its own origin. The running app's is the global
@@ -29,6 +35,10 @@ export interface WebConnectorFetcherOptions {
   /** Called each time the connector stands by a 401 after it was asked to
    * renew the session: the account is signed out of this browser. */
   readonly onSessionGone?: () => void;
+  /** Called each time the connector refuses a request because the account
+   * has a desktop to update before the web is open to it: the gate that let
+   * this page open no longer would. */
+  readonly onDesktopUpdateRequired?: () => void;
 }
 
 function globalFetcher(): Fetcher {
@@ -52,6 +62,24 @@ function asConnectorsAnswer(response: Response): Response {
     statusText: response.statusText,
     headers,
   });
+}
+
+/** Whether an answer is the connector's refusal for a desktop that has to
+ * update. The answer is read from a copy, so its body is left for the caller. */
+async function isDesktopUpdateRequired(response: Response): Promise<boolean> {
+  if (response.status !== HTTP_CONFLICT) return false;
+  const body: unknown = await response
+    .clone()
+    .json()
+    .catch(() => null);
+  if (body === null || typeof body !== "object" || Array.isArray(body))
+    return false;
+  const failure = connectorFailureOf({
+    status: response.status,
+    body: body as JsonObject,
+    answeredBy: "upstream",
+  });
+  return failure.code === DESKTOP_UPDATE_REQUIRED_CODE;
 }
 
 /** A fetcher for the connector that served the page. A request the connector
@@ -81,11 +109,17 @@ export function createWebConnectorFetcher(
     return renewal;
   }
 
+  async function answered(response: Response): Promise<Response> {
+    if (await isDesktopUpdateRequired(response))
+      options.onDesktopUpdateRequired?.();
+    return asConnectorsAnswer(response);
+  }
+
   return async (path, init) => {
     const first = await sendAsClient(path, init);
-    if (first.status !== HTTP_UNAUTHORIZED) return asConnectorsAnswer(first);
+    if (first.status !== HTTP_UNAUTHORIZED) return answered(first);
     const renewed = await renewSession();
-    if (renewed.ok) return asConnectorsAnswer(await sendAsClient(path, init));
+    if (renewed.ok) return answered(await sendAsClient(path, init));
     if (renewed.status === HTTP_UNAUTHORIZED) {
       options.onSessionGone?.();
       return asConnectorsAnswer(first);

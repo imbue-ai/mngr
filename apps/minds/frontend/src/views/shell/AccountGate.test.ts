@@ -172,6 +172,33 @@ describe("the account gate's page", () => {
     await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
   });
 
+  it("tells an account from before the web was open to open the app first, names no computer, and offers to ask again", async () => {
+    const read = vi.fn(() => Promise.resolve());
+    const { model } = gateIn({
+      kind: "DESKTOP_REQUIRED",
+      minimumDesktopVersion: "0.11.0",
+    });
+    model.read = read;
+
+    const page = renderRoot(AccountGate, { model });
+
+    expect(allText(page)).toContain(
+      "Open Imbue Studio on your computer first.",
+    );
+    expect(allText(required(byId(page, "account-gate-minimum")))).toBe(
+      "The web needs every computer you use this account from to run Imbue Studio 0.11.0 or later. Open the app, let it update, then try again.",
+    );
+    expect(byId(page, "account-gate-desktops")).toBeUndefined();
+    expect(byId(page, "account-gate-form")).toBeUndefined();
+
+    (
+      attrsOf(required(byId(page, "account-gate-try-again"))).onclick as (
+        event: unknown,
+      ) => void
+    )({});
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+  });
+
   it("lists every desktop that keeps the web closed when there is more than one", () => {
     const { model } = gateIn({
       kind: "DESKTOP_TOO_OLD",

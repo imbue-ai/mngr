@@ -3,6 +3,7 @@
 // for. The account's data key is held in the tab.
 
 import type { AccountClient } from "../../account/client";
+import type { AccountAccess } from "../../account/access";
 import { createAccountPlan } from "../../account/plan";
 import { createAccountProfile } from "../../account/profile";
 import type { Fetcher } from "../../result";
@@ -52,6 +53,8 @@ export interface WebAccountDeps {
   readonly onSignedOut: () => void;
   /** Takes the browser to another page of the connector's. */
   readonly leaveFor: (url: string) => void;
+  /** Called with what each read of the account's gate answered. */
+  readonly onAccessRead: (access: AccountAccess) => void;
   /** Called when a change to the account's records should be shown at once. */
   readonly onRecordsChanged: () => void;
   /** Called when the account's name or picture changed, and the session should be read again at once. */
@@ -76,6 +79,7 @@ export function createWebAccountClient(deps: WebAccountDeps): AccountClient {
       dataKey,
       deps.leaveFor,
       createWebAccessCheck(connectorApi),
+      deps.onAccessRead,
     ),
 
     aiKeys: {

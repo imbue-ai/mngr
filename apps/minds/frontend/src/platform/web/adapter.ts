@@ -4,6 +4,7 @@
 // computer of the user's behind the page, and one account: the browser
 // session's.
 
+import { SIGNED_OUT_ROUTE } from "../account/access";
 import type { PlatformAdapter } from "../adapter";
 import type { Capabilities } from "../capabilities";
 import { createConnectorApi } from "../connector/api";
@@ -157,9 +158,20 @@ export function createWebAdapter(
     onSessionGone: () => {
       if (wasSignedIn()) reloadPage();
     },
+    // The gate let this page open, and would not now: the page starts over,
+    // at the gate, which says what stands in the way. A page the gate has
+    // not opened is already there, and so is one already starting over.
+    onDesktopUpdateRequired: () => {
+      if (!isAccountOpen) return;
+      isAccountOpen = false;
+      reloadPage();
+    },
   });
+  let isAccountOpen = false;
+  const routePrefix = options.routePrefix ?? routePrefixOfBuild();
   const session = createWebSession(connectorFetcher, {
     currentAddress: options.currentAddress,
+    signedOutLandingPath: `${routePrefix}${SIGNED_OUT_ROUTE}`,
     // The page was opened for one account, and everything it holds is that
     // account's: it starts over, at the gate, for the one now signed in.
     onAccountReplaced: reloadPage,
@@ -328,6 +340,9 @@ export function createWebAdapter(
     now,
     onSignedOut: reloadPage,
     leaveFor,
+    onAccessRead: (access) => {
+      isAccountOpen = access.kind === "OPEN";
+    },
     onRecordsChanged: () => later.refresh(),
     onIdentityChanged: () => later.refresh(),
   });
@@ -475,7 +490,6 @@ export function createWebAdapter(
     },
   };
 
-  const routePrefix = options.routePrefix ?? routePrefixOfBuild();
   const workspace = createWebWorkspaceClient({
     reach,
     routes,

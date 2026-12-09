@@ -217,6 +217,12 @@ describe("the routes beside the redirects", () => {
     ]);
   });
 
+  it("lands the address a sign-out passes through on the account's home page, for a page that is signed in after all", async () => {
+    expect(await redirectsFrom("/signed-out", "user-1")).toEqual([
+      ["/account/user-1/", undefined, { replace: true }],
+    ]);
+  });
+
   it("lands a bare hub spelling on the window's account's hub, query intact", async () => {
     expect(await redirectsFrom("/create?git_url=https://example.com/r.git", "user-1")).toEqual([
       ["/account/user-1/create?git_url=https://example.com/r.git", undefined, { replace: true }],

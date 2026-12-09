@@ -349,8 +349,10 @@ Beside the journey, two cheaper tests:
   accepted shortcut.
 - **Read-only probes** of the deployed surfaces: connector and LLM-proxy
   liveness and version, the hosted accounts pages, the web chrome and its
-  `/open` page, the redirects off the legacy chrome hosts, the download
-  redirect, and the release feed's channel manifests and installers.
+  `/open` page, the redirects that send the web client and the sign-in pages
+  each to the one host that serves them, the redirects off the legacy chrome
+  hosts, the download redirect, and the release feed's channel manifests and
+  installers.
 
 **Target: `binary` and `backend` are fixtures.** Which artifact to test, and
 which backend to test it against, are both fixtures, so a scenario is decoupled
