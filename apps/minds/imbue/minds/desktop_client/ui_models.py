@@ -101,10 +101,7 @@ class UiSharedWorkspaceTarget(FrozenModel):
     granted_via: str = Field(default="unknown", description="user / email / domain: the strongest admitting grant")
     is_granted_as_app: bool = Field(
         default=False,
-        description=(
-            "Whether a grant names this app itself, beside any whole-workspace grant; the home page then lists it "
-            "as an icon of its own as well as part of the workspace's card"
-        ),
+        description="Whether a grant names this app itself, beside any whole-workspace grant",
     )
 
 

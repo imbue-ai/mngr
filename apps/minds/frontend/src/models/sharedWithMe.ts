@@ -368,8 +368,8 @@ export interface SharedApp {
   name: string;
 }
 
-/** The apps a shared row puts on the Apps tab: every target of an app share (a pasted link's named by its label), and,
- * on a workspace share, the apps a grant names in their own right, which are icons as well as part of the card. */
+/** The apps of a shared row, each named as the account sees it: every target of an app share (a pasted link's named by
+ * its label), and, on a workspace share, the apps a grant names in their own right. */
 export function sharedAppsOf(entry: UiWorkspaceEntry): SharedApp[] {
   if (!isSharedEntry(entry)) return [];
   const share = entry.share;
@@ -403,7 +403,8 @@ export interface HomeSharedRows {
   settledDeclined: SharedEntry[];
   /** Accepted or pasted shares of a whole workspace: guest cards. */
   workspaceShares: SharedEntry[];
-  /** One icon per target of an accepted or pasted app share, and per directly granted app of a workspace share. */
+  /** One icon per target of an accepted or pasted app share. A workspace share's apps, even those also granted in their
+   * own right, are reached through its card alone. */
   sharedApps: SharedApp[];
 }
 
@@ -420,7 +421,7 @@ export function homeSharedRows(
     pendingDeclined: declined.filter((entry) => pendingDeclinedKeys.has(entry.share.share_key)),
     settledDeclined: declined.filter((entry) => !pendingDeclinedKeys.has(entry.share.share_key)),
     workspaceShares: accepted.filter((entry) => isWorkspaceShare(entry.share)),
-    sharedApps: accepted.flatMap((entry) => sharedAppsOf(entry)),
+    sharedApps: accepted.filter((entry) => !isWorkspaceShare(entry.share)).flatMap((entry) => sharedAppsOf(entry)),
   };
 }
 

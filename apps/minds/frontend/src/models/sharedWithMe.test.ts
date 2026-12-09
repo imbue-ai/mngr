@@ -392,6 +392,18 @@ describe("the home page's reading of a shared row", () => {
     expect(rows.sharedApps.map((app) => [app.share.share_key, app.name])).toEqual([[keyOf("6"), "Notes"]]);
   });
 
+  it("lists no app of a workspace shared whole, even one granted in its own right, and lists it again once only the app is shared", () => {
+    const shell = sharedWorkspace().targets[0];
+    const granted = { ...appTarget, is_granted_as_app: true };
+    const whole = homeSharedRows([sharedWorkspaceEntry({ status: "accepted", targets: [shell, granted] })], new Set());
+    expect(whole.workspaceShares).toHaveLength(1);
+    expect(whole.sharedApps).toEqual([]);
+
+    const appAlone = homeSharedRows([sharedWorkspaceEntry({ status: "accepted", targets: [granted] })], new Set());
+    expect(appAlone.workspaceShares).toEqual([]);
+    expect(appAlone.sharedApps.map((app) => app.name)).toEqual(["Notes"]);
+  });
+
   it("labels a time relative to now, down to the day, and nothing for a missing one", () => {
     const now = Date.parse("2026-11-11T12:00:00Z");
     expect(relativeTimeLabel("2026-11-11T11:59:40Z", now)).toBe("just now");

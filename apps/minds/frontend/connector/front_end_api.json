@@ -3055,7 +3055,7 @@
           },
           "is_granted_as_app": {
             "default": false,
-            "description": "Whether a grant names this app itself, beside any whole-workspace grant: the recipient's home page lists such an app as an icon of its own as well as part of the workspace",
+            "description": "Whether a grant names this app itself, beside any whole-workspace grant",
             "title": "Is Granted As App",
             "type": "boolean"
           },

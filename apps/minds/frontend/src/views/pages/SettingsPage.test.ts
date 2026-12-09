@@ -373,7 +373,7 @@ describe("pickableRows", () => {
   });
 
   it("offers each app shared with the account, followed by its owner, after the workspaces", () => {
-    // A workspace share's app is an app of its own only when a grant names it in its own right.
+    // A workspace shared whole holds its apps, even one a grant also names in its own right.
     const withGrantedApp = orchard({
       targets: [
         sharedAppTarget("system_interface", "orchard"),
@@ -389,9 +389,8 @@ describe("pickableRows", () => {
       ["sharedWorkspace", ORCHARD_KEY, "orchard"],
       ["sharedApp", `${TOOLS_KEY}#notes`, "Notes (Sam Okafor)"],
       ["sharedApp", `${TOOLS_KEY}#board`, "Board (Sam Okafor)"],
-      ["sharedApp", `${ORCHARD_KEY}#ledger`, "Ledger (Sam Okafor)"],
     ]);
-    expect(rows.map((row) => row.app)).toEqual([null, null, "notes", "board", "ledger"]);
+    expect(rows.map((row) => row.app)).toEqual([null, null, "notes", "board"]);
     expect(rows[2].entry.id).toBe(TOOLS_KEY);
   });
 

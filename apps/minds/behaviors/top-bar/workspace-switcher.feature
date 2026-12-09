@@ -53,10 +53,11 @@ Feature: The workspace switcher
     And no other row is marked
 
     Examples:
-      | content                                          | row                                                |
-      | one of the account's own workspaces              | that workspace under "Your workspaces"             |
-      | a workspace shared with the account              | that workspace under "Workspaces shared with you"  |
-      | an app shared with the account, open on its own  | that app under "Apps shared with you"              |
+      | content                                                      | row                                               |
+      | one of the account's own workspaces                          | that workspace under "Your workspaces"            |
+      | a workspace shared with the account                          | that workspace under "Workspaces shared with you" |
+      | a workspace shared with the account, open on one of its apps | that workspace under "Workspaces shared with you" |
+      | an app shared with the account, open on its own              | that app under "Apps shared with you"             |
 
   @choosing-the-row-on-screen
   Scenario: Choosing the row of what is on screen only closes the menu
@@ -75,6 +76,26 @@ Feature: The workspace switcher
       | situation                                                                               | left out    |
       | another person shared a workspace with the account, which the account has not answered  | that share  |
       | another person shared a workspace with the account, which the account declined          | that share  |
+
+  @whole-workspace-holds-its-apps
+  Scenario Outline: An app of a workspace shared with the account is not listed on its own
+    Given Sam Okafor shared <first> with the account, then <second>, and the account accepted
+    When the user opens the workspace switcher
+    Then the menu lists "harbor" under "Workspaces shared with you"
+    And it does not list "Notes" under "Apps shared with you"
+
+    Examples:
+      | first                                      | second                       |
+      | the app "Notes" of the workspace "harbor"  | the whole workspace "harbor" |
+      | the whole workspace "harbor"               | its app "Notes" on its own   |
+
+  @app-listed-once-workspace-unshared
+  Scenario: An app shared on its own is listed once its workspace is no longer shared whole
+    Given Sam Okafor shared the workspace "harbor" and, on its own, its app "Notes" with the account, which the account accepted
+    When Sam Okafor stops sharing the whole of "harbor" with the account
+    And the user opens the workspace switcher
+    Then the menu lists "Notes" under "Apps shared with you", naming Sam Okafor at its right
+    And it does not list "harbor" under "Workspaces shared with you"
 
   @last-row-is-about-the-workspace-on-screen
   Scenario Outline: The last row is about the workspace on screen

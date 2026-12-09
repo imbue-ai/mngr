@@ -7,10 +7,11 @@ Feature: The Workspace & apps tab
     Given a window for an account that owns the workspaces "garden", which is running, and "meadow", which is stopped
     And Sam Okafor shared the workspace "harbor" with the account, which the account accepted
     And Priya Nair shared the app "Recipes" of her workspace with the account, which the account accepted
+    And Sam Okafor also shared the app "Notes" of "harbor" with the account on its own
     When the user opens the picker, labelled "Workspace/App", on the Workspace & apps tab
     Then it offers "garden" and "meadow" under "Your workspaces"
     And "harbor" under "Workspaces shared with you"
-    And "Recipes (Priya Nair)" under "Apps shared with you"
+    And "Recipes (Priya Nair)" under "Apps shared with you", and not "Notes"
 
   @picker-plain-when-nothing-shared
   Scenario: With nothing shared, the picker is a plain list of the account's workspaces

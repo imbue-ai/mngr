@@ -52,12 +52,20 @@ const LEDGER_TARGET = {
   link: "https://ledger-1.p0q1.us1.shares.example/",
   granted_via: "user",
 };
+const SKETCHBOOK_TARGET = {
+  app: "sketchbook",
+  display_name: "Sketchbook",
+  link: "https://sketchbook-1.r2s3.us1.shares.example/",
+  granted_via: "user",
+  is_granted_as_app: true,
+};
 
 function shareKey(digit: string): string {
   return "agent-" + digit.repeat(32);
 }
 
-/** A whole workspace Sam shared, with Notes also granted as an app in its own right. */
+/** A whole workspace Sam shared, with Notes also granted as an app in its own right, which the workspace holds: Notes
+ * is reached through orchard alone. */
 const ORCHARD = sharedWorkspaceEntry(
   {
     share_key: shareKey("1"),
@@ -79,6 +87,17 @@ const LEDGER = sharedWorkspaceEntry(
   },
   { name: "books" },
 );
+/** One app Sam shared on its own, from a workspace not shared whole. */
+const SKETCHBOOK = sharedWorkspaceEntry(
+  {
+    share_key: shareKey("6"),
+    host_id: "host-" + "6".repeat(32),
+    status: "accepted",
+    owner: SAM,
+    targets: [SKETCHBOOK_TARGET],
+  },
+  { name: "atelier" },
+);
 const INVITED = sharedWorkspaceEntry(
   { share_key: shareKey("3"), host_id: "host-" + "3".repeat(32), status: "invited" },
   { name: "unanswered" },
@@ -98,7 +117,7 @@ const PASTED = sharedWorkspaceEntry(
   { name: "pasted" },
 );
 
-const EVERYTHING = [ALPHA, BRAVO, ATTEMPT, REMOTE, ORCHARD, LEDGER, INVITED, DECLINED];
+const EVERYTHING = [ALPHA, BRAVO, ATTEMPT, REMOTE, ORCHARD, SKETCHBOOK, LEDGER, INVITED, DECLINED];
 
 let mountedRoot: HTMLElement | null = null;
 let scrolledIntoView: Element[] = [];
@@ -178,10 +197,22 @@ describe("workspaceSwitcherRows", () => {
     expect(listed(shell)).toEqual({
       owned: ["alpha", "bravo", "gamma", "delta"],
       sharedWorkspaces: ["orchard"],
-      // The app a workspace share grants in its own right, and every target of an app share.
-      sharedApps: ["Notes", "Ledger"],
+      sharedApps: ["Sketchbook", "Ledger"],
     });
     expect(current(shell)).toEqual([null, null, null]);
+  });
+
+  it("lists no app of a workspace shared whole, even one also granted in its own right", () => {
+    const shell = makeShell([ORCHARD], null);
+
+    expect(listed(shell)).toEqual({ owned: [], sharedWorkspaces: ["orchard"], sharedApps: [] });
+  });
+
+  it("lists that app once the workspace is no longer shared whole", () => {
+    const appAlone = sharedWorkspaceEntry({ ...ORCHARD.share, targets: [NOTES_TARGET] }, { name: "orchard" });
+    const shell = makeShell([appAlone], null);
+
+    expect(listed(shell)).toEqual({ owned: [], sharedWorkspaces: [], sharedApps: ["Notes"] });
   });
 
   it("leaves out invitations and declined shares, and keeps a pasted link", () => {
@@ -205,20 +236,24 @@ describe("workspaceSwitcherRows", () => {
     expect(listed(shell)).toEqual({
       owned: ["alpha", "bravo", "gamma", "delta"],
       sharedWorkspaces: ["orchard"],
-      sharedApps: ["Notes", "Ledger"],
+      sharedApps: ["Sketchbook", "Ledger"],
     });
     expect(current(shell)).toEqual([null, "orchard", null]);
   });
 
-  it("names the shared app on screen on its own, and not the workspace it belongs to", () => {
+  it("names the shared app on screen on its own", () => {
+    const shell = makeShell(EVERYTHING, LEDGER.id);
+
+    expect(listed(shell)).toMatchObject({ sharedWorkspaces: ["orchard"], sharedApps: ["Sketchbook", "Ledger"] });
+    expect(current(shell)).toEqual([null, null, "Ledger"]);
+  });
+
+  it("names a workspace shared whole as on screen while it is open on one of its apps, which is not listed", () => {
     const shell = makeShell(EVERYTHING, ORCHARD.id);
     shell.stores.workspaces.chooseSharedLink(ORCHARD.id, NOTES_LINK, null);
-    expect(listed(shell)).toMatchObject({ sharedWorkspaces: ["orchard"], sharedApps: ["Notes", "Ledger"] });
-    expect(current(shell)).toEqual([null, null, "Notes"]);
 
-    const onAppShare = makeShell(EVERYTHING, LEDGER.id);
-    expect(listed(onAppShare)).toMatchObject({ sharedWorkspaces: ["orchard"], sharedApps: ["Notes", "Ledger"] });
-    expect(current(onAppShare)).toEqual([null, null, "Ledger"]);
+    expect(listed(shell)).toMatchObject({ sharedWorkspaces: ["orchard"], sharedApps: ["Sketchbook", "Ledger"] });
+    expect(current(shell)).toEqual([null, "orchard", null]);
   });
 
   it("narrows away the row of what is on screen like any other, and still names it", () => {
@@ -240,7 +275,7 @@ describe("workspaceSwitcherRows", () => {
   it("matches a shared row on its owner's label as well, and an owned row on its name alone", () => {
     const shell = makeShell(EVERYTHING, null);
 
-    expect(listed(shell, "okafor")).toEqual({ owned: [], sharedWorkspaces: ["orchard"], sharedApps: ["Notes"] });
+    expect(listed(shell, "okafor")).toEqual({ owned: [], sharedWorkspaces: ["orchard"], sharedApps: ["Sketchbook"] });
     expect(listed(shell, "priya@lab")).toEqual({ owned: [], sharedWorkspaces: [], sharedApps: ["Ledger"] });
   });
 
@@ -355,7 +390,7 @@ describe("WorkspaceSwitcherMenu", () => {
       "orchard | Sam Okafor",
       "---",
       "[Apps shared with you]",
-      "Notes | Sam Okafor",
+      "Sketchbook | Sam Okafor",
       "Ledger | priya@lab.example",
       "---",
       "Workspace & app settings",
@@ -363,7 +398,7 @@ describe("WorkspaceSwitcherMenu", () => {
   });
 
   it("marks no row and drops the last one on Home", async () => {
-    await openMenu(makeShell([ALPHA, BRAVO, ORCHARD], null));
+    await openMenu(makeShell([ALPHA, BRAVO, ORCHARD, SKETCHBOOK], null));
 
     expect(outline()).toEqual([
       "---",
@@ -376,11 +411,11 @@ describe("WorkspaceSwitcherMenu", () => {
       "orchard | Sam Okafor",
       "---",
       "[Apps shared with you]",
-      "Notes | Sam Okafor",
+      "Sketchbook | Sam Okafor",
     ]);
   });
 
-  it("marks a shared workspace on screen in its own section, and ends with who shared it", async () => {
+  it("marks a shared workspace on screen in its own section, lists none of its apps, and ends with who shared it", async () => {
     await openMenu(makeShell([ALPHA, ORCHARD], ORCHARD.id));
 
     expect(outline()).toEqual([
@@ -392,17 +427,12 @@ describe("WorkspaceSwitcherMenu", () => {
       "[Workspaces shared with you]",
       "orchard | Sam Okafor (on screen)",
       "---",
-      "[Apps shared with you]",
-      "Notes | Sam Okafor",
-      "---",
       "Shared by Sam Okafor",
     ]);
   });
 
-  it("marks a shared app open on its own in its section, and not the workspace it belongs to", async () => {
-    const shell = makeShell([ALPHA, ORCHARD, LEDGER], ORCHARD.id);
-    shell.stores.workspaces.chooseSharedLink(ORCHARD.id, NOTES_LINK, null);
-    await openMenu(shell);
+  it("marks a shared app open on its own in its section", async () => {
+    await openMenu(makeShell([ALPHA, ORCHARD, SKETCHBOOK, LEDGER], SKETCHBOOK.id));
 
     expect(outline()).toEqual([
       "---",
@@ -414,7 +444,28 @@ describe("WorkspaceSwitcherMenu", () => {
       "orchard | Sam Okafor",
       "---",
       "[Apps shared with you]",
-      "Notes | Sam Okafor (on screen)",
+      "Sketchbook | Sam Okafor (on screen)",
+      "Ledger | priya@lab.example",
+      "---",
+      "Shared by Sam Okafor",
+    ]);
+  });
+
+  it("marks a workspace shared whole while it is open on one of its apps, and lists that app nowhere", async () => {
+    const shell = makeShell([ALPHA, ORCHARD, LEDGER], ORCHARD.id);
+    shell.stores.workspaces.chooseSharedLink(ORCHARD.id, NOTES_LINK, null);
+    await openMenu(shell);
+
+    expect(outline()).toEqual([
+      "---",
+      "[Your workspaces]",
+      "alpha",
+      "New workspace",
+      "---",
+      "[Workspaces shared with you]",
+      "orchard | Sam Okafor (on screen)",
+      "---",
+      "[Apps shared with you]",
       "Ledger | priya@lab.example",
       "---",
       "Shared by Sam Okafor",
@@ -573,7 +624,7 @@ describe("the workspace menu's search", () => {
       "orchard | Sam Okafor",
       "---",
       "[Apps shared with you]",
-      "Notes | Sam Okafor",
+      "Sketchbook | Sam Okafor",
       "---",
       "Workspace & app settings",
     ]);
@@ -629,7 +680,7 @@ describe("the workspace menu's search", () => {
 
 describe("the workspace menu's keyboard", () => {
   it("moves the highlight through the rows on screen while the field keeps focus, stepping over a remote row", async () => {
-    await openMenu(makeShell([ALPHA, BRAVO, REMOTE, ORCHARD], ALPHA.id));
+    await openMenu(makeShell([ALPHA, BRAVO, REMOTE, ORCHARD, SKETCHBOOK], ALPHA.id));
 
     const visited: (string | undefined)[][] = [];
     for (let step = 0; step < 7; step++) {
@@ -643,7 +694,7 @@ describe("the workspace menu's keyboard", () => {
       [`ws:${BRAVO.id}`],
       ["new"],
       [`shared:${ORCHARD.id}`],
-      [`app:${ORCHARD.id}:notes`],
+      [`app:${SKETCHBOOK.id}:sketchbook`],
       ["settings"],
       ["settings"],
     ]);
@@ -652,7 +703,7 @@ describe("the workspace menu's keyboard", () => {
     expect(scrolledIntoView[scrolledIntoView.length - 1]).toBe(row("settings"));
 
     pressKey("ArrowUp");
-    expect(highlighted()).toEqual([`app:${ORCHARD.id}:notes`]);
+    expect(highlighted()).toEqual([`app:${SKETCHBOOK.id}:sketchbook`]);
   });
 
   it("lights the row of the workspace on screen like any other while it is highlighted, and closes on Enter there", async () => {
@@ -954,14 +1005,14 @@ describe("the workspace menu's shared rows", () => {
 
     shell.openWorkspaceSwitcher();
     m.redraw.sync();
-    const notes = row(`app:${ORCHARD.id}:notes`);
-    expect(notes.dataset.shareKey).toBe(ORCHARD.id);
-    expect(notes.dataset.sharedApp).toBe("notes");
+    const sketchbook = row(`app:${SKETCHBOOK.id}:sketchbook`);
+    expect(sketchbook.dataset.shareKey).toBe(SKETCHBOOK.id);
+    expect(sketchbook.dataset.sharedApp).toBe("sketchbook");
     // An app wears its monogram tile where a workspace wears its dot.
-    expect(notes.querySelector("[data-monogram]")).not.toBeNull();
-    expect(notes.querySelector("[data-workspace-swatch]")).toBeNull();
-    notes.click();
-    expect(openSharedWorkspace).toHaveBeenLastCalledWith(ORCHARD.id, "notes");
+    expect(sketchbook.querySelector("[data-monogram]")).not.toBeNull();
+    expect(sketchbook.querySelector("[data-workspace-swatch]")).toBeNull();
+    sketchbook.click();
+    expect(openSharedWorkspace).toHaveBeenLastCalledWith(SKETCHBOOK.id, "sketchbook");
     expect(shell.isWorkspaceSwitcherOpen).toBe(false);
   });
 
@@ -974,8 +1025,6 @@ describe("the workspace menu's shared rows", () => {
     expect(orchard.getAttribute("aria-current")).toBe("true");
     expect(orchard.classList.contains("!bg-fill-subtle")).toBe(true);
     expect(endsWithCheck(orchard)).toBe(true);
-    // Its app is another place to go.
-    expect(row(`app:${ORCHARD.id}:notes`).getAttribute("aria-current")).toBeNull();
     clickRow(`shared:${ORCHARD.id}`);
 
     expect(openSharedWorkspace).not.toHaveBeenCalled();
@@ -983,18 +1032,29 @@ describe("the workspace menu's shared rows", () => {
   });
 
   it("marks the shared app open on its own, and closes on a click on its row without opening it again", async () => {
+    const shell = makeShell(EVERYTHING, SKETCHBOOK.id);
+    const openSharedWorkspace = vi.spyOn(shell, "openSharedWorkspace").mockResolvedValue(undefined);
+    await openMenu(shell);
+
+    const sketchbook = row(`app:${SKETCHBOOK.id}:sketchbook`);
+    expect(sketchbook.getAttribute("aria-current")).toBe("true");
+    expect(sketchbook.classList.contains("!bg-fill-subtle")).toBe(true);
+    expect(endsWithCheck(sketchbook)).toBe(true);
+    clickRow(`app:${SKETCHBOOK.id}:sketchbook`);
+
+    expect(openSharedWorkspace).not.toHaveBeenCalled();
+    expect(shell.isWorkspaceSwitcherOpen).toBe(false);
+  });
+
+  it("keeps the app on screen on a click on its workspace's row, which only closes the menu", async () => {
     const shell = makeShell(EVERYTHING, ORCHARD.id);
     shell.stores.workspaces.chooseSharedLink(ORCHARD.id, NOTES_LINK, null);
     const openSharedWorkspace = vi.spyOn(shell, "openSharedWorkspace").mockResolvedValue(undefined);
     await openMenu(shell);
 
-    const notes = row(`app:${ORCHARD.id}:notes`);
-    expect(notes.getAttribute("aria-current")).toBe("true");
-    expect(notes.classList.contains("!bg-fill-subtle")).toBe(true);
-    expect(endsWithCheck(notes)).toBe(true);
-    // The workspace it belongs to is another place to go.
-    expect(row(`shared:${ORCHARD.id}`).getAttribute("aria-current")).toBeNull();
-    clickRow(`app:${ORCHARD.id}:notes`);
+    expect(row(`shared:${ORCHARD.id}`).getAttribute("aria-current")).toBe("true");
+    expect(navKeys()).not.toContain(`app:${ORCHARD.id}:notes`);
+    clickRow(`shared:${ORCHARD.id}`);
 
     expect(openSharedWorkspace).not.toHaveBeenCalled();
     expect(shell.isWorkspaceSwitcherOpen).toBe(false);

@@ -11,7 +11,8 @@ A *flyout* is a surface that hangs from one of the bar's buttons, joined to it, 
 The *workspace on screen* is the workspace the window shows, and it stays the workspace on screen while a flyout or a modal floats over it.
 
 A workspace is the account's *own* when the account owns it.
-A workspace is *shared with* the account when another person owns it and a share lets the account open the whole of it, and an *app shared with* the account is one app of another person's workspace that a share lets the account open in its own right.
+A workspace is *shared with* the account when another person owns it and a share lets the account open the whole of it, and an *app shared with* the account is one app of another person's workspace that a share lets the account open in its own right, when no share lets the account open the whole of that workspace.
+A workspace shared with the account holds its apps: they are reached through the workspace, whichever was shared first.
 A share is *listed* once the account has accepted it, or when it is a link the account pasted; a share the account has not answered, or has declined, is an invitation, which `home-page/` specifies.
 The switchers and Settings show listed shares only.
 

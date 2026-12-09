@@ -131,10 +131,8 @@ export function workspaceSwitcherRows(shell: ShellState, query: string): Workspa
       matchesQuery(query, app.name, isSharedEntry(app.entry) ? ownerOf(app.entry) : ""),
     ),
     currentOwnedId: owned.find((entry) => entry.id === displayedAgentId)?.id ?? null,
-    // A shared workspace is "on screen" only while its shell is: one of its apps open alone leaves the workspace
-    // itself a place to go.
-    currentSharedWorkspace:
-      listed.workspaceShares.find((entry) => entry === displayedShared && displayedSharedApp === null) ?? null,
+    // A workspace shared whole holds its apps, so it is on screen while the frame shows any of its links.
+    currentSharedWorkspace: listed.workspaceShares.find((entry) => entry === displayedShared) ?? null,
     currentSharedApp:
       listed.sharedApps.find((app) => app.entry === displayedShared && app.target.app === displayedSharedApp) ?? null,
   };

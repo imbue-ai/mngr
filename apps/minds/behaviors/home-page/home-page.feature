@@ -129,7 +129,7 @@ Feature: Home page routing
     Then the workspace's app is an icon under "Your apps", wearing its registered icon (or a monogram of its name) and the workspace's name
     And choosing it opens the workspace on that app
     And the shared app is an icon under "Apps shared with you", wearing a monogram, the sharer's face, and a "From" tooltip
-    And an app of a shared workspace that its owner granted in its own right is an icon there too, beside the workspace's card
+    And an app of a workspace shared with the account is not an icon there, even one its owner also shared on its own: the workspace's card reaches it
     And under the shared apps an input takes an app link they were given, in place of an empty state
     And system apps (chat, terminal, files, routines) are listed under neither
 

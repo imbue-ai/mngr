@@ -430,7 +430,7 @@ describe("invitations", () => {
     ]);
   });
 
-  it("invites to a workspace, not an app, when the owner also granted one of its apps in its own right, and lists that app as an icon once joined", () => {
+  it("invites to a workspace, not an app, when the owner also granted one of its apps in its own right, and lists no icon for that app once joined", () => {
     const share = sharedWorkspace();
     const targets = share.targets.map((target) => (target.app === "notes" ? { ...target, is_granted_as_app: true } : target));
     const invited = initPageWithShares(sharedEntry({ targets }));
@@ -444,7 +444,7 @@ describe("invitations", () => {
     const workspaces = accepted.view();
     expect(withAttr(required(byId(workspaces, "landing-shared-with-me")), "data-share-key")).toHaveLength(1);
     selectTab(workspaces, "apps");
-    expect(appIcons(accepted.view()).map((icon) => [attrsOf(icon).name, attrsOf(icon)["data-app-name"]])).toEqual([["Notes", "notes"]]);
+    expect(appIcons(accepted.view())).toEqual([]);
   });
 
   it("joins by opening the share's primary target through the shell: the shell for a workspace, the app for an app share", async () => {

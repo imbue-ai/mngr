@@ -1574,8 +1574,8 @@ export const LandingPage: m.ClosureComponent = () => {
   }
 
   /** "Apps shared with you": the apps of shares that are neither invitations nor declined (every target of an app
-   * share, and the directly granted apps of a workspace share), and the pasted-link input, which stands in for an
-   * empty state (an app link someone gave you is added here). */
+   * share; a workspace share's apps are reached through its card alone), and the pasted-link input, which stands in
+   * for an empty state (an app link someone gave you is added here). */
   function sharedAppsSection(sharedApps: readonly SharedApp[]): m.Children {
     return m("section", { "data-home-section": "shared-apps" }, [
       sectionHead("Apps shared with you"),
