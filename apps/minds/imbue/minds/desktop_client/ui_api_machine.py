@@ -78,6 +78,7 @@ from imbue.minds.desktop_client.ui_api_passthrough import workspace_not_located_
 from imbue.minds.desktop_client.ui_auth import is_ui_request_authenticated
 from imbue.mngr.primitives import AgentId
 from imbue.mngr_latchkey.core import LatchkeyError
+from imbue.mngr_latchkey.core import SignInMethod
 from imbue.mngr_latchkey.remote.errors import MachineOperationOwnedError
 from imbue.mngr_latchkey.store import LatchkeyStoreError
 
@@ -141,6 +142,9 @@ class _SignInBody(OperationBody):
     service: str = Field(min_length=1, description="The service to sign in to")
     account: str | None = Field(description="The account to sign in again, or null for one the browser names")
     is_new_account: StrictBool = Field(description="Whether another account is being added to a service that has one")
+    method: SignInMethod | None = Field(
+        description="The way to sign in to the service in place of its own sign-in, or null for its own"
+    )
 
 
 def refusal_answer(error: OperationRefusedError) -> Response:
@@ -386,7 +390,15 @@ def _handle_policy_revoke(agent_id: str) -> Response:
 
 def _sign_in(context: OperationContext, agent_id: str) -> OperationAnswer:
     body = parse_operation_body(_SignInBody)
-    answer = run_sign_in(context, get_state().sign_ins, agent_id, body.service, body.account, body.is_new_account)
+    answer = run_sign_in(
+        context,
+        get_state().sign_ins,
+        agent_id,
+        body.service,
+        body.account,
+        body.is_new_account,
+        body.method,
+    )
     return answer.status_code, answer.body
 
 

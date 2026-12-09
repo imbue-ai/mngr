@@ -36,6 +36,7 @@
 
 import type { ErrorRemedy } from "../generated/ui";
 import { findScope } from "../machine/catalogReading";
+import { GITHUB_APP_SIGN_IN_METHOD, isGithubAppAccount, isGithubAppOffered } from "../machine/githubApp";
 import {
   baseApiUrlForDomain,
   buildCustomServiceDialog,
@@ -486,6 +487,11 @@ export class InboxModel {
    * through the browser, on a service that offers both. The sign-in is the
    * default; this only counts while `isManualCredentialEntryOffered()`. */
   isManualCredentialEntryChosen = false;
+  /** Whether the user chose, in the dialog's Advanced section, to sign in to
+   * GitHub through the GitHub app or with a created token. Null until they
+   * choose, which leaves it to how the selected account is held; this only
+   * counts while `isGithubAppOffered()`. */
+  private isGithubAppChosen: boolean | null = null;
   /** Ids whose deny POST is in flight, so a re-selection never lands back on one. */
   denyingIds = new Set<string>();
   /** Whether the check of the selected request's stored accounts is still
@@ -704,6 +710,7 @@ export class InboxModel {
     this.manualCredentialValues = {};
     this.manualAccountName = "";
     this.isManualCredentialEntryChosen = false;
+    this.isGithubAppChosen = null;
     this.isProgressShown = false;
     this.isAccountCheckRunning = false;
     this.material = null;
@@ -965,6 +972,36 @@ export class InboxModel {
     this.redraw();
   }
 
+  /** Whether the dialog offers the GitHub app as the way to sign in: the
+   * request is for GitHub, and Approve is about to run a browser sign-in. */
+  isGithubAppOffered(): boolean {
+    const detail = this.detail;
+    if (detail === null || detail.kind !== "predefined") return false;
+    return isGithubAppOffered(detail.service_name, this.platform.capabilities) && this.isBrowserSignInPending();
+  }
+
+  /** Whether the sign-in Approve is about to run authorizes the GitHub app.
+   * Creating a token is the default. An account the machine holds through the
+   * app is signed in to through it again, so that signing in again does not
+   * widen what the account's credential reaches, until the user says otherwise. */
+  isGithubAppSignInPending(): boolean {
+    if (!this.isGithubAppOffered()) return false;
+    if (this.isGithubAppChosen !== null) return this.isGithubAppChosen;
+    const material = this.material;
+    if (material === null || material.kind !== "THIRD_PARTY") return false;
+    const snapshot = (this.approvalProgress?.state ?? material.state).snapshot;
+    return isGithubAppAccount(snapshot, this.selectedAccount);
+  }
+
+  /** Sign in through the GitHub app, or back to a created token. A sign-in
+   * that failed is an attempt now abandoned, so its notice goes. */
+  chooseGithubApp(isChosen: boolean): void {
+    this.isGithubAppChosen = isChosen;
+    this.approvalError = null;
+    this.approvalRemedy = null;
+    this.redraw();
+  }
+
   /** The credential form to render, if the selected account needs one. It is
    * part of the detail, so it shows up front rather than after a first Approve
    * -- unless the service can also sign in through a browser, which is the
@@ -1218,6 +1255,9 @@ export class InboxModel {
     const detail = this.detail;
     if (detail === null || !this.isBrowserSignInPending()) return false;
     if (detail.kind === "custom_service") return !detail.is_system_browser_login_supported;
+    // On a computer the GitHub app is authorized in the user's own browser,
+    // another account of it included, which no catalog says of the service.
+    if (this.isGithubAppSignInPending()) return false;
     if (detail.kind !== "predefined" || !detail.is_system_browser_login_supported) return true;
     // The user's own browser serves the first sign-in and a stored account's
     // re-sign-in. Adding an account to a connected service (whether through
@@ -1337,6 +1377,7 @@ export class InboxModel {
       isProxyOn: this.isProxyOn,
       useLimit: this.approvalUseLimit,
       typed,
+      signInMethod: this.isGithubAppSignInPending() ? GITHUB_APP_SIGN_IN_METHOD : null,
       onSignInRunning: (isRunning) => {
         this.isSignInRunning = isRunning;
         this.signInWorkspaceId = isRunning ? material.request.workspace_id : null;

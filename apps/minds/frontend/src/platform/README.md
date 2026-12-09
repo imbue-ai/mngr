@@ -273,6 +273,7 @@ A failure of the remember step fails nothing, and the session stays to say that 
 A session whose time ran out starts over in another sandbox, and ending a sign-in ends the sandbox's browser and destroys the sandbox.
 The flow's own refusals have codes too: `SANDBOX_UNAVAILABLE`, `SANDBOX_LIMIT`, `SANDBOX_NOT_REACHED` and `SANDBOX_EXPIRED`, and a login that failed or was ended is refused with the desktop's `SIGN_IN_FAILED` and `SIGN_IN_CANCELLED`.
 A machine whose doorway does not name `credentials.add` is refused before a sandbox is claimed (`OPERATION_NOT_SERVED`).
+A sign-in that names a `method` (GitHub's `APP`, `src/machine/githubApp.ts`) names it only to a sandbox whose health lists that method for the service (`sign_in_methods`): one from before methods ignores the field and would run the service's own sign-in in its place, so it is given up and the sign-in is refused with `SIGN_IN_FAILED`.
 `web/signin/fakeSandbox.testing.ts` stands in for a sandbox, and `web/fakeConnector.testing.ts` for the connector that lends one.
 
 **A change the machine did not confirm.**

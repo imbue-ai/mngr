@@ -51,6 +51,8 @@ import {
   browserAvailable,
   credentialsSignIn,
   desktopEgress,
+  githubAvailable,
+  githubConnection,
   paneRoutes,
   pathSync,
   permissionsView,
@@ -59,6 +61,7 @@ import {
   slackConnection,
   snapshotShowing,
   thisComputerAnswer,
+  tokenSignIn,
 } from "./workspacePermissions.testing";
 import type { PaneReads } from "./workspacePermissions.testing";
 import {
@@ -69,6 +72,7 @@ import {
   LOCAL_FILES_SECTION,
   PermissionsModel,
   connectActionFor,
+  connectCredentialsRowKey,
   connectServiceRowKey,
   connectionSectionId,
   connectorToggleRowKey,
@@ -76,6 +80,7 @@ import {
   disconnectRowKey,
   fileSharingAccessLabel,
   folderSyncConflictLabel,
+  hasCredentialAlternative,
   isCredentialFormComplete,
   folderSyncMirrorWarning,
   isPathSyncLive,
@@ -1767,7 +1772,7 @@ describe("PermissionsModel connect", () => {
       {
         url: ROUTES.signIn,
         method: "POST",
-        body: { service: "notion", account: null, is_new_account: false },
+        body: { service: "notion", account: null, is_new_account: false, method: null },
       },
     ]);
     expect(model.data).toEqual(withNotion);
@@ -1813,7 +1818,33 @@ describe("PermissionsModel connect", () => {
       service: "slack",
       account: null,
       is_new_account: true,
+      method: null,
     });
+  });
+
+  it("signs in to GitHub through the GitHub app when that is what is asked, and ends as the other sign-in does", async () => {
+    const github = githubConnection({ account: "octocat" });
+    const withGithub = permissionsView({ connections: [github], available_connections: [] });
+    const { model, requests } = makeModel((url) =>
+      url === ROUTES.signIn
+        ? signedIn(withGithub, "octocat")
+        : okWith(snapshotShowing(permissionsView({ connections: [], available_connections: [githubAvailable()] }))),
+    );
+    await model.load();
+    model.openCredentialForm("github");
+
+    const section = await model.connectGithubApp();
+
+    expect(postsOf(requests)[0].body).toEqual({
+      service: "github",
+      account: null,
+      is_new_account: false,
+      method: "APP",
+    });
+    expect(section).toBe("conn:github:octocat");
+    // The service is connected, so its other ways to connect are put away.
+    expect(model.credentialFormServiceName).toBeNull();
+    expect(model.signInServiceName).toBeNull();
   });
 
   it("keeps a flip made during the sign-in behind it, so the sign-in's snapshot never undoes the flip", async () => {
@@ -2061,6 +2092,12 @@ describe("connect action", () => {
     ).toBe("unconnectable");
   });
 
+  it("still signs a service in that takes a token as well, and offers the token as the other way", () => {
+    expect(connectActionFor(tokenSignIn())).toBe("browser_sign_in");
+    expect(hasCredentialAlternative(tokenSignIn())).toBe(true);
+    expect(hasCredentialAlternative(BROWSER_SIGN_IN)).toBe(false);
+  });
+
   it("holds the form back until every value, and any name it needs, is there", () => {
     const signIn = credentialsSignIn();
     expect(
@@ -2137,7 +2174,7 @@ describe("PermissionsModel connect with credentials", () => {
     expect(model.data).toEqual(connected);
     expect(section).toBe("conn:aws:work");
     expect(model.credentialFormServiceName).toBeNull();
-    expect(model.isRowBusy(connectServiceRowKey("aws"))).toBe(false);
+    expect(model.isRowBusy(connectCredentialsRowKey("aws"))).toBe(false);
   });
 
   it("stores a service's first account as the unnamed default, whatever name was typed", async () => {
@@ -2187,7 +2224,7 @@ describe("PermissionsModel connect with credentials", () => {
     });
     // Typing the name is the fix, so there is no bug to report.
     expect(model.isCredentialErrorReportable).toBe(false);
-    expect(model.isRowBusy(connectServiceRowKey("aws"))).toBe(false);
+    expect(model.isRowBusy(connectCredentialsRowKey("aws"))).toBe(false);
     expect(model.credentialFormServiceName).toBe("aws");
     expect(model.credentialValues).toEqual({
       "access-key-id": "AKIA",
@@ -2280,6 +2317,74 @@ describe("PermissionsModel connect with credentials", () => {
       "access-key-id": "AKIA",
       "secret-access-key": "expired",
     });
+  });
+
+  it("stores a token for a service that also signs in, without reading as its sign-in", async () => {
+    const offered = permissionsView({ connections: [], available_connections: [githubAvailable()] });
+    const github = githubConnection();
+    const connected = permissionsView({ connections: [github], available_connections: [] });
+    let answerAdd: (response: StubResponse) => void = () => undefined;
+    const { model, requests } = makeModel((url) =>
+      url === ROUTES.addCredentials
+        ? new Promise<StubResponse>((resolve) => {
+            answerAdd = resolve;
+          })
+        : snapshotOf(offered),
+    );
+    await model.load();
+    model.openCredentialForm("github");
+    model.credentialValues = { token: " ghp_example " };
+
+    const connecting = model.connectWithCredentials("github");
+    await settle();
+
+    // The row's sign-in button sits beside the form, and is not what is running.
+    expect(model.isRowBusy(connectCredentialsRowKey("github"))).toBe(true);
+    expect(model.isRowBusy(connectServiceRowKey("github"))).toBe(false);
+    expect(model.signInServiceName).toBeNull();
+    answerAdd(leaving(connected));
+
+    expect(await connecting).toBe("conn:github:");
+    expect(postsOf(requests)).toEqual([
+      {
+        url: ROUTES.addCredentials,
+        method: "POST",
+        body: { service: "github", account: "", values: { token: "ghp_example" } },
+      },
+    ]);
+    expect(model.credentialFormServiceName).toBeNull();
+  });
+
+  it("puts a service's token form away once its sign-in connected it", async () => {
+    const offered = permissionsView({ connections: [], available_connections: [githubAvailable()] });
+    const github = githubConnection();
+    const connected = permissionsView({ connections: [github], available_connections: [] });
+    const { model } = makeModel((url) => (url === ROUTES.signIn ? signedIn(connected) : snapshotOf(offered)));
+    await model.load();
+    model.openCredentialForm("github");
+    model.credentialValues = { token: "ghp_example" };
+
+    await model.connectService("github");
+
+    expect(model.credentialFormServiceName).toBeNull();
+    expect(model.credentialValues).toEqual({});
+  });
+
+  it("keeps a service's token form when its sign-in did not finish", async () => {
+    const offered = permissionsView({ connections: [], available_connections: [githubAvailable()] });
+    const { model } = makeModel((url) =>
+      url === ROUTES.signIn
+        ? refused(409, { code: "SIGN_IN_CANCELLED", error: "The sign-in was cancelled.", detail: null })
+        : snapshotOf(offered),
+    );
+    await model.load();
+    model.openCredentialForm("github");
+    model.credentialValues = { token: "ghp_example" };
+
+    await model.connectService("github");
+
+    expect(model.credentialFormServiceName).toBe("github");
+    expect(model.credentialValues).toEqual({ token: "ghp_example" });
   });
 
   it("resolves to nothing when the stored credentials produced no new connection", async () => {

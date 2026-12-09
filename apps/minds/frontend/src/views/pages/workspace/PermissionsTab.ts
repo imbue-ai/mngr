@@ -29,6 +29,7 @@ import {
 } from "../../components/ConnectorRisk";
 import { InlineError } from "../../components/errorDesign";
 import { TextInput } from "../../components/FormControls";
+import { renderGithubAppNote } from "../../components/GithubAppNote";
 import { Icon16 } from "../../components/Icon";
 import { renderImplicitPermissionsHint } from "../../components/ImplicitPermissionsHint";
 import { SectionHeader } from "../../components/Layout";
@@ -48,10 +49,13 @@ import type {
   FolderSyncState,
   PermissionConnection,
   SelfPermissionToggle,
+  ServiceSignIn,
   SharedPath,
   WaitingPermissionRequest,
   WorkspacePermissionsView,
 } from "../../../machine/views";
+import { describeCredentialInputs } from "../../../machine/credentialsForm";
+import { isGithubAppOffered } from "../../../machine/githubApp";
 import { limitedGrantLabel, limitedGrantNote } from "../../../machine/wording";
 import type { PermissionsModel } from "../../../models/workspacePermissions";
 import type { ClientPermissionsModel } from "../../../models/clientPermissions";
@@ -71,6 +75,7 @@ import {
   THIS_COMPUTER_SECTION,
   WAITING_SECTION,
   connectActionFor,
+  connectCredentialsRowKey,
   connectServiceRowKey,
   connectionSectionId,
   connectorToggleRowKey,
@@ -87,6 +92,7 @@ import {
   folderSyncRetryRowKey,
   folderSyncToggleRowKey,
   pathRemoveRowKey,
+  hasCredentialAlternative,
   isCredentialFormComplete,
   resolvePermissionsSection,
   disconnectRowKey,
@@ -1034,7 +1040,10 @@ function connectedServices(connections: PermissionConnection[]): AvailableConnec
  * What the action does depends on the service: a browser sign-in POSTs the
  * settings page's route, while a service connected by typed credentials (one
  * latchkey cannot sign in to, or any that takes them on a client with no
- * browser to sign in with) opens its credential form under the row instead. */
+ * browser to sign in with) opens its credential form under the row instead.
+ * A sign-in that takes a token as well opens that form from the arrow ahead
+ * of its button, which for GitHub also leads to the sign-in through the
+ * Imbue Studio GitHub app. */
 function renderCatalogList(
   model: PermissionsModel,
   services: AvailableConnection[],
@@ -1112,40 +1121,156 @@ function renderCatalogAction(
     },
     isBusy ? "Waiting for sign-in..." : actionLabel,
   );
-  // A sign-in the user gave up on is ended from here: the browser it waits
-  // on may be long gone.
-  if (model.signInServiceName !== service.service_name) return connectButton;
+  const isSignInRunning = model.signInServiceName === service.service_name;
+  const hasAlternative = hasCredentialAlternative(service.sign_in) || isGithubAppConnectOffered(service);
+  if (!isSignInRunning && !hasAlternative) return connectButton;
   return m("div", { class: "flex items-center gap-2 shrink-0" }, [
-    m(
-      Button,
-      {
-        variant: "ghost",
-        size: "md",
-        "data-perm-connect-cancel": service.service_name,
-        onclick: () => void model.cancelSignIn(),
-      },
-      "Cancel",
-    ),
+    // The other ways to connect: a faint arrow ahead of the button, so the
+    // sign-in stays the one obvious action and every row's button keeps the
+    // same edge.
+    hasAlternative ? renderAdvancedConnectArrow(model, service, attrs.disabled) : null,
+    // A sign-in the user gave up on is ended from here: the browser it waits
+    // on may be long gone.
+    isSignInRunning
+      ? m(
+          Button,
+          {
+            variant: "ghost",
+            size: "md",
+            "data-perm-connect-cancel": service.service_name,
+            onclick: () => void model.cancelSignIn(),
+          },
+          "Cancel",
+        )
+      : null,
     connectButton,
   ]);
 }
 
+/** The heading of the form that takes a service's token in place of its sign-in. */
+function connectWithCredentialsLabel(signIn: ServiceSignIn): string {
+  return `Advanced: connect with ${describeCredentialInputs(signIn.credential_parameters).nounPhrase}`;
+}
+
+const GITHUB_APP_CONNECT_LABEL = "Advanced: connect with the Imbue Studio GitHub app";
+
+/** Whether the row offers the sign-in through the GitHub app beside its own. */
+function isGithubAppConnectOffered(service: AvailableConnection): boolean {
+  return service.sign_in.is_browser_supported && isGithubAppOffered(service.service_name, getPlatform().capabilities);
+}
+
+/** What the arrow ahead of a sign-in's button leads to. */
+function advancedConnectLabel(service: AvailableConnection): string {
+  if (!isGithubAppConnectOffered(service)) return connectWithCredentialsLabel(service.sign_in);
+  if (!hasCredentialAlternative(service.sign_in)) return GITHUB_APP_CONNECT_LABEL;
+  const inputs = describeCredentialInputs(service.sign_in.credential_parameters);
+  return `Advanced: connect with the Imbue Studio GitHub app or ${inputs.nounPhrase}`;
+}
+
+/** The arrow ahead of a sign-in's button, which opens and shuts the other
+ * ways to connect the service: a token in place of the sign-in, and for
+ * GitHub the sign-in through the GitHub app. */
+function renderAdvancedConnectArrow(
+  model: PermissionsModel,
+  service: AvailableConnection,
+  isDisabled: boolean,
+): m.Children {
+  const isFormOpen = model.credentialFormServiceName === service.service_name;
+  return m(
+    Button,
+    {
+      variant: "ghost",
+      size: "icon",
+      "data-perm-connect-advanced": service.service_name,
+      "aria-label": `More ways to connect ${service.display_name}`,
+      "aria-expanded": isFormOpen ? "true" : "false",
+      "data-tooltip": advancedConnectLabel(service),
+      disabled: isDisabled,
+      onclick: () => {
+        model.clearWriteError();
+        if (isFormOpen) model.closeCredentialForm();
+        else model.openCredentialForm(service.service_name);
+      },
+    },
+    m(Icon16, { name: "chevron-down-small", extra: "text-tertiary" }),
+  );
+}
+
 /** What the credential form opens on: why the values are typed in, and where
- * they are kept. A client with no computer keeps nothing itself. */
-function credentialFormIntro(service: AvailableConnection): string {
+ * they are kept. A client with no computer keeps nothing itself. A service
+ * that also signs in is headed as the other way to connect it, and names
+ * what it takes rather than "credentials". */
+function renderCredentialFormIntro(service: AvailableConnection): m.Children {
+  const where = getPlatform().capabilities.hasComputer
+    ? "stored on this computer."
+    : "stored for this workspace, and not in this browser.";
+  if (hasCredentialAlternative(service.sign_in)) {
+    const inputs = describeCredentialInputs(service.sign_in.credential_parameters);
+    const isSingle = service.sign_in.credential_parameters.length === 1;
+    return [
+      m("p", { class: "type-label text-secondary" }, connectWithCredentialsLabel(service.sign_in)),
+      m(
+        "p",
+        { class: "type-helper text-secondary" },
+        `Get ${inputs.nounPhrase} from ${service.display_name} and ${inputs.verb.toLowerCase()} ${inputs.pronoun} ` +
+          `here. Imbue Studio connects with ${inputs.pronoun} instead of signing in — ` +
+          `${isSingle ? "it is" : "they are"} ${where}`,
+      ),
+    ];
+  }
   const why = service.sign_in.is_browser_sign_in_missing
     ? `Imbue Studio needs ${service.display_name}'s credentials.`
     : `${service.display_name} can't be signed in to through a browser, so Imbue Studio needs its credentials.`;
-  const where = getPlatform().capabilities.hasComputer
-    ? "they are stored on this computer."
-    : "they are stored for this workspace, and not in this browser.";
-  return `${why} Get them from the provider and fill them in — ${where}`;
+  return m(
+    "p",
+    { class: "type-body text-secondary" },
+    `${why} Get them from the provider and fill them in — they are ${where}`,
+  );
 }
 
-/** The credential form for a service connected by typed credentials: one input
- * per value its own command asks for, plus a name for the account when the service
- * already has one. The command itself is never shown -- Imbue Studio runs it, so it is
- * not something the user has to know about. */
+/** The sign-in to GitHub through the Imbue Studio GitHub app, as the first of
+ * the other ways to connect it. The row's own button says that a sign-in is
+ * running, and offers to end it, whichever of the two was started. */
+function renderGithubAppConnect(
+  model: PermissionsModel,
+  service: AvailableConnection,
+  actionLabel: string,
+  selectSection: (section: string) => void,
+): m.Children {
+  const rowKey = connectServiceRowKey(service.service_name);
+  const connect = (): void => {
+    void model.connectGithubApp(connect).then((section) => {
+      if (section !== null) selectSection(section);
+    });
+  };
+  return m("div", { "data-perm-github-app": service.service_name, class: "flex flex-col gap-2" }, [
+    m("p", { class: "type-label text-secondary" }, GITHUB_APP_CONNECT_LABEL),
+    renderGithubAppNote(),
+    m(
+      "div",
+      m(
+        Button,
+        {
+          variant: "secondary",
+          size: "md",
+          "data-perm-connect-github-app": service.service_name,
+          disabled: model.isRowBusy(rowKey) || isLockedByAnotherWrite(model, rowKey),
+          onclick: connect,
+        },
+        `${actionLabel} with the GitHub app`,
+      ),
+    ),
+  ]);
+}
+
+/** What opens under a service's row: its credential form, and for GitHub the
+ * sign-in through the GitHub app ahead of it.
+ *
+ * The form is one input per value the service's own command asks for, plus a
+ * name for the account when the service already has one. It is the only way
+ * to connect a service with no browser sign-in, and the other way for one that
+ * takes a token as well. The command itself is never shown -- Imbue Studio runs
+ * it, so it is not something the user has to know about. */
 function renderCredentialForm(
   model: PermissionsModel,
   service: AvailableConnection,
@@ -1153,18 +1278,34 @@ function renderCredentialForm(
   selectSection: (section: string) => void,
 ): m.Children {
   const signIn = service.sign_in;
-  const rowKey = connectServiceRowKey(service.service_name);
+  const rowKey = connectCredentialsRowKey(service.service_name);
   const isBusy = model.isRowBusy(rowKey);
   const isLocked = isLockedByAnotherWrite(model, rowKey);
   const isComplete = isCredentialFormComplete(signIn, model.credentialValues, model.credentialAccountName);
+  // Beside a sign-in the button says which of the two ways it is.
+  const submitLabel = hasCredentialAlternative(signIn)
+    ? `${actionLabel} with ${describeCredentialInputs(signIn.credential_parameters).demonstrative}`
+    : actionLabel;
+  // A refused credential is reported in the form, so nothing shuts it while
+  // either of the row's connects is running.
+  const isConnectRunning = isBusy || model.isRowBusy(connectServiceRowKey(service.service_name));
+  const githubApp = isGithubAppConnectOffered(service)
+    ? renderGithubAppConnect(model, service, actionLabel, selectSection)
+    : null;
+  const boxAttrs = {
+    "data-perm-credential-form": service.service_name,
+    class: "mb-3 rounded-md border border-default bg-fill-subtle p-3 flex flex-col gap-2",
+  };
+  // GitHub's sign-in through the app stands alone when the service's token
+  // could not be asked for.
+  if (githubApp !== null && signIn.credential_parameters.length === 0) return m("div", boxAttrs, githubApp);
   return m(
     "div",
-    {
-      "data-perm-credential-form": service.service_name,
-      class: "mb-3 rounded-md border border-default bg-fill-subtle p-3 flex flex-col gap-2",
-    },
+    boxAttrs,
     [
-      m("p", { class: "type-body text-secondary" }, credentialFormIntro(service)),
+      githubApp,
+      githubApp === null ? null : m("div", { class: "my-1 border-t border-subtle" }),
+      renderCredentialFormIntro(service),
       ...signIn.credential_parameters.map((parameter) =>
         m("label", { class: "flex flex-col gap-1" }, [
           m("span", { class: "type-label text-secondary" }, parameter.label),
@@ -1217,11 +1358,17 @@ function renderCredentialForm(
               });
             },
           },
-          isBusy ? "Connecting..." : actionLabel,
+          isBusy ? "Connecting..." : submitLabel,
         ),
         m(
           Button,
-          { variant: "ghost", size: "md", disabled: isBusy, onclick: () => model.closeCredentialForm() },
+          {
+            variant: "ghost",
+            size: "md",
+            "data-perm-credential-cancel": service.service_name,
+            disabled: isConnectRunning,
+            onclick: () => model.closeCredentialForm(),
+          },
           "Cancel",
         ),
       ]),

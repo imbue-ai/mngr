@@ -34,6 +34,7 @@ const SLACK: CredentialsSignInBody = {
   service: "slack",
   account: null,
   is_new_account: false,
+  method: null,
 };
 
 const MACHINE_STATE = "bWFjaGluZS1zdGF0ZQ==";
@@ -209,6 +210,7 @@ describe("a sign-in from start to end", () => {
         account: null,
         is_new_account: false,
         registration: null,
+        method: null,
       },
     ]);
     expect(bodiesOf(machine, ADD)).toEqual([
@@ -340,6 +342,7 @@ describe("a sign-in from start to end", () => {
       service: "custom_https_api_example_com",
       account: null,
       is_new_account: false,
+      method: null,
     });
 
     expect(sandbox().signIns).toEqual([
@@ -348,6 +351,7 @@ describe("a sign-in from start to end", () => {
         account: null,
         is_new_account: false,
         registration,
+        method: null,
       },
     ]);
     expect(session()?.service).toBe("https://api.example.com/");
@@ -356,7 +360,12 @@ describe("a sign-in from start to end", () => {
   it("asks the sandbox for a service's unnamed default account with no name", async () => {
     const { sandbox, signingIn } = await scene();
 
-    await signingIn({ service: "slack", account: "", is_new_account: false });
+    await signingIn({
+      service: "slack",
+      account: "",
+      is_new_account: false,
+      method: null,
+    });
 
     expect(sandbox().signIns).toEqual([
       {
@@ -364,6 +373,7 @@ describe("a sign-in from start to end", () => {
         account: null,
         is_new_account: false,
         registration: null,
+        method: null,
       },
     ]);
   });
@@ -378,11 +388,81 @@ describe("a sign-in from start to end", () => {
       service: "nowhere",
       account: null,
       is_new_account: false,
+      method: null,
     });
 
     expect(refusalCodeOf(result)).toBe("UNKNOWN_SERVICE");
     await allDestroyed();
     expect(sandbox().signIns).toEqual([]);
+  });
+
+  const GITHUB_APP: CredentialsSignInBody = {
+    service: "github",
+    account: null,
+    is_new_account: false,
+    method: "APP",
+  };
+
+  function listGithub(machine: Scene["machine"]): void {
+    machine.catalog = machineCatalog([
+      catalogService(),
+      catalogService({ name: "github", display_name: "GitHub" }),
+    ]);
+  }
+
+  it("asks a sandbox that lists the method for the service to sign in by it", async () => {
+    const { machine, sandbox, signingIn } = await scene();
+    listGithub(machine);
+
+    await signingIn(GITHUB_APP);
+
+    expect(sandbox().signIns).toEqual([
+      {
+        service: "github",
+        account: null,
+        is_new_account: false,
+        registration: null,
+        method: "APP",
+      },
+    ]);
+  });
+
+  it.each([
+    ["from before methods, which lists none", null],
+    ["that lists the method for another service alone", { slack: ["APP"] }],
+    ["that lists another method for the service", { github: ["OTHER"] }],
+  ])("refuses a sign-in by a method in a sandbox %s, which would run the service's own, and gives the sandbox up", async (_which, listed) => {
+    const { machine, browser, workspaceId, session, sandbox, signIn, allDestroyed } =
+      await scene();
+    listGithub(machine);
+    browser.platform.machine.credentials.prepareSignIn(workspaceId);
+    await until(() => (session()?.frameUrl ?? null) !== null);
+    sandbox().signInMethods = listed;
+
+    const result = await signIn(GITHUB_APP);
+
+    expect(refusalCodeOf(result)).toBe("SIGN_IN_FAILED");
+    expect(result).toMatchObject({
+      ok: false,
+      body: { detail: expect.stringContaining("cannot sign in to GitHub that way yet") },
+    });
+    expect(sandbox().signIns).toEqual([]);
+    await allDestroyed();
+  });
+
+  it("asks no sandbox for a method that did not say what it can do, and gives it up", async () => {
+    const { machine, browser, workspaceId, session, sandbox, signIn, allDestroyed } =
+      await scene();
+    listGithub(machine);
+    browser.platform.machine.credentials.prepareSignIn(workspaceId);
+    await until(() => (session()?.frameUrl ?? null) !== null);
+    sandbox().dropNext("GET /health");
+
+    const result = await signIn(GITHUB_APP);
+
+    expect(refusalCodeOf(result)).toBe("SANDBOX_NOT_REACHED");
+    expect(sandbox().signIns).toEqual([]);
+    await allDestroyed();
   });
 
   it("draws the page again as the session changes", async () => {
@@ -1090,6 +1170,7 @@ describe("a sign-in of an account that is new", () => {
       service: "slack",
       account: null,
       is_new_account: true,
+      method: null,
     });
     const remember = session()?.remember;
     sandbox().succeed("second");

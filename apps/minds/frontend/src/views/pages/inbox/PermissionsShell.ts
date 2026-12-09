@@ -143,9 +143,9 @@ export interface PermissionsShellAttrs {
    * both sign in through a browser and take typed credentials. Sits right
    * under the credential form, where the choice it changes is. */
   credentialEntrySwitch?: m.Children;
-  /** A footnote under the buttons, behind a hairline and aligned with them:
-   * for what Approve could do instead (a service that would also take a
-   * pasted token). */
+  /** What sits under the buttons, behind a hairline and aligned with them:
+   * what Approve could do instead (a service that would also take a pasted
+   * token, or sign in another way). */
   footer?: m.Children;
   /** Approve's wording, when the kind wants to say what approving will do
    * (a first connection signs in before it grants). Defaults to "Approve". */
@@ -296,7 +296,11 @@ export function PermissionsShell(): m.Component<PermissionsShellAttrs> {
           : null,
         footer === null || footer === undefined
           ? null
-          : m("div", { id: "permissions-footer", class: "border-t border-subtle pt-3 text-right" }, footer),
+          : m(
+              "div",
+              { id: "permissions-footer", class: "border-t border-subtle pt-3 flex flex-col gap-2 text-right" },
+              footer,
+            ),
       ]);
     },
   };

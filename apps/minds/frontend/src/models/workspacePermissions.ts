@@ -24,10 +24,14 @@
 // must not take Sharing or the workspace's own settings down with it.
 //
 // Add connection has two writes, because a service has two ways of being
-// connected: a browser sign-in on this computer, and -- for the services
-// latchkey cannot sign in to, and on a client that has no browser to sign in
-// with -- this pane's own credential form. Both end the same way, on the
-// connection they produced.
+// connected: a browser sign-in on this computer, and this pane's own
+// credential form. The form is the only way for the services latchkey cannot
+// sign in to and on a client that has no browser to sign in with, and the
+// other way, behind the arrow beside the row's button, for a service that
+// signs in and takes a token as well. Both end the same way, on the
+// connection they produced. GitHub has a second sign-in behind that arrow,
+// through the Imbue Studio GitHub app: the sign-in's write, asked to
+// authorize the app.
 //
 // A change that takes access away (a permission turned off, a revocation, an
 // account signed out) may end with the machine not reached on a path the
@@ -37,8 +41,10 @@
 
 import m from "mithril";
 import type { ErrorRemedy, UiFolderSyncCensus } from "../generated/ui";
+import { GITHUB_APP_SIGN_IN_METHOD, GITHUB_SERVICE_NAME } from "../machine/githubApp";
 import {
   connectActionFor,
+  hasCredentialAlternative,
   isCredentialFormComplete,
   typedCredentialValues,
 } from "../machine/credentialsForm";
@@ -102,6 +108,7 @@ import type {
   OperationName,
   PermissionRequest,
   PolicyRouteBody,
+  SignInMethod,
   SnapshotOwnPermission,
 } from "../platform/machine/operations";
 import { refusalCodeOf } from "../platform/machine/sender";
@@ -138,7 +145,7 @@ import {
   readWarmedPermissionsOverview,
 } from "./permissionsPrefetch";
 
-export { connectActionFor, isCredentialFormComplete };
+export { connectActionFor, hasCredentialAlternative, isCredentialFormComplete };
 export type { ConnectAction } from "../machine/credentialsForm";
 
 export type PermissionsLoadStatus =
@@ -259,6 +266,13 @@ export function disconnectRowKey(serviceName: string, account: string): string {
 
 export function connectServiceRowKey(serviceName: string): string {
   return ["connect", serviceName].join("\u0000");
+}
+
+/** Distinct from connectServiceRowKey: a service that takes both shows its
+ * sign-in beside its credential form, and only the one that is running says
+ * so. */
+export function connectCredentialsRowKey(serviceName: string): string {
+  return ["connect-credentials", serviceName].join("\u0000");
 }
 
 /** Busy keys for the controls on one shared path's row. Distinct from each
@@ -1047,6 +1061,22 @@ export class PermissionsModel {
     serviceName: string,
     retry: () => void = () => void this.connectService(serviceName),
   ): Promise<string | null> {
+    return this.signInToService(serviceName, null, retry);
+  }
+
+  /** Sign in to GitHub by authorizing the Imbue Studio GitHub app, in place of
+   * the token `connectService` has created for it. It ends as that one does. */
+  async connectGithubApp(
+    retry: () => void = () => void this.connectGithubApp(),
+  ): Promise<string | null> {
+    return this.signInToService(GITHUB_SERVICE_NAME, GITHUB_APP_SIGN_IN_METHOD, retry);
+  }
+
+  private async signInToService(
+    serviceName: string,
+    method: SignInMethod | null,
+    retry: () => void,
+  ): Promise<string | null> {
     const rowKey = connectServiceRowKey(serviceName);
     if (this.busyRowKeys.has(rowKey)) return null;
     this.busyRowKeys.add(rowKey);
@@ -1066,6 +1096,7 @@ export class PermissionsModel {
           service: serviceName,
           account: null,
           is_new_account: isNewAccount,
+          method,
         }),
       ),
     );
@@ -1100,6 +1131,9 @@ export class PermissionsModel {
       this.redrawImpl();
       return null;
     }
+    // The service is connected, so the other way to connect it is put away.
+    if (this.credentialFormServiceName === serviceName)
+      this.resetCredentialForm();
     this.redrawImpl();
     return this.addedConnectionSection(serviceName, sectionIdsBefore);
   }
@@ -1138,7 +1172,7 @@ export class PermissionsModel {
    * the user typed is cleared: a rejected credential is usually one field away
    * from being right. */
   async connectWithCredentials(serviceName: string): Promise<string | null> {
-    const rowKey = connectServiceRowKey(serviceName);
+    const rowKey = connectCredentialsRowKey(serviceName);
     if (this.busyRowKeys.has(rowKey)) return null;
     const serviceLabel = this.serviceLabelOf(serviceName);
     const signIn =

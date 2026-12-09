@@ -58,6 +58,11 @@ export const BROWSER_SIGN_IN: ServiceSignIn = {
   is_browser_sign_in_missing: false,
 };
 
+/** A browser sign-in that takes a pasted token as well. */
+export function tokenSignIn(overrides: Partial<ServiceSignIn> = {}): ServiceSignIn {
+  return { ...BROWSER_SIGN_IN, credential_parameters: [{ name: "token", label: "Token" }], ...overrides };
+}
+
 export function credentialsSignIn(overrides: Partial<ServiceSignIn> = {}): ServiceSignIn {
   return {
     is_browser_supported: false,
@@ -153,6 +158,16 @@ export function awsAvailable(overrides: Partial<ServiceSignIn> = {}): AvailableC
 /** A catalog service with no account yet, connected through the browser. */
 export function browserAvailable(serviceName: string, displayName: string): AvailableConnection {
   return { service_name: serviceName, display_name: displayName, sign_in: BROWSER_SIGN_IN, is_experimental: false };
+}
+
+/** GitHub with no account yet: signed in to through the browser, or connected with a token. */
+export function githubAvailable(overrides: Partial<ServiceSignIn> = {}): AvailableConnection {
+  return { service_name: "github", display_name: "GitHub", sign_in: tokenSignIn(overrides), is_experimental: false };
+}
+
+/** A connected GitHub account: its service signs in through the browser, or takes a token. */
+export function githubConnection(overrides: Partial<PermissionConnection> = {}): PermissionConnection {
+  return slackConnection({ service_name: "github", display_name: "GitHub", sign_in: tokenSignIn(), ...overrides });
 }
 
 /** An experimental connector's service with no account yet: Strava. */

@@ -15,7 +15,14 @@ import type {
   PermissionRequest,
 } from "../platform/machine/operations";
 import { DENIAL_NOT_RECORDED_TITLE, REGISTRATION_NOT_REMOVED_TITLE } from "../machine/wording";
-import { chromeMissingOutcome, jsonResponse, settle, signInSessionOf, withMachineCredentials } from "../testing";
+import {
+  chromeMissingOutcome,
+  jsonResponse,
+  settle,
+  signInSessionOf,
+  withMachineCredentials,
+  withoutComputer,
+} from "../testing";
 import type { ErrorDialogRequest } from "./errorDialog";
 import type { InboxModelOptions } from "./inbox";
 import {
@@ -896,6 +903,92 @@ describe("InboxModel", () => {
     expect(model.isApproveAllowed()).toBe(true);
   });
 
+  /** GitHub's two accounts, the second of which the machine holds through the GitHub app. */
+  function secondAccountThroughTheApp(): MachineSnapshot {
+    return machineSnapshot({
+      accounts: [
+        { service: "github", account: "alice@x", credential_type: "authorizationBearer" },
+        { service: "github", account: "bob@x", credential_type: "oauth" },
+      ],
+    });
+  }
+
+  it("signs in to GitHub with a created token unless the GitHub app is chosen", async () => {
+    const signInAnswer = answering({
+      [post("credentials/sign-in")]: () => jsonResponse({ snapshot: twoAccountsOf("github"), account: "bob@x" }),
+    });
+    const signInOf = (sent: readonly SentRequest[]): unknown =>
+      writesOf(sent).find((write) => write.path === machineRoute(WORKSPACE, "credentials/sign-in"))?.body;
+
+    const byDefault = await openRequest(githubWorld(), signInAnswer);
+    expect(byDefault.model.isGithubAppOffered()).toBe(true);
+    expect(byDefault.model.isGithubAppSignInPending()).toBe(false);
+    await byDefault.model.approve();
+    expect(signInOf(byDefault.sent)).toEqual({
+      service: "github",
+      account: "bob@x",
+      is_new_account: false,
+      method: null,
+    });
+
+    const throughTheApp = await openRequest(githubWorld(), signInAnswer);
+    throughTheApp.model.chooseGithubApp(true);
+    expect(throughTheApp.model.isGithubAppSignInPending()).toBe(true);
+    await throughTheApp.model.approve();
+    expect(signInOf(throughTheApp.sent)).toEqual({
+      service: "github",
+      account: "bob@x",
+      is_new_account: false,
+      method: "APP",
+    });
+  });
+
+  it("signs an account held through the GitHub app in through it again, until told otherwise", async () => {
+    const { model } = await openRequest(githubWorld({ snapshot: secondAccountThroughTheApp() }));
+
+    // bob@x, the account selected, is the one the app was authorized as.
+    expect(model.isGithubAppSignInPending()).toBe(true);
+    // Another account starts from the token, as every new one does.
+    model.selectedAccount = NEW_ACCOUNT;
+    expect(model.isGithubAppSignInPending()).toBe(false);
+    model.selectedAccount = "bob@x";
+
+    model.chooseGithubApp(false);
+    expect(model.isGithubAppSignInPending()).toBe(false);
+  });
+
+  it("offers the GitHub app only for a GitHub sign-in, with or without a computer", async () => {
+    // Slack signs in through a browser too, and has no app.
+    expect((await openRequest(signInWorld())).model.isGithubAppOffered()).toBe(false);
+    // A token typed in is no sign-in.
+    const typing = await openRequest(githubWorld());
+    typing.model.chooseManualCredentialEntry();
+    expect(typing.model.isGithubAppOffered()).toBe(false);
+    // An account that works needs none.
+    const connected = await openRequest(githubWorld());
+    connected.model.selectedAccount = "alice@x";
+    expect(connected.model.isGithubAppOffered()).toBe(false);
+    // A client with no computer authorizes the app in the browser its sign-in runs in.
+    const { platform } = inboxBackend(githubWorld());
+    const onTheWeb = new InboxModel({ platform: withoutComputer(platform, { hasServiceSignIn: true }) });
+    await onTheWeb.select("evt-a");
+    await checkAnswered(onTheWeb);
+    expect(onTheWeb.isBrowserSignInPending()).toBe(true);
+    expect(onTheWeb.isGithubAppOffered()).toBe(true);
+    onTheWeb.chooseGithubApp(true);
+    expect(onTheWeb.isGithubAppSignInPending()).toBe(true);
+  });
+
+  it("starts each request on its own way of signing in to GitHub", async () => {
+    const { model } = await openRequest(githubWorld({ requests: [githubRequest(), githubRequest("evt-b")] }));
+    model.chooseGithubApp(true);
+
+    await model.select("evt-b");
+    await checkAnswered(model);
+
+    expect(model.isGithubAppSignInPending()).toBe(false);
+  });
+
   it("swaps the sign-in for the credential form on request, and back", async () => {
     const { model } = await openRequest(githubWorld());
 
@@ -946,7 +1039,7 @@ describe("InboxModel", () => {
 
     // The sign-in carries no credential form: nothing typed is stored.
     expect(writesOf(signedIn.sent)).toEqual([
-      operation("credentials/sign-in", { service: "github", account: "bob@x", is_new_account: false }),
+      operation("credentials/sign-in", { service: "github", account: "bob@x", is_new_account: false, method: null }),
       grant,
       granted,
     ]);
@@ -2127,7 +2220,7 @@ describe("the check of a dialog's accounts", () => {
 
     expect(writesOf(sent)).toEqual([
       // The stored account by its name, where the user is already logged in.
-      operation("credentials/sign-in", { service: "slack", account: "", is_new_account: false }),
+      operation("credentials/sign-in", { service: "slack", account: "", is_new_account: false, method: null }),
       operation("policy/grant", { scope: "slack-api", account: "", permissions: ["slack-read-all"] }),
       verdict("GRANTED", grantedNotice(SLACK_GRANTED)),
     ]);
@@ -2178,7 +2271,7 @@ describe("the check of a dialog's accounts", () => {
     await model.approve();
 
     expect(writesOf(sent)).toEqual([
-      operation("credentials/sign-in", { service: "slack", account: "", is_new_account: false }),
+      operation("credentials/sign-in", { service: "slack", account: "", is_new_account: false, method: null }),
       operation("policy/grant", { scope: "slack-api", account: "", permissions: ["slack-read-all"] }),
       verdict("GRANTED", grantedNotice(SLACK_GRANTED)),
     ]);
@@ -2253,7 +2346,7 @@ describe("the steps of an approval", () => {
     await model.approve();
 
     expect(writesOf(sent)).toEqual([
-      operation("credentials/sign-in", { service: "slack", account: null, is_new_account: false }),
+      operation("credentials/sign-in", { service: "slack", account: null, is_new_account: false, method: null }),
       operation("policy/grant", { scope: "slack-api", account: "", permissions: ["slack-read-all"] }),
       verdict("GRANTED", grantedNotice(SLACK_GRANTED)),
     ]);
@@ -2269,7 +2362,7 @@ describe("the steps of an approval", () => {
     await model.approve();
 
     expect(writesOf(sent)).toEqual([
-      operation("credentials/sign-in", { service: "slack", account: null, is_new_account: true }),
+      operation("credentials/sign-in", { service: "slack", account: null, is_new_account: true, method: null }),
       operation("policy/grant", { scope: "slack-api", account: "work@x", permissions: ["slack-read-all"] }),
       verdict(
         "GRANTED",
@@ -2339,7 +2432,7 @@ describe("the steps of an approval", () => {
     await model.cancelSignIn();
 
     expect(writesOf(sent)).toEqual([
-      operation("credentials/sign-in", { service: "slack", account: null, is_new_account: false }),
+      operation("credentials/sign-in", { service: "slack", account: null, is_new_account: false, method: null }),
       operation("credentials/sign-in/cancel", {}),
     ]);
 
@@ -2911,7 +3004,7 @@ describe("InboxModel custom-service requests", () => {
     `Your request to store credentials for ${BASE_URL} was granted. They are stored securely and ` +
     `this workspace can use them; requests to ${BASE_URL} will have them attached.`;
 
-  const SIGN_IN_OPERATION = operation("credentials/sign-in", { service: SERVICE, account: null, is_new_account: false });
+  const SIGN_IN_OPERATION = operation("credentials/sign-in", { service: SERVICE, account: null, is_new_account: false, method: null });
   const GRANT_OPERATION = operation("policy/grant", { scope: SERVICE, account: "", permissions: ["any"] });
 
   /** The service as a machine's catalog lists it once registered: with the
@@ -3654,6 +3747,23 @@ describe("the Chrome sign-in import offer", () => {
     );
     expect(firstRequested.model.isBrowserSignInPending()).toBe(true);
     expect(firstRequested.model.isLatchkeyBrowserSignInPending()).toBe(false);
+  });
+
+  it("knows a GitHub sign-in opens latchkey's browser unless it goes through the GitHub app", async () => {
+    const { model } = await openRequest(githubWorld());
+    expect(model.isBrowserSignInPending()).toBe(true);
+    expect(model.isLatchkeyBrowserSignInPending()).toBe(true);
+
+    // The app is authorized in the user's own browser, which the import has nothing to give.
+    model.chooseGithubApp(true);
+    expect(model.isLatchkeyBrowserSignInPending()).toBe(false);
+    // Another account of it is authorized there as well.
+    model.selectedAccount = NEW_ACCOUNT;
+    expect(model.isBrowserSignInPending()).toBe(true);
+    expect(model.isLatchkeyBrowserSignInPending()).toBe(false);
+
+    model.chooseGithubApp(false);
+    expect(model.isLatchkeyBrowserSignInPending()).toBe(true);
   });
 
   it("goes straight to the approval when the sign-in opens the user's own browser", async () => {

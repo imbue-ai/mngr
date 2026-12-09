@@ -8,7 +8,7 @@
 // given up after a time of its own, so that nothing the tab does waits on a
 // sandbox that has gone.
 
-import type { CatalogRegistration } from "../../machine/operations";
+import type { CatalogRegistration, SignInMethod } from "../../machine/operations";
 import { bodyFromText, jsonFromText } from "../../result";
 import type { ClientResult, RequestResult } from "../../result";
 
@@ -40,6 +40,18 @@ export interface SandboxSignInRequest {
   readonly is_new_account: boolean;
   /** How the machine registered the service, for one it registered itself. */
   readonly registration: CatalogRegistration | null;
+  /** The way to sign in to the service in place of its own, or null for its
+   * own. Asked only of a sandbox whose health lists the method for the
+   * service: one from before methods ignores the field and runs the
+   * service's own sign-in. */
+  readonly method: SignInMethod | null;
+}
+
+/** What a sandbox that is up says of itself. */
+export interface SandboxHealth {
+  /** The methods the sandbox can sign in to each service by, beside the
+   * service's own sign-in. */
+  readonly signInMethodsByService: Readonly<Record<string, readonly string[]>>;
 }
 
 export const SANDBOX_SIGN_IN_STATES = [
@@ -76,8 +88,9 @@ export interface SandboxBrowserState {
 }
 
 export interface SandboxClient {
-  /** Whether the sandbox's service and its Screen are both up. */
-  health(): Promise<ClientResult<unknown>>;
+  /** Whether the sandbox's service and its Screen are both up, and what the
+   * sandbox says it can do. */
+  health(): Promise<ClientResult<SandboxHealth>>;
   /** Install the session, in place of one sent before. */
   putSession(session: SandboxSession): Promise<ClientResult<unknown>>;
   startSignIn(request: SandboxSignInRequest): Promise<ClientResult<unknown>>;
@@ -130,6 +143,18 @@ function isResult(body: unknown): body is SandboxResult {
     typeof bundle["store"] === "string" &&
     typeof bundle["data_format_version"] === "string"
   );
+}
+
+/** What a health answer lists as the sandbox's sign-in methods: none for a
+ * sandbox from before it listed any. */
+function healthOf(result: RequestResult): ClientResult<SandboxHealth> {
+  if (!result.ok) return result;
+  const listed = isRecord(result.body) ? result.body["sign_in_methods"] : null;
+  const signInMethodsByService: Record<string, string[]> = {};
+  for (const [service, methods] of Object.entries(isRecord(listed) ? listed : {}))
+    if (Array.isArray(methods))
+      signInMethodsByService[service] = methods.filter((method): method is string => typeof method === "string");
+  return { ok: true, status: result.status, body: { signInMethodsByService } };
 }
 
 function isBrowserState(body: unknown): body is SandboxBrowserState {
@@ -226,7 +251,8 @@ export function createSandboxClient(deps: SandboxClientDeps): SandboxClient {
   });
 
   return {
-    health: () => call("/health", HEALTH_TIMEOUT_MS, {}, false),
+    health: async () =>
+      healthOf(await call("/health", HEALTH_TIMEOUT_MS, {}, false)),
     putSession: (session) =>
       call("/session", SESSION_TIMEOUT_MS, sending("PUT", session)),
     startSignIn: (request) =>

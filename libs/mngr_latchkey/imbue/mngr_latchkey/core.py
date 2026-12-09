@@ -193,14 +193,15 @@ PERMISSIONS_CONFIG_FILENAME: Final[str] = "permissions.json"
 # It moves in lockstep with the versions we install
 # (:data:`imbue.mngr_latchkey.remote.provisioning.LATCHKEY_VERSION` and the
 # in-workspace pin in default-workspace-template). The newest release with a
-# hard dependency here is 3.24.0, the first to accept an ``auth prepare`` for a
-# registered service with the ``mcp`` login flow, which is how the sign-in to
-# such a custom service has its redirect URI pinned
-# (:data:`MINDS_OAUTH_REDIRECT_URI`); an older CLI refuses the preparation, and
-# with it the sign-in. Nothing this package runs as a command needs 3.30.1: the
-# floor is there because the doorway (``libs/doorway``) loads that release as a
-# library, and one computer is not left running two releases of latchkey.
-LATCHKEY_MIN_VERSION: Final[str] = "3.30.1"
+# hard dependency here is 3.31.0, the first whose ``auth browser`` takes a
+# preparation for one sign-in (:data:`LATCHKEY_WITH_PREPARATION_FLAG`), which
+# is how a sign-in to GitHub through the app is run
+# (:meth:`Latchkey.auth_browser_github_app`); an older CLI refuses the option,
+# and with it the sign-in. Nothing this package runs as a command needs
+# 3.32.0: the floor is there because the doorway (``libs/doorway``) loads that
+# release as a library, and one computer is not left running two releases of
+# latchkey.
+LATCHKEY_MIN_VERSION: Final[str] = "3.32.0"
 
 # Fixed port at which every containerized/VM/VPS agent reaches the Latchkey
 # gateway. A desktop-gateway agent sees it on its own 127.0.0.1 (a per-agent
@@ -334,11 +335,11 @@ LATCHKEY_AUTH_OPTION_BROWSER: Final[str] = "browser"
 
 # Values latchkey reports as an account's ``credentialType`` (upstream's stored
 # ``objectType``) for the two credential kinds whose access token expires and is
-# renewed: ``oauth`` covers the refresh-token services (Google, Dropbox, Notion
-# MCP, Ramp), while Zoom's server-to-server credential carries no refresh token
-# and mints a fresh access token from the app's client id and secret instead.
-# Renewal is the business of the machine that holds the credential, so these
-# name the kinds rather than gate anything here.
+# renewed: ``oauth`` covers the services whose sign-in is an OAuth
+# authorization, while Zoom's server-to-server credential carries no refresh
+# token and mints a fresh access token from the app's client id and secret
+# instead. Renewal is the business of the machine that holds the credential,
+# so these name the kinds rather than gate anything here.
 LATCHKEY_CREDENTIAL_TYPE_OAUTH: Final[str] = "oauth"
 LATCHKEY_CREDENTIAL_TYPE_ZOOM_SERVER_TO_SERVER: Final[str] = "zoomServerToServer"
 
@@ -355,8 +356,16 @@ LATCHKEY_EPHEMERAL_BROWSER_ENV_VAR: Final[str] = "LATCHKEY_EPHEMERAL_BROWSER"
 # in the user's own default browser instead of the one latchkey controls, so
 # the user lands in the browser where they are already signed in. Latchkey only
 # accepts it for a service whose ``services info`` reports the
-# ``systemBrowserLogin`` capability (:attr:`LatchkeyServiceInfo.is_system_browser_login_supported`).
+# ``systemBrowserLogin`` capability (:attr:`LatchkeyServiceInfo.is_system_browser_login_supported`),
+# and for ``github`` when the sign-in has a GitHub app to authorize, which
+# that capability never shows.
 LATCHKEY_SYSTEM_BROWSER_FLAG: Final[str] = "--system"
+
+# ``latchkey auth browser`` option (latchkey >= 3.31.0) that takes, as JSON in
+# the format ``latchkey auth prepare`` accepts, the preparation one sign-in
+# runs with. It stands in for the preparation the directory's store holds,
+# which is left as it is, and nothing of it is stored.
+LATCHKEY_WITH_PREPARATION_FLAG: Final[str] = "--with-preparation"
 
 # Key latchkey uses for a service's single unnamed "default" account in the
 # ``credentials`` object of ``services info`` output (and everywhere else an
@@ -401,8 +410,38 @@ MINDS_GOOGLE_OAUTH_CLIENT_SECRET: Final[str] = "GOCSPX-LShFyD_CV6Ncc948Wg7D6wY8a
 # <service> '{"redirectUri": ...}'`` right before the sign-in that would
 # register the client; the page forwards the authorization result to the
 # loopback port latchkey encodes in ``state``. It is updated from
-# https://github.com/imbue-ai/oauth-callback.
+# https://github.com/imbue-ai/oauth-callback. The GitHub app
+# (:data:`STUDIO_GITHUB_APP_CLIENT_ID`) sends the user back through the same
+# page, which the preparation its sign-in runs with names.
 MINDS_OAUTH_REDIRECT_URI: Final[str] = "https://imbue-ai.github.io/oauth-callback/"
+
+# Latchkey's name for its builtin GitHub service.
+GITHUB_SERVICE_NAME: Final[str] = "github"
+
+# The GitHub app a sign-in to ``github`` authorizes when it is asked to
+# (:meth:`Latchkey.auth_browser_github_app`), so that sign-in is an OAuth
+# authorization of that app instead of latchkey creating a personal access
+# token in a browser it drives. Like the Google client above, the "secret"
+# ships inside the distributed client, and GitHub asks for it even with PKCE.
+STUDIO_GITHUB_APP_CLIENT_ID: Final[str] = "Iv23liTCdXq1tcVmVlSt"
+STUDIO_GITHUB_APP_CLIENT_SECRET: Final[str] = "5667dea4ded54f1091976ff7cd2c68f75a1aac25"
+
+
+class SignInMethod(UpperCaseStrEnum):
+    """A way to sign in to a service through a browser, beside the service's own sign-in.
+
+    A sign-in names one to :meth:`Latchkey.auth_browser_by_method`, and names
+    none for the service's own sign-in (:meth:`Latchkey.auth_browser`).
+    """
+
+    # Authorize the app this package provides for the service, in place of a credential latchkey creates.
+    APP = auto()
+
+
+# The methods each service can be signed in to by, beside its own sign-in. A service that is not named has none.
+SIGN_IN_METHODS_BY_SERVICE: Final[Mapping[str, frozenset[SignInMethod]]] = {
+    GITHUB_SERVICE_NAME: frozenset({SignInMethod.APP}),
+}
 
 # How latchkey names its builtin services that are remote MCP servers, every
 # one of which signs in through the same OAuth flow with dynamic client
@@ -2398,9 +2437,19 @@ class Latchkey(MutableModel):
         account, whose own stored client and redirect URI latchkey reuses
         instead. A failed pin fails the sign-in outright: a loopback sign-in is
         exactly what the pin exists to avoid.
+
+        GitHub (:data:`GITHUB_SERVICE_NAME`) is signed in to here as latchkey
+        signs in to it by itself, with a personal access token it creates in
+        the browser it drives. ``account`` is not named to latchkey for it: an
+        account that holds a GitHub app's tokens
+        (:meth:`auth_browser_github_app`) carries the app, and latchkey would
+        authorize the app again for it in place of creating a token.
         """
         _require_browser_modes_compatible(is_ephemeral=is_ephemeral, is_system_browser=is_system_browser)
-        if account is None and is_mcp_oauth_service(service_name, read_registered_services(self.latchkey_directory)):
+        named_account = None if service_name == GITHUB_SERVICE_NAME else account
+        if named_account is None and is_mcp_oauth_service(
+            service_name, read_registered_services(self.latchkey_directory)
+        ):
             is_redirect_prepared, redirect_prepare_detail = self.auth_prepare_redirect_uri(
                 service_name, MINDS_OAUTH_REDIRECT_URI
             )
@@ -2408,7 +2457,7 @@ class Latchkey(MutableModel):
                 return False, redirect_prepare_detail
         if not is_ephemeral:
             is_success, detail = self.auth_browser_login(
-                service_name, account=account, is_system_browser=is_system_browser
+                service_name, account=named_account, is_system_browser=is_system_browser
             )
             if is_success:
                 return True, ""
@@ -2433,7 +2482,7 @@ class Latchkey(MutableModel):
         if not is_prepared:
             return False, prepare_detail
         return self.auth_browser_login(
-            service_name, is_ephemeral=is_ephemeral, account=account, is_system_browser=is_system_browser
+            service_name, is_ephemeral=is_ephemeral, account=named_account, is_system_browser=is_system_browser
         )
 
     def _authenticate_with_minds_google_client(
@@ -2462,6 +2511,63 @@ class Latchkey(MutableModel):
         if not is_prepared:
             return False, prepare_detail
         return self.auth_browser_login(service_name, is_ephemeral=is_ephemeral, is_system_browser=is_system_browser)
+
+    def auth_browser_by_method(
+        self, service_name: str, method: SignInMethod, *, is_ephemeral: bool, is_system_browser: bool
+    ) -> tuple[bool, str]:
+        """Sign in to ``service_name`` by ``method``, in the browser asked for, in place of its own sign-in.
+
+        Returns ``(is_success, detail)``.
+
+        Raises:
+            LatchkeyError: when the service has no such method (:data:`SIGN_IN_METHODS_BY_SERVICE`).
+        """
+        if (service_name, method) == (GITHUB_SERVICE_NAME, SignInMethod.APP):
+            return self.auth_browser_github_app(is_ephemeral=is_ephemeral, is_system_browser=is_system_browser)
+        raise LatchkeyError(f"The service '{service_name}' is not signed in to by the method {method}")
+
+    def auth_browser_github_app(self, *, is_ephemeral: bool, is_system_browser: bool) -> tuple[bool, str]:
+        """Sign in to GitHub by authorizing the GitHub app of :data:`STUDIO_GITHUB_APP_CLIENT_ID`.
+
+        The other way to sign in to GitHub than :meth:`auth_browser`'s: the
+        account stored holds the app's tokens (its credential type is
+        :data:`LATCHKEY_CREDENTIAL_TYPE_OAUTH`), which reach only what the app
+        is installed on, in place of a personal access token with broad scopes.
+
+        The app is handed to this one sign-in
+        (:data:`LATCHKEY_WITH_PREPARATION_FLAG`) and never registered with
+        ``latchkey auth prepare``: a registered app stays in the directory's
+        store, where every later GitHub sign-in would authorize it,
+        :meth:`auth_browser`'s included. No account is named to latchkey:
+        whichever one the user authorizes as is the one stored.
+
+        Authorizing an app is a plain redirect, so it runs in either browser.
+        Latchkey takes the system browser for GitHub only with an app to
+        authorize, which is why its ``services info`` never advertises the
+        capability. Returns ``(is_success, detail)``.
+        """
+        _require_browser_modes_compatible(is_ephemeral=is_ephemeral, is_system_browser=is_system_browser)
+        preparation = {
+            "clientId": STUDIO_GITHUB_APP_CLIENT_ID,
+            "clientSecret": STUDIO_GITHUB_APP_CLIENT_SECRET,
+            "redirectUri": MINDS_OAUTH_REDIRECT_URI,
+        }
+        argv = [
+            "auth",
+            "browser",
+            GITHUB_SERVICE_NAME,
+            "--strict",
+            LATCHKEY_WITH_PREPARATION_FLAG,
+            json.dumps(preparation),
+        ]
+        if is_system_browser:
+            argv.append(LATCHKEY_SYSTEM_BROWSER_FLAG)
+        return self._run_latchkey_auth_command(
+            log_label="auth browser",
+            argv=argv,
+            service_name=GITHUB_SERVICE_NAME,
+            is_ephemeral=is_ephemeral,
+        )
 
     def auth_browser_login(
         self,

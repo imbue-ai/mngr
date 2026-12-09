@@ -12,6 +12,17 @@ through a browser and takes a bearer token, ``aws`` takes two typed values and
 has no browser sign-in, and a registered service follows its registration. An
 account is reported as latchkey reports a typed bearer token (``rawCurl``).
 
+GitHub is the one service it authorizes an app for, as latchkey 3.31 does:
+``auth browser github`` stores an account of the app (``oauth``) when it is
+handed a preparation for that one sign-in, when it names an account the app
+was authorized as, or in a directory in which ``auth prepare github`` named a
+client, which keeps that preparation for good. Any other sign-in stores a
+token, and the user's own browser is refused for it. It keeps what it knows of
+the app in a file beside the store, which no command copies: where latchkey's
+``auth re-encrypt`` carries the app's tokens with a copy of an account, and a
+preparation along with them, the stand-in's copy is a token's (``rawCurl``) in
+a directory with no preparation.
+
 What a test steers is a JSON file beside the script
 (:func:`steer_stand_in_latchkey`): the account a browser sign-in stores,
 whether the sign-in fails, and whether it waits until it is ended.
@@ -38,6 +49,7 @@ from imbue.mngr.primitives import HostId
 from imbue.mngr_latchkey.core import CREDENTIALS_STORE_FILENAME
 from imbue.mngr_latchkey.core import LATCHKEY_EPHEMERAL_BROWSER_ENV_VAR
 from imbue.mngr_latchkey.core import LATCHKEY_SYSTEM_BROWSER_FLAG
+from imbue.mngr_latchkey.core import LATCHKEY_WITH_PREPARATION_FLAG
 from imbue.mngr_latchkey.core import Latchkey
 from imbue.mngr_latchkey.core import UPSTREAM_DATA_FORMAT_VERSION_FILENAME
 from imbue.mngr_latchkey.remote._mirror import materialize_machine_store
@@ -62,6 +74,7 @@ import json, os, signal, sys
 BASE = BASE_PATH
 HERE = os.path.dirname(os.path.abspath(__file__))
 STORE = 'credentials.json.enc'
+GITHUB_APP = 'stand-in-latchkey-github-app.json'
 directory = os.environ['LATCHKEY_DIRECTORY']
 argv = sys.argv[1:]
 account = ''
@@ -111,12 +124,26 @@ def describe(service):
                 'setCredentialsExample': 'latchkey auth set-nocurl aws <access-key-id> <secret-access-key>'}
     return {'authOptions': ['browser', 'set'], 'capabilities': {'systemBrowserLogin': False}, 'setCredentialsExample': bearer}
 
+def github_app():
+    # Whether a GitHub app is prepared in this directory, and the accounts an app was authorized as.
+    try:
+        with open(os.path.join(directory, GITHUB_APP)) as handle:
+            return json.load(handle)
+    except FileNotFoundError:
+        return {'is_prepared': False, 'accounts': []}
+
+def save_github_app(app):
+    with open(os.path.join(directory, GITHUB_APP), 'w') as handle:
+        json.dump(app, handle)
+
 def credentials_of(data, service, is_offline):
     def status(name):
         if is_offline:
             return 'unknown'
         return 'invalid' if name.startswith(INVALID_ACCOUNT_PREFIX) else 'valid'
-    return {name: {'credentialType': 'rawCurl', 'credentialStatus': status(name)} for name in data['accounts'].get(service, [])}
+    def kind(name):
+        return 'oauth' if service == 'github' and name in github_app()['accounts'] else 'rawCurl'
+    return {name: {'credentialType': kind(name), 'credentialStatus': status(name)} for name in data['accounts'].get(service, [])}
 
 def add_account(service, name):
     data = load()
@@ -126,7 +153,9 @@ def add_account(service, name):
     save(data)
 
 with open(os.path.join(HERE, CALLS_FILENAME), 'a') as log:
-    browser = ' ' + SYSTEM_BROWSER_FLAG if SYSTEM_BROWSER_FLAG in argv else ''
+    browser = ' ' + WITH_PREPARATION_FLAG if WITH_PREPARATION_FLAG in argv else ''
+    if SYSTEM_BROWSER_FLAG in argv:
+        browser += ' ' + SYSTEM_BROWSER_FLAG
     if os.environ.get(EPHEMERAL_BROWSER_ENV_VAR):
         browser += ' ephemeral'
     log.write(' '.join(argv[:3]) + browser + '\n')
@@ -145,13 +174,27 @@ elif argv[:1] == ['auth'] and argv[1:2] in (['set'], ['set-nocurl']):
     sys.stdout.write('Credentials stored.\n')
 elif argv[:2] == ['auth', 'browser']:
     steer = steering()
+    app = github_app()
+    named = argv[argv.index('--account') + 1] if '--account' in argv else account
+    is_app_authorized = argv[2] == 'github' and (
+        WITH_PREPARATION_FLAG in argv or app['is_prepared'] or named in app['accounts']
+    )
+    if SYSTEM_BROWSER_FLAG in argv and argv[2] == 'github' and not is_app_authorized:
+        sys.exit("Error: Service 'github' does not support logging in with the system browser.")
     if steer.get('is_sign_in_waiting'):
         with open(os.path.join(HERE, SIGN_IN_STARTED_FILENAME), 'w') as handle:
             handle.write(directory)
         signal.pause()
     if steer.get('sign_in_failure'):
         sys.exit('Error: ' + steer['sign_in_failure'])
-    add_account(argv[2], steer.get('sign_in_account', 'signed-in@example.com'))
+    signed_in = steer.get('sign_in_account', 'signed-in@example.com')
+    add_account(argv[2], signed_in)
+    if argv[2] == 'github':
+        others = set(app['accounts']) - {signed_in}
+        app['accounts'] = sorted(others | {signed_in} if is_app_authorized else others)
+        save_github_app(app)
+elif argv[:3] == ['auth', 'prepare', 'github'] and 'clientId' in json.loads(argv[3]):
+    save_github_app({**github_app(), 'is_prepared': True})
 elif argv[:2] == ['auth', 'prepare'] or argv[:2] == ['auth', 'browser-prepare']:
     pass
 else:
@@ -179,6 +222,7 @@ def write_stand_in_latchkey(directory: Path) -> Path:
         .replace("INVALID_ACCOUNT_PREFIX", repr(INVALID_ACCOUNT_PREFIX))
         .replace("REFUSED_VALUE_MARKER", repr(REFUSED_VALUE_MARKER))
         .replace("SYSTEM_BROWSER_FLAG", repr(LATCHKEY_SYSTEM_BROWSER_FLAG))
+        .replace("WITH_PREPARATION_FLAG", repr(LATCHKEY_WITH_PREPARATION_FLAG))
         .replace("EPHEMERAL_BROWSER_ENV_VAR", repr(LATCHKEY_EPHEMERAL_BROWSER_ENV_VAR))
     )
     script.chmod(0o755)
@@ -198,8 +242,10 @@ def sign_in_started_path(script: Path) -> Path:
 def stand_in_latchkey_calls(script: Path) -> tuple[str, ...]:
     """The first words of every command the stand-in at ``script`` was run with, in order; never a typed value.
 
-    A command asked to use the user's own browser has latchkey's flag for it
-    after those words, and one run with an empty browser has ``ephemeral``.
+    A command handed a preparation has latchkey's flag for that after those
+    words and never the preparation, one asked to use the user's own browser
+    has latchkey's flag for it, and one run with an empty browser has
+    ``ephemeral``.
     """
     calls_path = script.parent / _CALLS_FILENAME
     return tuple(calls_path.read_text().splitlines()) if calls_path.is_file() else ()

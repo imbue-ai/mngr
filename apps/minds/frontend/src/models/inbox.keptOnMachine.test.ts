@@ -885,7 +885,7 @@ describe("a custom-service request on a machine that keeps its requests", () => 
     await model.approve();
 
     expect(writesOf(sent)).toEqual([
-      post(machineRoute(WORKSPACE, "credentials/sign-in"), { service: SERVICE, account: null, is_new_account: false }),
+      post(machineRoute(WORKSPACE, "credentials/sign-in"), { service: SERVICE, account: null, is_new_account: false, method: null }),
       verdict("GRANTED", { scope: SERVICE, account: "", permissions: ["any"] }),
       told(
         `Your request to store credentials for ${BASE_URL} was granted. They are stored securely and ` +
