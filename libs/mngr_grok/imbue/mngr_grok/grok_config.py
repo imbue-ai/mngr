@@ -73,8 +73,8 @@ COMPAT_CELL_NAMES: Final[tuple[str, ...]] = ("skills", "rules", "agents", "mcps"
 # The `[features]` switches of what reaches past the agent's own grok.
 OUTWARD_FEATURE_NAMES: Final[tuple[str, ...]] = ("remote_control", "cloud_agents", "shared_daemon")
 
-# Removed from grok's environment on every launch: each can disable mngr's hooks, overlay config or switch trust off,
-# or names the grok tool call the launch came from.
+# Removed from grok's environment on every launch: each would override how mngr sets grok up, or names the grok tool
+# call the launch came from.
 REMOVED_GROK_ENVIRONMENT_VARIABLE_NAMES: Final[tuple[str, ...]] = (
     "GROK_AGENT",
     "CURSOR_AGENT",
@@ -84,12 +84,29 @@ REMOVED_GROK_ENVIRONMENT_VARIABLE_NAMES: Final[tuple[str, ...]] = (
     "GROK_CONFIG_PATH",
     "GROK_FOLDER_TRUST",
     "CLAUDECODE",
+    "GROK_PROMPT_SUGGESTIONS",
+    "GROK_REMOTE_CONTROL",
+    "GROK_CLOUD_AGENTS",
+    "GROK_SHARED_DAEMON",
+    "GROK_SHARED_DAEMON_KEEP_ALIVE",
+    "GROK_MEMORY",
+    "GROK_DEFAULT_SELECTED_PERMISSION",
+    "GROK_SANDBOX",
+    "GROK_DOUBLE_PRESS_MS",
+    "GROK_DEFAULT_PERMISSION_MODE",
+    "AGENT_CLI_EXIT_ON_COMPLETION",
 )
 
 _PERMISSION_MODE_ALWAYS_APPROVE: Final[str] = "always-approve"
 _PERMISSION_MODE_ASK: Final[str] = "ask"
 # A cancelled turn stops running subagents instead of asking with a card.
 _CANCEL_SUBAGENTS_ALWAYS_STOP: Final[str] = "always_stop"
+_SCREEN_MODE_FULLSCREEN: Final[str] = "fullscreen"
+_FOLLOW_UP_BEHAVIOR_QUEUE: Final[str] = "queue"
+_SELECTED_PERMISSION_ALLOW_ONCE: Final[str] = "allow_once"
+_VIM_KEYS_OFF: Final[str] = "off"
+_NEW_SESSION_WORKTREE_MODE_NEVER: Final[str] = "never"
+_SANDBOX_PROFILE_OFF: Final[str] = "off"
 _STATUS_LINE_COMMAND_TYPE: Final[str] = "command"
 
 _MODELS_DEFAULT_KEY: Final[str] = "default"
@@ -390,6 +407,12 @@ def build_config_toml(
         "prompt_suggestions": False,
         "cancel_subagents_on_turn_cancel": _CANCEL_SUBAGENTS_ALWAYS_STOP,
         "single_ctrl_c_quit": False,
+        "multiline_default": False,
+        "compact_mode": False,
+        "screen_mode": _SCREEN_MODE_FULLSCREEN,
+        "follow_up_behavior": _FOLLOW_UP_BEHAVIOR_QUEUE,
+        "combine_queued_prompts": False,
+        "default_selected_permission": _SELECTED_PERMISSION_ALLOW_ONCE,
     }
     if status_line_command_path is not None:
         # Grok runs a status-line `command` as a shell command line.
@@ -398,6 +421,9 @@ def build_config_toml(
             "command": shlex.quote(str(status_line_command_path)),
         }
     config["ui"] = ui_table
+    config["keys"] = {"vim": _VIM_KEYS_OFF}
+    config["hints"] = {"new_session_worktree_mode": _NEW_SESSION_WORKTREE_MODE_NEVER}
+    config["sandbox"] = {"profile": _SANDBOX_PROFILE_OFF}
 
     models_table = {
         key: value
@@ -411,6 +437,7 @@ def build_config_toml(
         "privacy_banner_acked": privacy_banner_acked_at.astimezone(timezone.utc).strftime(_RFC_3339_UTC_FORMAT)
     }
     config["memory"] = {"enabled": is_memory_enabled}
+    config["memory_v2"] = {"enabled": is_memory_enabled}
     config.update(
         _build_claude_compat_tables(
             is_isolated_from_claude_config=is_isolated_from_claude_config,

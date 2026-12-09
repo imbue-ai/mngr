@@ -251,10 +251,21 @@ In every agent's `config.toml` mngr turns off:
 - tips, prompt suggestions and the changelog fetch;
 - the question about running subagents when a turn is cancelled (`[ui] cancel_subagents_on_turn_cancel = "always_stop"`): Ctrl+C stops them with the turn;
 - quitting on one Ctrl+C (`[ui] single_ctrl_c_quit = false`), keeping grok's two-press quit: a stray Ctrl+C after a turn ends only arms quit;
+- multiline input (`[ui] multiline_default = false`), so Enter sends;
+- compact mode (`[ui] compact_mode = false`), whose footer hides what mngr reads to tell a running turn and typed text;
+- vim keys (`[keys] vim = "off"`), which can garble the text mngr types;
+- minimal screen mode (`[ui] screen_mode = "fullscreen"`), which draws no composer box or footer for mngr to read;
+- steering (`[ui] follow_up_behavior = "queue"`): a message sent during a turn waits and runs as its own turn;
+- combining queued messages into one turn (`[ui] combine_queued_prompts = false`);
+- worktrees for `/new` (`[hints] new_session_worktree_mode = "never"`), so a new session opens in the agent's work dir;
+- a preselected always-allow row on permission cards (`[ui] default_selected_permission = "allow_once"`), so Enter on a card allows the call once;
+- grok's sandbox (`[sandbox] profile = "off"`), which limits where mngr's hooks can write;
 - the fetch of xAI's remote settings, for an agent whose `settings_overrides` defines a model with its own credential (`base_url`, `api_key` or `env_key` in a `[model.<id>]` table);
-- cross-session memory, unless `memory = true`. `[memory] enabled` is always written, so no server default decides. With it on, grok keeps its memory store in the agent's grok home; clones and adoptions start without it.
+- cross-session memory, unless `memory = true`. mngr writes that value to `[memory] enabled` and to `[memory_v2] enabled`, which grok reads first, so no server default decides. With it on, grok keeps its memory store in the agent's grok home; clones and adoptions start without it.
 
 To turn one back on, set it in `settings_overrides` and merge its table, for example `[settings_overrides.features] remote_control = true` with `"features" = "extend"` in `__mngr_merge`.
+
+mngr removes from grok's environment at launch each `GROK_*` variable that would override one of these settings, such as `GROK_REMOTE_CONTROL` and `GROK_SANDBOX`, and `AGENT_CLI_EXIT_ON_COMPLETION`, which makes grok quit after a turn.
 
 Left at grok's defaults and the xAI account's settings: telemetry, trace upload, analytics, feedback, campaigns and the account's retention setting.
 

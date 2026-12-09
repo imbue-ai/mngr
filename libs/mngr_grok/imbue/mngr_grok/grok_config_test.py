@@ -100,10 +100,20 @@ def test_build_config_toml_default_agent_renders_every_pin_and_full_isolation() 
             "prompt_suggestions": False,
             "cancel_subagents_on_turn_cancel": "always_stop",
             "single_ctrl_c_quit": False,
+            "multiline_default": False,
+            "compact_mode": False,
+            "screen_mode": "fullscreen",
+            "follow_up_behavior": "queue",
+            "combine_queued_prompts": False,
+            "default_selected_permission": "allow_once",
             "status_line": _STATUS_LINE_TABLE,
         },
+        "keys": {"vim": "off"},
+        "hints": {"new_session_worktree_mode": "never"},
+        "sandbox": {"profile": "off"},
         "privacy": {"privacy_banner_acked": "2026-10-19T18:00:00Z"},
         "memory": {"enabled": False},
+        "memory_v2": {"enabled": False},
         "claude_compat": {"imported": True},
         "compat": {"claude": all_cells_off, "cursor": all_cells_off, "codex": {"sessions": False}},
     }
@@ -135,7 +145,7 @@ def test_build_config_toml_leaves_the_updater_alone_when_self_update_is_allowed(
 def test_build_config_toml_writes_memory_enabled_when_memory_is_on() -> None:
     config = _build_config(is_memory_enabled=True)
 
-    assert config["memory"] == {"enabled": True}
+    assert (config["memory"], config["memory_v2"]) == ({"enabled": True}, {"enabled": True})
 
 
 def test_build_config_toml_privacy_banner_acked_is_rendered_in_utc() -> None:
@@ -165,6 +175,12 @@ def test_build_config_toml_carries_over_the_model_choice_made_in_the_agent_when_
         "prompt_suggestions": False,
         "cancel_subagents_on_turn_cancel": "always_stop",
         "single_ctrl_c_quit": False,
+        "multiline_default": False,
+        "compact_mode": False,
+        "screen_mode": "fullscreen",
+        "follow_up_behavior": "queue",
+        "combine_queued_prompts": False,
+        "default_selected_permission": "allow_once",
         "status_line": _STATUS_LINE_TABLE,
     }
 
@@ -328,6 +344,12 @@ def test_build_config_toml_extend_override_merges_onto_mngr_pins() -> None:
         "prompt_suggestions": False,
         "cancel_subagents_on_turn_cancel": "always_stop",
         "single_ctrl_c_quit": False,
+        "multiline_default": False,
+        "compact_mode": False,
+        "screen_mode": "fullscreen",
+        "follow_up_behavior": "queue",
+        "combine_queued_prompts": False,
+        "default_selected_permission": "allow_once",
         "status_line": _STATUS_LINE_TABLE,
         "theme": "dark",
     }
@@ -347,6 +369,12 @@ def test_build_config_toml_without_a_status_line_command_leaves_status_line_unse
         "prompt_suggestions": False,
         "cancel_subagents_on_turn_cancel": "always_stop",
         "single_ctrl_c_quit": False,
+        "multiline_default": False,
+        "compact_mode": False,
+        "screen_mode": "fullscreen",
+        "follow_up_behavior": "queue",
+        "combine_queued_prompts": False,
+        "default_selected_permission": "allow_once",
     }
 
 
@@ -383,16 +411,26 @@ def test_build_config_toml_override_of_a_pinned_scalar_wins() -> None:
 
 
 @pytest.mark.parametrize(
-    ("key", "value"),
+    ("table", "key", "value"),
     [
-        pytest.param("cancel_subagents_on_turn_cancel", "always_continue", id="subagent_cancel_choice"),
-        pytest.param("single_ctrl_c_quit", True, id="single_ctrl_c_quit"),
+        pytest.param("ui", "cancel_subagents_on_turn_cancel", "always_continue", id="subagent_cancel_choice"),
+        pytest.param("ui", "single_ctrl_c_quit", True, id="single_ctrl_c_quit"),
+        pytest.param("ui", "multiline_default", True, id="multiline_default"),
+        pytest.param("ui", "compact_mode", True, id="compact_mode"),
+        pytest.param("ui", "screen_mode", "minimal", id="screen_mode"),
+        pytest.param("ui", "follow_up_behavior", "steer", id="follow_up_behavior"),
+        pytest.param("ui", "combine_queued_prompts", True, id="combine_queued_prompts"),
+        pytest.param("ui", "default_selected_permission", "allow_command_always", id="default_selected_permission"),
+        pytest.param("keys", "vim", "nav", id="vim_keys"),
+        pytest.param("hints", "new_session_worktree_mode", "ask", id="new_session_worktree_mode"),
+        pytest.param("sandbox", "profile", "workspace", id="sandbox_profile"),
+        pytest.param("memory_v2", "enabled", True, id="memory_v2"),
     ],
 )
-def test_build_config_toml_extend_override_of_a_pinned_ui_choice_wins(key: str, value: object) -> None:
-    config = _build_config(settings_overrides={"ui__extend": {key: value}})
+def test_build_config_toml_extend_override_of_a_pinned_choice_wins(table: str, key: str, value: object) -> None:
+    config = _build_config(settings_overrides={f"{table}__extend": {key: value}})
 
-    assert config["ui"][key] == value
+    assert config[table][key] == value
 
 
 def test_build_config_toml_includes_consent_answers_from_the_shared_credential_side() -> None:
@@ -623,6 +661,17 @@ def test_build_removed_grok_environment_names_removes_the_auth_path_only_when_au
         "GROK_CONFIG_PATH",
         "GROK_FOLDER_TRUST",
         "CLAUDECODE",
+        "GROK_PROMPT_SUGGESTIONS",
+        "GROK_REMOTE_CONTROL",
+        "GROK_CLOUD_AGENTS",
+        "GROK_SHARED_DAEMON",
+        "GROK_SHARED_DAEMON_KEEP_ALIVE",
+        "GROK_MEMORY",
+        "GROK_DEFAULT_SELECTED_PERMISSION",
+        "GROK_SANDBOX",
+        "GROK_DOUBLE_PRESS_MS",
+        "GROK_DEFAULT_PERMISSION_MODE",
+        "AGENT_CLI_EXIT_ON_COMPLETION",
     )
     assert unshared_names == shared_names + ("GROK_AUTH_PATH",)
 
@@ -692,7 +741,9 @@ def test_build_launch_env_renders_shell_quoted_assignments_and_arrays() -> None:
         "launch_pinned_environment=('GROK_HOME=/state dir/plugin/grok/home' GROK_CHANGELOG_OFFLINE=1 "
         "GROK_CLAUDE_HOOKS_ENABLED=0 GROK_CURSOR_HOOKS_ENABLED=0)",
         "launch_removed_environment=(GROK_AGENT CURSOR_AGENT CURSOR_CONVERSATION_ID CURSOR_REQUEST_ID GROK_CONFIG "
-        "GROK_CONFIG_PATH GROK_FOLDER_TRUST CLAUDECODE)",
+        "GROK_CONFIG_PATH GROK_FOLDER_TRUST CLAUDECODE GROK_PROMPT_SUGGESTIONS GROK_REMOTE_CONTROL GROK_CLOUD_AGENTS "
+        "GROK_SHARED_DAEMON GROK_SHARED_DAEMON_KEEP_ALIVE GROK_MEMORY GROK_DEFAULT_SELECTED_PERMISSION GROK_SANDBOX "
+        "GROK_DOUBLE_PRESS_MS GROK_DEFAULT_PERMISSION_MODE AGENT_CLI_EXIT_ON_COMPLETION)",
     ]
 
 
@@ -710,7 +761,7 @@ def test_build_launch_env_without_shared_auth_removes_the_inherited_auth_path() 
     assert "launch_is_auth_shared=false" in lines
     assert "launch_user_auth_path=''" in lines
     assert "launch_reasoning_effort=high" in lines
-    assert lines[-1].endswith(" CLAUDECODE GROK_AUTH_PATH)")
+    assert lines[-1].endswith(" AGENT_CLI_EXIT_ON_COMPLETION GROK_AUTH_PATH)")
 
 
 def test_get_grok_home_is_under_the_plugin_state_dir() -> None:

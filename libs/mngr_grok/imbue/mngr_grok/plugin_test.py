@@ -783,9 +783,20 @@ def test_provision_renders_the_grok_home_and_launch_state(
         "prompt_suggestions": False,
         "cancel_subagents_on_turn_cancel": "always_stop",
         "single_ctrl_c_quit": False,
+        "multiline_default": False,
+        "compact_mode": False,
+        "screen_mode": "fullscreen",
+        "follow_up_behavior": "queue",
+        "combine_queued_prompts": False,
+        "default_selected_permission": "allow_once",
         "status_line": {"type": "command", "command": str(agent_dir / "commands" / "grok_statusline.py")},
     }
-    assert config["memory"] == {"enabled": False}
+    assert (config["memory"], config["memory_v2"]) == ({"enabled": False}, {"enabled": False})
+    assert (config["keys"], config["hints"], config["sandbox"]) == (
+        {"vim": "off"},
+        {"new_session_worktree_mode": "never"},
+        {"profile": "off"},
+    )
     assert config["cli"] == {"auto_update": False, "show_tips": False}
     assert config["features"] == {
         "remote_fetch": True,
@@ -940,7 +951,7 @@ def test_provision_refuses_a_role_over_grok_argument_limit(
 def test_provision_folds_settings_overrides_onto_the_rendered_config(
     local_provider: LocalProviderInstance, tmp_path: Path
 ) -> None:
-    overrides = {"ui__extend": {"follow_up_behavior": "queue"}, "model": {"local": {"base_url": "http://127.0.0.1"}}}
+    overrides = {"ui__extend": {"theme": "dark"}, "model": {"local": {"base_url": "http://127.0.0.1"}}}
     agent = make_grok_agent(local_provider, tmp_path, GrokAgentConfig(settings_overrides=overrides))
 
     _provision(agent)
@@ -951,8 +962,14 @@ def test_provision_folds_settings_overrides_onto_the_rendered_config(
         "prompt_suggestions": False,
         "cancel_subagents_on_turn_cancel": "always_stop",
         "single_ctrl_c_quit": False,
-        "status_line": {"type": "command", "command": str(agent._get_agent_dir() / "commands" / "grok_statusline.py")},
+        "multiline_default": False,
+        "compact_mode": False,
+        "screen_mode": "fullscreen",
         "follow_up_behavior": "queue",
+        "combine_queued_prompts": False,
+        "default_selected_permission": "allow_once",
+        "status_line": {"type": "command", "command": str(agent._get_agent_dir() / "commands" / "grok_statusline.py")},
+        "theme": "dark",
     }
     assert config["model"] == {"local": {"base_url": "http://127.0.0.1"}}
     assert config["features"]["remote_fetch"] is False

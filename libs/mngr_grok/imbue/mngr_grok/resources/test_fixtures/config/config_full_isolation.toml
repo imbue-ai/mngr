@@ -17,10 +17,25 @@ permission_mode = "ask"
 prompt_suggestions = false
 cancel_subagents_on_turn_cancel = "always_stop"
 single_ctrl_c_quit = false
+multiline_default = false
+compact_mode = false
+screen_mode = "fullscreen"
+follow_up_behavior = "queue"
+combine_queued_prompts = false
+default_selected_permission = "allow_once"
 
 [ui.status_line]
 type = "command"
 command = "/fixture/statusline_silent.sh"
+
+[keys]
+vim = "off"
+
+[hints]
+new_session_worktree_mode = "never"
+
+[sandbox]
+profile = "off"
 
 [models]
 default = "stub"
@@ -30,6 +45,9 @@ default_reasoning_effort = "high"
 privacy_banner_acked = "2026-10-19T18:00:00Z"
 
 [memory]
+enabled = false
+
+[memory_v2]
 enabled = false
 
 [claude_compat]

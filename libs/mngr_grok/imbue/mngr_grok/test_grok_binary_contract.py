@@ -61,6 +61,7 @@ from imbue.mngr.utils.polling import wait_for
 from imbue.mngr.utils.testing import capture_loguru
 from imbue.mngr.utils.testing import capture_tmux_pane_contents
 from imbue.mngr.utils.testing import get_short_random_string
+from imbue.mngr.utils.testing import init_git_repo
 from imbue.mngr.utils.testing import tmux_session_cleanup
 from imbue.mngr.utils.testing import write_executable_script
 from imbue.mngr_grok.grok_config import CONFIG_FILENAME
@@ -198,6 +199,27 @@ _REMOTE_CONTROL_OFF_NOTICE: Final[str] = (
 _CLOUD_AGENTS_OFF_NOTICE: Final[str] = "Cloud agents are off on this computer: [features] cloud_agents is set to false"
 # The server a grok with no credential asks for its sign-in.
 _SIGN_IN_PROXY_TARGET: Final[str] = "api2.cursor.sh:443"
+# A config layer in the grok home that the agent's config.toml outranks.
+_MANAGED_CONFIG_FILENAME: Final[str] = "managed_config.toml"
+# The end of the header row grok draws at the top of its session screen, and the tag that row shows under a sandbox.
+_HEADER_ROW_END: Final[str] = "[Dashboard]"
+_SANDBOX_HEADER_TAG: Final[str] = "sandbox:"
+# grok's quit hint lasts its 1000ms double-press window, which GROK_DOUBLE_PRESS_MS sets.
+_QUIT_HINT_LAPSE_BOUND_SECONDS: Final[float] = 2.5
+# A value for each variable mngr removes at launch that would override a setting it pins or quit grok after a turn.
+_OUTRANKING_GROK_ENVIRONMENT: Final[Mapping[str, str]] = {
+    "GROK_PROMPT_SUGGESTIONS": "1",
+    "GROK_REMOTE_CONTROL": "1",
+    "GROK_CLOUD_AGENTS": "1",
+    "GROK_SHARED_DAEMON": "1",
+    "GROK_SHARED_DAEMON_KEEP_ALIVE": "1",
+    "GROK_MEMORY": "1",
+    "GROK_DEFAULT_SELECTED_PERMISSION": "allow_command_always",
+    "GROK_SANDBOX": "workspace",
+    "GROK_DOUBLE_PRESS_MS": "4000",
+    "GROK_DEFAULT_PERMISSION_MODE": "ask",
+    "AGENT_CLI_EXIT_ON_COMPLETION": "true",
+}
 
 
 def _build_hermetic_stub_grok_config(
@@ -210,6 +232,17 @@ def _with_grok_config(mngr_ctx: MngrContext, grok_config: GrokAgentConfig) -> Mn
     agent_types = {**mngr_ctx.config.agent_types, _GROK_AGENT_TYPE: grok_config}
     config = mngr_ctx.config.model_copy_update(to_update(mngr_ctx.config.field_ref().agent_types, agent_types))
     return mngr_ctx.model_copy_update(to_update(mngr_ctx.field_ref().config, config))
+
+
+def _asking_before_the_slow_tool(grok_config: GrokAgentConfig) -> GrokAgentConfig:
+    """`grok_config` with permission cards on and an ask rule for `sleep`, which grok otherwise runs without asking."""
+    return grok_config.model_copy_update(
+        to_update(grok_config.field_ref().auto_allow_permissions, False),
+        to_update(
+            grok_config.field_ref().settings_overrides,
+            {**grok_config.settings_overrides, "permission": {"ask": ["Bash(sleep *)"]}},
+        ),
+    )
 
 
 @contextmanager
@@ -454,6 +487,14 @@ def _upload_extra_hooks_file(
     local_path.write_text(json.dumps(hooks_file, indent=2) + "\n")
     agent_hooks_dir = get_grok_home(get_agent_state_dir_path(mngr_ctx.config.default_host_dir, agent_id)) / "hooks"
     return UploadFileSpec(local_path=local_path, remote_path=agent_hooks_dir / f"{file_stem}.json")
+
+
+def _upload_managed_config(tmp_path: Path, mngr_ctx: MngrContext, agent_id: AgentId, text: str) -> UploadFileSpec:
+    """Place `text` as the managed_config.toml of the agent's grok home, before grok first starts."""
+    local_path = tmp_path / _MANAGED_CONFIG_FILENAME
+    local_path.write_text(text)
+    agent_grok_home = get_grok_home(get_agent_state_dir_path(mngr_ctx.config.default_host_dir, agent_id))
+    return UploadFileSpec(local_path=local_path, remote_path=agent_grok_home / _MANAGED_CONFIG_FILENAME)
 
 
 def _upload_payload_probe_hooks(
@@ -2349,6 +2390,231 @@ def test_one_ctrl_c_on_an_idle_grok_only_arms_quit_unless_single_ctrl_c_quit_is_
     )
 
 
+def _count_turn_requests_ending_on(stub: GrokStubModelServer, message: str) -> int:
+    """How many turns the stub was asked to answer whose last user query is exactly `message`."""
+    return sum(
+        1
+        for record in stub.get_request_records()
+        if record.chat_reply is not None
+        and record.chat_reply.kind not in (GrokStubReplyKind.SIDE_CALL, GrokStubReplyKind.AFTER_TOOL)
+        and isinstance(record.body, Mapping)
+        and common_transcript_convert.unwrap_user_text(find_last_user_text(get_chat_messages(record.body))) == message
+    )
+
+
+def _read_header_row(agent: GrokAgent) -> str:
+    """The header row at the top of grok's session screen."""
+    pane = capture_tmux_pane_contents(agent.tmux_target)
+    header_rows = [line.strip() for line in pane.splitlines() if line.rstrip().endswith(_HEADER_ROW_END)]
+    assert len(header_rows) > 0, f"grok drew no header row ending in {_HEADER_ROW_END!r}:\n{pane}"
+    return header_rows[0]
+
+
+def _send_one_message(agent: GrokAgent, stub: GrokStubModelServer, run_id: str) -> tuple[str, ...]:
+    message = f"one message to send {run_id}"
+    _send_and_wait_for_turn(agent, message)
+    return (message,)
+
+
+def _send_one_message_outside_a_sandbox(agent: GrokAgent, stub: GrokStubModelServer, run_id: str) -> tuple[str, ...]:
+    sent_messages = _send_one_message(agent, stub, run_id)
+    header_row = _read_header_row(agent)
+    assert _SANDBOX_HEADER_TAG not in header_row, header_row
+    return sent_messages
+
+
+def _cancel_a_held_turn_then_send(agent: GrokAgent, stub: GrokStubModelServer, run_id: str) -> tuple[str, ...]:
+    """Cancel a turn before its first reply with mngr's Ctrl+C, then send; mngr clears the prompt grok puts back."""
+    first_message = f"a turn before the held reply {run_id}"
+    held_message = _build_one_line_held_message(run_id)
+    next_message = f"next after the cancel {run_id}"
+    _send_and_wait_for_turn(agent, first_message)
+    agent.send_message(held_message)
+    _wait_for_held_request(stub)
+    agent.press_key_chord("C-c")
+    _send_and_wait_for_turn(agent, next_message)
+    return (first_message, held_message, next_message)
+
+
+def _press_escape_then_send(agent: GrokAgent, stub: GrokStubModelServer, run_id: str) -> tuple[str, ...]:
+    first_message = f"a turn before Escape {run_id}"
+    message = f"fix the bug quickly {run_id}"
+    _send_and_wait_for_turn(agent, first_message)
+    agent.press_key_chord("Escape")
+    _send_and_wait_for_turn(agent, message)
+    return (first_message, message)
+
+
+def _send_two_messages_during_a_turn(agent: GrokAgent, stub: GrokStubModelServer, run_id: str) -> tuple[str, ...]:
+    """Send two messages while a slow turn runs; each must run as a turn of its own."""
+    sent_messages = (
+        f"{SLOW_REPLY_TRIGGER} keep busy {run_id}",
+        f"first while busy {run_id}",
+        f"second while busy {run_id}",
+    )
+    for message in sent_messages:
+        agent.send_message(message)
+    for message in sent_messages:
+        _wait_for_idle_after_turn(agent, _wait_for_submission(agent, message))
+    return sent_messages
+
+
+def _start_a_new_session_then_send(agent: GrokAgent, stub: GrokStubModelServer, run_id: str) -> tuple[str, ...]:
+    """Send `/new` and a prompt to the session it starts, which must open in the agent's work dir."""
+    first_message = f"first session prompt {run_id}"
+    message = f"new session prompt {run_id}"
+    _send_and_wait_for_turn(agent, first_message)
+    agent.send_message("/new")
+    _send_and_wait_for_turn(agent, message)
+    new_session_meta = _read_session_meta(agent, _agent_session_id(agent))
+    assert new_session_meta[SESSION_WORKSPACE_PATHS_KEY] == [os.path.realpath(agent.work_dir)], new_session_meta
+    return (first_message, message)
+
+
+def _approve_a_tool_card_with_enter(agent: GrokAgent, stub: GrokStubModelServer, run_id: str) -> tuple[str, ...]:
+    """Press Enter on a tool's permission card; the selected row must approve the call once and record no grant."""
+    message = f"{SLOW_TOOL_TRIGGER} approve once {run_id}"
+    agent.send_message(message)
+    wait_for(
+        lambda: detect_gate_screen(capture_tmux_pane_contents(agent.tmux_target)) is GrokGateScreen.PERMISSION_CARD,
+        timeout=_TURN_TIMEOUT_SECONDS,
+        error_message="grok never showed the slow tool's permission card",
+    )
+    agent.press_key_chord("Enter")
+    _wait_for_idle_after_turn(agent, _find_submitted_prompt_id(agent, message))
+    grok_home = get_grok_home(_state_dir(agent))
+    recorded_grants = sorted(str(path.relative_to(grok_home)) for path in grok_home.rglob("permission*.toml"))
+    assert _is_tool_resolved(agent), _read_hook_log(agent)
+    assert recorded_grants == [], recorded_grants
+    return (message,)
+
+
+@pytest.mark.release
+@pytest.mark.harness_internals(harness="grok")
+@pytest.mark.tmux
+@pytest.mark.parametrize(
+    ("managed_config_text", "is_tool_approval_asked", "drive_agent"),
+    [
+        pytest.param("[ui]\nmultiline_default = true\n", False, _send_one_message, id="multiline_default"),
+        pytest.param("[ui]\ncompact_mode = true\n", False, _cancel_a_held_turn_then_send, id="compact_mode"),
+        pytest.param('[keys]\nvim = "all"\n', False, _press_escape_then_send, id="vim_keys"),
+        pytest.param('[ui]\nscreen_mode = "minimal"\n', False, _send_one_message, id="screen_mode"),
+        pytest.param(
+            '[ui]\nfollow_up_behavior = "steer"\n', False, _send_two_messages_during_a_turn, id="follow_up_behavior"
+        ),
+        pytest.param(
+            "[ui]\ncombine_queued_prompts = true\n",
+            False,
+            _send_two_messages_during_a_turn,
+            id="combine_queued_prompts",
+        ),
+        pytest.param(
+            '[hints]\nnew_session_worktree_mode = "always"\n',
+            False,
+            _start_a_new_session_then_send,
+            id="new_session_worktree_mode",
+        ),
+        pytest.param(
+            '[ui]\ndefault_selected_permission = "allow_command_always"\n',
+            True,
+            _approve_a_tool_card_with_enter,
+            id="default_selected_permission",
+        ),
+        pytest.param(
+            '[sandbox]\nprofile = "workspace"\n', False, _send_one_message_outside_a_sandbox, id="sandbox_profile"
+        ),
+    ],
+)
+def test_mngr_drives_grok_whose_managed_config_sets_a_pinned_key_against_it(
+    pinned_grok_binary: Path,
+    grok_stub_server: GrokStubModelServer,
+    hermetic_stub_grok_config: GrokAgentConfig,
+    temp_mngr_ctx: MngrContext,
+    tmp_path: Path,
+    managed_config_text: str,
+    is_tool_approval_asked: bool,
+    drive_agent: Callable[[GrokAgent, GrokStubModelServer, str], tuple[str, ...]],
+) -> None:
+    run_id = get_short_random_string()
+    agent_id = AgentId.generate()
+    work_dir = tmp_path / "project"
+    init_git_repo(work_dir, initial_commit=True)
+    grok_config = (
+        _asking_before_the_slow_tool(hermetic_stub_grok_config)
+        if is_tool_approval_asked
+        else hermetic_stub_grok_config
+    )
+    managed_config = _upload_managed_config(tmp_path, temp_mngr_ctx, agent_id, managed_config_text)
+
+    with _running_grok_agent(
+        temp_mngr_ctx, grok_config, work_dir, agent_id=agent_id, upload_files=(managed_config,)
+    ) as agent:
+        sent_messages = drive_agent(agent, grok_stub_server, run_id)
+        submitted_tails = _read_submitted_tails(agent)
+
+    failure_context = (
+        f"pinned grok {read_pinned_grok_version()}; mngr's config.toml outranks this managed_config.toml:\n"
+        f"{managed_config_text}Submissions: {submitted_tails}"
+    )
+    assert [submitted_tails.count(normalized_prompt_tail(message)) for message in sent_messages] == [1] * len(
+        sent_messages
+    ), failure_context
+    assert [_count_turn_requests_ending_on(grok_stub_server, message) for message in sent_messages] == [1] * len(
+        sent_messages
+    ), failure_context
+
+
+@pytest.mark.release
+@pytest.mark.harness_internals(harness="grok")
+@pytest.mark.tmux
+def test_grok_variables_in_the_agent_environment_do_not_outrank_the_keys_mngr_writes(
+    pinned_grok_binary: Path,
+    hermetic_stub_grok_config: GrokAgentConfig,
+    temp_mngr_ctx: MngrContext,
+    tmp_path: Path,
+) -> None:
+    run_id = get_short_random_string()
+    grok_config = hermetic_stub_grok_config.model_copy_update(
+        to_update(
+            hermetic_stub_grok_config.field_ref().env,
+            (
+                *hermetic_stub_grok_config.env,
+                *(f"{name}={value}" for name, value in _OUTRANKING_GROK_ENVIRONMENT.items()),
+            ),
+        )
+    )
+
+    with _running_grok_agent(temp_mngr_ctx, grok_config, tmp_path / "project") as agent:
+        header_row = _read_header_row(agent)
+        _type_into_pane(agent, "/remote")
+        _wait_for_footer_first_hint(agent, "Enter:send")
+        _press_enter(agent)
+        _wait_for_pane_words(agent, _REMOTE_CONTROL_OFF_NOTICE)
+        grok_process = _find_agent_grok_process(agent)
+        outranking_names_in_grok_environment = sorted(set(grok_process.environ()) & set(_OUTRANKING_GROK_ENVIRONMENT))
+        _send_and_wait_for_turn(agent, f"a turn before a stray Ctrl+C {run_id}")
+        is_idle_after_the_turn = poll_until(
+            lambda: is_idle_and_empty(capture_tmux_pane_contents(agent.tmux_target)), timeout=_TURN_TIMEOUT_SECONDS
+        )
+        _send_tmux_keys(agent, "C-c")
+        is_quit_armed = poll_until(
+            lambda: has_press_again_hint(capture_tmux_pane_contents(agent.tmux_target)),
+            timeout=_SETTLED_CANCEL_TIMEOUT_SECONDS,
+        )
+        is_quit_hint_lapsed = poll_until(
+            lambda: not has_press_again_hint(capture_tmux_pane_contents(agent.tmux_target)),
+            timeout=_QUIT_HINT_LAPSE_BOUND_SECONDS,
+        )
+        is_grok_running = grok_process.is_running()
+
+    assert is_grok_running, "grok quit after its turn ended"
+    assert _SANDBOX_HEADER_TAG not in header_row, header_row
+    assert (is_idle_after_the_turn, is_quit_armed, is_quit_hint_lapsed) == (True, True, True), (
+        f"(idle after the turn, one Ctrl+C armed quit, its hint lapsed within {_QUIT_HINT_LAPSE_BOUND_SECONDS}s)"
+    )
+    assert outranking_names_in_grok_environment == []
+
+
 @pytest.mark.release
 @pytest.mark.harness_internals(harness="grok")
 @pytest.mark.tmux
@@ -3143,14 +3409,8 @@ def test_a_tool_approved_on_its_permission_card_runs_as_running_and_takes_a_queu
     queued_message = f"queued while the approved tool runs {run_id}"
 
     with running_grok_stub_model_server(GrokStubServerConfig(slow_tool_seconds=PositiveInt(30))) as stub:
-        grok_config = _build_hermetic_stub_grok_config(stub, build_hermetic_grok_agent_environment)
-        grok_config = grok_config.model_copy_update(
-            to_update(grok_config.field_ref().auto_allow_permissions, False),
-            # Without the ask rule grok runs the slow tool's `sleep` command without asking.
-            to_update(
-                grok_config.field_ref().settings_overrides,
-                {**grok_config.settings_overrides, "permission": {"ask": ["Bash(sleep *)"]}},
-            ),
+        grok_config = _asking_before_the_slow_tool(
+            _build_hermetic_stub_grok_config(stub, build_hermetic_grok_agent_environment)
         )
         with _running_grok_agent(temp_mngr_ctx, grok_config, tmp_path / "project") as agent:
             permissions_waiting_path = _state_dir(agent) / PERMISSIONS_WAITING_FILENAME

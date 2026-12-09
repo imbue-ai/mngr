@@ -390,6 +390,17 @@ def test_launch_removes_inherited_overrides_and_sets_the_pinned_environment(tmp_
         "GROK_CONFIG": "/inherited/config.toml",
         "GROK_CONFIG_PATH": "/inherited",
         "GROK_FOLDER_TRUST": "0",
+        "GROK_PROMPT_SUGGESTIONS": "1",
+        "GROK_REMOTE_CONTROL": "1",
+        "GROK_CLOUD_AGENTS": "1",
+        "GROK_SHARED_DAEMON": "1",
+        "GROK_SHARED_DAEMON_KEEP_ALIVE": "1",
+        "GROK_MEMORY": "1",
+        "GROK_DEFAULT_SELECTED_PERMISSION": "allow_command_always",
+        "GROK_SANDBOX": "workspace",
+        "GROK_DOUBLE_PRESS_MS": "4000",
+        "GROK_DEFAULT_PERMISSION_MODE": "always-approve",
+        "AGENT_CLI_EXIT_ON_COMPLETION": "true",
         "GROK_HOME": "/inherited/home",
     }
 
