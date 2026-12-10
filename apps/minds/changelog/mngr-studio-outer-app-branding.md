@@ -1,0 +1,1 @@
+The "studio" wordmark is redrawn from the latest Studio Branding artwork. The new letterforms appear everywhere the mark does: the launch intro's letter-by-letter arrival, the mark parked in the titlebar at the end of the intro, and the app's titlebar.

@@ -200,7 +200,7 @@
    * test re-measures the whole run and fails if anything leaves this margin, so
    * re-tuning the physics cannot quietly start clipping the mark.
    */
-  const ARRIVAL_PAD = 40;
+  const ARRIVAL_PAD = 130;
 
   const introPop = { createPopRig, TUNING, ARRIVAL_PAD };
 
