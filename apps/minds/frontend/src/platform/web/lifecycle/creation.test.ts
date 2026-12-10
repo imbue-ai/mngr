@@ -54,6 +54,11 @@ const REQUEST = {
   account_id: OWNER_USER_ID,
 };
 
+/** The connector's own 503 for a claim that found no machine in the region asked for. */
+const NO_MACHINE_IN_REGION_DETAIL =
+  "No machines are available for this workspace in the requested region right now. " +
+  "Try another region, or contact us at support@imbue.com.";
+
 function failureOf(result: ClientResult<CreateEnd>) {
   if (!result.ok || result.body.outcome !== "failed")
     throw new Error(`expected a create that failed: ${JSON.stringify(result)}`);
@@ -928,14 +933,16 @@ describe("a claim that failed", () => {
     const world = new World();
     const tab = world.openTab();
     world.connector.answerNext("POST /hosts/claim", 503, {
-      detail: "No pre-created agents match the requested attributes.",
+      detail: NO_MACHINE_IN_REGION_DETAIL,
     });
 
     const operation = await startCreate(tab);
 
+    // The page keeps no record of the request, so the create's end names the region asked for.
     expect(failureOf(await operation.result)).toMatchObject({
       errorKind: "NO_CLOUD_CAPACITY",
-      error: "No pre-created agents match the requested attributes.",
+      error: NO_MACHINE_IN_REGION_DETAIL,
+      requestedRegion: "US-WEST-OR",
     });
     expect(stepsOf(operation).at(-1)).toBe("failed");
     expect(world.connector.machines).toEqual([]);
@@ -1135,12 +1142,10 @@ describe("claimFailureOf", () => {
 
   it("reads the claim's own 503 as no machine to give, and a coded one as itself", () => {
     expect(
-      claimFailureOf(
-        upstream(503, "No pre-created agents match the requested attributes."),
-      ),
+      claimFailureOf(upstream(503, NO_MACHINE_IN_REGION_DETAIL)),
     ).toMatchObject({
       errorKind: "NO_CLOUD_CAPACITY",
-      error: "No pre-created agents match the requested attributes.",
+      error: NO_MACHINE_IN_REGION_DETAIL,
     });
     expect(
       claimFailureOf(

@@ -472,7 +472,7 @@ describe("the creating page with no computer", () => {
       expect(text).toContain("Try again");
       expect(text).not.toContain("Retry");
       expect(text).not.toContain("this computer");
-      // Each of these sentences holds the words "Try again", so the button is looked for itself.
+      // A sentence can hold the words "Try again" itself, so the button is looked for itself.
       expect(answersOf(view), errorKind).toContain("resume");
     }
   });

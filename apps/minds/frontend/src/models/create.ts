@@ -261,6 +261,9 @@ export interface CreateAttemptFailure {
   quotaRefusal: CreateAttemptQuotaRefusal | null;
   /** The next step the provider named when it could not be reached ("start Docker"), "" when it named none. */
   providerRemediation: string;
+  /** The region the create asked for a machine in, "" when it asked for none; from a create that keeps no record of
+   * its request. */
+  requestedRegion?: string;
 }
 
 export interface CreateAttemptDetail {

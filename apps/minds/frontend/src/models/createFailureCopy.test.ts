@@ -233,8 +233,14 @@ describe("failureCopy", () => {
       "Couldn't create alpha. You've reached your plan's limit of 3 workspaces on Imbue Cloud. " +
         "*Remove a workspace you no longer need, then select Try again*.",
     );
+    // A create with no record of its request names the region in its end.
+    expect(messageOf("NO_CLOUD_CAPACITY", { requestedRegion: "US-WEST-OR" })).toBe(
+      "Couldn't create alpha. Imbue Cloud is out of capacity in US-WEST-OR right now. Try another region, or " +
+        "contact us on Discord or at support@imbue.com.",
+    );
     expect(messageOf("NO_CLOUD_CAPACITY")).toBe(
-      "Couldn't create alpha. Imbue Cloud has no room for a new workspace right now. Try again later.",
+      "Couldn't create alpha. Imbue Cloud is out of capacity in that region right now. Try another region, or " +
+        "contact us on Discord or at support@imbue.com.",
     );
     expect(messageOf("ACCOUNT_SUSPENDED")).toBe(
       "Couldn't create alpha. This account is suspended. *If you believe this is a mistake, contact support@imbue.com*.",
@@ -261,7 +267,10 @@ describe("failureCopy", () => {
     const cloudOnly: FailurePlatform = { ...HERE, hasLocalProviders: false };
     const copy = failureCopy("alpha", failure("NO_CLOUD_CAPACITY"), request(), cloudOnly);
     expect(copy.isRunHereOffered).toBe(false);
-    expect(copy.message).toBe("Couldn't create alpha. Imbue Cloud has no room for a new workspace right now. Try again later.");
+    expect(copy.message).toBe(
+      "Couldn't create alpha. Imbue Cloud is out of capacity in US-EAST-VA right now. Try another region, or " +
+        "contact us on Discord or at support@imbue.com.",
+    );
     expect(failureCopy("alpha", failure("EMAIL_NOT_VERIFIED"), request(), cloudOnly).message).toContain(
       "then select Retry*.",
     );
@@ -276,6 +285,13 @@ describe("failureCopy", () => {
     expect(failureCopy("alpha", failure("CLIENT_TOO_OLD"), request(), HERE).message).toBe(
       "Couldn't create alpha. This version of Imbue Studio is too old to create workspaces on Imbue Cloud. " +
         "*Update Imbue Studio*, or *run this workspace on this computer instead*.",
+    );
+    expect(failureCopy("alpha", failure("NO_CLOUD_CAPACITY"), request({ region: "US-WEST-OR" }), HERE).message).toBe(
+      "Couldn't create alpha. Imbue Cloud is out of capacity in US-WEST-OR right now. Try another region, or " +
+        "contact us on Discord or at support@imbue.com, or *run this workspace on this computer instead*.",
+    );
+    expect(failureCopy("alpha", failure("NO_CLOUD_CAPACITY"), request({ region: "" }), HERE).message).toContain(
+      "Imbue Cloud is out of capacity in that region right now.",
     );
   });
 

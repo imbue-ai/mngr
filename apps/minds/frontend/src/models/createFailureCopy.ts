@@ -217,11 +217,15 @@ function causeCopy(
           isUpdateOffered: platform.hasAppUpdates,
         },
       );
-    case "NO_CLOUD_CAPACITY":
+    case "NO_CLOUD_CAPACITY": {
+      // A region is named by its code, as the create form's picker names it.
+      const region = request?.region || failure.requestedRegion || "that region";
       return copyOf(
-        `${couldNot} Imbue Cloud has no room for a new workspace right now. Try again later${orRunHere}`,
+        `${couldNot} Imbue Cloud is out of capacity in ${region} right now. Try another region, or contact us ` +
+          `on Discord or at support@imbue.com${orRunHere}`,
         { isRunHereOffered: isRunHere },
       );
+    }
     case "WAITLISTED":
       return copyOf(
         `${couldNot} Your account is still on the waitlist, so it can't run workspaces on Imbue Cloud yet. ` +
