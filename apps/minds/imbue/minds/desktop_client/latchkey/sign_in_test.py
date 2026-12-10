@@ -33,8 +33,10 @@ from imbue.mngr.primitives import HostId
 from imbue.mngr.utils.polling import wait_for
 from imbue.mngr.utils.testing import capture_loguru
 from imbue.mngr_latchkey.additional_services import additional_service_registration_entries
+from imbue.mngr_latchkey.core import LATCHKEY_CREDENTIAL_TYPE_OAUTH
 from imbue.mngr_latchkey.core import Latchkey
 from imbue.mngr_latchkey.core import LatchkeyServiceInfo
+from imbue.mngr_latchkey.core import SignInMethod
 from imbue.mngr_latchkey.mcp_metadata import FetchJson
 from imbue.mngr_latchkey.remote.mock_outer_host_test import FakeVps
 from imbue.mngr_latchkey.remote.mock_outer_host_test import MACHINE_KEY
@@ -177,7 +179,7 @@ def test_a_sign_in_for_a_workspace_on_this_computer_stores_the_account_in_this_c
     latchkey = build_stand_in_desktop_latchkey(tmp_path, None)
     context = _context(latchkey, tmp_path, agent_id, host_id, None)
 
-    answer = run_sign_in(context, SignIns(), str(agent_id), "slack", None, is_new_account=False)
+    answer = run_sign_in(context, SignIns(), str(agent_id), "slack", None, is_new_account=False, method=None)
 
     assert answer.status_code == 200
     assert answer.body["account"] == _SIGNED_IN_ACCOUNT
@@ -196,7 +198,13 @@ def test_a_sign_in_that_fails_is_refused_with_what_latchkey_said(tmp_path: Path)
 
     with pytest.raises(OperationRefusedError) as refusal:
         run_sign_in(
-            _context(latchkey, tmp_path, agent_id, host_id, None), SignIns(), str(agent_id), "slack", None, False
+            _context(latchkey, tmp_path, agent_id, host_id, None),
+            SignIns(),
+            str(agent_id),
+            "slack",
+            None,
+            is_new_account=False,
+            method=None,
         )
 
     assert refusal.value.code == OperationErrorCode.SIGN_IN_FAILED
@@ -212,7 +220,7 @@ def test_a_sign_in_for_a_machine_with_no_doorway_pushes_the_account_to_the_machi
     latchkey = build_stand_in_desktop_latchkey(tmp_path, host_id)
     context = _context(latchkey, tmp_path, agent_id, host_id, machine)
 
-    answer = run_sign_in(context, SignIns(), str(agent_id), "slack", None, is_new_account=False)
+    answer = run_sign_in(context, SignIns(), str(agent_id), "slack", None, is_new_account=False, method=None)
 
     assert answer.body["account"] == _SIGNED_IN_ACCOUNT
     assert machine.machine_accounts() == {"slack": [_SIGNED_IN_ACCOUNT]}
@@ -235,7 +243,7 @@ def test_a_sign_in_for_a_machine_whose_doorway_takes_credentials_hands_it_one_ac
     latchkey = build_stand_in_desktop_latchkey(tmp_path, host_id)
     context = _context(latchkey, tmp_path, agent_id, host_id, machine)
 
-    answer = run_sign_in(context, SignIns(), str(agent_id), "slack", None, is_new_account=False)
+    answer = run_sign_in(context, SignIns(), str(agent_id), "slack", None, is_new_account=False, method=None)
 
     assert answer == SignInAnswer(
         status_code=200, body={"snapshot": _SNAPSHOT_OF_THE_DOORWAY, "account": _SIGNED_IN_ACCOUNT}
@@ -278,7 +286,15 @@ def test_a_sign_in_for_a_doorway_runs_where_the_machines_registered_services_are
 
     def sign_in_until_ended() -> None:
         try:
-            run_sign_in(context, sign_ins, str(agent_id), "custom_https_mcp_example_com", None, False)
+            run_sign_in(
+                context,
+                sign_ins,
+                str(agent_id),
+                "custom_https_mcp_example_com",
+                None,
+                is_new_account=False,
+                method=None,
+            )
         except OperationRefusedError as e:
             refusals.append(e)
 
@@ -332,7 +348,13 @@ def test_a_doorways_refusal_of_the_account_is_answered_as_the_doorway_answered_i
     latchkey = build_stand_in_desktop_latchkey(tmp_path, host_id)
 
     answer = run_sign_in(
-        _context(latchkey, tmp_path, agent_id, host_id, machine), SignIns(), str(agent_id), "slack", None, False
+        _context(latchkey, tmp_path, agent_id, host_id, machine),
+        SignIns(),
+        str(agent_id),
+        "slack",
+        None,
+        is_new_account=False,
+        method=None,
     )
 
     assert answer == SignInAnswer(status_code=422, body=refusal)
@@ -342,12 +364,12 @@ def test_adding_an_account_to_a_service_signs_in_from_an_empty_browser(tmp_path:
     agent_id, host_id = AgentId(), HostId.generate()
     latchkey = build_stand_in_desktop_latchkey(tmp_path, None)
     context = _context(latchkey, tmp_path, agent_id, host_id, None)
-    run_sign_in(context, SignIns(), str(agent_id), "slack", None, is_new_account=False)
+    run_sign_in(context, SignIns(), str(agent_id), "slack", None, is_new_account=False, method=None)
     steer_stand_in_latchkey(
         Path(latchkey.latchkey_binary), StandInLatchkeySteering(sign_in_account="second@example.com")
     )
 
-    answer = run_sign_in(context, SignIns(), str(agent_id), "slack", None, is_new_account=True)
+    answer = run_sign_in(context, SignIns(), str(agent_id), "slack", None, is_new_account=True, method=None)
 
     assert answer.body["account"] == "second@example.com"
     assert _desktop_accounts(latchkey) == {"slack": [_SIGNED_IN_ACCOUNT, "second@example.com"]}
@@ -388,7 +410,13 @@ def test_a_sign_in_cancelled_while_its_machine_is_asked_starts_no_browser(tmp_pa
 
     with pytest.raises(OperationRefusedError) as refusal:
         run_sign_in(
-            _context(latchkey, tmp_path, agent_id, host_id, machine), sign_ins, str(agent_id), "slack", None, False
+            _context(latchkey, tmp_path, agent_id, host_id, machine),
+            sign_ins,
+            str(agent_id),
+            "slack",
+            None,
+            is_new_account=False,
+            method=None,
         )
 
     assert refusal.value.code == OperationErrorCode.SIGN_IN_CANCELLED
@@ -414,7 +442,9 @@ def test_a_sign_in_cancelled_before_its_browser_starts_is_answered_409(tmp_path:
     sign_in_route = f"/ui/api/workspaces/{agent_id}/machine/credentials/sign-in"
     latchkey.on_services_info = lambda: client.post(f"{sign_in_route}/cancel", json={})
 
-    response = client.post(sign_in_route, json={"service": "slack", "account": None, "is_new_account": False})
+    response = client.post(
+        sign_in_route, json={"service": "slack", "account": None, "is_new_account": False, "method": None}
+    )
 
     assert response.status_code == 409
     assert response.get_json()["code"] == "SIGN_IN_CANCELLED"
@@ -481,7 +511,7 @@ def test_a_sign_in_takes_no_service_from_its_machine_that_a_registration_could_n
 
     def sign_in_until_ended() -> None:
         try:
-            run_sign_in(context, sign_ins, str(agent_id), "slack", None, False)
+            run_sign_in(context, sign_ins, str(agent_id), "slack", None, is_new_account=False, method=None)
         except OperationRefusedError as e:
             refusals.append(e)
 
@@ -549,7 +579,15 @@ def test_a_sign_in_to_an_mcp_server_takes_no_endpoints_from_its_machine_that_the
 
     def sign_in_until_ended() -> None:
         try:
-            run_sign_in(context, sign_ins, str(agent_id), "custom_https_mcp_example_com", None, False)
+            run_sign_in(
+                context,
+                sign_ins,
+                str(agent_id),
+                "custom_https_mcp_example_com",
+                None,
+                is_new_account=False,
+                method=None,
+            )
         except OperationRefusedError as e:
             refusals.append(e)
 
@@ -583,7 +621,7 @@ def test_ending_every_sign_in_ends_a_running_one_and_removes_its_directory(tmp_p
 
     def sign_in_until_ended() -> None:
         try:
-            run_sign_in(context, sign_ins, str(agent_id), "slack", None, False)
+            run_sign_in(context, sign_ins, str(agent_id), "slack", None, is_new_account=False, method=None)
         except OperationRefusedError as e:
             refusals.append(e)
 
@@ -618,7 +656,7 @@ def test_a_sign_in_whose_account_is_not_known_still_hands_the_service_to_a_machi
     context = _context(latchkey, tmp_path, agent_id, host_id, machine)
 
     with pytest.raises(OperationRefusedError) as refusal:
-        run_sign_in(context, SignIns(), str(agent_id), "slack", None, is_new_account=True)
+        run_sign_in(context, SignIns(), str(agent_id), "slack", None, is_new_account=True, method=None)
 
     assert refusal.value.code == OperationErrorCode.SIGN_IN_ACCOUNT_UNKNOWN
     assert "not known which account" in str(refusal.value)
@@ -627,3 +665,146 @@ def test_a_sign_in_whose_account_is_not_known_still_hands_the_service_to_a_machi
     assert handed_over["credential_service"] == b"slack"
     assert "credential_account" not in handed_over
     assert store_accounts(handed_over["credential_bundle"]) == {"slack": stored_accounts}
+
+
+_GITHUB_ACCOUNT = "octocat"
+_GITHUB_TOKEN_SIGN_IN = "auth browser github"
+# The app is handed to the one sign-in, in the user's own browser, and never registered beforehand.
+_GITHUB_APP_SIGN_IN = "auth browser github --with-preparation --system"
+
+
+def _github_sign_in_commands(latchkey: Latchkey) -> list[str]:
+    return [
+        call
+        for call in stand_in_latchkey_calls(Path(latchkey.latchkey_binary))
+        if call.startswith(("auth prepare github", "auth browser github"))
+    ]
+
+
+def _steer_github_sign_in_to(latchkey: Latchkey, account: str) -> None:
+    steer_stand_in_latchkey(Path(latchkey.latchkey_binary), StandInLatchkeySteering(sign_in_account=account))
+
+
+def _github_credential_types(latchkey: Latchkey) -> dict[str, str | None]:
+    return {entry.account: entry.credential_type for entry in latchkey.auth_list(is_offline=True).get("github", ())}
+
+
+def test_a_github_sign_in_creates_a_token_in_the_browser_latchkey_drives(tmp_path: Path) -> None:
+    agent_id, host_id = AgentId(), HostId.generate()
+    latchkey = build_stand_in_desktop_latchkey(tmp_path, None)
+    _steer_github_sign_in_to(latchkey, _GITHUB_ACCOUNT)
+    context = _context(latchkey, tmp_path, agent_id, host_id, None)
+
+    answer = run_sign_in(context, SignIns(), str(agent_id), "github", None, is_new_account=False, method=None)
+
+    assert answer.body["account"] == _GITHUB_ACCOUNT
+    assert _github_credential_types(latchkey) == {_GITHUB_ACCOUNT: "rawCurl"}
+    assert _github_sign_in_commands(latchkey) == [_GITHUB_TOKEN_SIGN_IN]
+
+
+def test_a_github_sign_in_asked_to_use_the_app_authorizes_it_in_the_users_own_browser(tmp_path: Path) -> None:
+    agent_id, host_id = AgentId(), HostId.generate()
+    latchkey = build_stand_in_desktop_latchkey(tmp_path, None)
+    _steer_github_sign_in_to(latchkey, _GITHUB_ACCOUNT)
+    context = _context(latchkey, tmp_path, agent_id, host_id, None)
+
+    answer = run_sign_in(
+        context, SignIns(), str(agent_id), "github", None, is_new_account=False, method=SignInMethod.APP
+    )
+
+    assert answer.body["account"] == _GITHUB_ACCOUNT
+    assert _github_credential_types(latchkey) == {_GITHUB_ACCOUNT: LATCHKEY_CREDENTIAL_TYPE_OAUTH}
+    assert _github_sign_in_commands(latchkey) == [_GITHUB_APP_SIGN_IN]
+
+
+def test_adding_a_github_account_through_the_app_also_signs_in_in_the_users_own_browser(tmp_path: Path) -> None:
+    agent_id, host_id = AgentId(), HostId.generate()
+    latchkey = build_stand_in_desktop_latchkey(tmp_path, None)
+    _steer_github_sign_in_to(latchkey, _GITHUB_ACCOUNT)
+    context = _context(latchkey, tmp_path, agent_id, host_id, None)
+    run_sign_in(context, SignIns(), str(agent_id), "github", None, is_new_account=False, method=SignInMethod.APP)
+    _steer_github_sign_in_to(latchkey, "hubot")
+
+    answer = run_sign_in(
+        context, SignIns(), str(agent_id), "github", None, is_new_account=True, method=SignInMethod.APP
+    )
+
+    assert answer.body["account"] == "hubot"
+    assert _desktop_accounts(latchkey) == {"github": [_GITHUB_ACCOUNT, "hubot"]}
+    # Never the empty browser another service's second account is signed in to in.
+    assert _github_sign_in_commands(latchkey) == [_GITHUB_APP_SIGN_IN] * 2
+
+
+def test_a_github_token_is_still_created_where_the_app_was_authorized_before(tmp_path: Path) -> None:
+    """A sign-in through the app leaves nothing of the app in the store for the next sign-in to pick up."""
+    agent_id, host_id = AgentId(), HostId.generate()
+    latchkey = build_stand_in_desktop_latchkey(tmp_path, None)
+    _steer_github_sign_in_to(latchkey, _GITHUB_ACCOUNT)
+    context = _context(latchkey, tmp_path, agent_id, host_id, None)
+    run_sign_in(context, SignIns(), str(agent_id), "github", None, is_new_account=False, method=SignInMethod.APP)
+    _steer_github_sign_in_to(latchkey, "hubot")
+
+    answer = run_sign_in(context, SignIns(), str(agent_id), "github", None, is_new_account=True, method=None)
+
+    assert answer.body["account"] == "hubot"
+    assert _github_credential_types(latchkey) == {_GITHUB_ACCOUNT: LATCHKEY_CREDENTIAL_TYPE_OAUTH, "hubot": "rawCurl"}
+    assert _github_sign_in_commands(latchkey)[-1] == f"{_GITHUB_TOKEN_SIGN_IN} ephemeral"
+
+
+def test_signing_an_account_held_through_the_github_app_in_again_with_a_token_replaces_the_apps_tokens(
+    tmp_path: Path,
+) -> None:
+    """Latchkey authorizes the app again for an account that holds its tokens, when that account is named to it."""
+    agent_id, host_id = AgentId(), HostId.generate()
+    latchkey = build_stand_in_desktop_latchkey(tmp_path, None)
+    _steer_github_sign_in_to(latchkey, _GITHUB_ACCOUNT)
+    context = _context(latchkey, tmp_path, agent_id, host_id, None)
+    run_sign_in(context, SignIns(), str(agent_id), "github", None, is_new_account=False, method=SignInMethod.APP)
+
+    answer = run_sign_in(
+        context, SignIns(), str(agent_id), "github", _GITHUB_ACCOUNT, is_new_account=False, method=None
+    )
+
+    assert answer.body["account"] == _GITHUB_ACCOUNT
+    assert _github_credential_types(latchkey) == {_GITHUB_ACCOUNT: "rawCurl"}
+    assert _github_sign_in_commands(latchkey) == [_GITHUB_APP_SIGN_IN, _GITHUB_TOKEN_SIGN_IN]
+
+
+def test_a_github_app_sign_in_for_a_doorway_authorizes_the_app_and_hands_over_its_account(tmp_path: Path) -> None:
+    agent_id, host_id = AgentId(), HostId.generate()
+    machine = DoorwayMachine(
+        answer_by_path={
+            "doorway/v1/status": _STATUS_NAMING_OPERATIONS,
+            "doorway/v1/catalog": _CATALOG_WITH_REGISTERED_SERVICES,
+            "doorway/v1/credentials/add": DoorwayAnswer(status_code=200, body={"snapshot": _SNAPSHOT_OF_THE_DOORWAY}),
+        }
+    )
+    latchkey = build_stand_in_desktop_latchkey(tmp_path, host_id)
+    _steer_github_sign_in_to(latchkey, _GITHUB_ACCOUNT)
+    context = _context(latchkey, tmp_path, agent_id, host_id, machine)
+
+    answer = run_sign_in(
+        context, SignIns(), str(agent_id), "github", None, is_new_account=False, method=SignInMethod.APP
+    )
+
+    assert answer.body["account"] == _GITHUB_ACCOUNT
+    assert _github_sign_in_commands(latchkey) == [_GITHUB_APP_SIGN_IN]
+    sent = machine.received[-1].body
+    assert sent is not None
+    assert (sent["service"], sent["account"]) == ("github", _GITHUB_ACCOUNT)
+    exported = json.loads(base64.b64decode(cast(dict, sent["bundle"])["store"]))
+    assert exported["accounts"] == {"github": [_GITHUB_ACCOUNT]}
+    assert _desktop_accounts(latchkey) == {}
+    assert _sign_in_directories(latchkey) == []
+
+
+def test_a_sign_in_by_a_method_the_service_does_not_have_is_refused(tmp_path: Path) -> None:
+    agent_id, host_id = AgentId(), HostId.generate()
+    latchkey = build_stand_in_desktop_latchkey(tmp_path, None)
+    context = _context(latchkey, tmp_path, agent_id, host_id, None)
+
+    with pytest.raises(OperationRefusedError) as refusal:
+        run_sign_in(context, SignIns(), str(agent_id), "slack", None, is_new_account=False, method=SignInMethod.APP)
+
+    assert refusal.value.code == OperationErrorCode.BAD_REQUEST
+    assert stand_in_latchkey_calls(Path(latchkey.latchkey_binary)) == ()

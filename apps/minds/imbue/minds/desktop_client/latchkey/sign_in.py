@@ -14,6 +14,11 @@ the workspace's machine reads it.
   the directory is removed. The machine's own key is not read for it.
 
 Each is one blocking call that returns when the sign-in has ended.
+
+A sign-in may name a method the service has beside its own sign-in
+(:data:`~imbue.mngr_latchkey.core.SIGN_IN_METHODS_BY_SERVICE`). GitHub's own
+creates a personal access token in the browser latchkey drives, and its
+``APP`` method authorizes a GitHub app in the user's own browser.
 """
 
 # CLEANUP: drop the sign-in against this computer's copy of a remote machine (and the push that follows
@@ -49,6 +54,8 @@ from imbue.mngr_latchkey.catalog_registrations import hold_mcp_sign_in_to_what_i
 from imbue.mngr_latchkey.catalog_registrations import registered_service_entry_from_catalog_registration
 from imbue.mngr_latchkey.core import Latchkey
 from imbue.mngr_latchkey.core import LatchkeyError
+from imbue.mngr_latchkey.core import SIGN_IN_METHODS_BY_SERVICE
+from imbue.mngr_latchkey.core import SignInMethod
 from imbue.mngr_latchkey.custom_services import CustomServiceError
 from imbue.mngr_latchkey.custom_services import is_custom_service_name
 from imbue.mngr_latchkey.custom_services import is_mcp_login_registration
@@ -141,6 +148,7 @@ def _run_browser_sign_in(
     # The account to sign in again, or None for a sign-in whose account the browser names.
     account: str | None,
     is_new_account: bool,
+    method: SignInMethod | None,
 ) -> str | None:
     """Run latchkey's browser sign-in against ``store`` and return the account it stored, or None when that is not known.
 
@@ -155,7 +163,13 @@ def _run_browser_sign_in(
     _refuse_when_cancelled(shutdown_event)
     accounts_before = _stored_accounts(store, service_name)
     try:
-        if is_new_account:
+        if method is not None:
+            # A method is an authorization in the user's own browser, another account's too: the service asks
+            # there which account to continue as.
+            is_success, detail = store.auth_browser_by_method(
+                service_name, method, is_ephemeral=False, is_system_browser=True
+            )
+        elif is_new_account:
             is_success, detail = store.add_account(service_name)
         else:
             is_success, detail = store.auth_browser(
@@ -265,6 +279,7 @@ def _sign_in_and_hand_to_doorway(
     service_name: str,
     account: str | None,
     is_new_account: bool,
+    method: SignInMethod | None,
 ) -> SignInAnswer:
     """Sign in inside a directory made for it, and hand the one account to the machine's doorway."""
     latchkey = context.access.latchkey
@@ -275,7 +290,7 @@ def _sign_in_and_hand_to_doorway(
     store_dir = sign_in_stores_dir(latchkey.plugin_data_dir) / uuid4().hex
     try:
         signed_in_account, body = _export_signed_in_account(
-            latchkey, store_dir, entries, shutdown_event, service_name, account, is_new_account
+            latchkey, store_dir, entries, shutdown_event, service_name, account, is_new_account, method
         )
     finally:
         remove_sign_in_store(store_dir)
@@ -302,6 +317,7 @@ def _export_signed_in_account(
     service_name: str,
     account: str | None,
     is_new_account: bool,
+    method: SignInMethod | None,
 ) -> tuple[str, dict[str, JsonValue]]:
     """Sign in inside ``store_dir`` and return the account it stored with the body that hands it to a doorway."""
     try:
@@ -314,7 +330,8 @@ def _export_signed_in_account(
         latchkey_directory=store_dir, latchkey_binary=latchkey.latchkey_binary, shutdown_event=shutdown_event
     )
     signed_in_account = _require_known_account(
-        _run_browser_sign_in(store, shutdown_event, service_name, account, is_new_account), service_name
+        _run_browser_sign_in(store, shutdown_event, service_name, account, is_new_account, method),
+        service_name,
     )
     delivery_key = generate_delivery_key()
     try:
@@ -343,6 +360,7 @@ def _sign_in_on_copy(
     service_name: str,
     account: str | None,
     is_new_account: bool,
+    method: SignInMethod | None,
 ) -> SignInAnswer:
     """Sign in against the store this computer keeps for the workspace's machine, and push the account to it."""
     host_id = require_host_id(context, workspace_agent_id)
@@ -351,7 +369,12 @@ def _sign_in_on_copy(
         operator.read(workspace_agent_id)
     machine_latchkey = machine_latchkey_for_host(context.access.latchkey, host_id)
     stored_account = _run_browser_sign_in(
-        _cancellable(machine_latchkey, shutdown_event), shutdown_event, service_name, account, is_new_account
+        _cancellable(machine_latchkey, shutdown_event),
+        shutdown_event,
+        service_name,
+        account,
+        is_new_account,
+        method,
     )
     if operator is not None:
         # A sign-in whose account is not known still renewed a credential in the copy, which the next read of the
@@ -374,13 +397,20 @@ def run_sign_in(
     # The account to sign in again, or None for a sign-in whose account the browser names.
     account: str | None,
     is_new_account: bool,
+    # The way to sign in to the service in place of its own sign-in, or None for its own.
+    method: SignInMethod | None,
 ) -> SignInAnswer:
     """``credentials/sign-in``: run one browser sign-in for a workspace's machine, to its end.
 
     Raises:
-        OperationRefusedError: when the sign-in was cancelled or failed.
+        OperationRefusedError: when the sign-in was cancelled or failed, or
+            the service has no such ``method``.
         MachineOperationError: when the workspace's machine cannot be reached.
     """
+    if method is not None and method not in SIGN_IN_METHODS_BY_SERVICE.get(service_name, frozenset()):
+        raise OperationRefusedError(
+            OperationErrorCode.BAD_REQUEST, f"The service '{service_name}' is not signed in to by the method {method}."
+        )
     operator = context.machine_operator
     # Recorded before the machine is asked anything, so that a Cancel sent while it is asked ends this sign-in.
     shutdown_event = sign_ins.begin(workspace_agent_id)
@@ -388,8 +418,17 @@ def run_sign_in(
         operations = frozenset[str]() if operator is None else operator.read_doorway_operations(workspace_agent_id)
         if operator is not None and CREDENTIALS_ADD_OPERATION in operations:
             return _sign_in_and_hand_to_doorway(
-                context, operator, shutdown_event, workspace_agent_id, service_name, account, is_new_account
+                context,
+                operator,
+                shutdown_event,
+                workspace_agent_id,
+                service_name,
+                account,
+                is_new_account,
+                method,
             )
-        return _sign_in_on_copy(context, shutdown_event, workspace_agent_id, service_name, account, is_new_account)
+        return _sign_in_on_copy(
+            context, shutdown_event, workspace_agent_id, service_name, account, is_new_account, method
+        )
     finally:
         sign_ins.finish(workspace_agent_id, shutdown_event)

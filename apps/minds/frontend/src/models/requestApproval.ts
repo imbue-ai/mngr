@@ -72,6 +72,7 @@ import type {
   PolicyGrantBody,
   PublishedAuthorizationServer,
   RequestVerdictWord,
+  SignInMethod,
 } from "../platform/machine/operations";
 import { refusalCodeOf } from "../platform/machine/sender";
 import type { ClientResult, RequestResult } from "../platform/result";
@@ -165,6 +166,9 @@ export interface ApprovalContext {
   useLimit: number | null;
   /** The open credential form's values, or null when no form is up. */
   typed: TypedCredentials | null;
+  /** The method a browser sign-in of a predefined service goes by in place
+   * of the service's own, or null for its own. */
+  signInMethod: SignInMethod | null;
   /** Called around a browser sign-in, so the page can offer Cancel while it runs. */
   onSignInRunning: (isRunning: boolean) => void;
 }
@@ -211,10 +215,11 @@ async function signIn(
   service: string,
   account: string | null,
   isNewAccount: boolean,
+  method: SignInMethod | null,
 ): Promise<ClientResult<{ account: string; snapshot: MachineSnapshot | null }>> {
   context.onSignInRunning(true);
   const result = await context.platform.machine.credentials
-    .signIn(context.workspaceId, { service, account, is_new_account: isNewAccount })
+    .signIn(context.workspaceId, { service, account, is_new_account: isNewAccount, method })
     .finally(() => context.onSignInRunning(false));
   if (!result.ok || result.body.snapshot !== null) return result;
   const snapshot = await context.platform.machine.state.snapshot(context.workspaceId);
@@ -488,7 +493,13 @@ async function establishPredefinedAccount(
   // where the user is already logged in. Another account of a connected
   // service is signed in to in an empty browser, so it is not bound to the
   // session the first one left behind.
-  const signedIn = await signIn(context, detail.service_name, chosen, chosen === null && stored.length > 0);
+  const signedIn = await signIn(
+    context,
+    detail.service_name,
+    chosen,
+    chosen === null && stored.length > 0,
+    context.signInMethod,
+  );
   if (!signedIn.ok) {
     if (refusalCodeOf(signedIn) === SIGN_IN_CANCELLED_CODE) return { kind: "CANCELLED" };
     return failed(context, approvalSignInAction(detail.display_name, latchkeyDetailOf(signedIn)), signedIn);
@@ -651,7 +662,7 @@ export async function approveCustomServiceRequest(
     // it: with a sign-in the request did not name.
     if (connect === "NEEDS_BROWSER_SIGN_IN") return browserSignInNeeded(payload);
     if (connect === "BROWSER_SIGN_IN") {
-      const signedIn = await signIn(context, serviceName, null, false);
+      const signedIn = await signIn(context, serviceName, null, false, null);
       if (!signedIn.ok) {
         if (refusalCodeOf(signedIn) !== SIGN_IN_CANCELLED_CODE)
           return failed(context, customServiceSignInAction(payload.domain), signedIn);

@@ -1,6 +1,6 @@
 // A service's credentials form: whether a service is connected by a browser
-// sign-in or by typing values in, the fields to type, their labels, whether a
-// name is asked for the account, and how the form is worded.
+// sign-in, by typing values in, or by either, the fields to type, their
+// labels, whether a name is asked for the account, and how the form is worded.
 //
 // The fields come from the machine's catalog, which reads them out of the
 // command latchkey stores a service's credentials with. The command itself is
@@ -28,24 +28,19 @@ export function credentialParametersOf(fields: readonly string[]): CredentialPar
  * service already has an account: the first is the unnamed default, and every
  * later one typed in is named by the user. `hasBrowserSignIn` is whether the
  * client the page is drawn in has a browser to sign in with: one that has
- * none connects a service by the values the catalog says to type. */
+ * none connects a service by the values the catalog says to type. A service
+ * that signs in and takes typed values too carries both. */
 export function buildServiceSignIn(
   service: CatalogService,
   isAccountStored: boolean,
   hasBrowserSignIn: boolean,
 ): ServiceSignIn {
-  if (service.sign_in.is_browser_supported && hasBrowserSignIn)
-    return {
-      is_browser_supported: true,
-      credential_parameters: [],
-      is_account_name_required: false,
-      is_browser_sign_in_missing: false,
-    };
+  const parameters = credentialParametersOf(service.sign_in.credential_fields);
   return {
-    is_browser_supported: false,
-    credential_parameters: credentialParametersOf(service.sign_in.credential_fields),
-    is_account_name_required: isAccountStored,
-    is_browser_sign_in_missing: service.sign_in.is_browser_supported,
+    is_browser_supported: service.sign_in.is_browser_supported && hasBrowserSignIn,
+    credential_parameters: parameters,
+    is_account_name_required: isAccountStored && parameters.length > 0,
+    is_browser_sign_in_missing: service.sign_in.is_browser_supported && !hasBrowserSignIn,
   };
 }
 
@@ -57,6 +52,12 @@ export type ConnectAction = "browser_sign_in" | "credential_form" | "unconnectab
 export function connectActionFor(signIn: ServiceSignIn): ConnectAction {
   if (signIn.is_browser_supported) return "browser_sign_in";
   return signIn.credential_parameters.length > 0 ? "credential_form" : "unconnectable";
+}
+
+/** Whether a service that signs in through a browser can be connected by
+ * typing values in instead: a token, for nearly every one. */
+export function hasCredentialAlternative(signIn: ServiceSignIn): boolean {
+  return signIn.is_browser_supported && signIn.credential_parameters.length > 0;
 }
 
 /** What a form holds for one field, trimmed, since these are pasted credentials. */
@@ -115,6 +116,8 @@ export interface CredentialInputsDescription {
   pronoun: string;
   /** How the user supplies them. */
   verb: string;
+  /** The inputs once they are filled in: "this token", "these values". */
+  demonstrative: string;
 }
 
 function withIndefiniteArticle(noun: string): string {
@@ -126,9 +129,15 @@ function withIndefiniteArticle(noun: string): string {
  * "credentials", which would read as a username and password. */
 export function describeCredentialInputs(parameters: readonly CredentialParameter[]): CredentialInputsDescription {
   const names = parameters.map((parameter) => parameter.label.charAt(0).toLowerCase() + parameter.label.slice(1));
-  if (names.length === 1) return { nounPhrase: withIndefiniteArticle(names[0]), pronoun: "it", verb: "Paste" };
+  if (names.length === 1)
+    return {
+      nounPhrase: withIndefiniteArticle(names[0]),
+      pronoun: "it",
+      verb: "Paste",
+      demonstrative: `this ${names[0]}`,
+    };
   const joined = `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
-  return { nounPhrase: `the ${joined}`, pronoun: "them", verb: "Enter" };
+  return { nounPhrase: `the ${joined}`, pronoun: "them", verb: "Enter", demonstrative: "these values" };
 }
 
 /** What a dialog says of a service this client has no way to connect: it has

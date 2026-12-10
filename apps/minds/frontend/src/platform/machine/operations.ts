@@ -263,12 +263,19 @@ export interface CredentialsCheckAnswer {
 /** A browser sign-in on the user's computer. `account` is null for a sign-in
  * whose account the browser names, and the account to sign in again
  * otherwise. `is_new_account` says the service already has an account and
- * another is being added. */
+ * another is being added. `method` names a way to sign in that the service
+ * has beside its own, and is null for its own. */
 export interface CredentialsSignInBody {
   readonly service: string;
   readonly account: string | null;
   readonly is_new_account: boolean;
+  readonly method: SignInMethod | null;
 }
+
+/** A way to sign in to a service through a browser, beside the service's own
+ * sign-in. `APP` authorizes the app Imbue Studio provides for the service,
+ * which GitHub has (`src/machine/githubApp.ts`). */
+export type SignInMethod = "APP";
 
 /** The machine as the sign-in left it, and the account it stored. */
 export interface CredentialsSignInAnswer extends MaybeSnapshotAnswer {

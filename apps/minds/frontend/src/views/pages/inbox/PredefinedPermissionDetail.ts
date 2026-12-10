@@ -1,7 +1,9 @@
 // Predefined (catalog-backed) permission dialog: the account dropdown, a
 // plain-English summary of what approving grants, and -- behind "Adjust" --
 // the full editor with one switch per offered permission, grouped by area
-// (port of LatchkeyPredefinedPermission.jinja).
+// (port of LatchkeyPredefinedPermission.jinja). A request for GitHub ends on
+// an "Advanced" section, shut until it is opened, that offers the sign-in
+// through the Imbue Studio GitHub app.
 //
 // Rows render the labels the server derived; a detent schema name is only ever
 // a checkbox value, never visible text.
@@ -21,8 +23,10 @@ import {
   isPermissionRowDisabled,
   submittedPermissions,
 } from "../../../models/inbox";
+import { Collapsible } from "../../components/Collapsible";
 import { renderExperimentalConnectorRisk } from "../../components/ConnectorRisk";
 import { Select } from "../../components/FormControls";
+import { renderGithubAppNote } from "../../components/GithubAppNote";
 import { Spinner } from "../../components/Spinner";
 import { Icon16 } from "../../components/Icon";
 import { renderImplicitPermissionsHint } from "../../components/ImplicitPermissionsHint";
@@ -312,16 +316,72 @@ function credentialEntrySwitch(model: InboxModel): m.Children {
   );
 }
 
+const GITHUB_APP_SWITCH_LABEL = "Sign in with the Imbue Studio GitHub app";
+const GITHUB_APP_NOTE_ID = "permissions-github-app-note";
+
+/** The other way to sign in to GitHub, at the foot of the dialog and shut
+ * until it is opened: creating a token is what most people want, and the app
+ * is for someone who wants to choose what the connection reaches. Only while
+ * a sign-in is what Approve does. A choice of the app is never out of sight,
+ * so the section stays open while the switch is on; and a flip of the switch
+ * records the section as open, so turning the app off does not take the
+ * switch away from under the hand that turned it. */
+function githubAppSection(model: InboxModel, isOpen: boolean, setOpen: (isOpen: boolean) => void): m.Children {
+  if (!model.isGithubAppOffered()) return null;
+  const isChosen = model.isGithubAppSignInPending();
+  const isShownOpen = isOpen || isChosen;
+  return m(
+    Collapsible,
+    {
+      id: "permissions-advanced",
+      isOpen: isShownOpen,
+      onToggle: () => setOpen(!isShownOpen),
+      extra: "flex flex-col text-left",
+      triggerExtra:
+        "self-start inline-flex items-center gap-1 border-0 bg-transparent p-0 " +
+        "type-helper text-secondary hover:text-primary",
+      panelExtra: "mt-2 flex items-start justify-between gap-4",
+      summary: "Advanced",
+    },
+    [
+      m("div", { class: "min-w-0" }, [
+        m("p", { class: "type-body text-primary" }, GITHUB_APP_SWITCH_LABEL),
+        renderGithubAppNote({ id: GITHUB_APP_NOTE_ID, extra: "mt-0.5" }),
+      ]),
+      renderSwitch({
+        id: "permissions-github-app-switch",
+        isOn: isChosen,
+        label: GITHUB_APP_SWITCH_LABEL,
+        describedBy: GITHUB_APP_NOTE_ID,
+        isDisabled: model.isApproveBusy,
+        onFlip: (isOn) => {
+          setOpen(true);
+          model.chooseGithubApp(isOn);
+        },
+      }),
+    ],
+  );
+}
+
+/** What sits under the buttons: the offer to type a token in, then the
+ * Advanced section. Null when the dialog has neither. */
+function footer(model: InboxModel, detail: Detail, advanced: m.Children): m.Children {
+  const parts = [credentialEntryOffer(model, detail), advanced].filter((part) => part !== null);
+  return parts.length === 0 ? null : parts;
+}
+
 export function PredefinedPermissionDetailView(): m.Component<PredefinedPermissionDetailAttrs> {
-  // The request the experimental connector warning was opened on.
-  // RequestDetail mounts this view unkeyed, so one instance serves every
-  // predefined request the user moves between; a warning opened on one must
-  // not render open on the next.
+  // The request the experimental connector warning, and the Advanced
+  // section, were opened on. RequestDetail mounts this view unkeyed, so one
+  // instance serves every predefined request the user moves between; what was
+  // opened on one must not render open on the next.
   let openRiskRequestId: string | null = null;
+  let openAdvancedRequestId: string | null = null;
   return {
     view(vnode) {
       const { model, detail } = vnode.attrs;
       const isRiskOpen = openRiskRequestId === detail.request_id;
+      const isAdvancedOpen = openAdvancedRequestId === detail.request_id;
       return m(PermissionsShell, {
         model,
         headerLabel: detail.display_name,
@@ -360,7 +420,13 @@ export function PredefinedPermissionDetailView(): m.Component<PredefinedPermissi
           model.isPermissionEditorShown ? editorView(model, detail) : summaryView(model, detail),
           renderProxySection(model, detail.proxy, detail.display_name),
         ],
-        footer: credentialEntryOffer(model, detail),
+        footer: footer(
+          model,
+          detail,
+          githubAppSection(model, isAdvancedOpen, (isOpen) => {
+            openAdvancedRequestId = isOpen ? detail.request_id : null;
+          }),
+        ),
       });
     },
   };

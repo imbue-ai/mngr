@@ -542,7 +542,7 @@ describe("the routes only the desktop has", () => {
         ? jsonResponse({})
         : jsonResponse({ snapshot: machineSnapshot(), account: "me@example.com" }),
     );
-    const signIn = { service: "slack", account: null, is_new_account: false };
+    const signIn = { service: "slack", account: null, is_new_account: false, method: null };
 
     const signedIn = await machine.credentials.signIn(AGENT, signIn);
     const cancelled = await machine.credentials.cancelSignIn(AGENT);

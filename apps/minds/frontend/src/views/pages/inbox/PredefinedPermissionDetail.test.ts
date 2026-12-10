@@ -1,5 +1,6 @@
 import m from "mithril";
 import { describe, expect, it } from "vitest";
+import { GITHUB_APP_INSTALL_URL } from "../../../machine/githubApp";
 import { InboxModel } from "../../../models/inbox";
 import type { PredefinedPermissionDetail } from "../../../models/inbox";
 import {
@@ -10,6 +11,7 @@ import {
   writesOf,
 } from "../../../models/inbox.testing";
 import type { SentRequest } from "../../../models/inbox.testing";
+import { getPlatform } from "../../../platform/current";
 import type {
   CredentialsCheckAnswer,
   MachineSnapshot,
@@ -38,6 +40,7 @@ import {
   required,
   settle,
   withAttr,
+  withoutComputer,
 } from "../../../testing";
 
 const DETAIL: PredefinedPermissionDetail = {
@@ -115,6 +118,16 @@ const DETAIL: PredefinedPermissionDetail = {
   is_browser_auth_supported: true,
   is_system_browser_login_supported: false,
   manual_credentials: null,
+};
+
+// GitHub signs in through a browser and also takes a pasted token; bob@x,
+// the selected account, needs one or the other before the grant.
+const GITHUB: PredefinedPermissionDetail = {
+  ...DETAIL,
+  display_name: "GitHub",
+  service_name: "github",
+  selected_account_value: "bob@x",
+  manual_credentials: { parameters: [{ name: "token", label: "Token" }], message: "" },
 };
 
 // Every schema name the dialog may submit. None of them may appear as text.
@@ -349,6 +362,140 @@ describe("PredefinedPermissionDetailView experimental connector", () => {
   });
 });
 
+describe("PredefinedPermissionDetailView Advanced section", () => {
+  const ADVANCED_ID = "permissions-advanced";
+  const SWITCH_ID = "permissions-github-app-switch";
+
+  /** One mounted view: the dialog's footer as a reader sees it. */
+  function mountFooter(): (model: InboxModel, shown: PredefinedPermissionDetail) => unknown {
+    const shellFor = mountShell();
+    return (model, shown) => renderDeep(shellFor(model, shown).footer);
+  }
+
+  /** Press the app's switch, as a click on it would. */
+  function flip(footer: unknown): void {
+    (attrsOf(required(byId(footer, SWITCH_ID))).onclick as () => void)();
+  }
+
+  it("ends a GitHub dialog whose Approve signs in on an Advanced section that starts shut", () => {
+    const footerFor = mountFooter();
+    const model = makeModel(GITHUB);
+
+    const shut = footerFor(model, GITHUB);
+
+    expect(attrsOf(collapsibleTrigger(shut, ADVANCED_ID))["aria-expanded"]).toBe("false");
+    expect(collectText(collapsibleTrigger(shut, ADVANCED_ID))).toEqual(["Advanced"]);
+    expect(byId(shut, SWITCH_ID)).toBeUndefined();
+    expect(allText(shut)).not.toContain("GitHub app");
+    // Under the offer to paste a token, so it is the last thing in the dialog.
+    const ids = collectVnodes(shut).map((vnode) => attrsOf(vnode).id);
+    expect(ids.indexOf(ADVANCED_ID)).toBeGreaterThan(ids.indexOf("permissions-credential-entry-offer"));
+    // A token is created unless the section is opened and the app chosen.
+    expect(model.isGithubAppSignInPending()).toBe(false);
+  });
+
+  it("offers the sign-in through the GitHub app once opened, off, and says where the app is installed", () => {
+    const footerFor = mountFooter();
+    const model = makeModel(GITHUB);
+
+    pressCollapsible(footerFor(model, GITHUB), ADVANCED_ID);
+    const opened = footerFor(model, GITHUB);
+
+    expect(attrsOf(collapsibleTrigger(opened, ADVANCED_ID))["aria-expanded"]).toBe("true");
+    const toggle = required(byId(opened, SWITCH_ID));
+    expect(attrsOf(toggle)["aria-checked"]).toBe("false");
+    expect(attrsOf(toggle)["aria-label"]).toBe("Sign in with the Imbue Studio GitHub app");
+    const panel = required(byId(opened, panelIdFor(ADVANCED_ID)));
+    expect(allText(panel)).toContain("It reaches only the accounts, organizations and repositories you install it on");
+    expect(collectVnodes(panel).map((vnode) => attrsOf(vnode).href)).toContain(GITHUB_APP_INSTALL_URL);
+  });
+
+  it("signs in through the app once its switch is on, and keeps the section open while it is", () => {
+    const footerFor = mountFooter();
+    const model = makeModel(GITHUB);
+    pressCollapsible(footerFor(model, GITHUB), ADVANCED_ID);
+
+    flip(footerFor(model, GITHUB));
+
+    expect(model.isGithubAppSignInPending()).toBe(true);
+    const chosen = footerFor(model, GITHUB);
+    expect(attrsOf(required(byId(chosen, SWITCH_ID)))["aria-checked"]).toBe("true");
+    // A press on the heading does not put a choice of the app out of sight.
+    pressCollapsible(chosen, ADVANCED_ID);
+    expect(byId(footerFor(model, GITHUB), SWITCH_ID)).toBeDefined();
+
+    flip(footerFor(model, GITHUB));
+    expect(model.isGithubAppSignInPending()).toBe(false);
+    // The switch stays where it was turned off, whatever the heading was pressed to.
+    expect(attrsOf(required(byId(footerFor(model, GITHUB), SWITCH_ID)))["aria-checked"]).toBe("false");
+  });
+
+  it("keeps the switch on screen when the app is turned off in a section that was never opened by hand", () => {
+    const footerFor = mountFooter();
+    const model = makeModel(GITHUB);
+    // As an account held through the app starts the dialog: on, with the heading never pressed.
+    model.chooseGithubApp(true);
+    expect(attrsOf(required(byId(footerFor(model, GITHUB), SWITCH_ID)))["aria-checked"]).toBe("true");
+
+    flip(footerFor(model, GITHUB));
+
+    expect(model.isGithubAppSignInPending()).toBe(false);
+    expect(attrsOf(required(byId(footerFor(model, GITHUB), SWITCH_ID)))["aria-checked"]).toBe("false");
+  });
+
+  it("holds the choice while an approval runs", () => {
+    const footerFor = mountFooter();
+    const model = makeModel(GITHUB);
+    pressCollapsible(footerFor(model, GITHUB), ADVANCED_ID);
+    model.isApproveBusy = true;
+
+    expect(attrsOf(required(byId(footerFor(model, GITHUB), SWITCH_ID))).disabled).toBe(true);
+  });
+
+  it("starts the next request's section shut after one was opened", () => {
+    const footerFor = mountFooter();
+    const model = makeModel(GITHUB);
+    pressCollapsible(footerFor(model, GITHUB), ADVANCED_ID);
+
+    const next = { ...GITHUB, request_id: "evt-b" };
+    expect(byId(footerFor(makeModel(next), next), SWITCH_ID)).toBeUndefined();
+  });
+
+  it("offers no Advanced section where the app's sign-in cannot be what Approve runs", () => {
+    const footerFor = mountFooter();
+    const isOffered = (model: InboxModel, shown: PredefinedPermissionDetail): boolean =>
+      byId(footerFor(model, shown), ADVANCED_ID) !== undefined;
+    expect(isOffered(makeModel(GITHUB), GITHUB)).toBe(true);
+
+    // Another service than GitHub...
+    const slack = { ...GITHUB, service_name: "slack", display_name: "Slack" };
+    expect(isOffered(makeModel(slack), slack)).toBe(false);
+    // ...an account that needs no sign-in...
+    const connected = makeModel(GITHUB);
+    connected.selectedAccount = "alice@x";
+    expect(isOffered(connected, GITHUB)).toBe(false);
+    // ...a token typed in place of the sign-in...
+    const typing = makeModel(GITHUB);
+    typing.chooseManualCredentialEntry();
+    expect(isOffered(typing, GITHUB)).toBe(false);
+  });
+
+  it("offers the section on a client with no computer too, where the app is authorized in the sign-in browser", () => {
+    const footerFor = mountFooter();
+    const onTheWeb = new InboxModel({ platform: withoutComputer(getPlatform(), { hasServiceSignIn: true }) });
+    onTheWeb.detail = GITHUB;
+    onTheWeb.selectedId = GITHUB.request_id;
+    onTheWeb.selectedAccount = GITHUB.selected_account_value;
+
+    pressCollapsible(footerFor(onTheWeb, GITHUB), ADVANCED_ID);
+    const opened = footerFor(onTheWeb, GITHUB);
+
+    expect(byId(opened, SWITCH_ID)).toBeDefined();
+    // Nothing of a browser of the user's own, which such a client does not open.
+    expect(allText(opened)).not.toContain("your own browser");
+  });
+});
+
 describe("PredefinedPermissionDetailView account states", () => {
   const NEW_ACCOUNT = DETAIL.account_choices[2];
   const ALICE = DETAIL.account_choices[0];
@@ -447,19 +594,13 @@ describe("PredefinedPermissionDetailView account states", () => {
 });
 
 describe("PredefinedPermissionDetailView credential entry switch", () => {
-  const GITHUB_PROMPT = { parameters: [{ name: "token", label: "Token" }], message: "" };
-  // GitHub signs in through a browser and also takes a pasted token; bob@x,
-  // the selected account, needs one or the other.
-  const DUAL: PredefinedPermissionDetail = {
-    ...DETAIL,
-    display_name: "GitHub",
-    service_name: "github",
-    selected_account_value: "bob@x",
-    manual_credentials: GITHUB_PROMPT,
-  };
-
   function offerLink(shell: ShellAttrs): AnyVnode | undefined {
     return findById(shell.footer, "permissions-credential-entry-offer-link");
+  }
+
+  /** The offer to type instead of signing in, or "" when the dialog makes none. */
+  function offerText(shell: ShellAttrs): string {
+    return collectText(findById(shell.footer, "permissions-credential-entry-offer") ?? null).join("");
   }
 
   function wayBackLink(shell: ShellAttrs): AnyVnode | undefined {
@@ -467,11 +608,11 @@ describe("PredefinedPermissionDetailView credential entry switch", () => {
   }
 
   it("offers to paste a token in a footnote under the buttons, naming what the form asks for", () => {
-    const shell = renderShell(makeModel(DUAL), DUAL);
+    const shell = renderShell(makeModel(GITHUB), GITHUB);
 
     // Under the buttons, since it is about what Approve would do; nothing on
     // the form slot yet, since there is no form to leave.
-    expect(collectText(shell.footer).join("")).toBe("Already have a token? Paste it instead of signing in");
+    expect(offerText(shell)).toBe("Already have a token? Paste it instead of signing in");
     expect(shell.credentialEntrySwitch).toBeNull();
     // The sign-in is still what Approve does.
     expect(shell.approveLabel).toBe("Sign in & approve");
@@ -479,7 +620,7 @@ describe("PredefinedPermissionDetailView credential entry switch", () => {
 
   it("never says 'credentials', and lists several values as what they are", () => {
     const aws = {
-      ...DUAL,
+      ...GITHUB,
       manual_credentials: {
         parameters: [
           { name: "access-key-id", label: "Access key id" },
@@ -488,37 +629,37 @@ describe("PredefinedPermissionDetailView credential entry switch", () => {
         message: "",
       },
     };
-    const text = collectText(renderShell(makeModel(aws), aws).footer).join("");
+    const text = offerText(renderShell(makeModel(aws), aws));
     expect(text).toBe("Already have the access key id and secret access key? Enter them instead of signing in");
     expect(text).not.toContain("credentials");
 
-    const apiKey = { ...DUAL, manual_credentials: { parameters: [{ name: "api-key", label: "Api key" }], message: "" } };
-    expect(collectText(renderShell(makeModel(apiKey), apiKey).footer).join("")).toContain("Already have an api key?");
+    const apiKey = { ...GITHUB, manual_credentials: { parameters: [{ name: "api-key", label: "Api key" }], message: "" } };
+    expect(offerText(renderShell(makeModel(apiKey), apiKey))).toContain("Already have an api key?");
   });
 
   it("offers nothing to switch when only one way is open, none is needed, or an approval runs", () => {
     // A browser service with no form to offer...
     expect(renderShell(makeModel(DETAIL), { ...DETAIL, selected_account_value: "bob@x" }).footer).toBeNull();
     // ...a service with no sign-in...
-    const credentialsOnly = { ...DUAL, is_browser_auth_supported: false };
+    const credentialsOnly = { ...GITHUB, is_browser_auth_supported: false };
     expect(renderShell(makeModel(credentialsOnly), credentialsOnly).footer).toBeNull();
     expect(renderShell(makeModel(credentialsOnly), credentialsOnly).credentialEntrySwitch).toBeNull();
     // ...a connected account, which needs neither...
-    const connected = makeModel(DUAL);
+    const connected = makeModel(GITHUB);
     connected.selectedAccount = "alice@x";
-    expect(renderShell(connected, DUAL).footer).toBeNull();
+    expect(renderShell(connected, GITHUB).footer).toBeNull();
     // ...and a sign-in already under way, which is not to be switched out from under.
-    const busy = makeModel(DUAL);
+    const busy = makeModel(GITHUB);
     busy.isApproveBusy = true;
-    expect(renderShell(busy, DUAL).footer).toBeNull();
+    expect(offerText(renderShell(busy, GITHUB))).toBe("");
   });
 
   it("swaps Approve's sign-in for the typed token, with the way back on the form", () => {
-    const model = makeModel(DUAL);
-    (attrsOf(offerLink(renderShell(model, DUAL)) as AnyVnode).onclick as () => void)();
+    const model = makeModel(GITHUB);
+    (attrsOf(offerLink(renderShell(model, GITHUB)) as AnyVnode).onclick as () => void)();
 
     expect(model.isManualCredentialEntryChosen).toBe(true);
-    const typing = renderShell(model, DUAL);
+    const typing = renderShell(model, GITHUB);
     // The offer leaves the footer; the way back sits with the form it leaves.
     expect(typing.footer).toBeNull();
     expect(collectText(typing.credentialEntrySwitch).join("")).toBe("Sign in through the browser instead");
@@ -529,7 +670,7 @@ describe("PredefinedPermissionDetailView credential entry switch", () => {
     (attrsOf(wayBackLink(typing) as AnyVnode).onclick as () => void)();
 
     expect(model.isManualCredentialEntryChosen).toBe(false);
-    const back = renderShell(model, DUAL);
+    const back = renderShell(model, GITHUB);
     expect(back.approveLabel).toBe("Sign in & approve");
     expect(back.credentialEntrySwitch).toBeNull();
     expect(offerLink(back)).toBeDefined();

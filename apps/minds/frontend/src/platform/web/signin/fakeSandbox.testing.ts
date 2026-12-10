@@ -51,6 +51,9 @@ export class FakeSandbox {
   endsAt: number;
   /** Whether the Screen is up, which the service's health answers for. */
   isScreenUp = true;
+  /** The sign-in methods the sandbox's health lists, by service. A sandbox
+   * from before methods lists none. */
+  signInMethods: Record<string, string[]> | null = { github: ["APP"] };
   /** Whether requests are accepted and never answered. */
   isDropping = false;
   state: SandboxSignInState = "IDLE";
@@ -171,7 +174,9 @@ export class FakeSandbox {
     if (queued?.type === "error") throw new TypeError("Failed to fetch");
     if (queued !== undefined) return queued;
     if (line === "GET /health")
-      return jsonResponse({}, this.isScreenUp ? 200 : 503);
+      return this.isScreenUp
+        ? jsonResponse(this.signInMethods === null ? {} : { sign_in_methods: this.signInMethods })
+        : jsonResponse({}, 503);
     const token = authorization.startsWith("Bearer ")
       ? authorization.slice("Bearer ".length)
       : "";

@@ -63,6 +63,7 @@ describe("a call to a sandbox's service", () => {
       account: null,
       is_new_account: false,
       registration: null,
+      method: null,
     });
     const status = await client.signInStatus();
 
@@ -89,6 +90,7 @@ describe("a call to a sandbox's service", () => {
           account: null,
           is_new_account: false,
           registration: null,
+          method: null,
         },
         authorization: `Bearer ${CONTROL_TOKEN}`,
         credentials: "omit",
@@ -112,7 +114,7 @@ describe("a call to a sandbox's service", () => {
     const up = await client.health();
 
     expect(notUp).toMatchObject({ ok: false, status: 503 });
-    expect(up).toMatchObject({ ok: true });
+    expect(up).toMatchObject({ ok: true, body: { signInMethodsByService: { github: ["APP"] } } });
     expect(sandbox.requests.map((request) => request.authorization)).toEqual([
       "",
       "",
@@ -130,6 +132,13 @@ describe("a call to a sandbox's service", () => {
     expect(refusalCodeOf(await client.browserState())).toBe("NOT_SIGNED_IN");
   });
 
+  it("reads a sandbox whose health lists no sign-in methods as one that has none", async () => {
+    const { sandbox, client } = await scene();
+    sandbox.answerNext("GET /health", 200, {});
+
+    expect(await client.health()).toEqual({ ok: true, status: 200, body: { signInMethodsByService: {} } });
+  });
+
   it("reads the account a sign-in stored and the browser it left, and ends a sign-in", async () => {
     const { sandbox, client } = await scene();
     await client.putSession(SESSION);
@@ -138,6 +147,7 @@ describe("a call to a sandbox's service", () => {
       account: null,
       is_new_account: false,
       registration: null,
+      method: null,
     });
     sandbox.succeed("me");
 

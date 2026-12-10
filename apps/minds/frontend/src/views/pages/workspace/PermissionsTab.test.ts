@@ -8,6 +8,8 @@ import {
   browserAvailable,
   credentialsSignIn,
   desktopEgress,
+  githubAvailable,
+  githubConnection,
   paneRoutes,
   pathSync,
   permissionsView,
@@ -17,10 +19,12 @@ import {
   snapshotShowing,
   stravaAvailable,
   thisComputerAnswer,
+  tokenSignIn,
 } from "../../../models/workspacePermissions.testing";
 import type { PaneReads } from "../../../models/workspacePermissions.testing";
 import type { UiClientPermissions } from "../../../generated/ui";
-import type { WorkspacePermissionsView } from "../../../machine/views";
+import { GITHUB_APP_INSTALL_URL } from "../../../machine/githubApp";
+import type { AvailableConnection, WorkspacePermissionsView } from "../../../machine/views";
 import { gatewayNotRunningNotice } from "../../../machine/wording";
 import type { RequestResult } from "../../../models/errors";
 import { clientPermissionsView, microphoneRow } from "../../../models/clientPermissions.testing";
@@ -364,6 +368,23 @@ async function render(
  * then the selection -- more promise hops than one settle covers. */
 async function settleConnect(): Promise<void> {
   for (let index = 0; index < 4; index += 1) await settle();
+}
+
+/** Press the arrow ahead of the first row's sign-in button, which opens and
+ * shuts the other ways to connect that row's service. */
+async function pressAdvancedConnect(root: unknown): Promise<void> {
+  (attrsOf(withAttr(root, "data-perm-connect-advanced")[0]).onclick as () => void)();
+  await settle();
+}
+
+/** The credential form's input of that name. */
+function inputNamed(root: unknown, name: string): AnyVnode {
+  return required(withAttr(root, "name").find((input) => attrsOf(input).name === name));
+}
+
+/** Type into an input, as its own `oninput` hears it. */
+function typeIntoInput(input: AnyVnode, value: string): void {
+  (attrsOf(input).oninput as (event: unknown) => void)({ target: { value } });
 }
 
 describe("PermissionsTab loading", () => {
@@ -1563,7 +1584,7 @@ describe("PermissionsTab add connection and self panels", () => {
     expect(allText(connect)).toContain("Connect");
     (attrsOf(connect).onclick as () => void)();
     await settle();
-    expect(writes).toEqual([{ url: ROUTES.signIn, body: { service: "notion", account: null, is_new_account: false } }]);
+    expect(writes).toEqual([{ url: ROUTES.signIn, body: { service: "notion", account: null, is_new_account: false, method: null } }]);
   });
 
   it("offers a connected service a second account, once, above the unconnected ones", async () => {
@@ -1582,7 +1603,7 @@ describe("PermissionsTab add connection and self panels", () => {
     (attrsOf(rows[0]).onclick as () => void)();
     await settle();
     // The machine holds an account of the service, so the sign-in is asked for another.
-    expect(writes).toEqual([{ url: ROUTES.signIn, body: { service: "slack", account: null, is_new_account: true } }]);
+    expect(writes).toEqual([{ url: ROUTES.signIn, body: { service: "slack", account: null, is_new_account: true, method: null } }]);
   });
 
   it("moves to the connection a completed sign-in added", async () => {
@@ -1745,8 +1766,8 @@ describe("PermissionsTab add connection and self panels", () => {
       "credential-access-key-id",
       "credential-secret-access-key",
     ]);
-    (attrsOf(inputs[0]).oninput as (event: unknown) => void)({ target: { value: "AKIA" } });
-    (attrsOf(inputs[1]).oninput as (event: unknown) => void)({ target: { value: "s3cret" } });
+    typeIntoInput(inputs[0], "AKIA");
+    typeIntoInput(inputs[1], "s3cret");
     const filled = rerender();
     const submit = withAttr(filled, "data-perm-credential-submit")[0];
     expect(attrsOf(submit).disabled).toBe(false);
@@ -1794,8 +1815,8 @@ describe("PermissionsTab add connection and self panels", () => {
     const inputs = withAttr(opened, "name").filter((node) =>
       String(attrsOf(node).name).startsWith("credential-"),
     );
-    (attrsOf(inputs[0]).oninput as (event: unknown) => void)({ target: { value: "nonsense" } });
-    (attrsOf(inputs[1]).oninput as (event: unknown) => void)({ target: { value: "s3cret" } });
+    typeIntoInput(inputs[0], "nonsense");
+    typeIntoInput(inputs[1], "s3cret");
     (attrsOf(withAttr(rerender(), "data-perm-credential-submit")[0]).onclick as () => void)();
     await settleConnect();
     const refused = rerender();
@@ -1839,14 +1860,220 @@ describe("PermissionsTab add connection and self panels", () => {
     const inputs = withAttr(rerender(), "name").filter((node) =>
       String(attrsOf(node).name).startsWith("credential-"),
     );
-    (attrsOf(inputs[0]).oninput as (event: unknown) => void)({ target: { value: "AKIA" } });
-    (attrsOf(inputs[1]).oninput as (event: unknown) => void)({ target: { value: "s3cret" } });
+    typeIntoInput(inputs[0], "AKIA");
+    typeIntoInput(inputs[1], "s3cret");
     (attrsOf(withAttr(rerender(), "data-perm-credential-submit")[0]).onclick as () => void)();
     await settleConnect();
 
     const form = withAttr(rerender(), "data-perm-credential-form")[0];
     const notice = errorNotices(form).get("ws-perm-credential-error");
     expect(notice?.actions.map((action) => action.label)).toEqual(["Restart Imbue Studio"]);
+  });
+
+  it("offers a token beside the sign-in of a service that takes one, from an arrow ahead of its button", async () => {
+    const { root, rerender, writes, model } = await render(
+      permissionsView({ connections: [], available_connections: [githubAvailable(), browserAvailable("notion", "Notion")] }),
+      { requestedSection: "add-connection" },
+    );
+    // Only the service that takes a token has the other way to connect.
+    const arrows = withAttr(root, "data-perm-connect-advanced");
+    expect(arrows.map((arrow) => attrsOf(arrow)["data-perm-connect-advanced"])).toEqual(["github"]);
+    expect(attrsOf(arrows[0])["data-tooltip"]).toBe("Advanced: connect with the Imbue Studio GitHub app or a token");
+    expect(attrsOf(arrows[0])["aria-label"]).toBe("More ways to connect GitHub");
+    expect(attrsOf(arrows[0])["aria-expanded"]).toBe("false");
+    expect(withAttr(root, "data-perm-credential-form")).toHaveLength(0);
+
+    await pressAdvancedConnect(root);
+    const opened = rerender();
+
+    // Nothing was sent, and the button beside the arrow still signs in.
+    expect(writes).toEqual([]);
+    expect(model.credentialFormServiceName).toBe("github");
+    expect(attrsOf(withAttr(opened, "data-perm-connect-advanced")[0])["aria-expanded"]).toBe("true");
+    const form = withAttr(opened, "data-perm-credential-form")[0];
+    expect(attrsOf(form)["data-perm-credential-form"]).toBe("github");
+    expect(allText(form)).toContain("Advanced: connect with a token");
+    expect(allText(form)).toContain(
+      "Get a token from GitHub and paste it here. Imbue Studio connects with it instead of signing in",
+    );
+    expect(allText(form)).not.toContain("can't be signed in to through a browser");
+    expect(allText(withAttr(opened, "data-perm-credential-submit")[0])).toBe("Connect with this token");
+    const connect = required(
+      withAttr(opened, "data-perm-connect").find((node) => attrsOf(node)["data-perm-connect"] === "github"),
+    );
+    expect(allText(connect)).toBe("Connect");
+
+    // The arrow shuts what it opened.
+    await pressAdvancedConnect(opened);
+    expect(withAttr(rerender(), "data-perm-credential-form")).toHaveLength(0);
+  });
+
+  it("names only the token behind the arrow of a service that has no app", async () => {
+    const gitlab: AvailableConnection = { ...githubAvailable(), service_name: "gitlab", display_name: "GitLab" };
+    const { root, rerender } = await render(permissionsView({ connections: [], available_connections: [gitlab] }), {
+      requestedSection: "add-connection",
+    });
+    const arrow = withAttr(root, "data-perm-connect-advanced")[0];
+    expect(attrsOf(arrow)["data-tooltip"]).toBe("Advanced: connect with a token");
+
+    await pressAdvancedConnect(root);
+
+    const opened = rerender();
+    expect(withAttr(opened, "data-perm-github-app")).toHaveLength(0);
+    expect(allText(withAttr(opened, "data-perm-credential-form")[0])).not.toContain("GitHub app");
+  });
+
+  it("leads GitHub's other ways to connect with the sign-in through the GitHub app", async () => {
+    const github = githubConnection();
+    const { root, rerender, writes, selectedSections } = await render(
+      permissionsView({ connections: [], available_connections: [githubAvailable()] }),
+      {
+        requestedSection: "add-connection",
+        viewAfterConnect: permissionsView({ connections: [github], available_connections: [] }),
+      },
+    );
+    // Nothing of the app is on screen until the arrow is pressed.
+    expect(allText(root)).not.toContain("GitHub app");
+    await pressAdvancedConnect(root);
+    const opened = rerender();
+
+    const form = withAttr(opened, "data-perm-credential-form")[0];
+    const app = withAttr(form, "data-perm-github-app")[0];
+    expect(allText(app)).toContain("Advanced: connect with the Imbue Studio GitHub app");
+    expect(allText(app)).toContain("It reaches only the accounts, organizations and repositories you install it on");
+    expect(collectVnodes(app).map((node) => attrsOf(node).href)).toContain(GITHUB_APP_INSTALL_URL);
+    // The token is still offered, after it.
+    const texts = allText(form);
+    expect(texts.indexOf("Advanced: connect with a token")).toBeGreaterThan(
+      texts.indexOf("Advanced: connect with the Imbue Studio GitHub app"),
+    );
+    const appButton = withAttr(opened, "data-perm-connect-github-app")[0];
+    expect(allText(appButton)).toBe("Connect with the GitHub app");
+    expect(writes).toEqual([]);
+
+    (attrsOf(appButton).onclick as () => void)();
+    await settleConnect();
+
+    expect(writes).toEqual([
+      { url: ROUTES.signIn, body: { service: "github", account: null, is_new_account: false, method: "APP" } },
+    ]);
+    expect(selectedSections).toEqual(["conn:github:"]);
+    expect(withAttr(rerender(), "data-perm-credential-form")).toHaveLength(0);
+  });
+
+  it("adds another GitHub account through the app from the same place", async () => {
+    const github = githubConnection({ account: "octocat", sign_in: tokenSignIn({ is_account_name_required: true }) });
+    const { root, rerender, writes } = await render(permissionsView({ connections: [github], available_connections: [] }), {
+      requestedSection: "add-connection",
+    });
+    await pressAdvancedConnect(root);
+    const appButton = withAttr(rerender(), "data-perm-connect-github-app")[0];
+    expect(allText(appButton)).toBe("Add account with the GitHub app");
+
+    (attrsOf(appButton).onclick as () => void)();
+    await settleConnect();
+
+    expect(writes).toEqual([
+      { url: ROUTES.signIn, body: { service: "github", account: null, is_new_account: true, method: "APP" } },
+    ]);
+  });
+
+  it("keeps GitHub's own button signing in with a created token while the app is on offer", async () => {
+    const { root, rerender, writes } = await render(
+      permissionsView({ connections: [], available_connections: [githubAvailable()] }),
+      { requestedSection: "add-connection" },
+    );
+    await pressAdvancedConnect(root);
+
+    const connect = required(
+      withAttr(rerender(), "data-perm-connect").find((node) => attrsOf(node)["data-perm-connect"] === "github"),
+    );
+    (attrsOf(connect).onclick as () => void)();
+    await settleConnect();
+
+    expect(writes).toEqual([
+      { url: ROUTES.signIn, body: { service: "github", account: null, is_new_account: false, method: null } },
+    ]);
+  });
+
+  it("offers the sign-in through the app alone for a GitHub whose token cannot be asked for", async () => {
+    const { root, rerender } = await render(
+      permissionsView({ connections: [], available_connections: [browserAvailable("github", "GitHub")] }),
+      { requestedSection: "add-connection" },
+    );
+    const arrow = withAttr(root, "data-perm-connect-advanced")[0];
+    expect(attrsOf(arrow)["data-tooltip"]).toBe("Advanced: connect with the Imbue Studio GitHub app");
+
+    await pressAdvancedConnect(root);
+
+    const form = withAttr(rerender(), "data-perm-credential-form")[0];
+    expect(withAttr(form, "data-perm-connect-github-app")).toHaveLength(1);
+    expect(withAttr(form, "data-perm-credential-submit")).toHaveLength(0);
+  });
+
+  it("connects a service with the token typed in place of its sign-in", async () => {
+    const github = githubConnection();
+    const { root, rerender, writes, selectedSections } = await render(
+      permissionsView({ connections: [], available_connections: [githubAvailable()] }),
+      {
+        requestedSection: "add-connection",
+        viewAfterConnect: permissionsView({ connections: [github], available_connections: [] }),
+      },
+    );
+    await pressAdvancedConnect(root);
+    typeIntoInput(inputNamed(rerender(), "credential-token"), "ghp_example");
+    (attrsOf(withAttr(rerender(), "data-perm-credential-submit")[0]).onclick as () => void)();
+    await settleConnect();
+
+    expect(writes).toEqual([
+      { url: ROUTES.addCredentials, body: { service: "github", account: "", values: { token: "ghp_example" } } },
+    ]);
+    expect(selectedSections).toEqual(["conn:github:"]);
+    expect(withAttr(rerender(), "data-perm-credential-form")).toHaveLength(0);
+  });
+
+  it("asks another account of such a service for a name with its token", async () => {
+    const github = githubConnection({ account: "octocat", sign_in: tokenSignIn({ is_account_name_required: true }) });
+    const { root, rerender, writes } = await render(permissionsView({ connections: [github], available_connections: [] }), {
+      requestedSection: "add-connection",
+    });
+    await pressAdvancedConnect(root);
+    const opened = rerender();
+
+    expect(allText(withAttr(opened, "data-perm-credential-submit")[0])).toBe("Add account with this token");
+    expect(attrsOf(withAttr(opened, "data-perm-credential-submit")[0]).disabled).toBe(true);
+    typeIntoInput(inputNamed(opened, "credential-token"), "ghp_work");
+    typeIntoInput(inputNamed(opened, "account_name"), "work");
+    (attrsOf(withAttr(rerender(), "data-perm-credential-submit")[0]).onclick as () => void)();
+    await settleConnect();
+
+    expect(writes).toEqual([
+      { url: ROUTES.addCredentials, body: { service: "github", account: "work", values: { token: "ghp_work" } } },
+    ]);
+  });
+
+  it("holds a service's token form, its arrow and its submit while its sign-in runs", async () => {
+    const { root, rerender } = await render(
+      permissionsView({ connections: [], available_connections: [githubAvailable()] }),
+      {
+        requestedSection: "add-connection",
+        // Never resolves: the sign-in waits on its browser for the whole test.
+        respond: (url) => (url === ROUTES.signIn ? new Promise(() => undefined) : null),
+      },
+    );
+    await pressAdvancedConnect(root);
+    typeIntoInput(inputNamed(rerender(), "credential-token"), "ghp_example");
+    (attrsOf(withAttr(rerender(), "data-perm-connect")[0]).onclick as () => void)();
+    await settle();
+    const waiting = rerender();
+
+    // The form stays, with what was typed, and nothing swaps or shuts it.
+    expect(attrsOf(inputNamed(waiting, "credential-token")).value).toBe("ghp_example");
+    expect(attrsOf(withAttr(waiting, "data-perm-connect-advanced")[0]).disabled).toBe(true);
+    expect(attrsOf(withAttr(waiting, "data-perm-credential-submit")[0]).disabled).toBe(true);
+    expect(attrsOf(withAttr(waiting, "data-perm-credential-cancel")[0]).disabled).toBe(true);
+    // The sign-in itself can still be ended.
+    expect(withAttr(waiting, "data-perm-connect-cancel")).toHaveLength(1);
   });
 
   it("offers no action for a service it cannot work out the credentials for", async () => {

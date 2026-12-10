@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   answerPaneRead,
   awsAvailable,
+  githubAvailable,
   permissionsView,
   presentShownView,
   slackConnection,
@@ -118,6 +119,43 @@ describe("the credential form on a platform with no computer", () => {
 
     expect(form).toContain("they are stored for this workspace, and not in this browser.");
     expect(form).not.toContain("on this computer");
+  });
+});
+
+describe("GitHub's other ways to connect on a platform with no computer", () => {
+  it("offers the sign-in through the GitHub app beside the token, where the client has a browser to sign in with", async () => {
+    const draw = await tabWithoutComputer(
+      permissionsView({ connections: [], available_connections: [githubAvailable()] }),
+      "add-connection",
+      (model) => model.openCredentialForm("github"),
+      true,
+    );
+
+    const drawn = draw();
+
+    expect(attrsOf(withAttr(drawn, "data-perm-connect-advanced")[0])["data-tooltip"]).toBe(
+      "Advanced: connect with the Imbue Studio GitHub app or a token",
+    );
+    expect(withAttr(drawn, "data-perm-github-app")).toHaveLength(1);
+    expect(allText(withAttr(drawn, "data-perm-github-app")[0])).not.toContain("your own browser");
+  });
+
+  it("offers the token alone where the client has no browser to sign in with", async () => {
+    const draw = await tabWithoutComputer(
+      permissionsView({
+        connections: [],
+        available_connections: [
+          githubAvailable({ is_browser_supported: false, is_browser_sign_in_missing: true }),
+        ],
+      }),
+      "add-connection",
+      (model) => model.openCredentialForm("github"),
+    );
+
+    const drawn = draw();
+
+    expect(withAttr(drawn, "data-perm-credential-form")).toHaveLength(1);
+    expect(withAttr(drawn, "data-perm-github-app")).toHaveLength(0);
   });
 });
 

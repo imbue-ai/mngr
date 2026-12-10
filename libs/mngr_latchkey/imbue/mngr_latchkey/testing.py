@@ -227,6 +227,10 @@ class FakeLatchkey(Latchkey):
         del service_name
         return (True, "")
 
+    def auth_browser_github_app(self, *, is_ephemeral: bool, is_system_browser: bool) -> tuple[bool, str]:
+        del is_ephemeral, is_system_browser
+        return (True, "")
+
     @property
     def import_chrome_call_count(self) -> int:
         """How many times ``import_chrome_browser_state`` has been called."""

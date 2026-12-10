@@ -156,7 +156,7 @@ _WRITES: tuple[tuple[str, dict[str, JsonValue]], ...] = (
     ("credentials/add", {"service": "aws", "account": "", "values": dict(_AWS_VALUES)}),
     ("credentials/clear", {"service": "slack", "account": _ACCOUNT}),
     ("credentials/check", {"service": "slack"}),
-    ("credentials/sign-in", {"service": "slack", "account": None, "is_new_account": False}),
+    ("credentials/sign-in", {"service": "slack", "account": None, "is_new_account": False, "method": None}),
     ("credentials/sign-in/cancel", {}),
     ("services/register", {"domain": "api.example.com", "scheme": "https"}),
     ("services/remove", {"service": "custom_https_api_example_com"}),
@@ -1055,7 +1055,8 @@ def test_a_sign_in_answers_the_snapshot_and_the_account_the_browser_named(tmp_pa
     client = _client(tmp_path, latchkey, agent_id, host_id)
 
     response = client.post(
-        _route(agent_id, "credentials/sign-in"), json={"service": "slack", "account": None, "is_new_account": False}
+        _route(agent_id, "credentials/sign-in"),
+        json={"service": "slack", "account": None, "is_new_account": False, "method": None},
     )
 
     assert response.status_code == 200
@@ -1070,7 +1071,8 @@ def test_a_sign_in_that_fails_answers_latchkeys_reason(tmp_path: Path) -> None:
     client = _client(tmp_path, latchkey, agent_id, host_id)
 
     response = client.post(
-        _route(agent_id, "credentials/sign-in"), json={"service": "slack", "account": None, "is_new_account": False}
+        _route(agent_id, "credentials/sign-in"),
+        json={"service": "slack", "account": None, "is_new_account": False, "method": None},
     )
 
     assert response.status_code == 422
@@ -1079,6 +1081,38 @@ def test_a_sign_in_that_fails_answers_latchkeys_reason(tmp_path: Path) -> None:
         "error": "The sign-in to 'slack' did not finish.",
         "detail": "the consent screen was closed",
     }
+
+
+def test_a_sign_in_by_a_method_the_service_does_not_have_is_refused(tmp_path: Path) -> None:
+    agent_id, host_id = AgentId(), HostId.generate()
+    latchkey = _latchkey(tmp_path, {})
+    client = _client(tmp_path, latchkey, agent_id, host_id)
+
+    response = client.post(
+        _route(agent_id, "credentials/sign-in"),
+        json={"service": "slack", "account": None, "is_new_account": False, "method": "APP"},
+    )
+
+    assert response.status_code == 400
+    assert response.get_json()["code"] == "BAD_REQUEST"
+    assert "'slack' is not signed in to by the method APP" in response.get_json()["error"]
+    assert latchkey.auth_browser_calls == []
+
+
+def test_a_sign_in_by_a_method_nothing_knows_is_a_bad_request(tmp_path: Path) -> None:
+    agent_id, host_id = AgentId(), HostId.generate()
+    latchkey = _latchkey(tmp_path, {})
+    client = _client(tmp_path, latchkey, agent_id, host_id)
+
+    response = client.post(
+        _route(agent_id, "credentials/sign-in"),
+        json={"service": "github", "account": None, "is_new_account": False, "method": "MAGIC"},
+    )
+
+    assert response.status_code == 400
+    assert response.get_json()["code"] == "BAD_REQUEST"
+    assert "not what this operation takes: method" in response.get_json()["error"]
+    assert latchkey.auth_browser_calls == []
 
 
 def test_cancelling_when_no_sign_in_runs_answers_an_empty_object(tmp_path: Path) -> None:

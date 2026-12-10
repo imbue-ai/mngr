@@ -490,6 +490,7 @@ describe("a service signed in to through a browser", () => {
         account: null,
         is_new_account: false,
         registration,
+        method: null,
       },
     ]);
     expect(carriedBodies(machine, "credentials/add")).toMatchObject([

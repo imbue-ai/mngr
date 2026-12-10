@@ -525,11 +525,16 @@ works only while the app is running, because the doorway is the app's.
 On the desktop a browser sign-in runs on the computer the user sits at, so the
 backend runs it, as a program it starts and can end (the web client's runs in
 a sandbox: see [Signing in from the web](#signing-in-from-the-web)). `credentials/sign-in` takes
-`{"service", "account", "is_new_account"}` and answers
+`{"service", "account", "is_new_account", "method"}` and answers
 `{"snapshot", "account"}` when the sign-in has ended; `account` names the
-account to sign in again, or is null for one the browser names, and
+account to sign in again, or is null for one the browser names,
 `is_new_account` opens an empty browser for another account of a service that
-has one. A sign-in the page cancelled answers 409 `SIGN_IN_CANCELLED`, and one
+has one, and `method` names a way to sign in that the service has beside its
+own, or is null for its own (400 `BAD_REQUEST` for a method the service does
+not have). The methods are `libs/mngr_latchkey`'s
+(`SIGN_IN_METHODS_BY_SERVICE`): GitHub has `APP`, the sign-in through
+[the GitHub app](#the-github-app), and no other service has one yet.
+A sign-in the page cancelled answers 409 `SIGN_IN_CANCELLED`, and one
 that failed 422 `SIGN_IN_FAILED` with latchkey's reason in `detail`. One that
 finished without it being known which account it stored (the user signed in to
 an account the service already had) answers 422 `SIGN_IN_ACCOUNT_UNKNOWN`.
@@ -561,9 +566,69 @@ directory the sign-in runs against (`latchkey/sign_in.py`, and
 - A Google service (`google-gmail`, `google-calendar` and the like) with no
   OAuth client registered yet, and every new account of one, is signed in to
   with the OAuth client the app provides.
+- A sign-in that names a `method` is the exception to the first two: it is
+  an authorization in the user's own browser, another account's included
+  (GitHub's `APP`: see [The GitHub app](#the-github-app)).
 - An MCP server's sign-in first has its redirect URI pinned to the page the
   app hosts, unless it signs a stored account in again, whose own client
   latchkey reuses.
+
+#### The GitHub app
+
+GitHub is signed in to in one of two ways. The default is latchkey's own: in
+the browser latchkey controls, where it creates a personal access token with
+broad scopes in the user's account. The other authorizes the Imbue Studio
+GitHub app (`latchkey auth browser github`, with the app as its
+`--with-preparation`), where GitHub asks which account to continue as, another
+account's sign-in included: on a computer in the user's own browser
+(`--system`), and from the web in the browser the sign-in's sandbox streams
+(see [Signing in from the web](#signing-in-from-the-web)). The app's tokens
+reach only the users, organizations and repositories the app is installed on,
+so it is for a user who wants to choose what the connection reaches. It asks
+more of the user (authorizing an app, and installing it), which is why it is
+not the default.
+
+The app is offered where a GitHub sign-in is, and nowhere it is not asked for:
+
+* A GitHub request's dialog ends, under its buttons, on an **Advanced**
+  section that starts shut. Opened, it has one switch, "Sign in with the
+  Imbue Studio GitHub app", off. With it on, Approve authorizes the app in
+  place of creating a token, and the section stays open, so a choice of the
+  app is never out of sight. Turning the switch off leaves the section open,
+  so the switch does not vanish as it is used. The section is there only
+  while Approve is about to run a browser sign-in.
+* Add connection offers it from the arrow beside GitHub's Connect or Add
+  account button (see [Permissions tab](#permissions-tab-per-workspace)).
+
+An account the machine holds through the app (its credential type is `oauth`;
+a created token's, and a pasted one's, are of other types) starts the dialog's
+switch on when it has to be signed in to again, so that signing in again does
+not widen what its credential reaches unless the user turns the switch off.
+The credential type is also what tells the two ways apart afterwards, in
+`latchkey services info github` and in a machine's snapshot.
+
+Authorizing the app installs it nowhere, and a sign-in does not check for an
+installation or wait for one: which account or organization the user means to
+reach is not known then. The dialog and Add connection both name where it is
+installed, `https://github.com/apps/imbue-studio`, and an agent whose GitHub
+requests reach nothing tells the user to install it there (the workspace's
+`connect-external-service` skill says when), or, where the app cannot be
+installed, to connect GitHub the default way or with a personal access token.
+
+The app is handed to the one sign-in that authorizes it and never registered
+with `latchkey auth prepare`. A registered app (its "preparation") stays in
+the store the command ran against, latchkey has no command that removes it
+alone, and from then on it authorizes the app in that store whichever way it
+is asked to sign in; a preparation handed to a sign-in is not stored. For the
+same reason a sign-in that creates a token never names the account it signs
+in again: an account that holds the app's tokens carries the app, and latchkey
+would authorize the app again for it (`Latchkey.auth_browser` and
+`auth_browser_github_app` in `libs/mngr_latchkey`).
+
+Latchkey can run GitHub's sign-in in the user's own browser only with an app
+to authorize, so its `services info` never reports the capability, and the page
+leaves the Chrome import out of a sign-in through the app by asking what the
+dialog is about to do.
 
 ### Signing in from the web
 
@@ -624,6 +689,17 @@ connection, wait on it as they do on the desktop.
   has a sandbox made ready as it opens, loaded where it cannot be seen and
   holding nothing of the owner's, and gives it up if the dialog closes with
   no sign-in asked for. Add connection claims one when Connect is pressed.
+- **A sign-in by a method.** A sign-in that names a `method`, as one through
+  [the GitHub app](#the-github-app) does, names it to the sandbox too, and
+  is authorized in the sandbox's browser like any other sign-in there. A
+  sandbox's sign-in request ignores a field it does not know, so one whose
+  image was baked before methods would run the service's own sign-in in the
+  method's place, and create a token where the app was asked for. A sandbox
+  therefore lists the methods it runs, by service, in what its health
+  answers (`sign_in_methods`), and the tab reads that before it names one. A
+  sandbox that does not list the method for the service is given up, and the
+  sign-in fails saying that this workspace's sign-in browser cannot sign in
+  to the service that way yet.
 
 An account that has claimed as many sandboxes as it may for now, and a tier
 with no sandbox to lend, are told that the service can be connected from
@@ -996,7 +1072,11 @@ Details worth knowing:
   no browser opens that the user chose not to. Each request starts
   on the sign-in again. A browser service whose example yields no inputs
   (Slack's names an example token rather than a `<placeholder>`) is simply
-  offered no alternative, rather than an error it has no need of.
+  offered no alternative, rather than an error it has no need of. Add
+  connection offers the same alternative, behind the arrow beside a
+  service's Connect button (see [Permissions tab](#permissions-tab-per-workspace)).
+  A GitHub dialog's [Advanced section](#the-github-app) sits under this
+  footnote, and goes away with the sign-in once the form is up.
 
 * The account the credentials are stored under is the one the dialog's
   **Account** dropdown selects. The dialog has two shapes, not three:
@@ -1855,6 +1935,27 @@ Three properties are worth knowing:
   says which of the two each service takes (`sign_in`), so the pane never
   offers a sign-in that cannot happen. Either way the new account arrives with
   nothing granted.
+
+  A service that signs in through a browser and takes typed values too -- a
+  token, for nearly every one -- carries both, under the rule the approval
+  dialog follows: the catalog names fields for it beside
+  `is_browser_supported`. Its button still signs in. A small arrow ahead of
+  the button, in both lists, opens the form under the row, headed "Advanced:
+  connect with a token" and submitted with **Connect with this token** (or
+  **Add account with this token**), which sends `credentials/add` as the
+  form of a service with no sign-in does. Another account of the service also
+  asks for an account name, since a token cannot say whose it is the way a
+  sign-in does. One row's form is open at a time, and nothing shuts or
+  submits it while the row's sign-in runs; a sign-in that connects the
+  service puts the form away.
+
+  GitHub's arrow leads to one more way, ahead of the token and wherever the
+  row's button signs in: "Advanced: connect with the Imbue Studio GitHub
+  app", with what that means and a **Connect with the GitHub app** (or
+  **Add account with the GitHub app**) button, which runs the sign-in
+  through [the GitHub app](#the-github-app). The row's own button says a
+  sign-in is running and offers to cancel it, whichever of the two was
+  started, and still creates a token when it is the one pressed.
 
 * **Revoke all and Sign out are different, but both are this workspace's.**
   *Revoke all*, in a connection's heading, drops that account's grants and

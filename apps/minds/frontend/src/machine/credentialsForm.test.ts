@@ -8,6 +8,7 @@ import {
   connectActionFor,
   credentialParametersOf,
   describeCredentialInputs,
+  hasCredentialAlternative,
   humanizeParameterName,
   isCredentialFormComplete,
   manualCredentialsPromptFor,
@@ -65,6 +66,24 @@ describe("the label of a credential field", () => {
 describe("how a service's next account is connected", () => {
   it("leaves a browser service to its sign-in, with nothing to type", () => {
     expect(buildServiceSignIn(catalogService(), false, true)).toEqual(BROWSER_SIGN_IN);
+  });
+
+  it("carries the token a browser service takes as well, as the other way to connect it", () => {
+    const signIn = buildServiceSignIn(slackService(true, ["token"]), false, true);
+
+    expect(signIn).toEqual({ ...BROWSER_SIGN_IN, credential_parameters: [TOKEN_PARAMETER] });
+    // Connecting still signs in.
+    expect(connectActionFor(signIn)).toBe("browser_sign_in");
+    expect(hasCredentialAlternative(signIn)).toBe(true);
+  });
+
+  it("asks a further account of such a service for a name, since a token cannot say whose it is", () => {
+    expect(buildServiceSignIn(slackService(true, ["token"]), true, true).is_account_name_required).toBe(true);
+  });
+
+  it("offers no other way to connect a service that only signs in, or one that only takes typed values", () => {
+    expect(hasCredentialAlternative(BROWSER_SIGN_IN)).toBe(false);
+    expect(hasCredentialAlternative(credentialsSignIn())).toBe(false);
   });
 
   it("carries the inputs a service with no browser sign-in asks for", () => {
@@ -147,12 +166,18 @@ describe("connect action", () => {
 
 describe("how the copy names what a credentials form asks for", () => {
   it("names one value with an article and several as a list", () => {
-    expect(describeCredentialInputs([TOKEN_PARAMETER])).toEqual({ nounPhrase: "a token", pronoun: "it", verb: "Paste" });
+    expect(describeCredentialInputs([TOKEN_PARAMETER])).toEqual({
+      nounPhrase: "a token",
+      pronoun: "it",
+      verb: "Paste",
+      demonstrative: "this token",
+    });
     expect(describeCredentialInputs([{ name: "api-key", label: "Api key" }]).nounPhrase).toBe("an api key");
     expect(describeCredentialInputs(AWS_PARAMETERS)).toEqual({
       nounPhrase: "the access key id and secret access key",
       pronoun: "them",
       verb: "Enter",
+      demonstrative: "these values",
     });
   });
 });

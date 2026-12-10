@@ -18,11 +18,11 @@ importers:
         specifier: 1.8.1
         version: 1.8.1
       '@imbue-ai/detent':
-        specifier: 1.18.1
-        version: 1.18.1
+        specifier: 1.19.0
+        version: 1.19.0
       latchkey:
-        specifier: 3.30.1
-        version: 3.30.1
+        specifier: 3.32.0
+        version: 3.32.0
     devDependencies:
       '@types/node':
         specifier: ^24.0.0
@@ -207,8 +207,8 @@ packages:
     resolution: {integrity: sha512-bAshBoHmVKJY8MQdl09E8dRsfPUfWwniqCOCAOAN6IlUZzpZFI/QG6hAXqIQpu/XNDPSl0tXYBocq4423whXpg==}
     engines: {node: '>=16.0.0'}
 
-  '@imbue-ai/detent@1.18.1':
-    resolution: {integrity: sha512-wTYsfyJYeclxiAPNpRWoiXIMtpnuZW8HeTajaSqDlSHfGclbZkTtbPoa6ppbYGS67l4s8JGi//qHfs8AX0G23A==}
+  '@imbue-ai/detent@1.19.0':
+    resolution: {integrity: sha512-JdenIgxQy37ncNd9LCYpgvmyjUlj1IMkyjBfOZcpNhlDw9+Ceuw0yW1oZl2Oc7nIn3Tj792JJsx8YMLkQqJTnw==}
     engines: {node: '>=20'}
     hasBin: true
 
@@ -543,8 +543,8 @@ packages:
     engines: {node: ^8.16.0 || ^10.6.0 || >=11.0.0}
     os: [darwin]
 
-  latchkey@3.30.1:
-    resolution: {integrity: sha512-fCes+WDUhW50HDtWFqfuzdEwsbKGPtgqHYI6RMy+JaXxUYTr5f20cFcN/f+USZMObVNzcEenMRrIFo1oET+Geg==}
+  latchkey@3.32.0:
+    resolution: {integrity: sha512-p4xW/FD73fdGNibobsw3aOEbQbiwcrys50UgcHfs7kr62uqNXlEnFs1LNISQnGpyGPg2mVZFxgMQ1GrEtkU61Q==}
     engines: {node: '>=20'}
     hasBin: true
 
@@ -816,7 +816,7 @@ snapshots:
     dependencies:
       '@hpke/common': 1.13.0
 
-  '@imbue-ai/detent@1.18.1':
+  '@imbue-ai/detent@1.19.0':
     dependencies:
       '@cfworker/json-schema': 4.1.6
       commander: 14.0.3
@@ -1070,9 +1070,9 @@ snapshots:
   fsevents@2.3.3:
     optional: true
 
-  latchkey@3.30.1:
+  latchkey@3.32.0:
     dependencies:
-      '@imbue-ai/detent': 1.18.1
+      '@imbue-ai/detent': 1.19.0
       '@napi-rs/keyring': 1.3.0
       commander: 12.1.0
       playwright: 1.63.0

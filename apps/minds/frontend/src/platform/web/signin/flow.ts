@@ -39,6 +39,7 @@ import type {
   MachineCatalog,
   MachineSnapshot,
 } from "../../machine/operations";
+import { ownValue } from "../../../machine/ownValue";
 import { refusalCodeOf } from "../../machine/sender";
 import type {
   SignInPhase,
@@ -199,6 +200,15 @@ function accountNamedToSandbox(account: string | null): string | null {
 function decodedLengthOf(base64: string): number {
   const padding = base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0;
   return Math.floor((base64.length * 3) / 4) - padding;
+}
+
+/** What a sign-in by a method is refused with by a sandbox that cannot run
+ * that method for the service. */
+function methodNotSupported(serviceLabel: string): string {
+  return (
+    `This workspace's sign-in browser cannot sign in to ${serviceLabel} that way yet. ` +
+    "Sign in the usual way, or from Imbue Studio on a computer."
+  );
 }
 
 /** Why a sandbox's answer leaves the tab without what it asked for. */
@@ -590,6 +600,7 @@ export function createWebSignIn(deps: WebSignInDeps): WebSignIn {
         account: accountNamedToSandbox(request.account),
         is_new_account: request.is_new_account,
         registration: run.registration,
+        method: request.method,
       });
       if (isStale()) return;
       if (!asked.ok && !isSignInUnderWay(asked)) {
@@ -813,6 +824,21 @@ export function createWebSignIn(deps: WebSignInDeps): WebSignIn {
     if (!prepared.ok) {
       finish(run, prepared);
       return;
+    }
+    if (request.method !== null) {
+      // A sandbox from before methods takes the request all the same, and
+      // runs the service's own sign-in in the method's place.
+      const health = await prepared.body.client.health();
+      if (run.isEnded) return;
+      if (!health.ok) {
+        finish(run, notReached(health));
+        return;
+      }
+      const methods = ownValue(health.body.signInMethodsByService, request.service) ?? [];
+      if (!methods.includes(request.method)) {
+        finish(run, signInFailed(methodNotSupported(run.serviceLabel)));
+        return;
+      }
     }
     await startSession(run);
   }

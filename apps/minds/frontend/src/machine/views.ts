@@ -55,8 +55,9 @@ export interface CredentialParameter {
 /** How the next account of a service is connected. */
 export interface ServiceSignIn {
   is_browser_supported: boolean;
-  /** One labelled input for each value to type. Empty when a browser sign-in
-   * does the work, and when nothing can be asked for at all. */
+  /** One labelled input for each value to type. Beside a browser sign-in they
+   * are the other way to connect the service. Empty when the service takes
+   * no typed value, and when nothing can be asked for at all. */
   credential_parameters: CredentialParameter[];
   /** Whether typed credentials also need a name for the account they create. */
   is_account_name_required: boolean;

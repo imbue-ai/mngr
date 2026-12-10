@@ -70,6 +70,7 @@ from imbue.mngr_latchkey.core import GatewayOutputTail
 from imbue.mngr_latchkey.core import HIDDEN_BUILTIN_SERVICES
 from imbue.mngr_latchkey.core import LATCHKEY_CREDENTIAL_TYPE_OAUTH
 from imbue.mngr_latchkey.core import LATCHKEY_MIN_VERSION
+from imbue.mngr_latchkey.core import LATCHKEY_WITH_PREPARATION_FLAG
 from imbue.mngr_latchkey.core import Latchkey
 from imbue.mngr_latchkey.core import LatchkeyAuthListError
 from imbue.mngr_latchkey.core import LatchkeyBinaryNotFoundError
@@ -82,6 +83,10 @@ from imbue.mngr_latchkey.core import MINDS_GOOGLE_OAUTH_CLIENT_ID
 from imbue.mngr_latchkey.core import MINDS_GOOGLE_OAUTH_CLIENT_SECRET
 from imbue.mngr_latchkey.core import MINDS_GOOGLE_OAUTH_SERVICES
 from imbue.mngr_latchkey.core import MINDS_OAUTH_REDIRECT_URI
+from imbue.mngr_latchkey.core import SIGN_IN_METHODS_BY_SERVICE
+from imbue.mngr_latchkey.core import STUDIO_GITHUB_APP_CLIENT_ID
+from imbue.mngr_latchkey.core import STUDIO_GITHUB_APP_CLIENT_SECRET
+from imbue.mngr_latchkey.core import SignInMethod
 from imbue.mngr_latchkey.core import UPSTREAM_DATA_FORMAT_VERSION_FILENAME
 from imbue.mngr_latchkey.core import _GATEWAY_OUTPUT_TAIL_MAX_LINES
 from imbue.mngr_latchkey.core import _GATEWAY_OUTPUT_TAIL_MAX_LINE_CHARS
@@ -5044,6 +5049,130 @@ def test_add_account_runs_ephemeral_auth_browser(tmp_path: Path) -> None:
     # The ephemeral-browser env var is set on every call so the sign-in starts
     # from a fresh session.
     assert all(record["env_ephemeral"] == "1" for record in records)
+
+
+_GITHUB_SIGN_IN_ARGV = ["auth", "browser", "github", "--strict"]
+# The sign-in through the GitHub app: the app rides the command, as the preparation of that one sign-in.
+_GITHUB_APP_SIGN_IN_ARGV = [
+    *_GITHUB_SIGN_IN_ARGV,
+    LATCHKEY_WITH_PREPARATION_FLAG,
+    json.dumps(
+        {
+            "clientId": STUDIO_GITHUB_APP_CLIENT_ID,
+            "clientSecret": STUDIO_GITHUB_APP_CLIENT_SECRET,
+            "redirectUri": MINDS_OAUTH_REDIRECT_URI,
+        }
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("is_ephemeral", "is_system_browser", "sign_in_argv"),
+    [
+        pytest.param(False, False, _GITHUB_APP_SIGN_IN_ARGV, id="browser-latchkey-drives"),
+        pytest.param(False, True, [*_GITHUB_APP_SIGN_IN_ARGV, "--system"], id="system-browser"),
+        pytest.param(True, False, _GITHUB_APP_SIGN_IN_ARGV, id="empty-browser"),
+    ],
+)
+def test_a_github_app_sign_in_hands_the_app_to_that_one_sign_in_in_the_browser_asked_for(
+    tmp_path: Path, is_ephemeral: bool, is_system_browser: bool, sign_in_argv: list[str]
+) -> None:
+    """The app is never registered with ``auth prepare``, which would leave it in the store for every later sign-in."""
+    binary = _make_env_recording_binary(tmp_path, exit_code=0)
+    latchkey = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(binary))
+
+    is_success, detail = latchkey.auth_browser_github_app(
+        is_ephemeral=is_ephemeral, is_system_browser=is_system_browser
+    )
+
+    assert is_success is True
+    assert detail == ""
+    (sign_in_record,) = _read_recording_report(tmp_path)
+    assert sign_in_record["argv"] == sign_in_argv
+    assert sign_in_record["env_ephemeral"] == ("1" if is_ephemeral else "")
+
+
+def test_a_github_app_sign_in_that_fails_reports_what_latchkey_said(tmp_path: Path) -> None:
+    binary = _make_env_recording_binary(tmp_path, exit_code=1, stderr="the window was closed")
+    latchkey = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(binary))
+
+    is_success, detail = latchkey.auth_browser_github_app(is_ephemeral=False, is_system_browser=True)
+
+    assert is_success is False
+    assert detail == "the window was closed"
+
+
+def test_a_github_app_sign_in_refuses_an_ephemeral_system_browser_before_running_anything(tmp_path: Path) -> None:
+    binary = _make_env_recording_binary(tmp_path, exit_code=0)
+    latchkey = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(binary))
+
+    with pytest.raises(LatchkeyError, match="cannot be both ephemeral and run in the system browser"):
+        latchkey.auth_browser_github_app(is_ephemeral=True, is_system_browser=True)
+
+    assert not (tmp_path / "latchkey_report.jsonl").exists()
+
+
+def test_githubs_app_method_runs_the_sign_in_through_the_github_app(tmp_path: Path) -> None:
+    binary = _make_env_recording_binary(tmp_path, exit_code=0)
+    latchkey = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(binary))
+
+    is_success, _detail = latchkey.auth_browser_by_method(
+        "github", SignInMethod.APP, is_ephemeral=False, is_system_browser=True
+    )
+
+    assert is_success is True
+    assert _read_argv_calls(tmp_path) == [[*_GITHUB_APP_SIGN_IN_ARGV, "--system"]]
+
+
+def test_every_method_a_service_is_listed_with_has_a_sign_in(tmp_path: Path) -> None:
+    binary = _make_env_recording_binary(tmp_path, exit_code=0)
+    latchkey = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(binary))
+
+    for service_name, methods in SIGN_IN_METHODS_BY_SERVICE.items():
+        for method in methods:
+            is_success, _detail = latchkey.auth_browser_by_method(
+                service_name, method, is_ephemeral=False, is_system_browser=False
+            )
+            assert is_success is True
+
+
+def test_a_method_the_service_does_not_have_is_refused_before_anything_runs(tmp_path: Path) -> None:
+    binary = _make_env_recording_binary(tmp_path, exit_code=0)
+    latchkey = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(binary))
+
+    with pytest.raises(LatchkeyError, match="'slack' is not signed in to by the method APP"):
+        latchkey.auth_browser_by_method("slack", SignInMethod.APP, is_ephemeral=False, is_system_browser=False)
+
+    assert not (tmp_path / "latchkey_report.jsonl").exists()
+
+
+@pytest.mark.parametrize(
+    ("sign_in", "expected_calls"),
+    [
+        pytest.param(lambda latchkey: latchkey.auth_browser("github"), [_GITHUB_SIGN_IN_ARGV], id="first-account"),
+        pytest.param(
+            # An account that holds the app's tokens carries the app, so naming it would authorize the app again.
+            lambda latchkey: latchkey.auth_browser("github", account="octocat"),
+            [_GITHUB_SIGN_IN_ARGV],
+            id="stored-account",
+        ),
+        pytest.param(
+            lambda latchkey: latchkey.add_account("github"),
+            [["auth", "browser-prepare", "github"], _GITHUB_SIGN_IN_ARGV],
+            id="new-account",
+        ),
+    ],
+)
+def test_a_github_sign_in_names_no_app_and_no_account_unless_asked_for_the_app(
+    tmp_path: Path, sign_in: Callable[[Latchkey], tuple[bool, str]], expected_calls: list[list[str]]
+) -> None:
+    binary = _make_env_recording_binary(tmp_path, exit_code=0)
+    latchkey = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(binary))
+
+    is_success, _detail = sign_in(latchkey)
+
+    assert is_success is True
+    assert _read_argv_calls(tmp_path) == expected_calls
 
 
 def test_auth_browser_refuses_an_ephemeral_system_browser_sign_in(tmp_path: Path) -> None:
