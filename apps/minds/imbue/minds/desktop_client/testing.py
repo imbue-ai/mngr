@@ -7,6 +7,7 @@ import os
 import queue
 import re
 import shlex
+import shutil
 import stat
 import subprocess
 import threading
@@ -1486,6 +1487,136 @@ def exec_json_envelope(
     return json.dumps({results_key: [{"stdout": remote_stdout, "stderr": stderr, "success": success}]})
 
 
+# How long a held exec waits to be let go before it runs anyway, so a test that never lets it go fails on its
+# assertions instead of hanging.
+_HELD_EXEC_MAX_WAIT_SECONDS: Final[float] = 5.0
+
+# What ``mngr exec --no-start`` says of a workspace whose host is stopped.
+STOPPED_WORKSPACE_EXEC_ERROR: Final[str] = "Host 'host-1' is offline and automatic starting is disabled."
+
+
+def _set_event() -> threading.Event:
+    event = threading.Event()
+    event.set()
+    return event
+
+
+def _path_with_flock(stand_in_directory: Path) -> str:
+    """``PATH``, with a ``flock`` that runs its command unlocked ahead of it where the computer has none."""
+    path = os.environ.get("PATH", "")
+    if shutil.which("flock") is not None:
+        return path
+    stand_in = stand_in_directory / "flock"
+    if not stand_in.exists():
+        stand_in_directory.mkdir(parents=True, exist_ok=True)
+        stand_in.write_text('#!/bin/sh\nshift\nexec "$@"\n')
+        stand_in.chmod(0o755)
+    return f"{stand_in_directory}{os.pathsep}{path}"
+
+
+class WorkspaceDirectoryMngrCaller(RecordingMngrCaller):
+    """A workspace played by a local directory: each ``mngr exec``'s command runs under bash with the directory as
+    the workspace's root, and every call is recorded.
+
+    The real shell is exercised (mktemp, the atomic mv, base64 in transit, the probe's markers), and the output
+    keeps the CLI's contract: ``--format json`` wraps the command's output in the result envelope, and the human
+    format appends mngr's own ``Command succeeded`` line. On a computer with no ``flock`` (macOS), a stand-in
+    runs the locked command without taking the lock. While held, a call is recorded and then waits to be let go,
+    so a test can keep one read in flight while another arrives.
+    """
+
+    work_dir: Path = Field(frozen=True, description="Directory standing in for the workspace root")
+    is_stopped: bool = Field(
+        default=False, description="Whether the workspace is stopped: an exec with --no-start then fails"
+    )
+    _is_let_go: threading.Event = PrivateAttr(default_factory=_set_event)
+
+    def hold(self) -> None:
+        """Make every call from now on wait, once recorded, until :meth:`let_go`."""
+        self._is_let_go.clear()
+
+    def let_go(self) -> None:
+        self._is_let_go.set()
+
+    @property
+    def exec_commands(self) -> list[str]:
+        """The shell command of every ``mngr exec`` recorded, in order."""
+        return [call[2] for call in self.calls if call and call[0] == "exec"]
+
+    def call(
+        self,
+        argv: Sequence[str],
+        timeout: float | None = None,
+        env_overrides: Mapping[str, str] | None = None,
+        cwd: Path | None = None,
+    ) -> MngrCallResult:
+        super().call(argv, timeout=timeout, env_overrides=env_overrides, cwd=cwd)
+        self._is_let_go.wait(timeout=_HELD_EXEC_MAX_WAIT_SECONDS)
+        is_json_format = "--format" in argv and "json" in argv
+        if self.is_stopped:
+            if "--no-start" in argv:
+                return MngrCallResult(
+                    returncode=1,
+                    stdout=json.dumps({"results": [], "failed_agents": [{"error": STOPPED_WORKSPACE_EXEC_ERROR}]})
+                    if is_json_format
+                    else "",
+                    stderr="" if is_json_format else STOPPED_WORKSPACE_EXEC_ERROR,
+                    is_mngr_output=True,
+                )
+            self.is_stopped = False
+        completed = subprocess.run(
+            ["bash", "-c", argv[2]],
+            cwd=self.work_dir,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env={**os.environ, "PATH": _path_with_flock(self.work_dir.parent / "flock-stand-in")},
+        )
+        if is_json_format:
+            envelope = exec_json_envelope(completed.stdout, success=completed.returncode == 0, stderr=completed.stderr)
+            return MngrCallResult(returncode=completed.returncode, stdout=envelope, stderr="", is_mngr_output=True)
+        trailer = f"Command succeeded on agent {argv[1]}\n" if completed.returncode == 0 else ""
+        return MngrCallResult(
+            returncode=completed.returncode,
+            stdout=completed.stdout + trailer,
+            stderr=completed.stderr,
+            is_mngr_output=True,
+        )
+
+
+def make_share_workspace(
+    root: Path, *, is_gateway_present: bool, grants_toml_text: str | None, share_env_text: str | None
+) -> WorkspaceDirectoryMngrCaller:
+    """A workspace played by ``root``, holding the given share files, on a template with the share gateway or one
+    from before it."""
+    root.mkdir(parents=True)
+    if is_gateway_present:
+        (root / "system" / "services" / "share_gateway").mkdir(parents=True)
+    secrets_directory = root / "data" / ".secrets"
+    secrets_directory.mkdir(parents=True)
+    if grants_toml_text is not None:
+        (secrets_directory / "share_grants.toml").write_text(grants_toml_text)
+    if share_env_text is not None:
+        (secrets_directory / "share.env").write_text(share_env_text)
+    return WorkspaceDirectoryMngrCaller(work_dir=root)
+
+
+def is_share_grants_written_by(command: str) -> bool:
+    """Whether a recorded ``mngr exec`` command writes the share grants document."""
+    return 'mv "$tmp_grants" data/.secrets/share_grants.toml' in command
+
+
+def is_share_env_written_by(command: str) -> bool:
+    """Whether a recorded ``mngr exec`` command writes share.env, which brings the workspace's share up."""
+    return 'mv "$tmp_env" data/.secrets/share.env' in command
+
+
+def share_files_removed_by(command: str) -> tuple[str, ...]:
+    """The share files a recorded ``mngr exec`` command removes."""
+    removed = re.search(r"rm -f ((?:data/[^ ;]+ ?)+)", command)
+    return tuple(removed.group(1).split()) if removed is not None else ()
+
+
 def make_update_state_store(
     tmp_path: Path, *, facts_cache: WorkspaceFactsCache | None = None
 ) -> WorkspaceUpdateStateStore:
@@ -2198,7 +2329,9 @@ def read_injected_share_env_text(cli: ImbueCloudCli) -> str:
     caller = cli.mngr_caller
     assert isinstance(caller, RecordingMngrCaller)
     for argv in caller.calls:
-        command = argv[-1]
+        if not argv or argv[0] != "exec":
+            continue
+        command = argv[2]
         if "data/.secrets/share.env" not in command or "printf '%s'" not in command:
             continue
         # The combined write carries one clause per file; the share.env clause

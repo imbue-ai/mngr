@@ -806,6 +806,7 @@ def _handle_remove_account_share(account_id: str, host_id: str) -> AccountShareR
                     state.forward_identity,
                     state.machine_operator,
                     state.workspace_routes_client,
+                    state.share_state_reader,
                 )
             finally:
                 state.invalidate_sharing_caches(host_id)
@@ -4489,6 +4490,7 @@ def _handle_workspace_sharing_local_get(workspace_id: str) -> MachineSharingResp
             state.session_store,
             state.identity_cache,
             state.workspace_routes_client,
+            state.share_state_reader,
         )
     except SharingError as exc:
         return _sharing_error_response(exc)
@@ -4800,6 +4802,8 @@ def _machine_sharing_get_core(host_id: str) -> MachineSharingResponse | Response
                 state.forward_identity,
                 state.machine_operator,
                 state.workspace_routes_client,
+                state.share_state_reader,
+                None,
             )
     except SharingError as exc:
         # A failed repair may still have moved the share on the connector, so
@@ -4921,7 +4925,7 @@ def _unpublish_workspace_core(host_id: str) -> MachineSharingResponse | Response
         # grants write must not interleave with its materials removal.
         with state.machine_sharing_locks.get_lock(host_id):
             try:
-                unpublish_workspace(
+                state_after_clear = unpublish_workspace(
                     host_id,
                     state.backend_resolver,
                     state.imbue_cloud_cli,
@@ -4929,6 +4933,7 @@ def _unpublish_workspace_core(host_id: str) -> MachineSharingResponse | Response
                     state.forward_identity,
                     state.machine_operator,
                     state.workspace_routes_client,
+                    state.share_state_reader,
                 )
                 # The grants document outlives the publication, so the reply
                 # carries it: the panel keeps showing the list while off.
@@ -4942,6 +4947,8 @@ def _unpublish_workspace_core(host_id: str) -> MachineSharingResponse | Response
                     state.forward_identity,
                     state.machine_operator,
                     state.workspace_routes_client,
+                    state.share_state_reader,
+                    state_after_clear,
                 )
             finally:
                 state.invalidate_sharing_caches(host_id)

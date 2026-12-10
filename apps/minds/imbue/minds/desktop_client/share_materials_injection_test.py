@@ -1,5 +1,6 @@
 import base64
 import json
+import queue
 import shutil
 import subprocess
 import threading
@@ -14,20 +15,28 @@ import httpx2
 import pytest
 from pydantic import Field
 
+from imbue.minds.desktop_client.api_models import SharingGrantList
 from imbue.minds.desktop_client.api_models import SharingGrantsDocument
 from imbue.minds.desktop_client.data_types import ShareGatewayState
 from imbue.minds.desktop_client.identity_records import IdentityRecord
+from imbue.minds.desktop_client.share_materials_injection import AnyGrantsDocument
+from imbue.minds.desktop_client.share_materials_injection import GrantsDocumentRead
+from imbue.minds.desktop_client.share_materials_injection import GuardedGrantsWrite
 from imbue.minds.desktop_client.share_materials_injection import MachineSharingLockRegistry
+from imbue.minds.desktop_client.share_materials_injection import ShareAgentProbe
+from imbue.minds.desktop_client.share_materials_injection import ShareFileWriteOutcome
 from imbue.minds.desktop_client.share_materials_injection import ShareGatewayStatus
 from imbue.minds.desktop_client.share_materials_injection import ShareGrantsUnreadableError
 from imbue.minds.desktop_client.share_materials_injection import ShareGrantsWrite
 from imbue.minds.desktop_client.share_materials_injection import ShareInjectionError
+from imbue.minds.desktop_client.share_materials_injection import ShareStateReader
 from imbue.minds.desktop_client.share_materials_injection import ShareStateUnreadError
 from imbue.minds.desktop_client.share_materials_injection import ShareWorkspaceTooNewError
 from imbue.minds.desktop_client.share_materials_injection import _is_grants_written_through_route
 from imbue.minds.desktop_client.share_materials_injection import build_share_env_text
 from imbue.minds.desktop_client.share_materials_injection import clear_share_materials_from_agent
 from imbue.minds.desktop_client.share_materials_injection import clear_share_publication_from_agent
+from imbue.minds.desktop_client.share_materials_injection import clear_share_publication_then_read_share_state
 from imbue.minds.desktop_client.share_materials_injection import is_share_gateway_status_stale
 from imbue.minds.desktop_client.share_materials_injection import parse_share_gateway_status
 from imbue.minds.desktop_client.share_materials_injection import provision_share_files_in_agent
@@ -36,12 +45,16 @@ from imbue.minds.desktop_client.share_materials_injection import read_share_gran
 from imbue.minds.desktop_client.share_materials_injection import read_share_grants_text
 from imbue.minds.desktop_client.share_materials_injection import read_share_state
 from imbue.minds.desktop_client.share_materials_injection import read_share_state_from_agent
+from imbue.minds.desktop_client.share_materials_injection import render_grants_document_toml
 from imbue.minds.desktop_client.share_materials_injection import render_grants_toml
 from imbue.minds.desktop_client.share_materials_injection import render_share_identities_json
 from imbue.minds.desktop_client.share_materials_injection import write_share_files
+from imbue.minds.desktop_client.share_materials_injection import write_share_files_then_read_share_state
 from imbue.minds.desktop_client.testing import WORKSPACE_STATUS_NOT_FOUND
+from imbue.minds.desktop_client.testing import WorkspaceDirectoryMngrCaller
 from imbue.minds.desktop_client.testing import exec_json_envelope
 from imbue.minds.desktop_client.testing import make_fake_workspace_routes_client
+from imbue.minds.desktop_client.testing import make_share_workspace
 from imbue.minds.desktop_client.testing import routing_workspace_forward
 from imbue.minds.desktop_client.testing import too_new_workspace_routes_client
 from imbue.minds.desktop_client.testing import workspace_route_requests
@@ -52,6 +65,7 @@ from imbue.minds.utils.mngr_caller import MngrCallResult
 from imbue.minds.utils.mngr_caller import MngrCaller
 from imbue.minds.utils.testing import RecordingMngrCaller
 from imbue.mngr.primitives import AgentId
+from imbue.mngr.utils.polling import poll_until
 from imbue.mngr_forward.proxy_pages import PROXY_REASON_HEADER
 
 # The grants write runs under `flock`, which util-linux provides in the Linux
@@ -756,7 +770,7 @@ def test_the_share_state_of_a_workspace_that_is_too_new_is_not_read_by_route_or_
     requests, caller, agent_id, routes = _too_new_workspace()
 
     with pytest.raises(ShareStateUnreadError) as raised:
-        read_share_state(str(agent_id), caller, routes)
+        read_share_state(str(agent_id), caller, routes, ShareStateReader())
 
     assert str(raised.value) == NEWER_WORKSPACE_SENTENCE
     assert workspace_route_requests(requests) == []
@@ -794,8 +808,305 @@ def test_no_share_file_is_written_into_a_workspace_that_is_too_new(grants_write:
     requests, caller, agent_id, routes = _too_new_workspace()
 
     with pytest.raises(ShareWorkspaceTooNewError) as raised:
-        write_share_files(str(agent_id), grants_write, "export SHARE_WORKSPACE_DOMAIN=x\n", caller, routes)
+        write_share_files(
+            str(agent_id), grants_write, "export SHARE_WORKSPACE_DOMAIN=x\n", caller, routes, ShareStateReader()
+        )
 
     assert str(raised.value) == NEWER_WORKSPACE_SENTENCE
     assert workspace_route_requests(requests) == []
     assert caller.calls == []
+
+
+# The share state reader, and writes that read the share state back
+
+_FRIEND_GRANTS_TOML = render_grants_toml({"users": [], "emails": ["friend-6194@example.com"], "email_domains": []}, {})
+_UPGRADED_GRANTS_TOML = render_grants_toml({"users": ["user-6194"], "emails": [], "email_domains": []}, {})
+_GRANTEE_GRANTS_DOCUMENT = SharingGrantsDocument(
+    workspace=SharingGrantList(emails=("friend-6194@example.com", "grantee-7302@example.com"))
+)
+
+
+def _grantee_write(replaced_document: AnyGrantsDocument | GrantsDocumentRead) -> GuardedGrantsWrite:
+    return GuardedGrantsWrite(
+        grants_write=ShareGrantsWrite(document=_GRANTEE_GRANTS_DOCUMENT, identities={}),
+        replaced_document=replaced_document,
+    )
+
+
+def _workspace_file(workspace: WorkspaceDirectoryMngrCaller, relative_path: str) -> Path:
+    return workspace.work_dir / relative_path
+
+
+def _reads_waiting(reader: ShareStateReader, agent_address: str, count: int) -> bool:
+    return poll_until(lambda: reader.count_reads_waiting(agent_address) == count, timeout=5.0, poll_interval=0.01)
+
+
+def test_a_read_arriving_while_another_of_the_same_workspace_is_in_flight_shares_its_exec(tmp_path: Path) -> None:
+    workspace = make_share_workspace(
+        tmp_path / "ws", is_gateway_present=True, grants_toml_text=_FRIEND_GRANTS_TOML, share_env_text=None
+    )
+    reader = ShareStateReader()
+    workspace.hold()
+    states: queue.Queue[ShareAgentProbe] = queue.Queue()
+    first = threading.Thread(target=lambda: states.put(reader.read("agent-1", workspace)), daemon=True)
+    first.start()
+    assert poll_until(lambda: len(workspace.calls) == 1, timeout=5.0, poll_interval=0.01)
+    second = threading.Thread(target=lambda: states.put(reader.read("agent-1", workspace)), daemon=True)
+    second.start()
+    assert _reads_waiting(reader, "agent-1", 1)
+
+    workspace.let_go()
+    answers = [states.get(timeout=5.0), states.get(timeout=5.0)]
+
+    assert len(workspace.calls) == 1
+    assert answers[0] == answers[1]
+    assert answers[0].grants_toml_text == _FRIEND_GRANTS_TOML
+    known = reader.known_state("agent-1")
+    assert known is not None and known.state == answers[0]
+
+
+def test_a_read_arriving_after_a_write_started_never_shares_a_read_from_before_it(tmp_path: Path) -> None:
+    workspace = make_share_workspace(
+        tmp_path / "ws", is_gateway_present=True, grants_toml_text=_FRIEND_GRANTS_TOML, share_env_text=None
+    )
+    reader = ShareStateReader()
+    workspace.hold()
+    states: queue.Queue[ShareAgentProbe] = queue.Queue()
+    first = threading.Thread(target=lambda: states.put(reader.read("agent-1", workspace)), daemon=True)
+    first.start()
+    assert poll_until(lambda: len(workspace.calls) == 1, timeout=5.0, poll_interval=0.01)
+
+    with reader.writing("agent-1"):
+        _workspace_file(workspace, "data/.secrets/share_grants.toml").write_text(_UPGRADED_GRANTS_TOML)
+    second = threading.Thread(target=lambda: states.put(reader.read("agent-1", workspace)), daemon=True)
+    second.start()
+    assert poll_until(lambda: len(workspace.calls) == 2, timeout=5.0, poll_interval=0.01)
+    workspace.let_go()
+    answers = {states.get(timeout=5.0).grants_toml_text, states.get(timeout=5.0).grants_toml_text}
+
+    # Both reads ran, and the one from before the write keeps nothing it read.
+    assert answers == {_UPGRADED_GRANTS_TOML}
+    known = reader.known_state("agent-1")
+    assert known is not None and known.state.grants_toml_text == _UPGRADED_GRANTS_TOML
+
+
+def test_a_read_that_waited_on_a_failed_one_fails_the_same_way_and_the_next_read_runs_its_own(
+    tmp_path: Path,
+) -> None:
+    workspace = make_share_workspace(
+        tmp_path / "ws", is_gateway_present=True, grants_toml_text=None, share_env_text=None
+    )
+    workspace.is_stopped = True
+    reader = ShareStateReader()
+    workspace.hold()
+    errors: queue.Queue[str] = queue.Queue()
+
+    def _read_and_report_failure() -> None:
+        with pytest.raises(ShareStateUnreadError) as raised:
+            reader.read("agent-1", workspace)
+        errors.put(str(raised.value))
+
+    first = threading.Thread(target=_read_and_report_failure, daemon=True)
+    first.start()
+    assert poll_until(lambda: len(workspace.calls) == 1, timeout=5.0, poll_interval=0.01)
+    second = threading.Thread(target=_read_and_report_failure, daemon=True)
+    second.start()
+    assert _reads_waiting(reader, "agent-1", 1)
+    workspace.let_go()
+    messages = [errors.get(timeout=5.0), errors.get(timeout=5.0)]
+
+    assert messages[0] == messages[1]
+    assert messages[0].startswith("Could not read the share state of agent agent-1")
+    assert reader.known_state("agent-1") is None
+    workspace.is_stopped = False
+    assert reader.read("agent-1", workspace).has_gateway is True
+    assert len(workspace.calls) == 2
+
+
+@pytest.mark.parametrize(
+    ("grants_toml_text", "replaced_document", "expected_outcome", "expected_document"),
+    [
+        (_FRIEND_GRANTS_TOML, GrantsDocumentRead(grants_toml_text=_FRIEND_GRANTS_TOML), "WRITTEN", "grantee"),
+        (_UPGRADED_GRANTS_TOML, GrantsDocumentRead(grants_toml_text=_FRIEND_GRANTS_TOML), "CHANGED", "upgraded"),
+        (None, GrantsDocumentRead(grants_toml_text=None), "WRITTEN", "grantee"),
+        ("", GrantsDocumentRead(grants_toml_text=None), "WRITTEN", "grantee"),
+        (_FRIEND_GRANTS_TOML, GrantsDocumentRead(grants_toml_text=None), "CHANGED", "friend"),
+        (_UPGRADED_GRANTS_TOML, AnyGrantsDocument(), "WRITTEN", "grantee"),
+    ],
+    ids=["unchanged", "upgraded-since", "none-still", "empty-counts-as-none", "one-appeared", "any"],
+)
+def test_a_guarded_grants_write_lands_only_over_the_document_it_was_made_against(
+    tmp_path: Path,
+    grants_toml_text: str | None,
+    replaced_document: AnyGrantsDocument | GrantsDocumentRead,
+    expected_outcome: str,
+    expected_document: str,
+) -> None:
+    workspace = make_share_workspace(
+        tmp_path / "ws", is_gateway_present=True, grants_toml_text=grants_toml_text, share_env_text=None
+    )
+    reader = ShareStateReader()
+
+    written = write_share_files_then_read_share_state(
+        "agent-1", _grantee_write(replaced_document), None, workspace, reader
+    )
+
+    document_by_name = {
+        "grantee": render_grants_document_toml(_GRANTEE_GRANTS_DOCUMENT),
+        "upgraded": _UPGRADED_GRANTS_TOML,
+        "friend": _FRIEND_GRANTS_TOML,
+    }
+    assert written.grants_outcome == ShareFileWriteOutcome(expected_outcome)
+    assert written.share_env_outcome is ShareFileWriteOutcome.UNTOUCHED
+    assert (
+        _workspace_file(workspace, "data/.secrets/share_grants.toml").read_text()
+        == document_by_name[expected_document]
+    )
+    # One exec wrote and read back, and what it read back is what the workspace now holds.
+    assert len(workspace.calls) == 1
+    assert written.state.grants_toml_text == document_by_name[expected_document]
+    known = reader.known_state("agent-1")
+    assert known is not None and known.state == written.state
+
+
+def test_a_grants_write_into_a_workspace_from_before_the_share_gateway_writes_nothing(tmp_path: Path) -> None:
+    workspace = make_share_workspace(
+        tmp_path / "ws", is_gateway_present=False, grants_toml_text=None, share_env_text=None
+    )
+
+    written = write_share_files_then_read_share_state(
+        "agent-1",
+        _grantee_write(AnyGrantsDocument()),
+        "export SHARE_WORKSPACE_DOMAIN=x\n",
+        workspace,
+        ShareStateReader(),
+    )
+
+    assert written.state.has_gateway is False
+    assert (written.grants_outcome, written.share_env_outcome) == (
+        ShareFileWriteOutcome.UNTOUCHED,
+        ShareFileWriteOutcome.UNTOUCHED,
+    )
+    assert not _workspace_file(workspace, "data/.secrets/share_grants.toml").exists()
+    assert not _workspace_file(workspace, "data/.secrets/share.env").exists()
+
+
+def test_share_env_lands_beside_a_document_the_guarded_seed_left_alone(tmp_path: Path) -> None:
+    workspace = make_share_workspace(
+        tmp_path / "ws", is_gateway_present=True, grants_toml_text=_FRIEND_GRANTS_TOML, share_env_text=None
+    )
+    seed = GuardedGrantsWrite(
+        grants_write=ShareGrantsWrite(document=SharingGrantsDocument(), identities={}),
+        replaced_document=GrantsDocumentRead(grants_toml_text=None),
+    )
+
+    written = write_share_files_then_read_share_state(
+        "agent-1", seed, "export SHARE_WORKSPACE_DOMAIN=x\n", workspace, ShareStateReader()
+    )
+
+    assert written.grants_outcome is ShareFileWriteOutcome.CHANGED
+    assert written.share_env_outcome is ShareFileWriteOutcome.WRITTEN
+    assert written.state.has_share_env is True
+    assert _workspace_file(workspace, "data/.secrets/share_grants.toml").read_text() == _FRIEND_GRANTS_TOML
+    assert _workspace_file(workspace, "data/.secrets/share.env").read_text() == "export SHARE_WORKSPACE_DOMAIN=x\n"
+
+
+def test_share_env_is_not_written_when_the_grants_beside_it_could_not_be(tmp_path: Path) -> None:
+    workspace = make_share_workspace(
+        tmp_path / "ws", is_gateway_present=True, grants_toml_text=None, share_env_text=None
+    )
+    # A file where the share files' directory belongs makes every write into it fail.
+    secrets_directory = _workspace_file(workspace, "data/.secrets")
+    secrets_directory.rmdir()
+    secrets_directory.write_text("not a directory")
+
+    written = write_share_files_then_read_share_state(
+        "agent-1",
+        _grantee_write(AnyGrantsDocument()),
+        "export SHARE_WORKSPACE_DOMAIN=x\n",
+        workspace,
+        ShareStateReader(),
+    )
+
+    assert written.grants_outcome is ShareFileWriteOutcome.FAILED
+    assert written.share_env_outcome is ShareFileWriteOutcome.FAILED
+    assert written.failure_detail != ""
+    assert secrets_directory.read_text() == "not a directory"
+
+
+def test_a_write_that_reads_back_never_starts_a_stopped_workspace(tmp_path: Path) -> None:
+    workspace = make_share_workspace(
+        tmp_path / "ws", is_gateway_present=True, grants_toml_text=None, share_env_text=None
+    )
+    workspace.is_stopped = True
+    reader = ShareStateReader()
+    reader.remember("agent-1", ShareAgentProbe(has_gateway=True, has_share_env=False, grants_toml_text=None))
+
+    with pytest.raises(ShareStateUnreadError):
+        write_share_files_then_read_share_state(
+            "agent-1", _grantee_write(AnyGrantsDocument()), None, workspace, reader
+        )
+
+    assert workspace.is_stopped is True
+    assert not _workspace_file(workspace, "data/.secrets/share_grants.toml").exists()
+    # A write whose outcome is not known leaves nothing known of the workspace.
+    assert reader.known_state("agent-1") is None
+
+
+def test_clearing_the_publication_keeps_the_grants_and_reads_back_what_is_left_in_one_exec(tmp_path: Path) -> None:
+    workspace = make_share_workspace(
+        tmp_path / "ws", is_gateway_present=True, grants_toml_text=_FRIEND_GRANTS_TOML, share_env_text="export X=1\n"
+    )
+    status_file = _workspace_file(workspace, "data/.state/share_gateway/status.json")
+    status_file.parent.mkdir(parents=True)
+    status_file.write_text('{"state": "up"}')
+    reader = ShareStateReader()
+
+    state = clear_share_publication_then_read_share_state("agent-1", workspace, reader)
+
+    assert len(workspace.calls) == 1
+    assert "--no-start" in workspace.calls[0]
+    assert state == ShareAgentProbe(has_gateway=True, has_share_env=False, grants_toml_text=_FRIEND_GRANTS_TOML)
+    assert not _workspace_file(workspace, "data/.secrets/share.env").exists()
+    assert not status_file.exists()
+    known = reader.known_state("agent-1")
+    assert known is not None and known.state == state
+
+
+def test_clearing_the_publication_of_a_workspace_that_cannot_be_reached_raises_as_a_read_does(tmp_path: Path) -> None:
+    workspace = make_share_workspace(
+        tmp_path / "ws", is_gateway_present=True, grants_toml_text=None, share_env_text="export X=1\n"
+    )
+    workspace.is_stopped = True
+
+    with pytest.raises(ShareStateUnreadError):
+        clear_share_publication_then_read_share_state("agent-1", workspace, ShareStateReader())
+
+    assert _workspace_file(workspace, "data/.secrets/share.env").exists()
+
+
+def test_a_known_state_is_aged_by_the_readers_clock(tmp_path: Path) -> None:
+    now = [100.0]
+    reader = ShareStateReader(clock=lambda: now[0])
+    state = ShareAgentProbe(has_gateway=True, has_share_env=False, grants_toml_text=None)
+
+    reader.remember("agent-1", state)
+    now[0] = 160.5
+
+    known = reader.known_state("agent-1")
+    assert known is not None
+    assert known.known_at == 100.0
+    assert reader.clock() - known.known_at == 60.5
+
+
+@_requires_flock
+def test_a_guarded_grants_write_takes_the_lock_the_gateway_takes(tmp_path: Path) -> None:
+    workspace = make_share_workspace(
+        tmp_path / "ws", is_gateway_present=True, grants_toml_text=None, share_env_text=None
+    )
+
+    write_share_files_then_read_share_state(
+        "agent-1", _grantee_write(GrantsDocumentRead(grants_toml_text=None)), None, workspace, ShareStateReader()
+    )
+
+    assert _workspace_file(workspace, "data/.secrets/share_grants.toml.lock").exists()

@@ -27,6 +27,7 @@ from imbue.minds.desktop_client.latchkey.testing import FakeAccountsLatchkey
 from imbue.minds.desktop_client.latchkey.testing import FixedHostBackendResolver
 from imbue.minds.desktop_client.mock_machine_operator_test import build_recording_machine_operator
 from imbue.minds.desktop_client.session_store import MultiAccountSessionStore
+from imbue.minds.desktop_client.share_materials_injection import ShareStateReader
 from imbue.minds.desktop_client.share_materials_injection import render_grants_toml
 from imbue.minds.desktop_client.sharing_handler import SharingError
 from imbue.minds.desktop_client.sharing_handler import enable_web_access_for_workspace
@@ -152,6 +153,8 @@ def test_enable_web_access_cloud_rows_use_the_client_side_share_create(tmp_path:
             identity_cache=None,
             forward_identity=None,
             machine_operator=None,
+            workspace_routes=None,
+            share_state_reader=ShareStateReader(),
         )
 
     assert cli.create_share_calls == [("owner@example.com", _HOST_ID, None)]
@@ -173,6 +176,8 @@ def test_enable_web_access_raises_for_a_workspace_with_no_account(tmp_path: Path
             identity_cache=None,
             forward_identity=None,
             machine_operator=None,
+            workspace_routes=None,
+            share_state_reader=ShareStateReader(),
         )
     assert cli.shares_by_account == {}
 
@@ -202,6 +207,8 @@ def test_enable_web_access_local_rows_record_the_shell_label(tmp_path: Path) -> 
             identity_cache=None,
             forward_identity=None,
             machine_operator=None,
+            workspace_routes=None,
+            share_state_reader=ShareStateReader(),
         )
 
     assert cli.create_share_calls == [("owner@example.com", _HOST_ID, "system_interface-abc123")]
@@ -232,6 +239,8 @@ def test_enable_web_access_local_row_resolves_urls_without_an_app_context(tmp_pa
         identity_cache=None,
         forward_identity=None,
         machine_operator=None,
+        workspace_routes=None,
+        share_state_reader=ShareStateReader(),
     )
 
     # The share.env actually reached the agent, carrying the connector URL
@@ -266,6 +275,7 @@ def test_web_access_enabler_swallows_sharing_failures_and_tells_the_user(tmp_pat
         client_env_config=_client_env_config(),
         notification_feed=feed,
         active_share_cache=ActiveShareCache(),
+        share_state_reader=ShareStateReader(),
     )
 
     enabler(_AGENT_ID, HostId(_HOST_ID))
@@ -309,6 +319,7 @@ def test_web_access_enabler_points_a_quota_refusal_at_the_shared_workspaces_page
         client_env_config=_client_env_config(),
         notification_feed=feed,
         active_share_cache=ActiveShareCache(),
+        share_state_reader=ShareStateReader(),
     )
 
     enabler(_AGENT_ID, HostId(_HOST_ID))
@@ -332,6 +343,7 @@ def test_web_access_enabler_enables_sharing_for_cloud_rows(tmp_path: Path) -> No
         backend_resolver=_empty_resolver(),
         client_env_config=_client_env_config(),
         active_share_cache=ActiveShareCache(),
+        share_state_reader=ShareStateReader(),
     )
 
     enabler(_AGENT_ID, HostId(_HOST_ID))
@@ -358,6 +370,7 @@ def test_web_access_enabler_invalidates_the_readiness_polls_share_cache(tmp_path
         backend_resolver=_empty_resolver(),
         client_env_config=_client_env_config(),
         active_share_cache=cache,
+        share_state_reader=ShareStateReader(),
     )
 
     enabler(_AGENT_ID, HostId(_HOST_ID))
@@ -381,6 +394,7 @@ def test_web_access_enabler_opens_the_signed_listener_of_the_workspace_it_just_p
         client_env_config=_client_env_config(),
         notification_feed=make_notification_feed_for_test(dispatcher=None, is_main_window_focused=False),
         active_share_cache=ActiveShareCache(),
+        share_state_reader=ShareStateReader(),
         machine_operator=operator,
     )
 
@@ -406,6 +420,7 @@ def test_web_access_enabler_tells_the_record_the_key_of_the_doorway_that_serves_
         backend_resolver=_empty_resolver(),
         client_env_config=_client_env_config(),
         active_share_cache=ActiveShareCache(),
+        share_state_reader=ShareStateReader(),
     )
 
     enabler(_AGENT_ID, HostId(_HOST_ID))
@@ -438,6 +453,7 @@ def test_web_access_enabler_tells_the_record_the_key_the_machines_doorway_report
         backend_resolver=resolver,
         client_env_config=_client_env_config(),
         active_share_cache=ActiveShareCache(),
+        share_state_reader=ShareStateReader(),
         machine_operator=operator,
     )
 
@@ -464,6 +480,7 @@ def test_web_access_enabler_writes_no_key_for_a_workspace_whose_doorways_key_is_
         backend_resolver=_empty_resolver(),
         client_env_config=_client_env_config(),
         active_share_cache=ActiveShareCache(),
+        share_state_reader=ShareStateReader(),
     )
 
     enabler(_AGENT_ID, HostId(_HOST_ID))
