@@ -564,6 +564,14 @@ dpkg sorts `~` before the end of a version, so every development build of `0.3.0
 Both architectures of one build have one version.
 `SOURCE_DATE_EPOCH` takes the place of the commit's time where it is set.
 
+**The version is held to what was released.**
+`released-inputs.json`, beside `package.json`, records for each released version a digest of everything its release build read: the files `package/inputs.mjs` lists, for both architectures (`package/released-inputs.mjs`).
+`tests/releasedInputs.test.ts` fails while `package.json` names a recorded version and this checkout's digest is another, with a sentence that says to raise `version`: the release pool never replaces a version, so a doorway that differs from a released one is another version.
+A version with no record is not released yet, and a checkout that names one may hold anything.
+So the first change to the doorway after a release raises the version, which releases nothing, and every later change rides on that number until the next release.
+The release workflow prints the line that records a release (`node scripts/print-released-inputs.mjs`), and the pull request that promotes the release commits it (`apps/minds/docs/deploy/ops/app-release.md`, step 9c).
+`tests/` is no input of a build, so a change to the tests alone needs no new version.
+
 **What it writes** to `dist-package/`: `install.sh`, a `.deb` for each architecture that was asked for, and `manifest.json`.
 
 ```json

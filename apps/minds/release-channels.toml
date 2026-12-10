@@ -83,8 +83,9 @@ mac_minimum_system_version = "22.0.0"
 # tag that names a doorway version unless this file declares that version's
 # `[doorway_packages]` table, the channel's `[doorway_channels]` version is
 # not older than it, and the channel's suite of the doorway's repository
-# already serves it. Promote the doorway to a channel and publish it first
-# (below), and then, in a pull request of its own, the template that names it.
+# already serves it. Promote the doorway to all three channels and publish it
+# first (below), and then, in a pull request of its own, the template that
+# names it.
 
 # The web create pin: the tag browser-created workspaces on the channel start
 # at. The hosted web chrome's create (the connector's POST /hosts/claim) leases
@@ -144,9 +145,14 @@ template_ref = "minds-v0.11.3"
 # operator runs `just doorway-release-publish` from a clean checkout at the tip
 # of main, which signs and publishes what this file declares there.
 #
-# The three channel tables are declared together: a file that declares some
-# and not all is refused. A promotion moves one channel's `version`, and adds
-# the packages table of a release no channel has named before.
+# The three channel tables are declared together, and always name ONE version:
+# a file that declares some and not all is refused, and so is one whose three
+# versions differ. A promotion moves all three to the released version and adds
+# that release's packages table, in one pull request and one publish. A doorway
+# channel stages nothing: a machine takes a version when its workspace is
+# updated to a template that names it, so the template pins above are what
+# stage a release, channel by channel. The same pull request adds the line the
+# release run printed to libs/doorway/released-inputs.json.
 #
 # A `[doorway_packages."X.Y.Z"]` table is what makes a release publishable. A
 # suite lists exactly the versions that have a table and are not newer than its
@@ -160,14 +166,14 @@ template_ref = "minds-v0.11.3"
 # Keep the table of every earlier release. A suite goes on listing them, which
 # is what lets a machine put back the version it ran before an update.
 #
-# Channels stay ordered (alpha >= beta >= stable), and none moves back to a
-# version older than its suite serves: a machine would not go back to it, so a
-# bad release is withdrawn by releasing a newer one.
+# No channel moves back to a version older than its suite serves: a machine
+# would not go back to it, so a bad release is withdrawn by releasing a newer
+# one.
 #
 # A machine installs a release when its workspace's update asks it to, for the
 # version the workspace's template names (`system/config/doorway.toml` in
-# default-workspace-template). A channel therefore reaches a doorway version
-# BEFORE its `[web_channels]` or `[workspace_channels]` entry above names a
+# default-workspace-template). The channels therefore reach a doorway version
+# BEFORE any `[web_channels]` or `[workspace_channels]` entry above names a
 # template tag that names that version: the publish refuses the other order.
 
 [doorway_channels.stable]
