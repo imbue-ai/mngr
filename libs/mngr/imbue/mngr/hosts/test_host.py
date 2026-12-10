@@ -19,6 +19,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from datetime import timezone
 from pathlib import Path
+from typing import Final
 
 import pluggy
 import psutil
@@ -532,6 +533,53 @@ def test_remote_lock_cooperatively_releases_lock_on_error(
     assert host.is_lock_held() is False
 
 
+# SIGKILLed processes are gone at once; this only caps the wait if something is badly wrong.
+_LOCK_HOLDER_EXIT_TIMEOUT_SECONDS: Final[float] = 15.0
+
+
+def _is_holding_file_open(process: psutil.Process, resolved_path: Path) -> bool:
+    try:
+        return any(Path(open_file.path) == resolved_path for open_file in process.open_files())
+    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+        return False
+
+
+def _kill_other_processes_using_lock_file(lock_path: Path) -> int:
+    """SIGKILL every other process that has the lock file open or names it in its command line, and return how many."""
+    own_pid = os.getpid()
+    resolved_lock_path = lock_path.resolve()
+    processes = [
+        process
+        for process in psutil.process_iter(["cmdline"])
+        if process.pid != own_pid
+        and (
+            any(str(lock_path) in argument for argument in process.info["cmdline"] or ())
+            or _is_holding_file_open(process, resolved_lock_path)
+        )
+    ]
+    for process in processes:
+        try:
+            process.kill()
+        except psutil.NoSuchProcess:
+            pass
+    psutil.wait_procs(processes, timeout=_LOCK_HOLDER_EXIT_TIMEOUT_SECONDS)
+    return len(processes)
+
+
+@contextmanager
+def _detached_lock_holders_killed_on_exit(lock_path: Path) -> Generator[None, None, None]:
+    """When the block exits, kill the detached lock holders, which outlive their SSH session and so the test's sshd."""
+    try:
+        yield
+    finally:
+        # One kill can miss a holder: the shell launching it names the lock file in its
+        # command line, but may already have forked the holder when it is killed, and once
+        # the holder has exec'd, only the lock file it has open identifies it.
+        deadline = time.monotonic() + _LOCK_HOLDER_EXIT_TIMEOUT_SECONDS
+        while _kill_other_processes_using_lock_file(lock_path) > 0:
+            assert time.monotonic() < deadline, f"processes using {lock_path} keep appearing after repeated SIGKILLs"
+
+
 @pytest.mark.acceptance
 def test_remote_lock_cooperatively_retains_lock_on_error_when_env_var_set(
     ssh_host_factory: Callable[[str], Host],
@@ -542,18 +590,22 @@ def test_remote_lock_cooperatively_retains_lock_on_error_when_env_var_set(
     host = ssh_host_factory("lock-err-retain")
     assert not host.is_local
 
-    with pytest.raises(RuntimeError):
-        with host.lock_cooperatively(timeout_seconds=5.0):
-            raise RuntimeError("simulated failure")
+    with _detached_lock_holders_killed_on_exit(host.host_dir / "host_lock"):
+        with pytest.raises(RuntimeError):
+            with host.lock_cooperatively(timeout_seconds=5.0):
+                raise RuntimeError("simulated failure")
 
-    # The detached holder re-acquires the flock after our channel releases it, so
-    # the lock remains held (the failed host will not idle-shut-down).
-    wait_for(
-        host.is_lock_held,
-        timeout=10.0,
-        poll_interval=0.2,
-        error_message="detached debug holder never re-acquired the lock",
-    )
+        # The detached holder re-acquires the flock after our channel releases it, so
+        # the lock remains held (the failed host will not idle-shut-down).
+        wait_for(
+            host.is_lock_held,
+            timeout=10.0,
+            poll_interval=0.2,
+            error_message="detached debug holder never re-acquired the lock",
+        )
+
+    # Nothing holds the lock any more, so no holder is left running.
+    assert host.is_lock_held() is False
 
 
 @pytest.mark.acceptance
