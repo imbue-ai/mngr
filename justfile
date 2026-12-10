@@ -206,9 +206,11 @@ test-minds-js:
   # without typechecking it, so the suites alone never see a type error.
   cd apps/minds/frontend && pnpm install --frozen-lockfile && pnpm run generate && pnpm run check && pnpm test
 
-# Render one relay's on-disk config (frps.toml, nftables.conf, the :80
-# redirector) into OUT_DIR. The deploy recipe copies these onto the VPS; see
-# apps/share_relay/README.md. RELAY_ID comes from `just register-share-relay`
+# Render one relay's on-disk config (frps.toml, frps.env -- the one file that
+# holds the plugin secret -- with the systemd drop-in that loads it,
+# nftables.conf, the :80 redirector) into OUT_DIR. The deploy recipe copies
+# these onto the VPS; see apps/share_relay/README.md.
+# RELAY_ID comes from `just register-share-relay`
 # (or `minds-admin relays list`); CONTENT_DOMAIN is the env's content
 # apex (personal-imbue.com / personal-imbue-staging.com / personal-imbue-dev.com,
 # the tier deploy.toml's content_domain); PLUGIN_AUTH_URL is
@@ -255,6 +257,17 @@ deregister-share-relay connector_url relay_id:
 deploy-share-relay connector_url host relay_id region content_domain plugin_auth_url:
   uv run share-relay deploy --connector-url {{connector_url}} --host {{host}} --relay-id {{relay_id}} \
     --region {{region}} --content-domain {{content_domain}} --plugin-auth-url {{plugin_auth_url}}
+
+# Check that the tier's relays are in order, and exit non-zero when one is not:
+# services, healthcheck, the certificate on disk and the one served against
+# the one the connector publishes, and what each frps logged since it started.
+# Pass `--relay-id <id>` for one relay. Reads MINDS_ADMIN_KEY from the
+# environment; with FRPS_AUTH_SECRET set too, also checks that each relay
+# holds that secret and that the connector accepts it (a relay answers with a
+# hash of its secret; no secret is printed). Read-only.
+[group("share-relay ops")]
+verify-share-relays connector_url *args:
+  uv run share-relay verify --connector-url {{connector_url}} {{args}}
 
 # Reconcile the region's DNS record set: relay.<region>.<domain> + *.<region>.<domain>
 # gray-cloud A records covering EVERY relay IP in the region (pass --ip per relay via
