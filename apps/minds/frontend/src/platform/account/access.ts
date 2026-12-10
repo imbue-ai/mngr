@@ -16,8 +16,7 @@
  * - `DESKTOP_TOO_OLD`: the account is signed in and verified, and was used
  *   recently from an Imbue Studio desktop older than `minimumDesktopVersion`,
  *   which the web needs every computer of the account to run so that they
- *   all understand the same workspaces. `blockingClients` are those
- *   desktops, the most recently used first. Reading again is what opens it,
+ *   all understand the same workspaces. Reading again is what opens it,
  *   once they have updated.
  * - `DESKTOP_REQUIRED`: the account is signed in and verified, was created
  *   before the web was open, and no desktop of it has been seen at
@@ -42,7 +41,6 @@ export type AccountAccess =
   | {
       readonly kind: "DESKTOP_TOO_OLD";
       readonly minimumDesktopVersion: string;
-      readonly blockingClients: readonly BlockingDesktop[];
     }
   | {
       readonly kind: "DESKTOP_REQUIRED";
@@ -59,14 +57,6 @@ export type AccountAccess =
       readonly email: string;
     }
   | { readonly kind: "UNREACHABLE"; readonly detail: string };
-
-/** A desktop the account was used from that keeps the web closed to it. */
-export interface BlockingDesktop {
-  /** The desktop's release, e.g. "0.10.8". */
-  readonly version: string;
-  /** When the account was last used from it, as an RFC 3339 time. */
-  readonly lastSeenAt: string;
-}
 
 export interface AccountAccessGate {
   read(): Promise<AccountAccess>;

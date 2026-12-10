@@ -139,27 +139,25 @@ describe("the account gate's page", () => {
     expect(byId(root, "account-gate-sign-in")).toBeUndefined();
   });
 
-  it("tells an account used from a desktop too old for the web which one and when, and offers to ask again", async () => {
+  it("tells an account used from a desktop too old for the web the release its app needs, names no computer, and offers to ask again", async () => {
     const read = vi.fn(() => Promise.resolve());
     const { model } = gateIn({
       kind: "DESKTOP_TOO_OLD",
       minimumDesktopVersion: "0.11.0",
-      blockingClients: [
-        { version: "0.10.8", lastSeenAt: "2026-12-03T12:00:00Z" },
-      ],
     });
     model.read = read;
 
     const page = renderRoot(AccountGate, { model });
 
     expect(allText(page)).toContain(
-      "Update Imbue Studio on your other computers first.",
+      "Update your Imbue Studio app to get browser access!",
     );
-    expect(allText(required(byId(page, "account-gate-desktops")))).toBe(
-      "This account was used from Imbue Studio 0.10.8 on December 3.",
-    );
+    expect(allText(page)).not.toContain("This account was used from");
     expect(allText(required(byId(page, "account-gate-minimum")))).toBe(
-      "The web needs every computer you use this account from to run Imbue Studio 0.11.0 or later, so that they all understand the same workspaces. Open Imbue Studio there and let it update, then try again.",
+      "To view Imbue Studio in browser, your app needs to run on v0.11.0 or later.",
+    );
+    expect(allText(required(byId(page, "account-gate-update")))).toBe(
+      "Open Imbue Studio, get the latest update, then try again.",
     );
     expect(byId(page, "account-gate-form")).toBeUndefined();
     expect(byId(page, "account-gate-sign-in")).toBeUndefined();
@@ -197,26 +195,6 @@ describe("the account gate's page", () => {
       ) => void
     )({});
     await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
-  });
-
-  it("lists every desktop that keeps the web closed when there is more than one", () => {
-    const { model } = gateIn({
-      kind: "DESKTOP_TOO_OLD",
-      minimumDesktopVersion: "0.11.0",
-      blockingClients: [
-        { version: "0.10.8", lastSeenAt: "2026-12-03T12:00:00Z" },
-        { version: "0.10.6", lastSeenAt: "2026-11-28T12:00:00Z" },
-      ],
-    });
-
-    const page = renderRoot(AccountGate, { model });
-
-    expect(allText(page)).toContain(
-      "This account was used from these computers:",
-    );
-    const listed = required(byId(page, "account-gate-desktops"));
-    expect(allText(listed)).toContain("Imbue Studio 0.10.8 on December 3");
-    expect(allText(listed)).toContain("Imbue Studio 0.10.6 on November 28");
   });
 
   it("tells an account whose master password is no longer stored so, asks for no password, and hands a confirmation to the model", async () => {
