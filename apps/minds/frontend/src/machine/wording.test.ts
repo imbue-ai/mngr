@@ -664,14 +664,29 @@ describe("what is said once a request's dialog has closed", () => {
     });
   });
 
-  it("says the answer was saved and the agent was not told", () => {
-    expect(agentNotToldNotice("GRANTED")).toEqual({
+  it("says the answer was saved and the workspace was not reached to tell the agent", () => {
+    expect(agentNotToldNotice("GRANTED", "NOT_REACHED")).toEqual({
       title: "Couldn't tell the agent",
       message:
         "Your approval was saved, but Imbue Studio couldn't reach the workspace to tell the agent. The request's " +
         "card in the chat shows your answer once the workspace is open. If the agent is still waiting, tell it yourself.",
     });
-    expect(agentNotToldNotice("DENIED").message).toContain("Your denial was saved");
+    expect(agentNotToldNotice("DENIED", "NOT_REACHED").message).toContain("Your denial was saved");
+  });
+
+  it("says the chat is gone, and promises no card in it, when the workspace has no such chat", () => {
+    expect(agentNotToldNotice("GRANTED", "CHAT_NOT_FOUND")).toEqual({
+      title: "Couldn't tell the agent",
+      message: "Your approval was saved. The chat that asked for it no longer exists, so there was no agent to tell.",
+    });
+    expect(agentNotToldNotice("DENIED", "CHAT_NOT_FOUND").message).toContain("Your denial was saved");
+  });
+
+  it("blames nothing in particular when the workspace answered and did not take the notice", () => {
+    expect(agentNotToldNotice("DENIED", "NOT_TAKEN")).toEqual({
+      title: "Couldn't tell the agent",
+      message: "Your denial was saved, but the agent couldn't be told. If it's still waiting, tell it yourself.",
+    });
   });
 
   it("names the computers a request for another computer was addressed to, when it names any", () => {

@@ -16,7 +16,10 @@ import { createDesktopBackupBrowser } from "./backupBrowser";
 import { createDesktopBackupService } from "./backupService";
 import { createDesktopBackupStorageSupply } from "./backupStorage";
 import { createDesktopImages } from "./images";
-import { createDesktopWorkspaceRoutes } from "./routes";
+import {
+  createDesktopWorkspaceRoutes,
+  desktopCarriersOwnAnswer,
+} from "./routes";
 import { createDesktopWorkspaceSettings } from "./settingsOptions";
 import { createDesktopSharing } from "./sharing";
 import { createDesktopUpdates, createRunWatch } from "./updates";
@@ -76,7 +79,7 @@ export function createDesktopWorkspaceClient(
       supplyStorage: tracker.countingSupplies(supplyStorage),
       onChanged: (workspaceId) => tracker.refresh(workspaceId),
     }),
-    chatMessages: createChatMessages(serviceFetcher),
+    chatMessages: createChatMessages(serviceFetcher, desktopCarriersOwnAnswer),
     heldSettings: tracker.readingAfterWrites(heldSettings),
     images: createDesktopImages(transport),
     readings: tracker,

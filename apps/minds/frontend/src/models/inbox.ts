@@ -121,6 +121,7 @@ import { forgetWarmedRequestDetails, readWarmedRequestDetail } from "./requestDe
 import { UnreadableRequestError, loadRequestMaterial } from "./requestMaterial";
 import type { RequestMaterial } from "./requestMaterial";
 import { tellAgent } from "./requestNotice";
+import type { AgentTold } from "./requestNotice";
 
 export type {
   CustomServicePermissionDetail,
@@ -1434,12 +1435,12 @@ export class InboxModel {
    * close. `telling` resolves to whether the agent was told, which the page
    * does not wait for: a notice that did not reach its chat is said over
    * whatever is on screen by then. */
-  private finishWithVerdict(requestId: string, verdict: RequestVerdictWord, telling: Promise<boolean>): void {
+  private finishWithVerdict(requestId: string, verdict: RequestVerdictWord, telling: Promise<AgentTold>): void {
     const workspaceAgentId = this.workspaceAgentIdOf(requestId);
     this.announceResolved(requestId, VERDICT_BY_WORD[verdict]);
     this.close();
-    void telling.then((isAgentTold) => {
-      if (!isAgentTold) this.raiseNotice(agentNotToldNotice(verdict), workspaceAgentId);
+    void telling.then((told) => {
+      if (told !== "TOLD") this.raiseNotice(agentNotToldNotice(verdict, told), workspaceAgentId);
     });
   }
 
@@ -1610,7 +1611,7 @@ export class InboxModel {
       // CLEANUP: delete this ending, with the verdict the backend's /requests/<id>/grant route records and
       // tells the agent itself, in phase 14 of specs/web-desktop-consolidation/spec.md, once every machine keeps
       // and answers its own requests.
-      this.finishWithVerdict(resolvedId, data.outcome, Promise.resolve(true));
+      this.finishWithVerdict(resolvedId, data.outcome, Promise.resolve("TOLD"));
       return;
     }
     if (this.selectedId !== resolvedId) return;
@@ -1771,8 +1772,8 @@ export class InboxModel {
       }
     }
     const notice = resolutionNotice(message, "denied", request.request_id);
-    if (!(await tellAgent(this.platform, request, notice, "denied")))
-      this.raiseNotice(agentNotToldNotice("DENIED"), workspaceAgentId);
+    const told = await tellAgent(this.platform, request, notice, "denied");
+    if (told !== "TOLD") this.raiseNotice(agentNotToldNotice("DENIED", told), workspaceAgentId);
   }
 
   /** Take back a registration this dialog's approval made and connected

@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { forwardedResponse, platformOverFetch } from "../../testing";
+import { forwardedResponse, jsonResponse, platformOverFetch } from "../../testing";
 import { PASSTHROUGH_HEADER } from "../desktop/transport";
+import { UPSTREAM_MARK_HEADER } from "../result";
 import { createRouteChatMessages } from "./chatMessages";
-import { createWorkspaceRoutes } from "./routes";
+import { NEWER_WORKSPACE_CODE } from "./refusals";
+import { CARRIER_REFUSED_LOGIN, SUPPORTED_WORKSPACE_COMPATIBILITY, createWorkspaceRoutes } from "./routes";
+import type { CarrierAnswerReader } from "./routes";
 
 const WORKSPACE = "agent-" + "a".repeat(32);
 const CHAT = "agent-" + "b".repeat(32);
@@ -70,22 +73,85 @@ describe("a message sent to one of a workspace's chats", () => {
     const notFound = await refused.chatMessages.send(WORKSPACE, CHAT, MESSAGE);
     const unanswered = await unreached.chatMessages.send(WORKSPACE, CHAT, MESSAGE);
 
-    expect([notFound.ok, notFound.status]).toEqual([false, 404]);
-    expect([unanswered.ok, unanswered.status]).toEqual([false, 0]);
+    expect(notFound).toMatchObject({ ok: false, status: 404, kind: "CHAT_NOT_FOUND" });
+    expect(unanswered).toMatchObject({ ok: false, status: 0, kind: "NOT_REACHED" });
     expect(refused.sent).toHaveLength(1);
     expect(unreached.sent).toHaveLength(1);
   });
+
+  it.each([
+    {
+      name: "the chat app knows no such chat",
+      answer: () => forwardedResponse({ detail: "Chat 'agent-gone' not found" }, 404),
+      kind: "CHAT_NOT_FOUND",
+    },
+    {
+      name: "the chat app refuses the message",
+      answer: () => forwardedResponse({ detail: "the chat is moving to a new agent" }, 409),
+      kind: "NOT_TAKEN",
+    },
+    {
+      name: "the workspace answers a 404 that is no answer of the send route",
+      answer: () => forwardedPage("<html>Not Found</html>", 404),
+      kind: "NOT_TAKEN",
+    },
+    {
+      name: "the backend could not reach the workspace",
+      answer: () => jsonResponse({ error: "Couldn't reach this workspace.", code: "UPSTREAM_UNREACHABLE" }, 502),
+      kind: "NOT_REACHED",
+    },
+    {
+      name: "the backend knows no such workspace",
+      answer: () => jsonResponse({ error: "Unknown workspace" }, 404),
+      kind: "NOT_REACHED",
+    },
+    {
+      name: "the forward answered for a chat app it could not find",
+      answer: () => forwardedPage("<html>Loading</html>", 503, { "X-Mngr-Forward-Reason": "service-not-registered" }),
+      kind: "NOT_REACHED",
+    },
+    {
+      name: "the window's login with the backend has lapsed",
+      answer: () => jsonResponse({ error: "Not authenticated" }, 401),
+      kind: "NOT_TAKEN",
+    },
+    {
+      name: "the backend refuses a workspace that is too new for this build",
+      answer: () => jsonResponse({ error: "This workspace is newer than the app.", code: NEWER_WORKSPACE_CODE }, 409),
+      kind: "NOT_TAKEN",
+    },
+  ])("says why the message was not sent when $name", async ({ answer, kind }) => {
+    const { chatMessages } = desktop(answer);
+
+    expect(await chatMessages.send(WORKSPACE, CHAT, MESSAGE)).toMatchObject({ ok: false, kind });
+  });
 });
+
+/** A page some server behind the pass-through answered, marked as forwarded. */
+function forwardedPage(text: string, status: number, headers: Record<string, string> = {}): Response {
+  return new Response(text, {
+    status,
+    headers: { "Content-Type": "text/html", [UPSTREAM_MARK_HEADER]: "1", ...headers },
+  });
+}
 
 /** The message route over a workspace's own routes, as a page a server
  * serves sends through it: `operations` are the ones the workspace's status
- * names, and `answer` is what its shell answers the route. */
-function served(operations: string[], answer: () => Response | Promise<Response>) {
+ * names, and `answer` is what its shell answers the route. `compatibility`
+ * is the number the status names, when it names one, and `carriersOwnAnswer`
+ * reads what carried a request there as answering for itself. */
+function served(
+  operations: string[],
+  answer: () => Response | Promise<Response>,
+  options: { compatibility?: number; carriersOwnAnswer?: CarrierAnswerReader } = {},
+) {
   const sent: { path: string; method: string; body: unknown; contentType: string | null }[] = [];
   const routes = createWorkspaceRoutes(
     () => async (path, init) => {
       if (path === "/api/workspace/status")
-        return new Response(JSON.stringify({ schema: 1, operations }), { status: 200 });
+        return new Response(JSON.stringify({ schema: 1, operations, compatibility: options.compatibility }), {
+          status: 200,
+        });
       sent.push({
         path,
         method: init?.method ?? "GET",
@@ -94,7 +160,7 @@ function served(operations: string[], answer: () => Response | Promise<Response>
       });
       return answer();
     },
-    () => null,
+    options.carriersOwnAnswer ?? (() => null),
     "RELOAD_PAGE",
   );
   return { chatMessages: createRouteChatMessages(routes), sent };
@@ -142,24 +208,45 @@ describe("a message sent to a chat through the workspace's own routes", () => {
 
     const result = await chatMessages.send(WORKSPACE, CHAT, MESSAGE);
 
-    expect(result).toMatchObject({ ok: false, status: 404 });
+    expect(result).toMatchObject({ ok: false, status: 404, kind: "NOT_TAKEN" });
     expect(sent).toEqual([]);
   });
 
   it.each([
-    { name: "the chat app refused it", status: 409, body: { detail: "the chat is closed", kind: "CLOSED" } },
-    { name: "whoever asked is not the owner", status: 403, body: { detail: "owner only", code: "OWNER_ONLY" } },
-    { name: "the chat app is not running", status: 503, body: { detail: "no chat app", code: "CHAT_UNAVAILABLE" } },
-    { name: "the chat app failed", status: 500, body: { detail: "boom" } },
+    { name: "the chat app refused it", status: 409, body: { detail: "the chat is closed", kind: "CLOSED" }, why: "NOT_TAKEN" },
+    { name: "whoever asked is not the owner", status: 403, body: { detail: "owner only", code: "OWNER_ONLY" }, why: "NOT_TAKEN" },
+    { name: "the chat app is not running", status: 503, body: { detail: "no chat app", code: "CHAT_UNAVAILABLE" }, why: "NOT_TAKEN" },
+    { name: "the chat app failed", status: 500, body: { detail: "boom" }, why: "NOT_TAKEN" },
     // A workspace's routes answer 404 where they have no such route, so the status is read again before this
     // one is believed: the workspace still names the operation.
-    { name: "the chat app knows no such chat", status: 404, body: { detail: "Chat not found: chat-1" } },
-  ])("answers a failure when $name", async ({ status, body }) => {
+    { name: "the chat app knows no such chat", status: 404, body: { detail: "Chat not found: chat-1" }, why: "CHAT_NOT_FOUND" },
+  ])("answers a failure, and why, when $name", async ({ status, body, why }) => {
     const { chatMessages } = served(NAMED, () => shellAnswer(body, status));
 
     const result = await chatMessages.send(WORKSPACE, CHAT, MESSAGE);
 
-    expect(result).toMatchObject({ ok: false, status });
+    expect(result).toMatchObject({ ok: false, status, kind: why });
+  });
+
+  it("sends nothing to a workspace that is too new for this build, and answers that it was not taken", async () => {
+    const { chatMessages, sent } = served(NAMED, () => shellAnswer({ status: "ok" }), {
+      compatibility: SUPPORTED_WORKSPACE_COMPATIBILITY + 1,
+    });
+
+    const result = await chatMessages.send(WORKSPACE, CHAT, MESSAGE);
+
+    expect(result).toMatchObject({ ok: false, status: 409, kind: "NOT_TAKEN" });
+    expect(sent).toEqual([]);
+  });
+
+  it("answers that the message was not taken when this client's login with what carries it has lapsed", async () => {
+    const { chatMessages } = served(NAMED, () => shellAnswer({ error: "Not authenticated" }, 401), {
+      carriersOwnAnswer: (response) => (response.status === 401 ? CARRIER_REFUSED_LOGIN : null),
+    });
+
+    const result = await chatMessages.send(WORKSPACE, CHAT, MESSAGE);
+
+    expect(result).toMatchObject({ ok: false, status: 401, kind: "NOT_TAKEN" });
   });
 
   it("answers what a request nobody answered does for a workspace that was not reached", async () => {
@@ -167,6 +254,7 @@ describe("a message sent to a chat through the workspace's own routes", () => {
 
     expect(await chatMessages.send(WORKSPACE, CHAT, MESSAGE)).toEqual({
       ok: false,
+      kind: "NOT_REACHED",
       status: 0,
       body: null,
       answeredBy: "nobody",

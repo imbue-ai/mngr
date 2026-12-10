@@ -1,0 +1,3 @@
+The "Couldn't tell the agent" dialog, shown when a permission request is approved or denied and its notice does not get to the agent's chat, now says why. When the chat that filed the request no longer exists, it says so instead of claiming that Imbue Studio couldn't reach the workspace and promising a card in a chat that is gone. A workspace that was not reached keeps the old wording, and any other failure says only that the agent couldn't be told.
+
+A notice that fails is also written to the console log, with its cause, status and the workspace's answer, so a bug report filed afterwards holds what happened.

@@ -20,6 +20,7 @@ import {
 } from "../models/errors";
 import type { RequestOutcome, UserFacingError } from "../models/errors";
 import type { PublishedAuthorizationServer, RequestVerdictWord } from "../platform/machine/operations";
+import type { ChatMessageFailureKind } from "../platform/workspace/chatMessages";
 import type { GettingCurrent } from "../platform/workspace/routes";
 import { DEFAULT_ACCOUNT } from "./accounts";
 import { ownValue } from "./ownValue";
@@ -623,16 +624,25 @@ export function withGrantOnThisComputer(error: UserFacingError, kind: string): U
   };
 }
 
-/** Said when a verdict was recorded and its notice did not reach the chat
- * of the agent that asked. */
-export function agentNotToldNotice(verdict: RequestVerdictWord): ClosedRequestNotice {
+function agentNotToldSentence(answer: string, reason: ChatMessageFailureKind): string {
+  switch (reason) {
+    case "CHAT_NOT_FOUND":
+      return `Your ${answer} was saved. The chat that asked for it no longer exists, so there was no agent to tell.`;
+    case "NOT_REACHED":
+      return (
+        `Your ${answer} was saved, but Imbue Studio couldn't reach the workspace to tell the agent. The request's ` +
+        "card in the chat shows your answer once the workspace is open. If the agent is still waiting, tell it yourself."
+      );
+    case "NOT_TAKEN":
+      return `Your ${answer} was saved, but the agent couldn't be told. If it's still waiting, tell it yourself.`;
+  }
+}
+
+/** Said when a verdict was recorded and its notice did not get to the chat
+ * of the agent that asked, worded by why it did not. */
+export function agentNotToldNotice(verdict: RequestVerdictWord, reason: ChatMessageFailureKind): ClosedRequestNotice {
   const answer = verdict === "GRANTED" ? "approval" : "denial";
-  return {
-    title: "Couldn't tell the agent",
-    message:
-      `Your ${answer} was saved, but Imbue Studio couldn't reach the workspace to tell the agent. The request's ` +
-      "card in the chat shows your answer once the workspace is open. If the agent is still waiting, tell it yourself.",
-  };
+  return { title: "Couldn't tell the agent", message: agentNotToldSentence(answer, reason) };
 }
 
 const DENIAL_STILL_WAITING = "so the request is still waiting";

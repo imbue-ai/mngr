@@ -383,6 +383,12 @@ Permissions has a switch for (`file-sharing`, `remote-execution`,
 `/requests/<id>/deny` only answers the notice. The cross-computer sync below
 leaves such a machine alone.
 
+A notice that does not get to its chat is said over whatever is on screen, by
+why it did not: the workspace was not reached, the workspace no longer has the
+chat that filed the request (the chat app answers a 404), or the notice was not
+taken for another reason. The verdict stands in each case, and the notice is
+not sent again.
+
 The machine may record a verdict whose answer never reaches the page, which
 then holds a failure that does not say what became of the request. The page
 reads the machine's `requests` for the verdict it holds: for a denial at

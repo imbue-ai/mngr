@@ -409,8 +409,20 @@ It is one request with no second try.
 | The web | A route of the workspace's shell, `POST /api/workspace/chats/<chat id>/message`, which passes the message on: the chat app admits a request from no other site (`createRouteChatMessages`) |
 
 The workspace's status names the shell's route as the operation `chats.message.send`, and the send goes through `routes.call` like every workspace route.
-A workspace that does not name it is on a template from before the route: nothing is sent, and the page says the agent was not told, as it does for a workspace that was not reached and for a message the chat app refused.
+A workspace that does not name it is on a template from before the route: nothing is sent, and the page says the agent was not told.
 A 200 and a 202 (a message held while the chat is between agents) both count as told.
+
+A send that fails says why (`ChatMessageFailureKind`), and the page words its notice by it (`agentNotToldNotice`):
+
+| Kind | What happened | What the page says |
+|---|---|---|
+| `CHAT_NOT_FOUND` | The chat app answered a 404: the workspace has no such chat | The answer was saved, and the chat that asked no longer exists |
+| `NOT_REACHED` | Nothing answered, or whatever carried the request answered for itself with anything but its refusal of a lapsed login or of a workspace too new for this build | The answer was saved, the workspace was not reached, and the chat's card shows the answer once it is open |
+| `NOT_TAKEN` | Anything else: the chat app refused the message, the workspace serves no route for it or is too new for this build, or this client's login has lapsed | The answer was saved and the agent could not be told |
+
+The desktop reads a 404 as the chat app's own only when the answer is the workspace's (`desktopCarriersOwnAnswer`) and its body is JSON.
+On the web the shell passes the chat app's 404 on, and `routes.call` answers it as a failure of a route the workspace still names.
+A failed send is logged to the console with its kind, status and body, which a bug report's console log then holds.
 
 `workspace/accountConnectors.ts` reads and changes whether a workspace's agents load the connectors of their own AI accounts (claude.ai connectors, ChatGPT apps), which the Cloud connectors section of a workspace's Permissions page draws as one switch.
 The workspace calls the setting its cloud connections and serves it at `GET` and `PUT /api/workspace/cloud-connections`, the operations `cloud_connections.read` and `cloud_connections.write`: `is_enabled`.

@@ -261,6 +261,7 @@ def test_a_pairing_that_loses_its_connection_reconnects_and_keeps_syncing(
     monkeypatch.setenv("PATH", f"{fake_ssh.parent}{os.pathsep}{os.environ['PATH']}")
     unison_path = shutil.which("unison")
     assert unison_path is not None, "the unison mark means unison is installed"
+    first_pass_settled = threading.Event()
     with _listening_endpoint(tmp_path) as endpoint:
         syncer = UnisonSyncer(
             source_root=UnisonRoot(path=remote, ssh=endpoint),
@@ -268,6 +269,9 @@ def test_a_pairing_that_loses_its_connection_reconnects_and_keeps_syncing(
             ssh_wrapper=write_ssh_wrapper_script(endpoint, tmp_path / "transport"),
             remote_unison_path=Path(unison_path),
             is_ignoring_archives=True,
+            on_transfer_change=lambda is_transferring, _progress: None
+            if is_transferring
+            else first_pass_settled.set(),
             cg=cg,
         )
         stop_signal = SyncStopSignal(syncer=syncer)
@@ -276,9 +280,9 @@ def test_a_pairing_that_loses_its_connection_reconnects_and_keeps_syncing(
         try:
             syncer.start()
             supervisor.start()
-            wait_for(
-                lambda: (local / "before.txt").exists(), timeout=60.0, error_message="The first pass never landed"
-            )
+            # A server killed before the pass settles dies holding unison's archive lock, and the next run syncs nothing.
+            wait_for(first_pass_settled.is_set, timeout=60.0, error_message="The first pass never settled")
+            assert (local / "before.txt").exists()
             first_server_pid = read_fake_ssh_server_pid(fake_ssh)
             assert first_server_pid is not None
 

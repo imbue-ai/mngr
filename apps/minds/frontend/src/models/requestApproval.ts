@@ -79,14 +79,15 @@ import type { ClientResult, RequestResult } from "../platform/result";
 import { readCatalog } from "./machineState";
 import type { MachineState } from "./machineState";
 import { tellAgent } from "./requestNotice";
+import type { AgentTold } from "./requestNotice";
 
 export type ApprovalOutcome =
   /** The verdict is recorded. `telling` resolves to whether the agent was
    * told: the notice may still be on its way to its chat. */
-  | { kind: "GRANTED"; telling: Promise<boolean> }
+  | { kind: "GRANTED"; telling: Promise<AgentTold> }
   /** The request was denied in place of approved: nothing the user could do
    * would have made it right. */
-  | { kind: "DENIED"; telling: Promise<boolean> }
+  | { kind: "DENIED"; telling: Promise<AgentTold> }
   /** Another client gave the request its verdict first. `isAccountConnected`
    * says this approval had put an account's credentials in place by then,
    * which stay whatever the verdict. */
@@ -342,7 +343,7 @@ async function recordVerdict(
   if (!context.isKeptOnMachine) {
     const resolved = await platform.machine.requests.resolve(workspaceId, request.request_id, { verdict, notice });
     if (!resolved.ok) return verdictRefused(context, RESOLVE_REQUEST, resolved);
-    return { kind: verdict, telling: Promise.resolve(true) };
+    return { kind: verdict, telling: Promise.resolve("TOLD") };
   }
   const resolved =
     onMachine.grant !== undefined && context.useLimit !== null
