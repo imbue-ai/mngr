@@ -6,6 +6,11 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+## [minds-v0.11.4] - 2026-12-10
+
+Imbue Studio 0.11.4 is a patch release over 0.11.3. GitHub can be connected by authorizing the Imbue Studio GitHub app instead of creating a personal access token, on the desktop and on the web. A shared workspace's tunnel to its relay now checks the relay's certificate, and the Share tab asks for a bug report when sharing fails in a way only Imbue can fix. Each release channel has its own workspace update pin, the Sharing page opens and saves faster on an Imbue Cloud workspace, signing in to another account moves the window to it, and the out-of-capacity message names the region.
+Workspace changes in this release: https://github.com/imbue-ai/default-workspace-template/blob/minds-v0.11.4/CHANGELOG.md
+
 ### Added
 
 - Added: GitHub can be connected by authorizing the Imbue Studio GitHub app (an "Advanced" switch in the request dialog, desktop and web) instead of creating a personal access token; the app reaches only what it is installed on. Permissions' Add connection gains an arrow for the advanced token and GitHub-app methods.
