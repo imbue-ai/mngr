@@ -2989,6 +2989,67 @@ describe("ShareTab provisioning trouble", () => {
     expect(attrsOf(trouble).isBugReportOffered).toBe(false);
   });
 
+  it("asks only for a report when a halted bring-up needs us, since retrying cannot help", async () => {
+    const share = await stuckPanel();
+    share.gatewayState = "halted";
+    share.isGatewaySupportNeeded = true;
+    share.gatewayError =
+      "certificate provisioning failed: connector refused the CSR (409)";
+
+    const trouble = byId(
+      renderTab(share),
+      "ws-share-gateway-trouble",
+    ) as AnyVnode;
+
+    expect(attrsOf(trouble).error).toEqual({
+      message:
+        "Something has gone wrong with the sharing setup for this workspace, and " +
+        "Imbue Studio can't fix it automatically. *Report a bug* so we can look into it.",
+      details:
+        "certificate provisioning failed: connector refused the CSR (409)",
+    });
+    expect(attrsOf(trouble).actions).toBeUndefined();
+    expect(attrsOf(trouble).isBugReportOffered).toBe(true);
+  });
+
+  it("asks only for a report when an up gateway needs us, even once the link is overdue", async () => {
+    const share = await stuckPanel();
+    share.gatewayState = "up";
+    share.isGatewaySupportNeeded = true;
+    share.gatewayError =
+      "relay relay-1 presented a certificate other than the one pinned for it, so its tunnel stays down";
+    share.isLinkDeadlinePassed = true;
+
+    const root = renderTab(share);
+    const trouble = byId(root, "ws-share-gateway-trouble") as AnyVnode;
+
+    expect(attrsOf(trouble).error).toEqual({
+      message:
+        "Something has gone wrong with the sharing setup for this workspace, and " +
+        "Imbue Studio can't fix it automatically. *Report a bug* so we can look into it.",
+      details:
+        "relay relay-1 presented a certificate other than the one pinned for it, so its tunnel stays down",
+    });
+    expect(attrsOf(trouble).actions).toBeUndefined();
+    expect(attrsOf(trouble).isBugReportOffered).toBe(true);
+    expect(byId(root, "ws-share-link-not-answering")).toBeUndefined();
+  });
+
+  it("names the gateway's reason beside a link published before this session that is down", async () => {
+    const share = await publishedPanel();
+    share.isLive = true;
+    share.isPublishedLinkFailing = true;
+    share.gatewayState = "up";
+    share.isGatewaySupportNeeded = true;
+    share.gatewayError =
+      "relay relay-1 presented a certificate other than the one pinned for it";
+
+    const root = renderTab(share);
+
+    expect(byId(root, "ws-share-gateway-trouble")).toBeDefined();
+    expect(byId(root, "ws-share-link")).toBeDefined();
+  });
+
   it("says nothing about trouble while the bring-up is going well", async () => {
     const share = await stuckPanel();
 

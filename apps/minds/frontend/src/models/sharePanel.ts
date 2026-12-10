@@ -396,11 +396,21 @@ export class SharePanelModel {
   loadStatus: ShareLoadStatus = "idle";
   machineUrl: string | null = null;
   isLive = false;
+  /** A link published before this session, which the load assumed live, is
+   * down for a reason the workspace's gateway named (see
+   * `checkPublishedLinkHealth`); the link stays shown beside the reason. */
+  isPublishedLinkFailing = false;
+  private publishedLinkCheckSequence = 0;
+  /** The check runs when the panel opens on a live link, not on every reload. */
+  private isPublishedLinkChecked = false;
   isCertIssued = false;
   isTunnelConnected = false;
   /** "halted" clears only by publishing again. */
   gatewayState: GatewayState | null = null;
   gatewayError: string | null = null;
+  /** The gateway's failure is one only Imbue can clear, so the owner is asked
+   * to report it rather than retry. */
+  isGatewaySupportNeeded = false;
   gatewayFailedAttemptCount = 0;
   gatewayNextRetryAt: string | null = null;
   /** The domain the share lived at before this session's load moved it to the
@@ -1348,6 +1358,15 @@ export class SharePanelModel {
       // wait already running owns that question, and its answer is the one
       // that ends the checklist.
       this.isLive = this.isPublished;
+      if (!this.isLive) {
+        // A link published again later, from anywhere, is a new link to check.
+        this.isPublishedLinkFailing = false;
+        this.isPublishedLinkChecked = false;
+        this.publishedLinkCheckSequence += 1;
+      } else if (!this.isPublishedLinkChecked) {
+        this.isPublishedLinkChecked = true;
+        void this.checkPublishedLinkHealth();
+      }
     }
     this.syncReadinessPolling();
     this.redraw();
@@ -1689,6 +1708,9 @@ export class SharePanelModel {
    */
   private beginProvisioningWait(): void {
     this.isLive = false;
+    this.isPublishedLinkFailing = false;
+    this.isPublishedLinkChecked = false;
+    this.publishedLinkCheckSequence += 1;
     this.isLinkDeadlinePassed = false;
     this.migratedDomainFrom = null;
     this.isCertIssued = false;
@@ -1696,6 +1718,7 @@ export class SharePanelModel {
     this.tunnelLoginSnapshot = { state: "unseen" };
     this.gatewayState = null;
     this.gatewayError = null;
+    this.isGatewaySupportNeeded = false;
     this.gatewayFailedAttemptCount = 0;
     this.gatewayNextRetryAt = null;
   }
@@ -1813,17 +1836,48 @@ export class SharePanelModel {
     );
   }
 
+  /**
+   * Ask once whether a link assumed live really answers. Only a failure the
+   * workspace's gateway named is shown: a bare not-ready can be a blip between
+   * this machine and the relay, and the link stays usable for anyone it
+   * reaches.
+   */
+  private async checkPublishedLinkHealth(): Promise<void> {
+    const sequence = ++this.publishedLinkCheckSequence;
+    const result = await this.workspace.sharing.readiness(this.coordinate);
+    if (
+      this.isDisposed ||
+      sequence !== this.publishedLinkCheckSequence ||
+      !this.isLive
+    )
+      return;
+    const body = result.ok
+      ? (result.body as SharingReadinessResponse | null)
+      : null;
+    if (body === null) return;
+    this.mergeServiceLabels(body.service_labels);
+    this.adoptGatewayStatus(body);
+    this.isPublishedLinkFailing =
+      body.ready !== true &&
+      (this.isGatewaySupportNeeded ||
+        this.gatewayState === "halted" ||
+        this.gatewayState === "retrying");
+    this.redraw();
+  }
+
   private adoptGatewayStatus(body: SharingReadinessResponse): void {
     const reported = body.gateway_state ?? null;
     this.gatewayState =
       GATEWAY_STATES.find((state) => state === reported) ?? null;
     this.gatewayError = body.gateway_error ?? null;
+    this.isGatewaySupportNeeded = body.gateway_is_support_needed === true;
     this.gatewayFailedAttemptCount = body.gateway_failed_attempt_count ?? 0;
     this.gatewayNextRetryAt = body.gateway_next_retry_at ?? null;
   }
 
   private markLive(): void {
     this.isLive = true;
+    this.isPublishedLinkChecked = true;
     this.isCertIssued = true;
     this.isTunnelConnected = true;
     this.stopReadinessPolling();

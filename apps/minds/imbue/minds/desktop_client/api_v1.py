@@ -5018,6 +5018,7 @@ def _machine_sharing_readiness_core(host_id: str) -> SharingReadinessResponse:
             service_labels=service_labels,
             gateway_state=gateway_status.state if gateway_status is not None else None,
             gateway_error=(gateway_status.last_error or None) if gateway_status is not None else None,
+            gateway_is_support_needed=gateway_status.is_support_needed if gateway_status is not None else None,
             gateway_failed_attempt_count=(
                 int(gateway_status.failed_attempt_count) if gateway_status is not None else None
             ),

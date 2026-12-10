@@ -497,6 +497,10 @@ class RelayAdminInfo(WireModel):
     is_active: bool = Field(description="False once retired")
     health: str = Field(description="'healthy' / 'unhealthy' per the connector's sweep")
     consecutive_probe_failures: int = Field(description="Failed healthz probes since the last success")
+    tls_cert_sha256: str | None = Field(
+        default=None,
+        description="Fingerprint of the certificate workspaces pin for the relay; None until its deploy publishes one",
+    )
 
 
 class R2BucketInfo(WireModel):

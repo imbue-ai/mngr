@@ -3954,6 +3954,7 @@ def _recorded_exec_commands(cli: FakeSharingCli) -> list[str]:
 _NO_GATEWAY_STATUS: dict[str, object] = {
     "gateway_state": None,
     "gateway_error": None,
+    "gateway_is_support_needed": None,
     "gateway_failed_attempt_count": None,
     "gateway_next_retry_at": None,
 }
@@ -3985,6 +3986,24 @@ def _active_share(host_id: str = _TEST_HOST_ID) -> ShareCliInfo:
         region="us1",
         state="active",
         relay_endpoints=TEST_RELAY_ENDPOINTS,
+    )
+
+
+def _unreachable_link_sharing_client(tmp_path: Path, caller: _GatewayStatusCaller) -> FlaskClient:
+    """A client for an active share whose link does not answer, so the readiness poll asks ``caller``'s gateway."""
+    agent_id = AgentId()
+
+    def _handler(request: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ConnectError("no route to host")
+
+    return _sharing_client(
+        tmp_path,
+        agent_id,
+        _fake_sharing_cli(share=_active_share(), mngr_caller=caller),
+        http_client=httpx2.Client(transport=httpx2.MockTransport(_handler)),
+        service_logs={
+            str(agent_id): make_service_log("system_interface", "http://localhost:8000", "system_interface-shl1")
+        },
     )
 
 
@@ -5100,7 +5119,6 @@ def test_machine_sharing_readiness_not_ready_when_shell_label_unknown(tmp_path: 
 def test_machine_sharing_readiness_reports_the_gateway_status_while_not_live(tmp_path: Path) -> None:
     # The TLS probe fails (no route to the shared hostname), so the poll asks
     # the workspace's gateway why -- and reuses that read across polls.
-    agent_id = AgentId()
     status_json = json.dumps(
         {
             "state": "retrying",
@@ -5112,21 +5130,7 @@ def test_machine_sharing_readiness_reports_the_gateway_status_while_not_live(tmp
         }
     )
     caller = _GatewayStatusCaller(status_json=status_json)
-    cli = _fake_sharing_cli(share=_active_share(), mngr_caller=caller)
-
-    def _handler(request: httpx2.Request) -> httpx2.Response:
-        raise httpx2.ConnectError("no route to host")
-
-    http_client = httpx2.Client(transport=httpx2.MockTransport(_handler))
-    client = _sharing_client(
-        tmp_path,
-        agent_id,
-        cli,
-        http_client=http_client,
-        service_logs={
-            str(agent_id): make_service_log("system_interface", "http://localhost:8000", "system_interface-shl1")
-        },
-    )
+    client = _unreachable_link_sharing_client(tmp_path, caller)
 
     first = json.loads(client.get(f"/api/v1/machines/{_TEST_HOST_ID}/sharing/readiness", headers=_auth_header()).data)
     second = json.loads(client.get(f"/api/v1/machines/{_TEST_HOST_ID}/sharing/readiness", headers=_auth_header()).data)
@@ -5140,6 +5144,28 @@ def test_machine_sharing_readiness_reports_the_gateway_status_while_not_live(tmp
     status_reads = [argv for argv in caller.calls if any("share_gateway/status.json" in part for part in argv)]
     assert len(status_reads) == 1
     assert status_reads[0][-3:] == ["--no-start", "--format", "json"]
+
+
+def test_machine_sharing_readiness_reports_a_gateway_failure_that_needs_support(tmp_path: Path) -> None:
+    status_json = json.dumps(
+        {
+            "state": "halted",
+            "workspace_domain": _active_share().workspace_domain,
+            "failed_attempt_count": 1,
+            "last_error": "certificate provisioning failed: connector refused the CSR (409)",
+            "is_support_needed": True,
+            "next_retry_at": None,
+            "updated_at": "2026-09-13T12:00:00+00:00",
+        }
+    )
+    client = _unreachable_link_sharing_client(tmp_path, _GatewayStatusCaller(status_json=status_json))
+
+    readiness = json.loads(
+        client.get(f"/api/v1/machines/{_TEST_HOST_ID}/sharing/readiness", headers=_auth_header()).data
+    )
+
+    assert readiness["gateway_state"] == "halted"
+    assert readiness["gateway_is_support_needed"] is True
 
 
 def test_machine_sharing_readiness_not_ready_when_disabled(tmp_path: Path) -> None:

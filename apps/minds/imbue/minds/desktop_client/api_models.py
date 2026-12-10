@@ -1338,6 +1338,13 @@ class SharingReadinessResponse(FrozenModel):
     gateway_error: str | None = Field(
         default=None, description="The gateway's most recent bring-up failure message, when it reported one"
     )
+    gateway_is_support_needed: bool | None = Field(
+        default=None,
+        description=(
+            "Whether the gateway's failure is one only Imbue can clear, so the owner is asked to report it "
+            "rather than retry, when the gateway reported one"
+        ),
+    )
     gateway_failed_attempt_count: int | None = Field(
         default=None, description="How many bring-up attempts in a row have failed, when the gateway reported it"
     )

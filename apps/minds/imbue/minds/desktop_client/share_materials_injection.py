@@ -666,6 +666,14 @@ class ShareGatewayStatus(WireModel):
         default=NonNegativeInt(0), description="Consecutive failed bring-up attempts so far"
     )
     last_error: str = Field(default="", description="The most recent failure's message; '' when up")
+    is_support_needed: bool = Field(
+        default=False,
+        description=(
+            "Whether the failure is one only Imbue can clear (a relay presenting a certificate other than its "
+            "pinned one, or the connector refusing a CSR whose key the share is not bound to); False from older "
+            "gateways"
+        ),
+    )
     next_retry_at: str | None = Field(
         default=None, description="ISO timestamp of the next attempt; None when up or halted"
     )

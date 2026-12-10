@@ -243,16 +243,18 @@ deregister-share-relay connector_url relay_id:
   uv run share-relay deregister --connector-url {{connector_url}} --relay-id {{relay_id}}
 
 # Install/refresh a relay host's software + config (pinned frps, nftables,
-# :80 redirector, healthcheck) and restart its services. relay_id comes from
-# `just register-share-relay` (or `minds-admin relays list`);
-# plugin_auth_url is the secret-free connector endpoint
+# :80 redirector, healthcheck, the control-port certificate), restart its
+# services, and publish the certificate to the connector for workspaces to
+# pin. relay_id comes from `just register-share-relay` (or `minds-admin relays
+# list`); plugin_auth_url is the secret-free connector endpoint
 # (https://<connector>/frps/auth); the plugin secret is read from
-# FRPS_AUTH_SECRET in the environment
-# (Vault: secrets/minds/<tier>/sharing/FRPS_AUTH_SECRET).
+# FRPS_AUTH_SECRET and the connector admin key from MINDS_ADMIN_KEY in the
+# environment (Vault: secrets/minds/<tier>/sharing and
+# secrets/minds/<tier>/supertokens respectively).
 [group("share-relay ops")]
-deploy-share-relay host relay_id region content_domain plugin_auth_url:
-  uv run share-relay deploy --host {{host}} --relay-id {{relay_id}} --region {{region}} \
-    --content-domain {{content_domain}} --plugin-auth-url {{plugin_auth_url}}
+deploy-share-relay connector_url host relay_id region content_domain plugin_auth_url:
+  uv run share-relay deploy --connector-url {{connector_url}} --host {{host}} --relay-id {{relay_id}} \
+    --region {{region}} --content-domain {{content_domain}} --plugin-auth-url {{plugin_auth_url}}
 
 # Reconcile the region's DNS record set: relay.<region>.<domain> + *.<region>.<domain>
 # gray-cloud A records covering EVERY relay IP in the region (pass --ip per relay via
