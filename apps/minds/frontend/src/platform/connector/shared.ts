@@ -6,6 +6,8 @@ import type { Fetcher } from "../result";
 import { createConnectorApi } from "./api";
 import { createBackupRepositories } from "./backupRepositories";
 import type { ConnectorBackupRepositories } from "./backupRepositories";
+import { createReferrals } from "./referrals";
+import type { ConnectorReferrals } from "./referrals";
 import { createMachines } from "./machines";
 import type { ConnectorMachines } from "./machines";
 import { createNotificationPreferences } from "./notificationPreferences";
@@ -27,6 +29,7 @@ import type { ConnectorWorkspaceKeys } from "./workspaceKeys";
 
 export interface ConnectorSharedMethods {
   readonly backupRepositories: ConnectorBackupRepositories;
+  readonly referrals: ConnectorReferrals;
   readonly machines: ConnectorMachines;
   readonly notificationPreferences: ConnectorNotificationPreferences;
   readonly plan: ConnectorPlan;
@@ -44,6 +47,7 @@ export function createConnectorSharedMethods(
   const api = createConnectorApi(fetcher);
   return {
     backupRepositories: createBackupRepositories(api),
+    referrals: createReferrals(api),
     machines: createMachines(api),
     notificationPreferences: createNotificationPreferences(api),
     plan: createPlan(api),

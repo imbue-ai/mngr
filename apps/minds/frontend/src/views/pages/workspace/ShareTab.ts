@@ -212,6 +212,9 @@ export interface ShareTabAttrs {
   connections: readonly PermissionConnection[] | null;
   /** Open a connection's own page (Permissions). */
   onOpenConnection: (sectionId: string) => void;
+  /** Open Settings > Account, where the account's Studio referrals are; null when the window has no signed-in
+   * account, which leaves the pointer out. */
+  onOpenReferrals: (() => void) | null;
 }
 
 interface ShareTabLocalState {
@@ -889,6 +892,7 @@ function renderTargetPage(
           )
         : null,
       renderAccessList(share, local, name),
+      renderReferralsPointer(attrs.onOpenReferrals),
     ]),
     pageDivider(),
     renderVisitingAgentsSection(share, local, target),
@@ -896,6 +900,21 @@ function renderTargetPage(
     isWhole && share.perAppTargets.length > 0 ? [pageDivider(), renderAppGrid(share)] : null,
     isWhole && getPlatform().capabilities.hasPublishing ? [pageDivider(), renderPublishWidget(share, local)] : null,
   ];
+}
+
+/** A pointer to the one place Studio referrals live: sharing gives someone this workspace or app, a referral gives
+ * them a Studio of their own (specs/studio-referrals/spec.md). */
+function renderReferralsPointer(onOpenReferrals: (() => void) | null): m.Children {
+  if (onOpenReferrals === null) return null;
+  return m("p", { id: "ws-share-referrals-pointer", class: "mt-4 type-helper text-tertiary" }, [
+    "Want someone to have their own Studio? Your Studio invites are in ",
+    m(
+      "button",
+      { type: "button", class: "text-accent hover:underline", onclick: onOpenReferrals },
+      "Account settings",
+    ),
+    ".",
+  ]);
 }
 
 /** Who has access, folded until asked for, so the sections under it stay in view. */

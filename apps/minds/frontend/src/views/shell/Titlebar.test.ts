@@ -1,6 +1,7 @@
 import m from "mithril";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createEmptyStores } from "../../models/boot";
+import { getReferralsModel, resetReferralsModelForTests } from "../../models/referrals";
 import { forgetWarmedPermissionsOverview, readWarmedPermissionsOverview } from "../../models/permissionsPrefetch";
 import { MonogramTile } from "../components/MonogramTile";
 import { DeviceResourceWarning } from "./ResourceWarning";
@@ -51,9 +52,15 @@ const ALICE = accountEntry({ display_name: "Alice Nguyen" });
 const BOB = secondAccountEntry();
 const CAROL = thirdAccountEntry();
 
+// The bar reads the window's account's referrals as it draws; these tests set them by hand instead.
+beforeEach(() => {
+  vi.spyOn(getReferralsModel(), "ensureFresh").mockImplementation(() => undefined);
+});
+
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  resetReferralsModelForTests();
 });
 
 /** A shell on a Mac whose account owns "alpha" and is making "gamma". `window` is stubbed because the Electron
@@ -690,5 +697,70 @@ describe("the first run's titlebar", () => {
     ]) {
       expect(ids(nodes), id).not.toContain(id);
     }
+  });
+});
+
+describe("the bar's new-referrals gift", () => {
+  function shellWithReferrals(hasUnseenReferrals: boolean): ShellState {
+    const shell = makeShell();
+    shell.stores.accounts.applyAccountsMessage(
+      accountsMessage([ALICE], ALICE.user_id, []),
+    );
+    shell.accountId = ALICE.user_id;
+    vi.spyOn(getReferralsModel(), "ensureFresh").mockImplementation(
+      () => undefined,
+    );
+    getReferralsModel().stateFor(ALICE.user_id).referrals = {
+      link_url: "https://accounts.example.com/join/tok",
+      remaining_referrals: 5,
+      used_referrals: 0,
+      has_unseen_referrals: hasUnseenReferrals,
+      requested_at: null,
+      paused_message: null,
+    };
+    return shell;
+  }
+
+  it("is drawn only while the window's account has invites it has not looked at", () => {
+    expect(ids(renderBar(shellWithReferrals(true), HOME_PATH))).toContain(
+      "new-referrals-toggle",
+    );
+    resetReferralsModelForTests();
+    expect(ids(renderBar(shellWithReferrals(false), HOME_PATH))).not.toContain(
+      "new-referrals-toggle",
+    );
+  });
+
+  it("says what the gift is for on hover", () => {
+    const gift = barButton(
+      renderBar(shellWithReferrals(true), HOME_PATH),
+      "new-referrals-toggle",
+    );
+
+    expect(attrsOf(gift)["data-tooltip"]).toBe(
+      "You have new invites to share Studio",
+    );
+  });
+
+  it("marks the invites seen and opens Settings at Accounts", () => {
+    const shell = shellWithReferrals(true);
+    const markSeen = vi
+      .spyOn(getReferralsModel(), "markSeen")
+      .mockResolvedValue();
+    const openSettings = vi
+      .spyOn(shell, "openSettings")
+      .mockImplementation(() => undefined);
+
+    press(renderBar(shell, HOME_PATH), "new-referrals-toggle");
+
+    expect(markSeen).toHaveBeenCalledWith(ALICE.user_id);
+    expect(openSettings).toHaveBeenCalledWith({ tab: "account" });
+  });
+
+  it("is not drawn for the device's own profile", () => {
+    const shell = makeShell();
+    expect(ids(renderBar(shell, HOME_PATH))).not.toContain(
+      "new-referrals-toggle",
+    );
   });
 });

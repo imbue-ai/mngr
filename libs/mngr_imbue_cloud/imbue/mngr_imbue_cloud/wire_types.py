@@ -784,6 +784,129 @@ class SignupCodeInfo(WireModel):
     is_active: bool = Field(default=False, description="Unconsumed, unrevoked, and unexpired")
 
 
+class ReferralSummaryInfo(WireModel):
+    """One account's referrals: granted, used, outstanding, and how many of the people it brought in were flagged."""
+
+    granted_referrals: int = Field(description="Uses granted on its own link, less any taken back")
+    used_referrals: int = Field(description="People who signed up through it")
+    remaining_referrals: int = Field(description="Uses still open on it")
+    flagged_referees: int = Field(description="People who signed up through it and were later flagged as abusive")
+
+
+class ReferralLinkInfo(WireModel):
+    """One referral link as the connector lists it (specs/studio-referrals/spec.md)."""
+
+    id: str = Field(description="The row id, the handle `revoke` takes")
+    url: str = Field(description="The link people open: <accounts origin>/join/<token>")
+    owner_user_id: str | None = Field(default=None, description="The account the link belongs to; None for a campaign")
+    owner_email: str | None = Field(default=None, description="That account's email")
+    is_default: bool = Field(default=False, description="Whether it is the owner's own link, the one Studio shows")
+    label: str | None = Field(default=None, description="Staff note")
+    max_uses: int = Field(description="How many signups it admits in total")
+    used_count: int = Field(description="How many it has admitted")
+    remaining_uses: int = Field(description="How many more it admits")
+    created_at: str = Field(description="When it was created")
+    granted_at: str = Field(description="When uses were last added")
+    seen_at: str | None = Field(default=None, description="When the owner last opened their referrals")
+    revoked_at: str | None = Field(default=None, description="When staff revoked it")
+    is_paused: bool = Field(default=False, description="Whether staff paused this one link")
+
+
+class ReferralGrant(ReferralLinkInfo):
+    """The account's own link after a grant (POST /admin/referrals/grants)."""
+
+    resolved_request: bool = Field(default=False, description="Whether the grant answered an open request")
+    referral_summary: ReferralSummaryInfo | None = Field(
+        default=None, description="The account's referrals after the grant"
+    )
+
+
+class ReferralCandidateInfo(WireModel):
+    """One account staff could grant referrals to, with its referral facts."""
+
+    user_id: str = Field(description="The account")
+    email: str | None = Field(default=None, description="Its email")
+    plan_name: str = Field(description="Its plan")
+    account_created_at: str = Field(description="About when it signed up")
+    signup_method: str | None = Field(default=None, description="How it signed up")
+    open_request_at: str | None = Field(default=None, description="When it asked for referrals, if a request is open")
+    requested_referrals: int | None = Field(default=None, description="How many referrals its open request asks for")
+    request_note: str | None = Field(default=None, description="The note on its open request")
+    remaining_referrals: int = Field(description="Uses left on its own link")
+    granted_referrals: int = Field(description="Uses granted on its own link, less any taken back")
+    referred_signups: int = Field(description="Accounts that signed up through its own link")
+    flagged_referees: int = Field(default=0, description="Its referees staff flagged")
+    referral_summary: ReferralSummaryInfo | None = Field(
+        default=None, description="Its referrals so far, flagged referees included"
+    )
+    was_referred: bool = Field(default=False, description="Whether it joined through a referral link")
+    is_flagged: bool = Field(default=False, description="Whether staff flagged it")
+    is_paused: bool = Field(default=False, description="Whether staff paused its referrals")
+
+
+class ReferralCandidatePage(WireModel):
+    """One page of GET /admin/referrals/candidates."""
+
+    items: list[ReferralCandidateInfo] = Field(description="This page's accounts, oldest account first")
+    total: int = Field(description="Accounts that could be granted referrals, across every page")
+    offset: int = Field(default=0, description="Where this page starts")
+
+
+class ReferralRequestInfo(WireModel):
+    """One request for referrals."""
+
+    id: str = Field(description="The row id, the handle `decline` takes")
+    user_id: str = Field(description="The account asking")
+    email: str | None = Field(default=None, description="Its email")
+    created_at: str = Field(description="When it asked")
+    resolved_at: str | None = Field(default=None, description="When staff granted or declined it")
+    resolution: str | None = Field(default=None, description="granted, ignored or declined; None while new")
+    note: str | None = Field(default=None, description="What the account wrote for staff, if anything")
+    requested_referrals: int | None = Field(default=None, description="How many referrals the account asked for")
+    referral_summary: ReferralSummaryInfo | None = Field(default=None, description="The account's referrals so far")
+
+
+class ReferralSignupInfo(WireModel):
+    """One account that signed up through a referral link: an edge of the referral graph."""
+
+    id: str = Field(description="The row id")
+    referral_link_id: str = Field(description="The link it signed up through")
+    user_id: str = Field(description="The account that signed up")
+    email: str | None = Field(default=None, description="Its email")
+    referrer_user_id: str | None = Field(default=None, description="The link's owner; None for a campaign link")
+    referrer_email: str | None = Field(default=None, description="The owner's email")
+    link_label: str | None = Field(default=None, description="The link's label (a campaign's name)")
+    created_at: str = Field(description="When it signed up")
+    flagged_at: str | None = Field(default=None, description="When the account was flagged as abusive, if ever")
+
+
+class ReferralLinkPage(WireModel):
+    """One page of GET /admin/referrals/links."""
+
+    items: list[ReferralLinkInfo] = Field(description="This page's links, newest first")
+    next_cursor: str | None = Field(default=None, description="Pass as `before` for the next page; None on the last")
+    total: int = Field(description="Links the filters keep, across every page")
+
+
+class ReferralSignupPage(WireModel):
+    """One page of GET /admin/referrals/signups."""
+
+    items: list[ReferralSignupInfo] = Field(description="This page's signups, newest first")
+    next_cursor: str | None = Field(default=None, description="Pass as `before` for the next page; None on the last")
+    total: int = Field(description="Signups the filters keep, across every page")
+
+
+class ReferralRequestPage(WireModel):
+    """One page of GET /admin/referrals/requests."""
+
+    items: list[ReferralRequestInfo] = Field(description="This page's requests, newest first")
+    next_cursor: str | None = Field(default=None, description="Pass as `before` for the next page; None on the last")
+    total: int = Field(description="Requests the filters keep, across every page")
+    counts: dict[str, int] = Field(
+        default_factory=dict, description="How many requests are in each state: new, granted, ignored, declined"
+    )
+
+
 class SignupCodeCreated(WireModel):
     """The one response that carries a signup code's plaintext (POST /admin/signup-codes)."""
 

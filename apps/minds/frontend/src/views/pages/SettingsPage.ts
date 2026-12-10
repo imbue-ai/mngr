@@ -532,6 +532,7 @@ export function SettingsPage(): m.Component {
           connections,
           onOpenConnection: (sectionId: string) =>
             rememberSettingsPlace({ group: "permissions", perm_section: sectionId }),
+          onOpenReferrals: signedInWindowAccount() === null ? null : () => rememberSettingsPlace({ tab: "account" }),
         }),
       );
     }

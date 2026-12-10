@@ -1,6 +1,7 @@
 // The connector, for one account.
 
 import type { ConnectorBackupRepositories } from "./backupRepositories";
+import type { ConnectorReferrals } from "./referrals";
 import type { ConnectorMachines } from "./machines";
 import type { ConnectorNotificationPreferences } from "./notificationPreferences";
 import type { ConnectorPlan } from "./plan";
@@ -15,6 +16,7 @@ import type { ConnectorWorkspaceKeys } from "./workspaceKeys";
 
 export interface ConnectorClient {
   readonly backupRepositories: ConnectorBackupRepositories;
+  readonly referrals: ConnectorReferrals;
   readonly machines: ConnectorMachines;
   readonly notificationPreferences: ConnectorNotificationPreferences;
   readonly plan: ConnectorPlan;

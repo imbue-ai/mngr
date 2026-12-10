@@ -37,10 +37,20 @@ import { webLogin } from "../../../models/webLogin";
 import { Card } from "../../components/Card";
 import { Link } from "../../components/Link";
 import { routeLinkAttrs } from "../../components/route-link";
-import { FormLabel, Select, TextInput } from "../../components/FormControls";
+import {
+  FormLabel,
+  Select,
+  TextInput,
+  Textarea,
+} from "../../components/FormControls";
 import { InlineError } from "../../components/errorDesign";
 import { Spinner } from "../../components/Spinner";
 import { renderSwitch, renderSwitchWord } from "../../components/Switch";
+import {
+  getReferralsModel,
+  MAX_REQUESTED_REFERRALS,
+} from "../../../models/referrals";
+import type { ReferralsModel } from "../../../models/referrals";
 import { ProfilePictureDialog } from "./ProfilePictureDialog";
 
 interface AccountCardAttrs {
@@ -401,6 +411,229 @@ function planSection(
         )
       : null,
   ]);
+}
+
+const COPY_FLASH_MS = 1200;
+
+const REQUESTED_REFERRALS_LINE = "You've requested Studio invites.";
+const REQUEST_NOTE_MAX_LENGTH = 1000;
+
+const REQUEST_REFERRALS_EXPLANATION =
+  "Ask the Imbue team for invites to give to people you know. " +
+  "Each invite lets one person create an Imbue Studio account without joining the waitlist.";
+
+function referralCountLine(used: number, remaining: number): string {
+  return `${used} used, ${remaining} left`;
+}
+
+/** The account's referrals: the link that lets people skip the waitlist, how
+ * many uses it has left, and the way to ask for more. "Invite" is this
+ * section's word; sharing a workspace or an app is "share". */
+function referralsSection(
+  referrals: ReferralsModel,
+  userId: string,
+  copiedUserIds: Set<string>,
+): m.Children {
+  const state = referrals.stateFor(userId);
+  const title = m(
+    "div",
+    { class: "type-label text-secondary mb-1" },
+    "Invites",
+  );
+  if (state.referrals === null) {
+    if (state.isReadFailed)
+      return m("div", { id: `account-referrals-${userId}` }, [
+        title,
+        m(InlineError, { message: "Couldn't load your invites." }),
+        m(
+          Button,
+          {
+            size: "xs",
+            extra: "mt-2",
+            onclick: () => void referrals.load(userId),
+          },
+          "Try again",
+        ),
+      ]);
+    return m(
+      "div",
+      { class: "flex items-center gap-2 type-helper text-tertiary" },
+      [m(Spinner, { size: "sm" }), "Loading invites…"],
+    );
+  }
+  const {
+    link_url: linkUrl,
+    remaining_referrals: remaining,
+    used_referrals: used,
+    requested_at: requestedAt,
+    paused_message: pausedMessage,
+  } = state.referrals;
+  const hasReferralsLeft = linkUrl !== null && linkUrl !== undefined && remaining > 0;
+  if (pausedMessage !== null && pausedMessage !== undefined) {
+    return m("div", { id: `account-referrals-${userId}` }, [
+      title,
+      m(
+        "p",
+        { class: "type-helper text-tertiary", "data-referrals-paused": userId },
+        pausedMessage,
+      ),
+    ]);
+  }
+  const isCopied = copiedUserIds.has(userId);
+  const copy = (url: string): void => {
+    void navigator.clipboard?.writeText(url).then(() => {
+      copiedUserIds.add(userId);
+      m.redraw();
+      window.setTimeout(() => {
+        copiedUserIds.delete(userId);
+        m.redraw();
+      }, COPY_FLASH_MS);
+    });
+  };
+  let body: m.Children;
+  if (hasReferralsLeft) {
+    body = [
+      m(
+        "p",
+        { class: "type-body text-primary mb-1", "data-referral-count": userId },
+        referralCountLine(used, remaining),
+      ),
+      m(
+        "p",
+        { class: "type-helper text-tertiary mb-2" },
+        "Share this link to invite others to create their own Studios.",
+      ),
+      m("div", { class: "flex items-center gap-2" }, [
+        m(TextInput, {
+          id: `account-referral-link-${userId}`,
+          name: "referral-link",
+          readonly: true,
+          value: linkUrl,
+          onfocus: (event: FocusEvent) =>
+            (event.target as HTMLInputElement).select(),
+        }),
+        m(
+          Button,
+          {
+            size: "xs",
+            "data-referral-copy": userId,
+            onclick: () => copy(linkUrl),
+          },
+          isCopied ? "Copied" : "Copy link",
+        ),
+      ]),
+    ];
+  } else if (used > 0) {
+    body = m(
+      "p",
+      { class: "type-helper text-tertiary" },
+      "All of your invites have been used.",
+    );
+  } else {
+    body = m(
+      "p",
+      { class: "type-helper text-tertiary" },
+      "You don't have any invites yet.",
+    );
+  }
+  let request: m.Children;
+  if (hasReferralsLeft) {
+    request = null;
+  } else if (requestedAt !== null && requestedAt !== undefined) {
+    request = m(
+      "p",
+      {
+        class: "type-helper text-tertiary mt-2",
+        "data-referral-requested": userId,
+      },
+      REQUESTED_REFERRALS_LINE,
+    );
+  } else if (state.isComposingRequest) {
+    request = m("div", { class: "mt-2 flex flex-col gap-2" }, [
+      m(
+        FormLabel,
+        { target: `referral-request-count-${userId}` },
+        "How many invites?",
+      ),
+      m(TextInput, {
+        type: "number",
+        name: "referral-request-count",
+        id: `referral-request-count-${userId}`,
+        width: "w-24",
+        min: 1,
+        max: MAX_REQUESTED_REFERRALS,
+        value: String(state.requestedReferrals),
+        disabled: state.isRequesting,
+        oninput: (event: InputEvent) =>
+          referrals.setRequestedReferrals(
+            userId,
+            Number((event.target as HTMLInputElement).value),
+          ),
+      }),
+      m(
+        FormLabel,
+        { target: `referral-request-note-${userId}` },
+        "Note (optional)",
+      ),
+      m(Textarea, {
+        name: "referral-request-note",
+        id: `referral-request-note-${userId}`,
+        rows: 3,
+        maxlength: REQUEST_NOTE_MAX_LENGTH,
+        placeholder: "Who are the invites for?",
+        value: state.requestNote,
+        disabled: state.isRequesting,
+        oninput: (event: InputEvent) =>
+          referrals.setRequestNote(
+            userId,
+            (event.target as HTMLTextAreaElement).value,
+          ),
+      }),
+      m("div", { class: "flex gap-2" }, [
+        m(
+          Button,
+          {
+            size: "xs",
+            "data-referral-request-send": userId,
+            disabled: state.isRequesting,
+            onclick: () => void referrals.requestMore(userId),
+          },
+          state.isRequesting ? "Sending…" : "Send request",
+        ),
+        m(
+          Button,
+          {
+            size: "xs",
+            variant: "secondary",
+            "data-referral-request-cancel": userId,
+            disabled: state.isRequesting,
+            onclick: () => referrals.cancelRequest(userId),
+          },
+          "Cancel",
+        ),
+      ]),
+      state.isRequestFailed
+        ? m(InlineError, { message: "Couldn't send your request. Try again." })
+        : null,
+    ]);
+  } else {
+    request = m(
+      "div",
+      { class: "mt-2" },
+      m(
+        "button",
+        {
+          type: "button",
+          class: "type-helper text-accent hover:underline",
+          "data-referral-request": userId,
+          title: REQUEST_REFERRALS_EXPLANATION,
+          onclick: () => referrals.startRequest(userId),
+        },
+        "Request Studio invites to share with others",
+      ),
+    );
+  }
+  return m("div", { id: `account-referrals-${userId}` }, [title, body, request]);
 }
 
 const EMAIL_NOTIFICATIONS_LABEL = "Receive email notifications?";
@@ -777,11 +1010,14 @@ function profileBlock(
 export function AccountCard(): m.Component<AccountCardAttrs> {
   const selectedPlanByUserId = new Map<string, string>();
   const isExplorerAgreementCheckedByUserId = new Map<string, boolean>();
+  const copiedReferralUserIds = new Set<string>();
+  const referrals = getReferralsModel();
   // The image chosen for a new picture, while its crop dialog is open.
   let pictureToCrop: File | null = null;
   return {
     oninit(vnode) {
       void vnode.attrs.model.masterPasswordFor(vnode.attrs.account.user_id).open();
+      void referrals.open(vnode.attrs.account.user_id);
     },
     view(vnode) {
       const { model, account } = vnode.attrs;
@@ -826,6 +1062,11 @@ export function AccountCard(): m.Component<AccountCardAttrs> {
             ),
           ]),
         ]),
+        m(
+          "div",
+          { class: "mt-3 pt-3 border-t border-default" },
+          referralsSection(referrals, account.user_id, copiedReferralUserIds),
+        ),
         sharedFailure !== null
           ? m(
               "div",

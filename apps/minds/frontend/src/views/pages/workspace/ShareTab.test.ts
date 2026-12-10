@@ -136,6 +136,7 @@ function tabAttrs(share: SharePanelModel, page: PageAttrs = {}): ShareTabAttrs {
     accent: null,
     connections: null,
     onOpenConnection: () => undefined,
+    onOpenReferrals: null,
     ...page,
   };
 }
@@ -2077,6 +2078,28 @@ describe("ShareTab connections reminder", () => {
     expect(allText(section)).toContain(APP_HEADING);
     expect(allText(section)).not.toContain(WORKSPACE_HEADING);
     expect(tiles(section)).toHaveLength(2);
+  });
+
+  it("points a signed-in account to its Studio invites in Account settings", async () => {
+    const share = await publishedPanel();
+    let openCount = 0;
+
+    const pointer = byId(
+      renderTab(share, { onOpenReferrals: () => (openCount += 1) }),
+      "ws-share-referrals-pointer",
+    );
+    const link = collectVnodes(pointer).find((node) => node.tag === "button");
+    (attrsOf(link!).onclick as () => void)();
+
+    expect(allText(pointer)).toContain("Your Studio invites are in");
+    expect(allText(link)).toBe("Account settings");
+    expect(openCount).toBe(1);
+  });
+
+  it("leaves the invites pointer out without a signed-in account", async () => {
+    const share = await publishedPanel();
+
+    expect(byId(renderTab(share), "ws-share-referrals-pointer")).toBeUndefined();
   });
 
   it("opens a connection's own page, by its section, when its tile is pressed", async () => {
