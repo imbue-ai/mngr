@@ -2,7 +2,7 @@
 
 The skills under ``apps/minds/skills_plugin/`` are exported verbatim into the public
 ``imbue-ai/imbue-skills`` marketplace. Every API path and every ``mngr <subcommand>``
-they name inside a code span or fenced block must exist: the paths in the OpenAPI
+they name inside a code span or fenced block, in a ``SKILL.md`` or a reference, must exist: the paths in the OpenAPI
 document the desktop client generates for the transport the example uses, and the
 subcommands on the CLI this checkout builds. The studio skill's permission-verb table
 must also match the gateway's workspace-verb catalog (``workspace_permissions.json``).
@@ -27,6 +27,7 @@ from imbue.mngr.main import cli
 from imbue.mngr.utils.agent_skills import code_regions
 from imbue.mngr.utils.agent_skills import mngr_subcommands_referenced
 from imbue.mngr.utils.agent_skills import skill_files
+from imbue.mngr.utils.agent_skills import skill_markdown
 from imbue.mngr.utils.agent_skills import skill_shape_problems
 from imbue.mngr_latchkey.workspace_permissions import WORKSPACE_VERBS
 
@@ -115,15 +116,14 @@ def test_skill_has_valid_shape(skill_name: str) -> None:
 
 @pytest.mark.parametrize("skill_name", _skill_ids())
 def test_skill_mngr_subcommands_exist_on_the_live_cli(skill_name: str) -> None:
-    referenced = mngr_subcommands_referenced((SKILLS_DIR / skill_name / "SKILL.md").read_text(encoding="utf-8"))
+    referenced = mngr_subcommands_referenced(skill_markdown(SKILLS_DIR / skill_name))
     missing = referenced - set(cli.commands)
     assert not missing, f"{skill_name} names mngr subcommands the live CLI does not have: {sorted(missing)}"
 
 
 @pytest.mark.parametrize("skill_name", _skill_ids())
 def test_skill_api_paths_exist_in_the_schema_for_their_transport(skill_name: str, tmp_path: Path) -> None:
-    markdown = (SKILLS_DIR / skill_name / "SKILL.md").read_text(encoding="utf-8")
-    paths_by_transport = _api_paths_by_transport(markdown)
+    paths_by_transport = _api_paths_by_transport(skill_markdown(SKILLS_DIR / skill_name))
     # The studio skill exists to teach the API, so a scan finding no path means the regex broke.
     assert any(paths_by_transport.values()), f"{skill_name} names no API path in any code region"
 
@@ -140,7 +140,7 @@ def _gateway_workspace_verbs() -> dict[str, bool]:
 
 
 def test_studio_skill_verb_table_matches_the_gateway_catalog() -> None:
-    markdown = (SKILLS_DIR / _STUDIO_SKILL_NAME / "SKILL.md").read_text(encoding="utf-8")
+    markdown = skill_markdown(SKILLS_DIR / _STUDIO_SKILL_NAME)
     documented = {
         match.group("permission"): match.group("targeted") == "yes" for match in _VERB_TABLE_ROW.finditer(markdown)
     }

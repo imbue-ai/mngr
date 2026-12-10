@@ -3,7 +3,8 @@
 The skills under each project's ``skills_plugin/`` directory are exported verbatim into the public
 ``imbue-ai/imbue-skills`` marketplace, where agents copy their examples and run them. The drift
 tests (each project's ``test_agent_skills.py``) use these helpers to hold every ``mngr
-<subcommand>`` and API path a skill names to the live CLI and schema.
+<subcommand>`` and API path a skill names, in its ``SKILL.md`` or a reference, to the live CLI
+and schema.
 """
 
 import re
@@ -45,6 +46,11 @@ def mngr_subcommands_referenced(markdown: str) -> set[str]:
 
 def skill_files(skills_dir: Path) -> list[Path]:
     return sorted(skills_dir.glob("*/SKILL.md"))
+
+
+def skill_markdown(skill_dir: Path) -> str:
+    """The text of every markdown file a skill ships: its ``SKILL.md`` and the references it points at."""
+    return "\n".join(path.read_text(encoding="utf-8") for path in sorted(skill_dir.rglob("*.md")))
 
 
 def split_skill_frontmatter(markdown: str) -> SkillDocument:

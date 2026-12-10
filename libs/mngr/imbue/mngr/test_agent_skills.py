@@ -16,6 +16,7 @@ import pytest
 from imbue.mngr.main import cli
 from imbue.mngr.utils.agent_skills import mngr_subcommands_referenced
 from imbue.mngr.utils.agent_skills import skill_files
+from imbue.mngr.utils.agent_skills import skill_markdown
 from imbue.mngr.utils.agent_skills import skill_shape_problems
 
 SKILLS_DIR: Final[Path] = Path(__file__).resolve().parents[2] / "skills_plugin" / "skills"
@@ -40,6 +41,6 @@ def test_skill_has_valid_shape(skill_name: str) -> None:
 
 @pytest.mark.parametrize("skill_name", _skill_ids())
 def test_skill_mngr_subcommands_exist_on_the_live_cli(skill_name: str) -> None:
-    referenced = mngr_subcommands_referenced((SKILLS_DIR / skill_name / "SKILL.md").read_text(encoding="utf-8"))
+    referenced = mngr_subcommands_referenced(skill_markdown(SKILLS_DIR / skill_name))
     missing = referenced - set(cli.commands)
     assert not missing, f"{skill_name} names mngr subcommands the live CLI does not have: {sorted(missing)}"

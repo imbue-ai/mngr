@@ -2,6 +2,7 @@ from pathlib import Path
 
 from imbue.mngr.utils.agent_skills import code_regions
 from imbue.mngr.utils.agent_skills import mngr_subcommands_referenced
+from imbue.mngr.utils.agent_skills import skill_markdown
 from imbue.mngr.utils.agent_skills import skill_shape_problems
 from imbue.mngr.utils.agent_skills import split_skill_frontmatter
 
@@ -40,3 +41,11 @@ def test_skill_shape_problems_names_each_violation(tmp_path: Path) -> None:
     assert any("directory name" in problem for problem in problems)
     assert any("description" in problem for problem in problems)
     assert any("501 lines" in problem for problem in problems)
+
+
+def test_a_command_named_only_in_a_reference_is_among_the_skills_subcommands(tmp_path: Path) -> None:
+    skill_dir = tmp_path / "good-skill"
+    (skill_dir / "references").mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text("Run `mngr list`, then read `references/more.md`.\n")
+    (skill_dir / "references" / "more.md").write_text("```bash\nmngr destroy x\n```\n")
+    assert mngr_subcommands_referenced(skill_markdown(skill_dir)) == {"list", "destroy"}
