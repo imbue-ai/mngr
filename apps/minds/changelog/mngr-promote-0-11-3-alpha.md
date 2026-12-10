@@ -1,1 +1,0 @@
-Alpha moves to Imbue Studio 0.11.3 on mac and Linux: `[channels.alpha]` points at build `261209e6jdkxcrm` (version 0.11.3, `fallback_branch` `minds-v0.11.3`, 100%, mac gated at `minimumSystemVersion` 22.0.0). 0.11.3 is a patch release over 0.11.2. Beta and stable stay on 0.10.8; the web pins of all three channels are already at `minds-v0.11.3`.

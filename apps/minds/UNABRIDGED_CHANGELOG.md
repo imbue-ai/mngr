@@ -4,6 +4,66 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-09
+
+The Sharing page waits on fewer runs of `mngr exec` inside the workspace (MIND-876). Each run is a fresh `mngr` process, and against an Imbue Cloud workspace it costs several seconds (7 to 9 s measured on staging). Every workspace on a released template (`minds-v0.10.8` and older) has its share state read and written this way.
+
+- Opening the page reads the workspace once. Its two opening reads, the quick one that draws the list and the full one that also asks Imbue Cloud, share one exec where they made one each.
+
+- Turning sharing on writes the workspace in one exec when the page read it within the last minute; otherwise it reads the workspace first, as before. Each readiness poll that finds the link not live yet still reads the gateway's status.
+
+- Adding or removing a person is one exec when the backend knows the grants document the workspace holds: the write lands only while the workspace still holds that document. If the workspace changed it since (its gateway turns an invitation into an account on the first visit), the same exec reads the new document back, and the save checks it and writes in a second exec, as before.
+
+- Turning sharing off clears and reads the workspace in one exec, where it took one to clear and another to read the grants back.
+
+What the page shows, and when, is unchanged, and so is how it reports a workspace it cannot reach or whose grants it cannot read.
+
+`pnpm build` checks the ToDesktop upload against `uploadSizeLimit` with the pinned ToDesktop CLI's own `todesktop build --dry-run`, which builds the same source archive as the real upload and uploads nothing, instead of a hand-written model of how the CLI selects files. The build still fails before any upload when the archive is over the limit, now with the CLI's own message, which states the archive's size and the limit; it still prints the upload's size against the limit, split by archive directory (`app/`, `extraResources/`, `icons/`, `other/`), and still warns above 85% of it. The check adds about half a minute to a full build. An `appFiles` glob the model did not know no longer fails the build. The model's tests are gone; one unit test holds the build's check to the CLI's limit.
+
+The desktop app's `app.asar` now carries only the Electron shell it loads: `todesktop.js`'s `appFiles` is an allowlist (`electron/` less its dev-only `pyproject/`, the link-routing test vectors and `doorway-repository.js`, which only a start from source loads; `todesktop.js`; and the manifest, lockfile and package-manager settings ToDesktop installs `node_modules` from) instead of everything under `apps/minds/`. Tests, docs, behaviors, changelogs, the frontend sources and the `imbue/` Python sources no longer ride along, which drops the app files ToDesktop uploads from 31.7 MB to 1.0 MB. A new unit test runs the ToDesktop CLI's dry run over a copy of the checkout and fails when the upload leaves out a file the main process loads, packs one it never loads (`resources/` included), or differs from what the build's upload estimate selects; the estimate now understands the allowlist's glob shapes. It replaces the hand-written cases for the estimate's glob parser and `build_test.py`'s check that `appFiles` leaves `resources/` out.
+
+- A request for GitHub can be answered by signing in through the Imbue Studio GitHub app instead of having a personal access token created for you. Its dialog ends on an "Advanced" section, closed until you open it, with one switch: "Sign in with the Imbue Studio GitHub app". With it on, Approve has you authorize the app, in your own browser in the desktop app. Signing in is otherwise unchanged.
+
+- The app reaches only the accounts, organizations and repositories it is installed on (https://github.com/apps/imbue-studio), which is how you choose what a connection can reach. A sign-in does not check for an installation.
+
+- In a workspace's Permissions, Add connection has a small arrow beside the Connect or Add account button of a service that signs in through a browser and also takes a token. It opens "Advanced: connect with a token", and for GitHub "Advanced: connect with the Imbue Studio GitHub app" ahead of it. The button itself still signs in, and another account of a service asks for an account name with its token.
+
+- A GitHub account connected through the app is signed in to through the app again when it needs it, unless you turn the dialog's switch off.
+
+- The GitHub app is offered in the web client too, where it is authorized in the sign-in's remote browser. It needs a workspace whose sign-in browser is recent enough; an older one refuses the sign-in and says so, instead of creating a token.
+
+- The bundled latchkey moves to 3.32.0, which supports streamed responses, uses less memory per request, and checks the state of every OAuth sign-in.
+
+Alpha moves to Imbue Studio 0.11.3 on mac and Linux: `[channels.alpha]` points at build `261209e6jdkxcrm` (version 0.11.3, `fallback_branch` `minds-v0.11.3`, 100%, mac gated at `minimumSystemVersion` 22.0.0). 0.11.3 is a patch release over 0.11.2. Beta and stable stay on 0.10.8; the web pins of all three channels are already at `minds-v0.11.3`.
+
+Recorded the minds-v0.11.3 release in the deploy history: the tag pair and build, the three faults the release suites found before the bump and the pull requests that fixed them, the gates on the release commit, the staging rehearsal with its smoke run, and the production rollout of 2026-12-09 (the services deploy, the bakes in both regions and the sign-in sandbox image, the web pins of every channel, the alpha promotion, and the smoke runs). The next-deploy checklist is reset to production's new state.
+
+The release runbook says three things it did not: to trigger the changelog consolidation right before the bump when release suites run ahead of it, and what to do when the nightly consolidation lands mid-cut; to read what a consolidation left out of the summary before stamping; and that the public tag reaches only a from-source Linux install made with `--version latest`, so it does not wait for production. The pool runbook no longer says that nothing checks a bake's region label against its box: `pool create` refuses a mismatched pair.
+
+- The relay deploy runbooks (`docs/deploy/ops/services.md`, `docs/deploy/setup/tier-bringup.md`) pass the connector URL to `just deploy-share-relay`, and note that every relay must be redeployed (publishing its pinned certificate) before a release whose workspace gateway pins relays.
+
+- When a share link fails in a way only Imbue can fix (the workspace's sharing key no longer matches the one its certificates are bound to, or a relay presents a certificate the workspace does not trust), the Share tab says that something has gone wrong with the workspace's sharing setup and asks for a bug report, with no retry button, instead of showing a raw error or a Try again that cannot help. It shows while a link is being set up and also when the tab opens on a link that is already shared, which it now checks once; the link stays shown beside the notice. Sharing readiness carries the gateway's `gateway_is_support_needed` for this.
+
+The page the web client shows an account whose desktop app is too old for the browser now reads "Update your Imbue Studio app to get browser access!", followed by "To view Imbue Studio in browser, your app needs to run on v0.11.0 or later." (the version is the tier's minimum) and "Open Imbue Studio, get the latest update, then try again." It no longer names the computers the account was used from. **Try again** still reads the account again.
+
+On the web client, the notification feed now hangs from the titlebar's bell, joined to it, the way the desktop app's flyouts hang from their buttons. It was drawn as a card in the middle of the window, which read as a modal: the feed is placed against the Report a bug button, which the web client does not have. A flyout whose alignment button is not in the titlebar now hangs from its own button, and is centered only when that one is missing too.
+
+A flyout on the titlebar's right side (the notification feed, Report a bug, Settings) that is wider than the room to the left of its button now narrows to fit, in the desktop app and on the web. Settings ran off the window's left edge in a narrow window.
+
+When Imbue Cloud has no machine left for a new workspace, the creation page names the region and what to do next: "Imbue Cloud is out of capacity in US-EAST-VA right now. Try another region, or contact us on Discord or at support@imbue.com." (it said "Imbue Cloud has no room for a new workspace right now. Try again later"). The desktop reads the region from the create attempt's request, and the web from the create itself; an attempt that names no region reads "in that region". Retry and the offer to run the workspace on this computer are as before. The text behind See details is the connector's, which no longer names an internal contact.
+
+Signing in to another account from a window now moves that window to the account that signed in, instead of leaving it on the account it was showing. This holds for the account switcher's "New account", for the "Sign in" control on another account's signed-out row in the switcher, and for "Add account" in the Settings of a window on the local account (which closes Settings). The window lands as it does when the account is chosen in the switcher: on the account's most recently opened workspace that no other window shows, else its home page, so an account new to this computer lands on its home page. A sign-in whose dialog was closed before it landed does not move the window, and signing a window's own signed-out account back in still leaves the window where it is.
+
+The smoke suite's teardown deletes every backup repository a smoke account holds and removes its destroyed workspace records. A destroyed workspace's backup is kept thirty days and holds one of the plan's repository slots, so the persistent account had reached its cap of twenty on staging and production, and every create after that went through the app's quota eviction.
+
+A smoke test that launched the app keeps the app's logs under `.test_output/smoke/<test name>/app-logs/` when it passes as well as when it fails.
+
+The minds-v0.11.3 deploy record says what the two timing anomalies of its production smoke runs were. The testing overview names the one-host redirect probe among the twelve probes that skip on a dev env, the box-ordering guide says `pool create` checks a bake's region label, and the release runbook places the early release-tier dispatch before the changelog consolidation.
+
+The web moves to workspace template `minds-v0.11.3` on every channel: `[web_channels.stable]`, `[web_channels.beta]` and `[web_channels.alpha]` point at `minds-v0.11.3`, so a workspace created from the web leases a pool host baked at that tag (14 baked in US-WEST-OR and 14 in US-EAST-VA), a sign-in from the web uses the sandbox image baked at it, and a workspace on any channel updates to it. The desktop channels are unchanged.
+
+Each release channel now has a workspace update pin of its own, `[workspace_channels.<channel>]` in `release-channels.toml`, apart from the web create pin `[web_channels.<channel>]`. Moving the web create pin changes only which release new web workspaces start at and no longer updates every existing workspace on the channel. All three channels' workspace update pins start at `minds-v0.11.3`, where the web pins already were. The release runbook (app-release.md step 9b) and the `release-minds` skill say when each pin may move, and that the two move together until production's connector reads `<channel>-web-create.json`; the smoke suite checks every file each pin is published as on the feed, including the `<channel>-web.json` older templates read.
+
 ## 2026-12-08
 
 Restoring a workspace from a backup leaves the same folders out of its safety and restored-state snapshots as the workspace's hourly backups do. Two had gone missing from the restore's list after the workspace began leaving them out: the runtime Grok unpacks at its first start (about 380 MB) and the disk space a workspace keeps in reserve.

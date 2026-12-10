@@ -1,1 +1,0 @@
-- `minds-admin relays list` shows each relay's `tls_cert_sha256`: the fingerprint of the certificate workspaces pin for it, or null while the relay still needs a deploy to publish one.

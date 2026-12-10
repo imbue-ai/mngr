@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-09
+
+- `minds-admin relays list` shows each relay's `tls_cert_sha256`: the fingerprint of the certificate workspaces pin for it, or null while the relay still needs a deploy to publish one.
+
 ## 2026-12-07
 
 Imports `compute_idle_seconds` from its new home, `imbue.mngr.utils.activity_time`.

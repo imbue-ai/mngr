@@ -23,6 +23,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Changed: Updates and first installs satisfy the doorway's dependencies from the machine's own sources first (`apt-get satisfy`), so a release may add or raise a dependency; a plan that would remove the container runtime, SSH server or kernel is refused as `INSTALL_FAILED`.
 - Changed: The machine unit sets `MemoryMax=384M` (no swap) and `OOMScoreAdjust=1000`. The machine gateway accepts request bodies of at most 16 MiB (413 above, so a larger git push through it fails; the desktop doorway keeps 512 MiB), and a request fanned out to several desktops, and each desktop's response, is capped at 1 MiB.
 - Changed: Version 0.1.1 bundles latchkey-curl-shims v0.8.1, whose curl router reads the `curl --config` file latchkey passes, so `X-Imbue-Impersonate` requests get Chrome impersonation and desktop routes are followed (v0.7.1 sent every request to the system curl).
+- Changed: The doorway loads latchkey 3.32.0 (with detent 1.19.0) as its library.
 
 ### Security
 

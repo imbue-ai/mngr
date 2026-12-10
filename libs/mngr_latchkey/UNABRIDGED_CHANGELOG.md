@@ -4,6 +4,14 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-09
+
+- `Latchkey.auth_browser_github_app` signs in to `github` by authorizing the GitHub app this package provides, in whichever browser the caller asks for. The app is handed to that one sign-in (`latchkey auth browser github --with-preparation`, with the redirect page Imbue Studio hosts) and never registered, so nothing of it stays in the store. `auth_browser` and `add_account` still sign in to GitHub with a token latchkey creates, and no longer name a GitHub account to latchkey.
+
+- `Latchkey.auth_browser_by_method` signs in to a service by a method it has beside its own sign-in (`SignInMethod`, `SIGN_IN_METHODS_BY_SERVICE`), and refuses a method the service does not have. GitHub's `APP`, the sign-in through the GitHub app, is the one method there is.
+
+- The latchkey version installed on remote hosts, and the minimum version a local CLI must have (`LATCHKEY_MIN_VERSION`), both move to 3.32.0. The sign-in through the GitHub app needs 3.31.0, the first release whose `auth browser` takes a preparation for one sign-in; the minimum is 3.32.0 to stay in step with the doorway, which loads that release as a library. The bundled service catalog is unchanged by detent 1.19.0, which that release ships.
+
 ## 2026-12-08
 
 `mngr latchkey forward` records each host whose machine it has finished a provisioning pass on (a `machine_pass_finished` marker beside `machine_keeps_gateway`), once the pass's record of whether the machine keeps its gateway is written. The desktop app reads it to know when that record can be trusted.

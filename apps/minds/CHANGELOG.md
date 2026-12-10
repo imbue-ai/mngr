@@ -6,6 +6,25 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+### Added
+
+- Added: GitHub can be connected by authorizing the Imbue Studio GitHub app (an "Advanced" switch in the request dialog, desktop and web) instead of creating a personal access token; the app reaches only what it is installed on. Permissions' Add connection gains an arrow for the advanced token and GitHub-app methods.
+- Added: When sharing fails in a way only Imbue can fix (sharing key mismatch or an untrusted relay certificate), the Share tab says the sharing setup has gone wrong and asks for a bug report instead of showing a raw error or a useless Try again.
+- Added: Each release channel has its own workspace update pin (`[workspace_channels.<channel>]` in `release-channels.toml`), so moving the web create pin `[web_channels.<channel>]` only changes which release new web workspaces start at.
+
+### Changed
+
+- Changed: The Sharing page usually runs one `mngr exec` inside the workspace where it ran two (MIND-876) when opening, turning sharing on or off, and adding or removing people; each exec saved is several seconds on an Imbue Cloud workspace.
+- Changed: The desktop app's `app.asar` carries only the Electron shell (`todesktop.js` `appFiles` is an allowlist), cutting the ToDesktop upload from 31.7 MB to 1.0 MB; `pnpm build` checks the upload size with `todesktop build --dry-run`.
+- Changed: Signing in to another account from a window (switcher "New account" or "Sign in", Settings "Add account") moves that window to the account that signed in.
+- Changed: The out-of-capacity message on workspace creation names the region and suggests another region or contacting support.
+- Changed: The web client's page for an account whose desktop app is too old reads "Update your Imbue Studio app to get browser access!" with the minimum version, and no longer names the account's computers.
+- Changed: The bundled latchkey moves to 3.32.0.
+
+### Fixed
+
+- Fixed: On the web client the notification feed hangs from the titlebar bell instead of appearing as a centered card; right-side titlebar flyouts narrow to fit, so Settings no longer runs off a narrow window's left edge.
+
 ## [minds-v0.11.3] - 2026-12-09
 
 Imbue Studio 0.11.3 is a patch release over 0.11.2. Imbue Studio no longer starts the update of a workspace whose machine has to be recreated, which auto-update could do on the first launch after 0.11. Imbue Studio on the web keeps an existing account out until one of its desktops has been seen on a current release, and each of its pages is served on one host. A workspace shared with you whole now holds its apps instead of listing them a second time, folder sync warns when it would leave a workspace's disk nearly full, a workspace's Permissions page gains a Cloud connectors switch, and a bug report from a slow workspace keeps what it could collect.

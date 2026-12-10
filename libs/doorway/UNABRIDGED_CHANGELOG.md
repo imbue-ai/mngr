@@ -4,6 +4,10 @@ Full, unedited changelog entries for the `doorway` project, consolidated nightly
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-09
+
+- The doorway loads latchkey 3.32.0 as its library, with detent 1.19.0.
+
 ## 2026-12-08
 
 `scripts/build-package.mjs` takes `--with-program` beside `--no-packages`: it builds the doorway as well as the installer alone, which is what Imbue Studio started from a checkout needs against an env whose machines install a released doorway. A build that builds the doorway records what it read in `dist/inputs.sha256`, and with `--if-stale` the doorway is built again only once that has moved.

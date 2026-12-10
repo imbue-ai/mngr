@@ -26,6 +26,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Added: Typed data-key refusals (`ImbueCloudDataKeyError` subclasses, incl. `ImbueCloudKeyNotCurrentError`) with codes and offending rows in the JSON error; `ImbueCloudConnectorClient.admin_run_default_key_rotation_sweep`.
 - Added: `mngr imbue_cloud auth refresh-identity` updates a saved session's display name and profile picture from the connector, reporting `is_changed`.
 - Added: `ImbueCloudSessionExpiredError` (a subclass of `ImbueCloudAuthError`, `code: session_expired`) for a session the connector will no longer refresh.
+- Added: `minds-admin relays list` shows each relay's `tls_cert_sha256`, or null until a deploy publishes its certificate.
 
 ### Changed
 
