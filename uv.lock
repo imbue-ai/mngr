@@ -1963,7 +1963,7 @@ dev = [
 requires-dist = [
     { name = "flask", specifier = ">=3.0" },
     { name = "openapi-spec-validator", marker = "extra == 'testing'", specifier = ">=0.7" },
-    { name = "pydantic", specifier = ">=2.0" },
+    { name = "pydantic", specifier = ">=2.12" },
 ]
 provides-extras = ["testing"]
 

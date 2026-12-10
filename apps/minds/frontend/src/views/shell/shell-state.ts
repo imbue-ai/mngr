@@ -2175,6 +2175,26 @@ export class ShellState {
     error: UserFacingError,
     workspaceAgentId: string | null,
   ): void {
+    this.openHelpWithDetails(bugReportTextFor(error), workspaceAgentId);
+  }
+
+  /**
+   * Open the report form for a workspace page's "Report a bug"
+   * (`minds:open-help`), with the failure the page attached (null when it
+   * attached none), scoped as `openHelpForError` scopes, so agent help is
+   * offered while the workspace is responding.
+   */
+  openHelpForWorkspace(
+    workspaceAgentId: string,
+    errorDetails: string | null,
+  ): void {
+    this.openHelpWithDetails(errorDetails ?? "", workspaceAgentId);
+  }
+
+  private openHelpWithDetails(
+    errorDetails: string,
+    workspaceAgentId: string | null,
+  ): void {
     const path = this.currentRoutePath();
     // Raised over an app modal, the page that modal floats over is still the
     // one behind, and the live route is only the modal's.
@@ -2191,7 +2211,7 @@ export class ShellState {
     const isReportAboutBehind = reportAgentId === behindAgentId;
     setPendingHelpLaunch({
       workspaceAgentId: behindAgentId ?? "",
-      errorDetails: bugReportTextFor(error),
+      errorDetails,
       errorWorkspaceAgentId: isReportAboutBehind ? "" : (reportAgentId ?? ""),
     });
     m.route.set(

@@ -2380,6 +2380,37 @@ describe("ShellState.openHelpForError", () => {
   });
 });
 
+describe("ShellState.openHelpForWorkspace", () => {
+  const SENT_FAILURE =
+    "Docs couldn't open that. Try again. If this persists, report a bug.\n\nHTTP 502";
+
+  it.each([
+    ["the failure the workspace sent", SENT_FAILURE, SENT_FAILURE],
+    ["nothing when the workspace sent no failure", null, ""],
+  ] as const)(
+    "offers agent help for the responding workspace on screen and attaches %s",
+    (_name, sent, attached) => {
+      const shell = makeShell();
+      land(shell, `/workspace/${WORKSPACE_ID}`);
+      const routeSet = vi
+        .spyOn(m.route, "set")
+        .mockImplementation(() => undefined);
+
+      shell.openHelpForWorkspace(WORKSPACE_ID, sent);
+
+      expect(routeSet).toHaveBeenCalledWith(
+        "/help",
+        { workspace: WORKSPACE_ID, assist: "1", account: "local" },
+        undefined,
+      );
+      expect(takePendingHelpLaunch()).toMatchObject({
+        workspaceAgentId: WORKSPACE_ID,
+        errorDetails: attached,
+      });
+    },
+  );
+});
+
 describe("ShellState.dismissAppOverlay", () => {
   /** A shell whose request popup was opened from Settings and has landed. */
   function popupOverSettings(): { shell: ShellState; routeSet: ReturnType<typeof vi.spyOn>; back: ReturnType<typeof vi.fn> } {

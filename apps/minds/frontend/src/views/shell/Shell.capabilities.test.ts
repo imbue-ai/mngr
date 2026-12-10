@@ -478,11 +478,13 @@ describe("what a workspace's own page may ask the chrome for", () => {
   function handlersOn(platform: PlatformAdapter) {
     running.platform = platform;
     const navigations: string[] = [];
+    const helps: string[] = [];
     const popups: (string | null)[] = [];
     const acks: Record<string, unknown>[] = [];
     const handlers = buildEmbedHandlers({
       contract: embedContract,
       navigate: (path) => navigations.push(path),
+      openHelp: (workspaceAgentId) => helps.push(workspaceAgentId),
       sendAck: (type, payload) => acks.push({ type, ...payload }),
       bringAppToFront: () => undefined,
       armProviderRelay: () => Promise.resolve({ relay: false }),
@@ -500,14 +502,14 @@ describe("what a workspace's own page may ask the chrome for", () => {
       popout: null,
       immersive: null,
     });
-    return { handlers, navigations, popups, acks };
+    return { handlers, navigations, helps, popups, acks };
   }
 
   const desktop = (): PlatformAdapter =>
     platformOverFetch(() => Promise.resolve(jsonResponse({})));
 
   it("opens help, a request and the workspace's settings where the platform has them", () => {
-    const { handlers, navigations, popups, acks } = handlersOn(
+    const { handlers, navigations, helps, popups, acks } = handlersOn(
       withCapabilities(desktop(), {}),
     );
 
@@ -518,14 +520,11 @@ describe("what a workspace's own page may ask the chrome for", () => {
     handlers[embedContract.OPEN_LOCAL_FILES]({});
     handlers[embedContract.WORKSPACE_READY]({});
 
-    expect(navigations).toEqual([
-      "/help",
-      "/settings",
-      "/settings",
-      "/settings",
-    ]);
+    expect(helps).toEqual([WORKSPACE.id]);
+    expect(navigations).toEqual(["/settings", "/settings", "/settings"]);
     expect(popups).toEqual(["evt-1"]);
     expect(acks.at(-1)).toMatchObject({
+      opensHelp: true,
       opensLocalFiles: true,
       opensWorkspaceSettings: true,
       showsCoachMarks: true,
@@ -534,7 +533,7 @@ describe("what a workspace's own page may ask the chrome for", () => {
   });
 
   it("opens only the workspace's settings with no computer, and tells the workspace not to ask for the rest", () => {
-    const { handlers, navigations, popups, acks } = handlersOn(
+    const { handlers, navigations, helps, popups, acks } = handlersOn(
       withoutComputer(desktop()),
     );
 
@@ -546,11 +545,13 @@ describe("what a workspace's own page may ask the chrome for", () => {
     handlers[embedContract.WORKSPACE_READY]({});
 
     // The workspace's settings and its Sharing page; help and its local files need the computer.
+    expect(helps).toEqual([]);
     expect(navigations).toEqual(["/settings", "/settings"]);
     expect(popups).toEqual([]);
     // Nothing here can listen for a sign-in's callback on the user's computer,
     // so the workspace is told to ask for no relay and open the page itself.
     expect(acks.at(-1)).toMatchObject({
+      opensHelp: false,
       opensLocalFiles: false,
       opensWorkspaceSettings: true,
       showsCoachMarks: true,

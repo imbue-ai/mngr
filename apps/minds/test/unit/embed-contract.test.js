@@ -293,7 +293,14 @@ test('workspace endpoint validates the capabilities and reattach payloads', () =
   contract.createWorkspaceEndpoint({
     handlers: {
       [contract.EMBEDDER_CAPABILITIES]: (msg) =>
-        seen.push(['caps', msg.canPopOut, msg.opensExternalLinks, msg.opensCustomSchemeLinks, msg.opensLocalFiles]),
+        seen.push([
+          'caps',
+          msg.canPopOut,
+          msg.opensExternalLinks,
+          msg.opensCustomSchemeLinks,
+          msg.opensLocalFiles,
+          msg.opensHelp,
+        ]),
       [contract.REATTACH_WINDOW]: (msg) => seen.push(['reattach', msg.windowId, msg.frame === undefined]),
       [contract.TEAR_OUT]: (msg) => seen.push(['tear', msg.windowId, msg.phase]),
     },
@@ -310,6 +317,8 @@ test('workspace endpoint validates the capabilities and reattach payloads', () =
   deliver({ type: contract.EMBEDDER_CAPABILITIES, canPopOut: 'yes' });
   deliver({ type: contract.EMBEDDER_CAPABILITIES, canPopOut: false, opensExternalLinks: true, opensLocalFiles: true });
   deliver({ type: contract.EMBEDDER_CAPABILITIES, canPopOut: false, opensLocalFiles: 1 });
+  deliver({ type: contract.EMBEDDER_CAPABILITIES, canPopOut: true, opensHelp: true });
+  deliver({ type: contract.EMBEDDER_CAPABILITIES, canPopOut: true, opensHelp: 'yes' });
   deliver({ type: contract.REATTACH_WINDOW, windowId: 'win-abc' });
   deliver({ type: contract.REATTACH_WINDOW, windowId: 'win-abc', frame: { x: 0.1, y: 0.2, width: 0.5, height: 0.5 } });
   deliver({ type: contract.REATTACH_WINDOW, windowId: 'win-abc', frame: { x: 0.1, y: 0.2, width: 0.5 } });
@@ -317,10 +326,11 @@ test('workspace endpoint validates the capabilities and reattach payloads', () =
   deliver({ type: contract.REATTACH_WINDOW, windowId: 'agent-abc' });
   assert.deepStrictEqual(seen, [
     ['tear', 'win-abc', 'out'],
-    ['caps', true, undefined, undefined, undefined],
-    ['caps', true, true, undefined, undefined],
-    ['caps', true, true, true, undefined],
-    ['caps', false, true, undefined, true],
+    ['caps', true, undefined, undefined, undefined, undefined],
+    ['caps', true, true, undefined, undefined, undefined],
+    ['caps', true, true, true, undefined, undefined],
+    ['caps', false, true, undefined, true, undefined],
+    ['caps', true, undefined, undefined, undefined, true],
     ['reattach', 'win-abc', true],
     ['reattach', 'win-abc', false],
   ]);
@@ -621,8 +631,29 @@ test('embedder endpoint never honours an open-link, which only travels to the wo
   assert.deepStrictEqual(seen, []);
 });
 
-test('the contract is at version 20', () => {
-  assert.strictEqual(contract.CONTRACT_VERSION, '20');
+test('embedder endpoint takes an open-help error details string up to its bound, and drops any other', () => {
+  const frameWin = makeWindowDouble();
+  const seen = [];
+  contract.createEmbedderEndpoint({
+    getFrameWindow: () => frameWin,
+    isExpectedOrigin: () => true,
+    handlers: { [contract.OPEN_HELP]: (msg) => seen.push(msg.errorDetails) },
+  });
+  const from = (data) => win.deliver({ source: frameWin, origin: 'o', data: { type: contract.OPEN_HELP, ...data } });
+  const longest = 'x'.repeat(contract.MAX_HELP_ERROR_DETAILS_LENGTH);
+  from({ errorDetails: "Docs couldn't save.\n\nHTTP 500" });
+  from({ errorDetails: longest });
+  from({ errorDetails: '' });
+  from({});
+  from({ errorDetails: `${longest}x` });
+  from({ errorDetails: 42 });
+  from({ errorDetails: null });
+  from({ agentId: 'agent-XYZ!', errorDetails: 'fine' });
+  assert.deepStrictEqual(seen, ["Docs couldn't save.\n\nHTTP 500", longest, '', undefined]);
+});
+
+test('the contract is at version 21', () => {
+  assert.strictEqual(contract.CONTRACT_VERSION, '21');
 });
 
 test('embedder endpoint takes an immersive request only with a window id and a boolean on', () => {
