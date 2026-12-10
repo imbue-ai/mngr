@@ -37,6 +37,7 @@ import {
   workspacesMessage,
 } from "../../testing";
 import { AccountSwitcherMenu } from "./AccountSwitcher";
+import type { ShellAttrs } from "./Shell";
 import { Shell } from "./Shell";
 import { SignInLayer } from "./SignInLayer";
 import { ShellState } from "./shell-state";
@@ -249,10 +250,10 @@ describe("the account menu", () => {
 });
 
 describe("the shell around a workspace with no computer", () => {
-  function renderShell(shell: ShellState): AnyVnode[] {
+  /** What a Shell on the workspace's route is given, with `shell` reading that route as its own. */
+  function shellAttrsOnWorkspace(shell: ShellState): ShellAttrs {
     Object.assign(shell, { currentRoutePath: () => WORKSPACE_PATH });
-    const instance = Shell() as unknown as m.Component;
-    const vnode = m(instance, {
+    return {
       shell,
       routePath: WORKSPACE_PATH,
       workspaceParam: WORKSPACE.id,
@@ -260,7 +261,12 @@ describe("the shell around a workspace with no computer", () => {
       homeContent: m("div#home-content"),
       behindContent: null,
       settingsContent: null,
-    } as unknown as m.Attributes) as m.Vnode;
+    };
+  }
+
+  function renderShell(shell: ShellState): AnyVnode[] {
+    const instance = Shell() as unknown as m.Component;
+    const vnode = m(instance, shellAttrsOnWorkspace(shell) as unknown as m.Attributes) as m.Vnode;
     return collectVnodes(
       (instance.view as unknown as (v: m.Vnode) => unknown).call(
         instance,
@@ -286,6 +292,30 @@ describe("the shell around a workspace with no computer", () => {
     );
 
     expect(tree.some((vnode) => vnode.tag === AccountSwitcherMenu)).toBe(true);
+  });
+
+  it("hangs the notification feed from the bell, the bar having no Report a bug to align it to", () => {
+    const shell = shellWithoutComputer({ hasMachinePermissions: true });
+    const root = mountInBody(() => m(Shell, shellAttrsOnWorkspace(shell)));
+    // jsdom lays nothing out, so the bar's buttons are given the boxes a 1024px window draws them at.
+    const bell = root.querySelector<HTMLElement>("#notifications-toggle");
+    const gear = root.querySelector<HTMLElement>("#settings-btn");
+    if (bell === null || gear === null) throw new Error("the bar drew no bell or no gear");
+    bell.getBoundingClientRect = () => ({ left: 880, top: 8, width: 28, height: 28 }) as DOMRect;
+    gear.getBoundingClientRect = () => ({ left: 912, top: 8, width: 28, height: 28 }) as DOMRect;
+    expect(root.querySelector("#help-toggle")).toBeNull();
+
+    bell.click();
+    m.redraw.sync();
+
+    const panel = root.querySelector<HTMLElement>("#notifications-panel");
+    // Under the bell's bottom edge, its right edge on the bell's: 1024 - (880 + 28).
+    expect(panel?.style.top).toBe("36px");
+    expect(panel?.style.right).toBe("116px");
+    // Joined to the bell, which is raised and lit above its corner.
+    expect(panel?.classList.contains("rounded-tr-none")).toBe(true);
+    expect(root.querySelector("#notifications-toggle-raised")?.getAttribute("aria-selected")).toBe("true");
+    m.mount(root, null);
   });
 
   it("hands its sign-in layer the browser sign-in a platform has to show, and none where the platform shows none", () => {

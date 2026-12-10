@@ -1,0 +1,3 @@
+On the web client, the notification feed now hangs from the titlebar's bell, joined to it, the way the desktop app's flyouts hang from their buttons. It was drawn as a card in the middle of the window, which read as a modal: the feed is placed against the Report a bug button, which the web client does not have. A flyout whose alignment button is not in the titlebar now hangs from its own button, and is centered only when that one is missing too.
+
+A flyout on the titlebar's right side (the notification feed, Report a bug, Settings) that is wider than the room to the left of its button now narrows to fit, in the desktop app and on the web. Settings ran off the window's left edge in a narrow window.
