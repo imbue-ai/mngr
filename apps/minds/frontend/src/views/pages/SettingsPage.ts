@@ -304,14 +304,14 @@ export function SettingsPage(): m.Component {
     return stores.accounts.signedInAccount(shell.accountId);
   }
 
-  function signInButton(id: string, restingLabel: string, signInNote: string): m.Children {
+  function signInButton(id: string, restingLabel: string, startSignIn: () => void): m.Children {
     return m(
       Button,
       {
         id,
         variant: "secondary",
         disabled: webLogin.isOpen,
-        onclick: () => void webLogin.start(signInNote, { isClosedOnSignIn: true }),
+        onclick: startSignIn,
       },
       webLogin.isOpen ? "Opening browser…" : restingLabel,
     );
@@ -328,7 +328,9 @@ export function SettingsPage(): m.Component {
         "Workspaces in your local account stay on this computer. To share one or back it up to Imbue Cloud, " +
           "link it to a signed-in account from its settings.",
       ),
-      capabilities.hasMultipleAccounts ? signInButton("settings-add-account", "Add account", "") : null,
+      capabilities.hasMultipleAccounts
+        ? signInButton("settings-add-account", "Add account", () => getAppContext().shell.signInAndSwitch())
+        : null,
       capabilities.hasLocalProviders
         ? m("p", { class: "type-helper text-tertiary" }, [
             "Its cloud connections are in ",
@@ -358,7 +360,11 @@ export function SettingsPage(): m.Component {
         { class: "type-body text-secondary max-w-lg" },
         "This account is signed out on this computer. Sign in to see its plan and settings.",
       ),
-      signInButton("settings-sign-in", "Sign in", `Sign in as ${email} again.`),
+      signInButton(
+        "settings-sign-in",
+        "Sign in",
+        () => void webLogin.start(`Sign in as ${email} again.`, { isClosedOnSignIn: true }),
+      ),
     ]);
   }
 

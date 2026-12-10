@@ -14,6 +14,7 @@ import { createEmptyStores } from "../../models/boot";
 import { getAppQueryClient } from "../../models/queryClient";
 import { SETTINGS_SECTIONS } from "../../models/settings";
 import type { SharePanelModel } from "../../models/sharePanel";
+import type { WebLoginStartOptions } from "../../models/webLogin";
 import { webLogin } from "../../models/webLogin";
 import type { WorkspaceSettingsOptions } from "../../platform/workspace/settingsOptions";
 import { WorkspaceOptionsModel } from "../../models/workspaceOptions";
@@ -817,21 +818,26 @@ describe("Settings › Account", () => {
   }
 
   /** Press the sign-in button drawn as `id` and check that it starts the browser sign-in with `note`, to close on
-   * landing, leaves Settings where it is, and is held reading "Opening browser…" while the browser opens. */
-  function expectSignInButton(harness: Harness, id: string, note: string): void {
+   * landing, leaves Settings where it is while the sign-in is out, and is held reading "Opening browser…" while
+   * the browser opens. Returns what the sign-in was asked to tell once an account lands, if anything. */
+  function expectSignInButton(harness: Harness, id: string, note: string): WebLoginStartOptions["onSignedIn"] {
     const start = vi.spyOn(webLogin, "start").mockImplementation(() => Promise.resolve());
 
     const idle = required(byId(harness.draw(), id));
     expect(attrsOf(idle).disabled).toBe(false);
     click(idle);
 
-    expect(start.mock.calls).toEqual([[note, { isClosedOnSignIn: true }]]);
+    expect(start).toHaveBeenCalledTimes(1);
+    const [message, options = {}] = start.mock.calls[0];
+    expect(message ?? "").toBe(note);
+    expect(options.isClosedOnSignIn).toBe(true);
     expect(harness.routeWrites).toEqual([]);
 
     vi.spyOn(webLogin, "isOpen", "get").mockReturnValue(true);
     const opening = required(byId(harness.draw(), id));
     expect(attrsOf(opening).disabled).toBe(true);
     expect(allText(renderDeep(opening))).toBe("Opening browser…");
+    return options.onSignedIn;
   }
 
   describe("in a signed-in account's window", () => {
@@ -975,6 +981,21 @@ describe("Settings › Account", () => {
       expectSignInButton(openSettings(LOCAL_ACCOUNT, { accountId: "local" }), "settings-add-account", "");
     });
 
+    it("moves the window to the added account once it signs in, which closes Settings on that account's landing", async () => {
+      const harness = openSettings(LOCAL_ACCOUNT, {
+        accountId: "local",
+        respond: (url) =>
+          url === "/ui/api/windows/switch-account" ? jsonResponse({ route: `/account/${BOB.user_id}/` }) : undefined,
+      });
+      const onSignedIn = required(expectSignInButton(harness, "settings-add-account", ""));
+
+      onSignedIn(BOB.user_id);
+      await settle();
+
+      expect(harness.shell.accountId).toBe(BOB.user_id);
+      expect(harness.routeWrites.map((write) => write.route)).toEqual([`/account/${BOB.user_id}/`]);
+    });
+
     it("says its cloud connections are in Studio › This computer, with a link that opens that section", () => {
       const harness = openSettings(LOCAL_ACCOUNT, { accountId: "local" });
       const panel = required(byId(harness.draw(), "settings-local-account"));
@@ -1015,7 +1036,10 @@ describe("Settings › Account", () => {
     });
 
     it("starts a sign-in that names the account, as the account menu's does, and holds the button while the browser opens", () => {
-      expectSignInButton(onCarol(), "settings-sign-in", `Sign in as ${CAROL.email} again.`);
+      const onSignedIn = expectSignInButton(onCarol(), "settings-sign-in", `Sign in as ${CAROL.email} again.`);
+
+      // The window is Carol's already: whoever signs in, it is not asked to move.
+      expect(onSignedIn).toBeUndefined();
     });
 
     it("names an account that no list names by its id", () => {

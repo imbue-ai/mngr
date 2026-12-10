@@ -1583,6 +1583,18 @@ export function platformOverFetch(fetcher: Fetcher): PlatformAdapter {
   return createDesktopAdapter(desktopTransportOverFetch(fetcher));
 }
 
+/** The desktop's adapter over a backend whose browser sign-in starts, and whose status polls answer `bodies` in
+ * turn and then keep waiting. */
+export function platformWithWebLoginStatusScript(bodies: readonly object[]): PlatformAdapter {
+  const remaining = [...bodies];
+  return platformOverFetch((input) =>
+    Promise.resolve(
+      String(input).includes("/web-login/start")
+        ? jsonResponse({ flow_id: "flow-1" })
+        : jsonResponse(remaining.shift() ?? { state: "waiting" }),
+    ));
+}
+
 /** A request a fake backend took: its method and path on one line, and its body as it was sent. */
 export interface SentLine {
   line: string;

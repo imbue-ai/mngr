@@ -70,6 +70,13 @@ Feature: Settings and its three tabs
     And it offers "Add account", which starts the browser sign-in
     And it says the local account's cloud connections are under Studio's "This computer", with a link that opens that section
 
+  @add-account-moves-the-window
+  Scenario: Signing in from "Add account" moves the window to the account that signed in
+    Given Settings is open on the Account tab in a window for the local account
+    And the account "alice@example.com" is not signed in and has no workspace on this installation
+    When the user chooses "Add account" and signs in as Alice in the browser
+    Then Settings closes and the window shows Alice's home page
+
   @account-tab-signed-out
   Scenario: In a window on a signed-out account the Account tab offers to sign in
     Given a window for the account "carol@example.com", which is signed out but has workspaces on this installation

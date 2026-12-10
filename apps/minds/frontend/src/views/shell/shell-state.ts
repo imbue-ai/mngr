@@ -234,9 +234,9 @@ export class ShellState {
    * The account this window shows: a signed-in account's user id, a signed-out
    * one's, or `local` for the device. Seeded from the bootstrap, then set on
    * every route change from the hub segment, the displayed workspace's
-   * association, or an overlay's ?account=; a sign-in the window asked for
-   * adopts the account without a navigation (see adoptAccount). Every hub
-   * route the window builds carries it, and the channel scopes its frames to it.
+   * association, or an overlay's ?account=; adoptAccount takes an account up
+   * without a navigation. Every hub route the window builds carries it, and
+   * the channel scopes its frames to it.
    */
   accountId: string = LOCAL_PROFILE_USER_ID;
   /** The bar's workspace menu, local state like the feed. */
@@ -538,6 +538,18 @@ export class ShellState {
     this.routeAccountInHand = { path: route.split("?")[0], accountId };
     this.routeTo(route, undefined, hubRoute);
     m.redraw();
+  }
+
+  /**
+   * Start a browser sign-in asked for as a way onto another account: the
+   * window moves to whichever account signs in, as if it had been picked in
+   * the account menu.
+   */
+  signInAndSwitch(message = ""): void {
+    void this.webLogin.start(message, {
+      isClosedOnSignIn: true,
+      onSignedIn: (accountId) => void this.switchAccount(accountId),
+    });
   }
 
   /** The account in hand for a landing on `path`, when a switch left one for it. */
