@@ -64,29 +64,37 @@ rollout_percentage = 100
 platforms = ["mac", "linux"]
 mac_minimum_system_version = "22.0.0"
 
-# Which default-workspace-template tag browser-created workspaces pin to, per
-# channel. The hosted web chrome's create (the connector's POST /hosts/claim)
-# leases a pool host baked at exactly this tag and has no rebuild fallback, so
-# the pool must be baked at a tag BEFORE an entry names it
-# (apps/minds/docs/deploy/ops/pool-hosts.md).
+# Which default-workspace-template release each channel's workspaces are
+# created at from the web, and which release they update to. Two pins, each a
+# `minds-vX.Y.Z` tag, moved independently: letting new web workspaces start on
+# a release does not also update every existing workspace on the channel to it.
 #
-# Independent of the desktop entries above on purpose: the web client has no
-# ToDesktop build, so a web-only template fix moves this pin ahead of (or
-# behind) the desktop on its own. Published as `<channel>-web.json`; the
-# connector reads it on every web create (cached about a minute), so moving the
-# pin is a merge of this file, never a connector deploy. Which channel a web
-# user is on is their own choice, in the web chrome's Settings (default
-# stable). The publish refuses a tag that is not on the template remote.
+# Both are independent of the desktop entries above on purpose: the web client
+# has no ToDesktop build, so a web-only template fix moves a pin ahead of (or
+# behind) the desktop on its own. Which channel a web user is on is their own
+# choice, in the web chrome's Settings (default stable); a desktop user's
+# workspaces follow the desktop's channel.
 #
-# This pin is also the release a workspace on the channel updates to, and a
-# release of the template names the doorway it was released with, in its
-# `system/config/doorway.toml`. A workspace's update asks its machine for
+# Each pin is gated the same way. The publish refuses a tag that is not on the
+# template remote, and one that pins mngr from the private repo. A release of
+# the template names the doorway it was released with, in its
+# `system/config/doorway.toml`, and a workspace's update asks its machine for
 # exactly that version before it changes anything, so the publish refuses a
 # tag that names a doorway version unless this file declares that version's
 # `[doorway_packages]` table, the channel's `[doorway_channels]` version is
 # not older than it, and the channel's suite of the doorway's repository
 # already serves it. Promote the doorway to a channel and publish it first
 # (below), and then, in a pull request of its own, the template that names it.
+
+# The web create pin: the tag browser-created workspaces on the channel start
+# at. The hosted web chrome's create (the connector's POST /hosts/claim) leases
+# a pool host baked at exactly this tag and has no rebuild fallback, and a
+# sign-in from the web uses the sandbox image baked at it, so the pool must be
+# baked at a tag BEFORE an entry names it
+# (apps/minds/docs/deploy/ops/pool-hosts.md). Published as
+# `<channel>-web-create.json`; the connector reads it on every web create
+# (cached about a minute), so moving it is a merge of this file, never a
+# connector deploy.
 
 [web_channels.stable]
 template_ref = "minds-v0.11.3"
@@ -95,6 +103,32 @@ template_ref = "minds-v0.11.3"
 template_ref = "minds-v0.11.3"
 
 [web_channels.alpha]
+template_ref = "minds-v0.11.3"
+
+# The workspace update pin: the release every workspace on the channel updates
+# to, whether it was created from the desktop or the web. Published as
+# `<channel>-workspace.json` (and, for templates from before that file
+# existed, as `<channel>-web.json`); each workspace reads it itself at most
+# once an hour and, with auto-update on, arms an update to it in its window.
+# Moving it reaches every such workspace on the channel, with no app release.
+# Until production's connector is deployed from a main that reads
+# `<channel>-web-create.json`, the publish refuses a channel whose two pins
+# differ or that declares only one, before it publishes anything, desktop
+# entries included (apps/minds/docs/deploy/next_deploy.md).
+#
+# The publish warns, without refusing, when this names a release newer than
+# the channel's desktop build: those workspaces would run a template no
+# desktop app on the channel was released with. That is meant only for a
+# template fix that ships no desktop build; otherwise promote the desktop
+# first, or in the same pull request.
+
+[workspace_channels.stable]
+template_ref = "minds-v0.11.3"
+
+[workspace_channels.beta]
+template_ref = "minds-v0.11.3"
+
+[workspace_channels.alpha]
 template_ref = "minds-v0.11.3"
 
 # Which release of the doorway (libs/doorway, the `imbue-doorway` package a
@@ -133,8 +167,8 @@ template_ref = "minds-v0.11.3"
 # A machine installs a release when its workspace's update asks it to, for the
 # version the workspace's template names (`system/config/doorway.toml` in
 # default-workspace-template). A channel therefore reaches a doorway version
-# BEFORE its `[web_channels]` entry above names a template tag that names that
-# version: the publish refuses the other order.
+# BEFORE its `[web_channels]` or `[workspace_channels]` entry above names a
+# template tag that names that version: the publish refuses the other order.
 
 [doorway_channels.stable]
 version = "0.1.1"

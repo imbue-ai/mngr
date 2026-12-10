@@ -308,13 +308,18 @@ class UpdateManifest(FrozenModel):
     artifacts: tuple[ManifestArtifact, ...] = Field(description="Every installer the manifest lists, in order.")
 
 
-class WebChannelPin(FrozenModel):
-    """A ``<channel>-web.json`` manifest: the default-workspace-template release tag browser creates pin to."""
+class TemplatePinKind(UpperCaseStrEnum):
+    """Which of a channel's two template pins: the release web creates lease, or the release workspaces update to."""
 
-    version: NonEmptyStr = Field(description="The app version the channel's desktop entry is at.")
-    template_ref: NonEmptyStr = Field(
-        description="The ``minds-v<version>`` template tag web creates lease an exact match on."
-    )
+    WEB_CREATE = auto()
+    WORKSPACE_UPDATE = auto()
+
+
+class TemplatePin(FrozenModel):
+    """A channel's template pin manifest: the default-workspace-template release tag it names."""
+
+    version: NonEmptyStr = Field(description="The version the tag names.")
+    template_ref: NonEmptyStr = Field(description="The ``minds-v<version>`` template tag the pin's readers take.")
 
 
 class StudioBinaryKind(UpperCaseStrEnum):

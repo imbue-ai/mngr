@@ -512,7 +512,7 @@ class WebWorkspacesConfig(FrozenModel):
     There is deliberately no ``template_ref`` field: a committed ref pin
     silently goes stale the moment the pool is re-baked at a newer version
     (a dev tier shipped exactly that bug). On a tier with an update feed the
-    live ref is the release channel's ``<channel>-web.json``
+    live ref is the release channel's ``<channel>-web-create.json``
     (``[web_channels.*]`` in ``apps/minds/release-channels.toml``), read by
     the connector on every web create; the deploy pushes only a fallback ref
     for when that file cannot be read, which shared tiers take from the app's

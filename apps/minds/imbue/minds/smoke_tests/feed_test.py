@@ -10,8 +10,8 @@ from imbue.minds.smoke_tests.data_types import UpdateManifest
 from imbue.minds.smoke_tests.feed import channel_manifest_url
 from imbue.minds.smoke_tests.feed import linux_deb_artifact_of
 from imbue.minds.smoke_tests.feed import mac_arm64_zip_artifact_of
+from imbue.minds.smoke_tests.feed import parse_template_pin
 from imbue.minds.smoke_tests.feed import parse_update_manifest
-from imbue.minds.smoke_tests.feed import parse_web_channel_pin
 from imbue.minds.smoke_tests.primitives import ReleaseChannelName
 from imbue.minds.smoke_tests.primitives import ReleasePlatformName
 from imbue.minds.smoke_tests.primitives import SmokeManifestError
@@ -101,17 +101,17 @@ def test_parse_update_manifest_refuses_a_manifest_missing_its_version_or_install
         parse_update_manifest(manifest_text)
 
 
-def test_parse_web_channel_pin_reads_the_template_tag_and_version() -> None:
-    pin = parse_web_channel_pin(json.dumps({"version": "0.8.5", "templateRef": "minds-v0.8.5"}))
+def test_parse_template_pin_reads_the_template_tag_and_version() -> None:
+    pin = parse_template_pin(json.dumps({"version": "0.8.5", "templateRef": "minds-v0.8.5"}))
 
     assert str(pin.template_ref) == "minds-v0.8.5"
     assert str(pin.version) == "0.8.5"
 
 
 @pytest.mark.parametrize("manifest_text", ["not json", json.dumps({"version": "0.8.5"}), json.dumps(["minds-v0.8.5"])])
-def test_parse_web_channel_pin_refuses_a_manifest_without_both_fields(manifest_text: str) -> None:
+def test_parse_template_pin_refuses_a_manifest_without_both_fields(manifest_text: str) -> None:
     with pytest.raises(SmokeManifestError):
-        parse_web_channel_pin(manifest_text)
+        parse_template_pin(manifest_text)
 
 
 def test_linux_deb_artifact_of_picks_the_deb_among_the_linux_installers() -> None:

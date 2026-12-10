@@ -496,7 +496,7 @@
                 "type": "null"
               }
             ],
-            "description": "The release channel whose web pin (``<channel>-web.json`` on the tier's update feed) selects the template tag to lease: the web user's own choice from the chrome's Settings. Unset or unknown means stable.",
+            "description": "The release channel whose web create pin (``<channel>-web-create.json`` on the tier's update feed) selects the template tag to lease: the web user's own choice from the chrome's Settings. Unset or unknown means stable.",
             "title": "Channel"
           },
           "color": {

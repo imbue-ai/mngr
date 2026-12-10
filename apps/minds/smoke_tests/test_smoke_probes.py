@@ -19,13 +19,15 @@ from pydantic import AnyUrl
 
 from imbue.minds.smoke_tests.accounts import origin_of
 from imbue.minds.smoke_tests.data_types import SmokeBackend
+from imbue.minds.smoke_tests.data_types import TemplatePinKind
 from imbue.minds.smoke_tests.feed import RELEASE_CHANNELS
 from imbue.minds.smoke_tests.feed import RELEASE_PLATFORMS
 from imbue.minds.smoke_tests.feed import RELEASE_VERSION_PATTERN
 from imbue.minds.smoke_tests.feed import TEMPLATE_RELEASE_TAG_PATTERN
+from imbue.minds.smoke_tests.feed import fetch_template_pin
 from imbue.minds.smoke_tests.feed import fetch_update_manifest
-from imbue.minds.smoke_tests.feed import fetch_web_channel_pin
 from imbue.minds.smoke_tests.feed import probe_artifact_status
+from imbue.minds.smoke_tests.feed import template_pin_urls
 from imbue.minds.smoke_tests.primitives import ReleaseChannelName
 from imbue.minds.smoke_tests.primitives import ReleasePlatformName
 
@@ -220,16 +222,19 @@ def test_channel_publishes_a_manifest_per_platform_whose_installers_download(
 
 
 @pytest.mark.timeout(_FEED_TEST_TIMEOUT_SECONDS)
+@pytest.mark.parametrize("kind", list(TemplatePinKind))
 @pytest.mark.parametrize("channel", RELEASE_CHANNELS)
-def test_web_channel_pins_a_template_release_tag(
-    backend: SmokeBackend, smoke_http_client: httpx2.Client, channel: ReleaseChannelName
+def test_template_pin_names_a_template_release_tag(
+    backend: SmokeBackend, smoke_http_client: httpx2.Client, channel: ReleaseChannelName, kind: TemplatePinKind
 ) -> None:
-    """Browser creates on the channel lease pool hosts baked at exactly one release tag, and its version matches."""
+    """Each pin names exactly one release tag (browser creates lease pool hosts baked at it, workspaces update to
+    it), and its version matches."""
     feed_base_url = _feed_base_url_or_skip(backend)
-    pin = fetch_web_channel_pin(smoke_http_client, feed_base_url, channel)
-    tag_match = TEMPLATE_RELEASE_TAG_PATTERN.match(str(pin.template_ref))
-    assert tag_match is not None, (channel, pin)
-    assert tag_match.group(1) == str(pin.version), (channel, pin)
+    for url in template_pin_urls(feed_base_url, channel, kind):
+        pin = fetch_template_pin(smoke_http_client, url)
+        tag_match = TEMPLATE_RELEASE_TAG_PATTERN.match(str(pin.template_ref))
+        assert tag_match is not None, (url, pin)
+        assert tag_match.group(1) == str(pin.version), (url, pin)
 
 
 @pytest.mark.timeout(_FEED_TEST_TIMEOUT_SECONDS)
@@ -258,8 +263,14 @@ def test_feed_serves_the_channels_this_checkout_declares(
             served_rollout = manifest.rollout_percentage if manifest.rollout_percentage is not None else 100
             assert served_rollout == entry["rollout_percentage"], (channel, platform_name, manifest)
 
-    for channel_name, entry in declared["web_channels"].items():
-        pin = fetch_web_channel_pin(smoke_http_client, feed_base_url, ReleaseChannelName(channel_name))
-        assert str(pin.template_ref) == entry["template_ref"], (
-            f"{channel_name}-web: the feed pins {pin.template_ref}, this checkout declares {entry['template_ref']}"
-        )
+    for table, kind in (
+        ("web_channels", TemplatePinKind.WEB_CREATE),
+        ("workspace_channels", TemplatePinKind.WORKSPACE_UPDATE),
+    ):
+        for channel_name, entry in declared[table].items():
+            for url in template_pin_urls(feed_base_url, ReleaseChannelName(channel_name), kind):
+                pin = fetch_template_pin(smoke_http_client, url)
+                assert str(pin.template_ref) == entry["template_ref"], (
+                    f"[{table}.{channel_name}]: {url} pins {pin.template_ref}, "
+                    f"this checkout declares {entry['template_ref']}"
+                )

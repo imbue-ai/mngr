@@ -208,7 +208,7 @@ is_enabled = true
 # Deliberately unadvertised for now: only people who know the /web URL use it.
 # No explicit pins: the template repo defaults to the canonical
 # default-workspace-template repo. The live template ref is the release feed's
-# `<channel>-web.json` (this tier's client.toml names the feed; the entries live
+# `<channel>-web-create.json` (this tier's client.toml names the feed; the entries live
 # in apps/minds/release-channels.toml [web_channels.*]), read by the connector
 # on every web create, so a promotion moves it without a deploy. The
 # deploy-time ref (the app's pinned release tag, FALLBACK_BRANCH in

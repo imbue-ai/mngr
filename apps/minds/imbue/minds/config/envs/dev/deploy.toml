@@ -239,7 +239,7 @@ is_enabled = false
 # dev pool is baked at (see `just pool-bake-from-worktree` / `pool-bake`):
 #   MINDS_WEB_TEMPLATE_REF=<branch-or-tag> uv run minds-admin env deploy
 # Dev envs publish no update feed, so this deploy-time ref is the live pin
-# (production's comes from the feed's `<channel>-web.json`).
+# (production's comes from the feed's `<channel>-web-create.json`).
 [web_workspaces]
 template_repo = "github.com/imbue-ai/default-workspace-template"
 # A sign-in sandbox's image is not set here: it is baked for the tier and
