@@ -21,6 +21,8 @@ from imbue.minds.smoke_tests.accounts import SMOKE_USER_AGENT
 from imbue.minds.smoke_tests.accounts import active_records_refusal
 from imbue.minds.smoke_tests.accounts import active_share_host_ids_of
 from imbue.minds.smoke_tests.accounts import active_workspace_records_of
+from imbue.minds.smoke_tests.accounts import backup_repository_workspace_ids_of
+from imbue.minds.smoke_tests.accounts import delete_destroyed_workspace_backups
 from imbue.minds.smoke_tests.accounts import held_workspaces_refusal
 from imbue.minds.smoke_tests.accounts import is_connector_unavailable
 from imbue.minds.smoke_tests.accounts import is_workspace_held_only_in_storage
@@ -40,6 +42,7 @@ from imbue.minds.smoke_tests.accounts import workspace_host_db_ids_of
 from imbue.minds.smoke_tests.accounts import workspace_records_of
 from imbue.minds.smoke_tests.accounts import write_persistent_account_credentials
 from imbue.minds.smoke_tests.data_types import SmokeAccountCredentials
+from imbue.minds.smoke_tests.data_types import SmokeBackupCleanup
 from imbue.minds.smoke_tests.primitives import PERSISTENT_ACCOUNT_EMAIL
 from imbue.minds.smoke_tests.primitives import SMOKE_ACCOUNT_EMAIL_ENV_VAR
 from imbue.minds.smoke_tests.primitives import SMOKE_ACCOUNT_PASSWORD_ENV_VAR
@@ -74,6 +77,8 @@ class _StandInConnector(http.server.ThreadingHTTPServer):
     def __init__(self, answer_by_route: Mapping[str, tuple[int, object]]) -> None:
         super().__init__(("127.0.0.1", 0), _StandInConnectorHandler)
         self.answer_by_route = dict(answer_by_route)
+        # Answers a route gives first, one per request, before it settles on its canned one.
+        self.earlier_answers_by_route: dict[str, list[tuple[int, object]]] = {}
         self.received: list[_ReceivedRequest] = []
 
     def url(self) -> AnyUrl:
@@ -96,7 +101,13 @@ class _StandInConnectorHandler(http.server.BaseHTTPRequestHandler):
             )
         )
         self.rfile.read(int(self.headers.get("Content-Length", "0")))
-        status, payload = server.answer_by_route.get(f"{self.command} {self.path}", (404, {"detail": "Not Found"}))
+        route = f"{self.command} {self.path}"
+        earlier_answers = server.earlier_answers_by_route.get(route, [])
+        status, payload = (
+            earlier_answers.pop(0)
+            if earlier_answers
+            else server.answer_by_route.get(route, (404, {"detail": "Not Found"}))
+        )
         body = json.dumps(payload).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -108,6 +119,9 @@ class _StandInConnectorHandler(http.server.BaseHTTPRequestHandler):
         self._answer()
 
     def do_POST(self) -> None:
+        self._answer()
+
+    def do_DELETE(self) -> None:
         self._answer()
 
     def log_message(self, format: str, *args: object) -> None:
@@ -152,6 +166,32 @@ def _records_listing(*records: Mapping[str, Any]) -> tuple[int, object]:
 _LOCAL_RECORD = _wire_record(_LOCAL_AGENT_ID, "active", "studio-smoke-discover-ab3e7a4d", "docker")
 _STUB_RECORD = _wire_record(_STUB_AGENT_ID, "active", "studio-smoke-stub-0c7d", "imbue_cloud_studio-smoke-persistent")
 _DESTROYED_RECORD = _wire_record(_DESTROYED_AGENT_ID, "destroyed", "studio-smoke-20261101t000000z-1f2e", "docker")
+# A repository whose workspace record is already gone, which only the store's own listing still names.
+_RECORDLESS_AGENT_ID = "agent-3c5a7e9f1b2d4f6a8c0e2a4c6e8f0b1d"
+_REPOSITORY_DELETED: tuple[int, object] = (200, {"status": "deleted"})
+_REPOSITORY_DELETING: tuple[int, object] = (202, {"status": "deleting", "remaining": True})
+_RECORD_REMOVED: tuple[int, object] = (200, {"status": "deleted"})
+# How the connector refuses to retire or remove the record of a workspace that still holds a pool lease.
+_LEASE_ACTIVE_REFUSAL: tuple[int, object] = (
+    409,
+    {
+        "detail": {
+            "code": "lease_active",
+            "message": f"workspace record {_STUB_AGENT_ID} still holds a cloud lease; destroy the workspace "
+            "instead of removing its record",
+        }
+    },
+)
+
+
+def _wire_repository(workspace_id: str) -> dict[str, Any]:
+    """One repository as the connector's ``RepositoryInfo`` serializes it."""
+    return {
+        "workspace_id": workspace_id,
+        "repository_url": f"rest:https://backups.example.test/c9c9ec51d266491fa8e11adba7c14718/{workspace_id}/",
+        "used_bytes": 94371840,
+        "created_at": "2026-10-15T17:02:14.000Z",
+    }
 
 
 def test_origin_of_drops_the_trailing_slash_so_a_route_can_be_appended() -> None:
@@ -502,17 +542,10 @@ def test_a_teardown_of_an_account_with_no_active_record_retires_nothing() -> Non
 def test_a_record_the_connector_will_not_retire_fails_the_teardown_with_its_reason_after_the_rest_are_retired() -> (
     None
 ):
-    lease_active = {
-        "detail": {
-            "code": "lease_active",
-            "message": f"workspace record {_STUB_AGENT_ID} still holds a cloud lease; destroy the workspace "
-            "instead of removing its record",
-        }
-    }
     answers = {
         "POST /auth/signin": _SIGNED_IN,
         "GET /sync/records": _records_listing(_STUB_RECORD, _LOCAL_RECORD),
-        f"POST /sync/records/by-workspace/{_STUB_AGENT_ID}/retire": (409, lease_active),
+        f"POST /sync/records/by-workspace/{_STUB_AGENT_ID}/retire": _LEASE_ACTIVE_REFUSAL,
         f"POST /sync/records/by-workspace/{_LOCAL_AGENT_ID}/retire": (200, {"status": "retired"}),
     }
     with _stand_in_connector(answers) as connector:
@@ -538,5 +571,197 @@ def test_a_teardown_never_retires_the_records_of_an_address_that_is_not_a_smoke_
     with _stand_in_connector(answers) as connector:
         with pytest.raises(SmokeAccountError, match="someone@imbue.com: not a smoke address"):
             retire_active_workspace_records(connector_url=connector.url(), credentials=credentials)
+
+    assert connector.received == []
+
+
+def test_a_repositories_listing_is_read_into_the_workspace_each_repository_backs_up() -> None:
+    payload = [_wire_repository(_RECORDLESS_AGENT_ID), _wire_repository(_DESTROYED_AGENT_ID)]
+
+    assert backup_repository_workspace_ids_of(payload) == (_RECORDLESS_AGENT_ID, _DESTROYED_AGENT_ID)
+    assert backup_repository_workspace_ids_of([]) == ()
+
+
+@pytest.mark.parametrize("payload", [{"repositories": []}, None, "not-a-listing"])
+def test_an_answer_that_is_no_list_of_repositories_is_refused_rather_than_read_as_an_empty_listing(
+    payload: object,
+) -> None:
+    with pytest.raises(SmokeAccountError, match="where a list of repositories was expected"):
+        backup_repository_workspace_ids_of(payload)
+
+
+@pytest.mark.parametrize(
+    ("unreadable_entry", "expected_problem"),
+    [
+        ({"repository_url": "rest:https://backups.example.test/u/w/"}, "workspace_id: Field required"),
+        ({"workspace_id": ""}, "workspace_id: String should have at least 1 character"),
+        ("not-a-repository", "entry: Input should be a valid dictionary"),
+    ],
+)
+def test_a_repository_that_cannot_be_read_fails_the_listing_rather_than_being_left_behind(
+    unreadable_entry: object, expected_problem: str
+) -> None:
+    with pytest.raises(SmokeAccountError) as raised:
+        backup_repository_workspace_ids_of([_wire_repository(_DESTROYED_AGENT_ID), unreadable_entry])
+
+    message = str(raised.value)
+    assert "Repository 2 of the 2 that GET /backups/repositories listed could not be read" in message
+    assert expected_problem in message
+
+
+def test_a_teardown_deletes_every_repository_the_store_lists_and_removes_only_the_destroyed_records() -> None:
+    answers = {
+        "POST /auth/signin": _SIGNED_IN,
+        "GET /backups/repositories": (
+            200,
+            [_wire_repository(_RECORDLESS_AGENT_ID), _wire_repository(_DESTROYED_AGENT_ID)],
+        ),
+        f"DELETE /backups/repositories/{_RECORDLESS_AGENT_ID}": _REPOSITORY_DELETED,
+        f"DELETE /backups/repositories/{_DESTROYED_AGENT_ID}": _REPOSITORY_DELETED,
+        "GET /sync/records": _records_listing(_LOCAL_RECORD, _DESTROYED_RECORD),
+        f"DELETE /sync/records/by-workspace/{_DESTROYED_AGENT_ID}": _RECORD_REMOVED,
+        f"DELETE /sync/records/by-workspace/{_LOCAL_AGENT_ID}": _RECORD_REMOVED,
+    }
+    with _stand_in_connector(answers) as connector:
+        cleanup = delete_destroyed_workspace_backups(
+            connector_url=connector.url(), credentials=_PERSISTENT_CREDENTIALS
+        )
+
+    assert cleanup == SmokeBackupCleanup(
+        deleted_repository_workspace_ids=(_RECORDLESS_AGENT_ID, _DESTROYED_AGENT_ID),
+        removed_record_workspace_ids=(_DESTROYED_AGENT_ID,),
+    )
+    # The repositories go before the records, and the record still active is left for its own refusal.
+    assert connector.received_routes() == [
+        "POST /auth/signin",
+        "GET /backups/repositories",
+        f"DELETE /backups/repositories/{_RECORDLESS_AGENT_ID}",
+        f"DELETE /backups/repositories/{_DESTROYED_AGENT_ID}",
+        "GET /sync/records",
+        f"DELETE /sync/records/by-workspace/{_DESTROYED_AGENT_ID}",
+    ]
+    assert {request.user_agent for request in connector.received} == {SMOKE_USER_AGENT}
+    assert [request.authorization for request in connector.received[1:]] == [f"Bearer {_ACCESS_TOKEN}"] * 5
+
+
+def test_a_teardown_of_an_account_with_no_backup_and_no_destroyed_record_deletes_nothing() -> None:
+    answers = {
+        "POST /auth/signin": _SIGNED_IN,
+        "GET /backups/repositories": (200, []),
+        "GET /sync/records": _records_listing(),
+    }
+    with _stand_in_connector(answers) as connector:
+        cleanup = delete_destroyed_workspace_backups(
+            connector_url=connector.url(), credentials=_PERSISTENT_CREDENTIALS
+        )
+
+    assert cleanup == SmokeBackupCleanup(deleted_repository_workspace_ids=(), removed_record_workspace_ids=())
+    assert connector.received_routes() == ["POST /auth/signin", "GET /backups/repositories", "GET /sync/records"]
+
+
+def test_a_repository_the_connector_is_still_emptying_is_asked_for_again_until_it_is_gone() -> None:
+    delete_route = f"DELETE /backups/repositories/{_DESTROYED_AGENT_ID}"
+    answers = {
+        "POST /auth/signin": _SIGNED_IN,
+        "GET /backups/repositories": (200, [_wire_repository(_DESTROYED_AGENT_ID)]),
+        delete_route: _REPOSITORY_DELETED,
+        "GET /sync/records": _records_listing(),
+    }
+    with _stand_in_connector(answers) as connector:
+        connector.earlier_answers_by_route[delete_route] = [_REPOSITORY_DELETING, _REPOSITORY_DELETING]
+        cleanup = delete_destroyed_workspace_backups(
+            connector_url=connector.url(), credentials=_PERSISTENT_CREDENTIALS
+        )
+
+    assert cleanup.deleted_repository_workspace_ids == (_DESTROYED_AGENT_ID,)
+    assert connector.received_routes().count(delete_route) == 3
+
+
+def test_a_repository_the_connector_never_finishes_emptying_fails_the_teardown_instead_of_asking_forever() -> None:
+    delete_route = f"DELETE /backups/repositories/{_DESTROYED_AGENT_ID}"
+    answers = {
+        "POST /auth/signin": _SIGNED_IN,
+        "GET /backups/repositories": (200, [_wire_repository(_DESTROYED_AGENT_ID)]),
+        delete_route: _REPOSITORY_DELETING,
+        "GET /sync/records": _records_listing(),
+    }
+    with _stand_in_connector(answers) as connector:
+        with pytest.raises(SmokeAccountError, match="still reported objects remaining after 50 calls"):
+            delete_destroyed_workspace_backups(connector_url=connector.url(), credentials=_PERSISTENT_CREDENTIALS)
+
+    assert connector.received_routes().count(delete_route) == 50
+
+
+def test_a_backup_the_connector_will_not_delete_fails_the_teardown_with_its_reason_after_the_rest_are_deleted() -> (
+    None
+):
+    workspace_active = {
+        "detail": {
+            "code": "workspace_active",
+            "message": f"workspace {_STUB_AGENT_ID} is still active; destroy it before deleting its backups",
+        }
+    }
+    answers = {
+        "POST /auth/signin": _SIGNED_IN,
+        "GET /backups/repositories": (200, [_wire_repository(_STUB_AGENT_ID), _wire_repository(_DESTROYED_AGENT_ID)]),
+        f"DELETE /backups/repositories/{_STUB_AGENT_ID}": (409, workspace_active),
+        f"DELETE /backups/repositories/{_DESTROYED_AGENT_ID}": _REPOSITORY_DELETED,
+        "GET /sync/records": _records_listing(_STUB_RECORD, _DESTROYED_RECORD),
+        f"DELETE /sync/records/by-workspace/{_DESTROYED_AGENT_ID}": _RECORD_REMOVED,
+    }
+    with _stand_in_connector(answers) as connector:
+        with pytest.raises(SmokeAccountError) as raised:
+            delete_destroyed_workspace_backups(connector_url=connector.url(), credentials=_PERSISTENT_CREDENTIALS)
+
+    message = str(raised.value)
+    assert "Could not delete 1 workspace backup(s) or destroyed record(s)" in message
+    assert f"repository {_STUB_AGENT_ID}" in message
+    assert "answered 409" in message
+    assert "workspace_active" in message
+    assert f"Deleted 1 repositor(ies) [{_DESTROYED_AGENT_ID}]" in message
+    assert f"removed 1 record(s) [{_DESTROYED_AGENT_ID}]" in message
+    assert connector.received_routes()[-1] == f"DELETE /sync/records/by-workspace/{_DESTROYED_AGENT_ID}"
+
+
+def test_a_destroyed_record_the_connector_will_not_remove_fails_the_teardown_with_its_reason_after_the_rest_are_removed() -> (
+    None
+):
+    leased_destroyed_record = _wire_record(
+        _STUB_AGENT_ID, "destroyed", "studio-smoke-stub-0c7d", "imbue_cloud_studio-smoke-persistent"
+    )
+    answers = {
+        "POST /auth/signin": _SIGNED_IN,
+        "GET /backups/repositories": (200, []),
+        "GET /sync/records": _records_listing(leased_destroyed_record, _DESTROYED_RECORD),
+        f"DELETE /sync/records/by-workspace/{_STUB_AGENT_ID}": _LEASE_ACTIVE_REFUSAL,
+        f"DELETE /sync/records/by-workspace/{_DESTROYED_AGENT_ID}": _RECORD_REMOVED,
+    }
+    with _stand_in_connector(answers) as connector:
+        with pytest.raises(SmokeAccountError) as raised:
+            delete_destroyed_workspace_backups(connector_url=connector.url(), credentials=_PERSISTENT_CREDENTIALS)
+
+    message = str(raised.value)
+    assert "Could not delete 1 workspace backup(s) or destroyed record(s)" in message
+    assert (
+        f"record {_STUB_AGENT_ID} ('studio-smoke-stub-0c7d', provider 'imbue_cloud_studio-smoke-persistent')"
+        in message
+    )
+    assert "answered 409" in message
+    assert "lease_active" in message
+    assert f"removed 1 record(s) [{_DESTROYED_AGENT_ID}]" in message
+    assert connector.received_routes()[-1] == f"DELETE /sync/records/by-workspace/{_DESTROYED_AGENT_ID}"
+
+
+def test_a_teardown_never_deletes_the_backups_of_an_address_that_is_not_a_smoke_account_s() -> None:
+    credentials = SmokeAccountCredentials(email=NonEmptyStr("someone@imbue.com"), password=SecretStr("pw"))
+    answers = {
+        "POST /auth/signin": _SIGNED_IN,
+        "GET /backups/repositories": (200, [_wire_repository(_DESTROYED_AGENT_ID)]),
+        f"DELETE /backups/repositories/{_DESTROYED_AGENT_ID}": _REPOSITORY_DELETED,
+        "GET /sync/records": _records_listing(_DESTROYED_RECORD),
+    }
+    with _stand_in_connector(answers) as connector:
+        with pytest.raises(SmokeAccountError, match="someone@imbue.com: not a smoke address"):
+            delete_destroyed_workspace_backups(connector_url=connector.url(), credentials=credentials)
 
     assert connector.received == []

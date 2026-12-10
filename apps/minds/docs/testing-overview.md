@@ -394,7 +394,11 @@ never delete resources and the cleanup happens regardless of what the test did:
 - **`teardown`** runs regardless: it releases any workspaces the run's accounts
   still hold, stopped ones included, turns off any shares left on, retires any
   workspace record the accounts still have active after that (one no pool lease
-  backs, which a release would not reach), deletes the throwaway account (through
+  backs, which a release would not reach), deletes every backup repository the
+  accounts hold and removes their destroyed workspace records (a destroyed
+  workspace's backup is kept thirty days and holds one of the plan's repository
+  slots, so the persistent account would otherwise reach its cap and have every
+  later create evict a backup first), deletes the throwaway account (through
   the connector's own `DELETE /account`, as its holder), deletes the mail.tm inbox and the per-run Vault
   path, and sweeps stale smoke resources from earlier runs by their
   `studio-smoke-` prefix.
@@ -469,7 +473,8 @@ of a workspace no lease backs (one created on someone's own machine while
 signed in as the account) shows up in that second read alone. A record the
 suite cannot read fails the check as well, since it may be an active one.
 `just minds-smoke-teardown` clears both: it releases the leases, then retires
-whatever records are still active. On the sign-in
+whatever records are still active, and then deletes the backups the destroyed
+workspaces left. On the sign-in
 page the suite unticks "Help improve Studio" (a test run is not a user's
 install), presses Sign in, which records that answer, and completes the hosted
 sign-in the modal offers in its own headless Chromium.
@@ -805,7 +810,8 @@ the start restores it from object storage); a
 passing journey destroys its workspace and turns its share off itself. After a
 failed run, `just minds-smoke-teardown` releases whatever the manifest and the
 two accounts still hold, turns off their shares, retires the workspace records
-they still have active, deletes the throwaway account
+they still have active, deletes the backups their destroyed workspaces left,
+deletes the throwaway account
 and its mailbox, and sweeps `studio-smoke-` accounts older than a day. A fixture
 whose input is missing skips and names the input. Screenshots land under
 `.test_output/smoke/<test name>/`, and the run manifest at
@@ -840,9 +846,9 @@ tier) and the dev-checkout build. What differs from a tier:
   `origin` remote at its current branch, which leases a baked row on the fast
   path, and the first run's own create still goes to Imbue Cloud.
 - The probes. A dev env declares no `[origins]` block and publishes no release
-  feed, so the legacy-hosts probe and the seven feed probes skip, and the web
-  chrome probe runs against the connector's own host, which serves the chrome
-  there.
+  feed, so the legacy-hosts probe, the one-host redirect probe and the ten
+  feed probes skip, and the web chrome probe runs against the connector's own
+  host, which serves the chrome there.
 - The display. On a Linux desktop the app opens its window on `DISPLAY`; run
   the recipe under `env -u DISPLAY` to have the suite start an Xvfb of its own.
 

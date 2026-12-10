@@ -275,6 +275,17 @@ class SmokeRunManifestEntry(FrozenModel):
     created_at: datetime = Field(description="When the test created it (timezone-aware UTC).")
 
 
+class SmokeBackupCleanup(FrozenModel):
+    """What a teardown removed of the backups a smoke account's destroyed workspaces left behind."""
+
+    deleted_repository_workspace_ids: tuple[str, ...] = Field(
+        description="The workspace id of every backup repository it deleted."
+    )
+    removed_record_workspace_ids: tuple[str, ...] = Field(
+        description="The workspace id of every destroyed workspace record it removed."
+    )
+
+
 class SmokeAccountDeletionReport(FrozenModel):
     """What the connector's finalize step reported for one account.
 
