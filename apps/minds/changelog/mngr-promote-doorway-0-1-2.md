@@ -1,0 +1,1 @@
+Doorway 0.1.2 is promoted to the `stable`, `beta` and `alpha` channels in `apps/minds/release-channels.toml`, with the digests of its packages. It loads latchkey 3.32.0 with detent 1.19.0, which the GitHub app sign-in needs. A machine takes it when its workspace is updated to a template release that names it.
