@@ -51,6 +51,8 @@ STATUSLINE_PAYLOAD_FIELD_PATHS: Final[tuple[tuple[str, ...], ...]] = (
 
 # CortexStepStatus / CortexStepSource values used by the builders.
 STATUS_DONE = 3
+STATUS_CANCELED = 6
+STATUS_ERROR = 7
 STATUS_GENERATING = 8
 SOURCE_MODEL = 2
 SOURCE_USER_EXPLICIT = 4
@@ -80,10 +82,62 @@ def _len_field(field: int, payload: bytes) -> bytes:
     return _tag(field, 2) + _varint(len(payload)) + payload
 
 
-def _metadata(source: int, seconds: int) -> bytes:
-    # CortexStepMetadata: created_at (f1, a Timestamp whose f1 is seconds) and source (f3).
-    created_at = _varint_field(1, seconds)
-    return _len_field(1, created_at) + _varint_field(3, source)
+def _signed_varint_field(field: int, value: int) -> bytes:
+    unsigned = value + (1 << 64) if value < 0 else value
+    return _varint_field(field, unsigned)
+
+
+def _chat_tool_call_blob(name: str, args: str, call_id: str = "") -> bytes:
+    blob = _len_field(2, name.encode()) + _len_field(3, args.encode())
+    if call_id:
+        blob = _len_field(1, call_id.encode()) + blob
+    return blob
+
+
+def _model_usage_blob(usage: Mapping[str, object]) -> bytes:
+    blob = b""
+    field_map = (
+        ("input_tokens", 2),
+        ("output_tokens", 3),
+        ("cache_write_tokens", 4),
+        ("cache_read_tokens", 5),
+        ("thinking_output_tokens", 9),
+        ("response_output_tokens", 10),
+    )
+    for key, field_num in field_map:
+        raw_val = usage.get(key)
+        if isinstance(raw_val, int) and raw_val > 0:
+            blob += _varint_field(field_num, raw_val)
+    msg_id = usage.get("message_id")
+    if isinstance(msg_id, str) and msg_id:
+        blob += _len_field(7, msg_id.encode())
+    return blob
+
+
+def _metadata(
+    source: int,
+    seconds: int,
+    *,
+    tool_call: bytes | None = None,
+    model_usage: bytes | None = None,
+    metadata_index: int | None = None,
+    model_info_name: str = "",
+) -> bytes:
+    blob = b""
+    if seconds:
+        blob += _len_field(1, _varint_field(1, seconds))
+    if source:
+        blob += _varint_field(3, source)
+    if tool_call is not None:
+        blob += _len_field(4, tool_call)
+    if model_usage is not None:
+        blob += _len_field(9, model_usage)
+    if metadata_index is not None:
+        source_info = _varint_field(3, metadata_index) if metadata_index else b""
+        blob += _len_field(20, source_info)
+    if model_info_name:
+        blob += _len_field(24, _len_field(8, model_info_name.encode()))
+    return blob
 
 
 def step_blob(
@@ -92,15 +146,21 @@ def step_blob(
     *,
     source: int = 0,
     seconds: int = 0,
+    metadata_bytes: bytes | None = None,
     content_field: int | None = None,
     content: bytes = b"",
+    extra_fields: bytes = b"",
 ) -> bytes:
-    """Encode a ``gemini_coder.Step`` with type/status, optional metadata, and one content sub-message."""
+    """Encode a ``gemini_coder.Step`` with type/status, optional metadata, and content sub-messages."""
     blob = _varint_field(1, step_type) + _varint_field(4, status)
-    if source or seconds:
-        blob += _len_field(5, _metadata(source, seconds))
+    resolved_metadata = (
+        metadata_bytes if metadata_bytes is not None else (_metadata(source, seconds) if (source or seconds) else None)
+    )
+    if resolved_metadata is not None:
+        blob += _len_field(5, resolved_metadata)
     if content_field is not None:
         blob += _len_field(content_field, content)
+    blob += extra_fields
     return blob
 
 
@@ -114,22 +174,125 @@ def assistant_step(
     response: str,
     *,
     thinking: str = "",
-    tool_calls: tuple[tuple[str, str], ...] = (),
+    tool_calls: tuple[tuple[str, str] | tuple[str, str, str], ...] = (),
+    usage: Mapping[str, object] | None = None,
+    metadata_index: int | None = None,
+    model_info_name: str = "",
     status: int = STATUS_DONE,
     seconds: int = 0,
 ) -> bytes:
     """A PLANNER_RESPONSE step (type 15).
 
-    ``response`` is f20.f1, ``thinking`` f20.f3, and each ``(name, args)`` in ``tool_calls``
-    is a repeated ChatToolCall (f20.f7) with name (f2) and args (f3).
+    ``response`` is f20.f1, ``thinking`` f20.f3, and each entry in ``tool_calls`` is either
+    ``(name, args)`` or ``(call_id, name, args)`` encoded as a repeated ``ChatToolCall`` (f20.f7).
     """
     inner = _len_field(1, response.encode())
     if thinking:
         inner += _len_field(3, thinking.encode())
-    for name, args in tool_calls:
-        call = _len_field(2, name.encode()) + _len_field(3, args.encode())
+    for spec in tool_calls:
+        if len(spec) == 2:
+            name, args = spec
+            call = _chat_tool_call_blob(name, args)
+        else:
+            call_id, name, args = spec
+            call = _chat_tool_call_blob(name, args, call_id=call_id)
         inner += _len_field(7, call)
-    return step_blob(15, status, source=SOURCE_MODEL, seconds=seconds, content_field=20, content=inner)
+    meta = _metadata(
+        SOURCE_MODEL,
+        seconds,
+        model_usage=_model_usage_blob(usage) if usage is not None else None,
+        metadata_index=metadata_index,
+        model_info_name=model_info_name,
+    )
+    return step_blob(15, status, metadata_bytes=meta, content_field=20, content=inner)
+
+
+def generic_tool_step(
+    result_text: str,
+    *,
+    call_id: str = "",
+    tool_name: str = "run_command",
+    tool_args: str = "{}",
+    status: int = STATUS_DONE,
+    seconds: int = 0,
+    error_short: str = "",
+    error_full: str = "",
+    run_command_exit_code: int | None = None,
+    run_command_timed_out: bool = False,
+    run_command_exit_code_unknown: bool = False,
+) -> bytes:
+    """A GENERIC tool-result step (type 132) carrying ``metadata.tool_call`` and ``generic.result``."""
+    call_blob = _chat_tool_call_blob(tool_name, tool_args, call_id=call_id) if (call_id or tool_name) else None
+    meta = _metadata(SOURCE_MODEL, seconds, tool_call=call_blob)
+    result_msg = _len_field(1, result_text.encode()) if result_text else b""
+    if run_command_exit_code is not None or run_command_timed_out or run_command_exit_code_unknown:
+        rc_blob = b""
+        if run_command_exit_code:
+            rc_blob += _signed_varint_field(1, run_command_exit_code)
+        if run_command_timed_out:
+            rc_blob += _varint_field(2, 1)
+        if run_command_exit_code_unknown:
+            rc_blob += _varint_field(8, 1)
+        any_blob = _len_field(1, b"type.googleapis.com/exa.cortex.core.tools.RunCommand") + _len_field(2, rc_blob)
+        result_msg += _len_field(6, any_blob)
+    generic_msg = _len_field(2, result_msg)
+    extra = _step_error_field(error_short, error_full)
+    return step_blob(132, status, metadata_bytes=meta, content_field=140, content=generic_msg, extra_fields=extra)
+
+
+def _step_error_field(error_short: str, error_full: str) -> bytes:
+    """``Step.error`` (f31), a ``CortexErrorDetails`` with short_error (f2) and full_error (f3); empty when both are."""
+    if not (error_short or error_full):
+        return b""
+    err_details = b""
+    if error_short:
+        err_details += _len_field(2, error_short.encode())
+    if error_full:
+        err_details += _len_field(3, error_full.encode())
+    return _len_field(31, err_details)
+
+
+def tool_call_step(
+    step_type: int,
+    *,
+    call_id: str = "",
+    tool_name: str = "",
+    status: int = STATUS_DONE,
+    error_short: str = "",
+) -> bytes:
+    """A non-GENERIC step carrying an optional ``metadata.tool_call`` and ``Step.error``, with no content sub-message."""
+    call_blob = _chat_tool_call_blob(tool_name, "{}", call_id=call_id) if (call_id or tool_name) else None
+    meta = _metadata(SOURCE_MODEL, 0, tool_call=call_blob)
+    return step_blob(step_type, status, metadata_bytes=meta, extra_fields=_step_error_field(error_short, ""))
+
+
+def generator_metadata_blob(
+    *,
+    response_model: str = "",
+    model_display_name: str = "",
+    step_indices: tuple[int, ...] = (),
+    packed_step_indices: bool = True,
+    thinking_level: int | None = None,
+    message_id: str = "",
+) -> bytes:
+    """A ``CortexStepGeneratorMetadata`` blob stored in ``gen_metadata.data``."""
+    chat_model = b""
+    if message_id:
+        chat_model += _len_field(4, _len_field(7, message_id.encode()))
+    if thinking_level is not None:
+        chat_model += _len_field(15, _varint_field(19, thinking_level))
+    if response_model:
+        chat_model += _len_field(19, response_model.encode())
+    if model_display_name:
+        chat_model += _len_field(21, model_display_name.encode())
+    blob = _len_field(1, chat_model)
+    if step_indices:
+        if packed_step_indices:
+            blob += _len_field(2, b"".join(_varint(i) for i in step_indices))
+        else:
+            for idx in step_indices:
+                blob += _varint_field(2, idx)
+    return blob
 
 
 def error_step(text: str, *, status: int = STATUS_DONE, seconds: int = 0) -> bytes:
@@ -143,17 +306,48 @@ def error_step(text: str, *, status: int = STATUS_DONE, seconds: int = 0) -> byt
     return step_blob(17, status, source=SOURCE_SYSTEM, seconds=seconds, content_field=24, content=inner)
 
 
-def make_conversation_db(path: Path, rows: list[tuple[int, int, int, bytes]]) -> None:
-    """Create a minimal agy ``steps`` table at ``path`` from ``(idx, step_type, status, payload)`` rows."""
+def make_conversation_db(
+    path: Path,
+    rows: list[tuple[int, int, int, bytes]],
+    *,
+    gen_metadata_rows: list[tuple[int, bytes]] | None = None,
+) -> None:
+    """Create a minimal agy ``steps`` (and optional ``gen_metadata``) SQLite db at ``path``."""
     connection = sqlite3.connect(path)
     try:
         connection.execute(
             "CREATE TABLE steps (idx integer, step_type integer, status integer, step_payload blob, PRIMARY KEY (idx))"
         )
         connection.executemany("INSERT INTO steps (idx, step_type, status, step_payload) VALUES (?, ?, ?, ?)", rows)
+        if gen_metadata_rows is not None:
+            connection.execute("CREATE TABLE gen_metadata (idx integer, data blob, size integer, PRIMARY KEY (idx))")
+            connection.executemany(
+                "INSERT INTO gen_metadata (idx, data, size) VALUES (?, ?, ?)",
+                [(idx, blob, len(blob)) for idx, blob in gen_metadata_rows],
+            )
         connection.commit()
     finally:
         connection.close()
+
+
+def make_agent_conversation(
+    tmp_path: Path,
+    conv_id: str,
+    rows: list[tuple[int, int, int, bytes]],
+    *,
+    gen_metadata_rows: list[tuple[int, bytes]] | None = None,
+) -> tuple[Path, Path]:
+    """Create an agent state dir and agy app-data dir holding one conversation db and its ids file.
+
+    Returns ``(state_dir, app_data_dir)``, the two directories ``decode_agy_transcript.run_once`` reads.
+    """
+    state_dir = tmp_path / "state"
+    app_data_dir = tmp_path / "appdata"
+    (app_data_dir / "conversations").mkdir(parents=True)
+    state_dir.mkdir(parents=True)
+    make_conversation_db(app_data_dir / "conversations" / f"{conv_id}.db", rows, gen_metadata_rows=gen_metadata_rows)
+    (state_dir / "antigravity_conversation_ids").write_text(conv_id + "\n")
+    return state_dir, app_data_dir
 
 
 def transcript_event(
@@ -166,7 +360,13 @@ def transcript_event(
     # Deliberately untyped: tests seed malformed raw-stream shapes through these too.
     content: Any = None,
     tool_calls: list[Any] | None = None,
+    tool_call: Any = None,
     thinking: str | None = None,
+    model_name: Any = None,
+    reasoning_effort: Any = None,
+    usage: Any = None,
+    exit_code: Any = None,
+    timed_out: Any = None,
     status: str = "DONE",
 ) -> dict[str, Any]:
     """One raw-transcript event, including the ``_mngr_conv_id`` the streamer adds."""
@@ -182,8 +382,20 @@ def transcript_event(
         body["content"] = content
     if tool_calls is not None:
         body["tool_calls"] = tool_calls
+    if tool_call is not None:
+        body["tool_call"] = tool_call
     if thinking is not None:
         body["thinking"] = thinking
+    if model_name is not None:
+        body["model_name"] = model_name
+    if reasoning_effort is not None:
+        body["reasoning_effort"] = reasoning_effort
+    if usage is not None:
+        body["usage"] = usage
+    if exit_code is not None:
+        body["exit_code"] = exit_code
+    if timed_out is not None:
+        body["timed_out"] = timed_out
     return body
 
 
@@ -227,6 +439,32 @@ def code_action_event(conv_id: str, step_index: int, content: Any, status: str =
         type_="CODE_ACTION",
         content=content,
         status=status,
+    )
+
+
+def generic_tool_event(
+    conv_id: str,
+    step_index: int,
+    content: Any,
+    *,
+    call_id: str = "",
+    tool_name: str = "run_command",
+    tool_args: str = "{}",
+    status: str = "DONE",
+    **kwargs: Any,
+) -> dict[str, Any]:
+    tool_call: dict[str, Any] = {"name": tool_name, "args": tool_args}
+    if call_id:
+        tool_call["id"] = call_id
+    return transcript_event(
+        conv_id=conv_id,
+        step_index=step_index,
+        source="MODEL",
+        type_="GENERIC",
+        content=content,
+        tool_call=tool_call,
+        status=status,
+        **kwargs,
     )
 
 

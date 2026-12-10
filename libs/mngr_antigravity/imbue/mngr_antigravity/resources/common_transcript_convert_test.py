@@ -13,11 +13,23 @@ from typing import Any
 
 from imbue.mngr.agents.common_transcript_records import PINNED_ATIF_SCHEMA_VERSION
 from imbue.mngr.agents.common_transcript_records import validate_common_transcript_record
+from imbue.mngr.agents.trajectory_build import TrajectoryEnrichment
+from imbue.mngr.agents.trajectory_build import build_trajectory_from_records
+from imbue.mngr.agents.trajectory_build import parse_stream_content
 from imbue.mngr_antigravity.resources import common_transcript_convert
+from imbue.mngr_antigravity.resources import decode_agy_transcript
+from imbue.mngr_antigravity.resources.testing import STATUS_ERROR
+from imbue.mngr_antigravity.resources.testing import assistant_step as _assistant_step
 from imbue.mngr_antigravity.resources.testing import code_action_event as _code_action
 from imbue.mngr_antigravity.resources.testing import conversation_history_event as _conversation_history
+from imbue.mngr_antigravity.resources.testing import generator_metadata_blob as _gen_meta
+from imbue.mngr_antigravity.resources.testing import generic_tool_event as _generic_tool
+from imbue.mngr_antigravity.resources.testing import generic_tool_step as _generic_tool_step
+from imbue.mngr_antigravity.resources.testing import make_agent_conversation as _setup
 from imbue.mngr_antigravity.resources.testing import planner_response_event as _planner_response
+from imbue.mngr_antigravity.resources.testing import transcript_event as _make_event
 from imbue.mngr_antigravity.resources.testing import user_input_event as _user_input
+from imbue.mngr_antigravity.resources.testing import user_step as _user_step
 
 
 def _write(input_file: Path, lines: list[Any]) -> None:
@@ -282,6 +294,48 @@ def test_code_action_without_preceding_tool_call_is_dropped(tmp_path: Path) -> N
     assert common_transcript_convert.convert(str(in_f), str(out_f)) == 0
 
 
+def test_code_action_after_a_native_id_result_does_not_reanswer_the_same_call(tmp_path: Path) -> None:
+    in_f, out_f = tmp_path / "in.jsonl", tmp_path / "out.jsonl"
+    _write(
+        in_f,
+        [
+            _planner_response("c1", 1, tool_calls=[{"id": "call_1", "name": "run_command", "args": "{}"}]),
+            _generic_tool("c1", 2, "done", call_id="call_1"),
+            _code_action("c1", 3, "stray"),
+        ],
+    )
+    common_transcript_convert.convert(str(in_f), str(out_f))
+    observations = _observations(out_f)
+    assert [o["results"][0]["source_call_id"] for o in observations] == ["call_1"]
+    assert observations[0]["results"][0]["content"] == "done"
+
+
+def test_non_generic_record_carrying_a_tool_call_id_pairs_as_a_tool_result(tmp_path: Path) -> None:
+    in_f, out_f = tmp_path / "in.jsonl", tmp_path / "out.jsonl"
+    _write(
+        in_f,
+        [
+            _planner_response("c1", 1, tool_calls=[{"id": "call_edit", "name": "edit_file", "args": "{}"}]),
+            _make_event(
+                conv_id="c1",
+                step_index=2,
+                source="MODEL",
+                type_="STEP_TYPE_999",
+                content="denied",
+                tool_call={"id": "call_edit"},
+                status="ERROR",
+            ),
+        ],
+    )
+    common_transcript_convert.convert(str(in_f), str(out_f))
+    (observation,) = _observations(out_f)
+    (result,) = observation["results"]
+    assert result["source_call_id"] == "call_edit"
+    assert result["content"] == "denied"
+    assert result["extra"]["tool_name"] == "edit_file"
+    assert result["extra"]["is_error"] is True
+
+
 def test_unknown_source_type_is_dropped(tmp_path: Path) -> None:
     in_f, out_f = tmp_path / "in.jsonl", tmp_path / "out.jsonl"
     _write(in_f, [_conversation_history("c1", 0)])
@@ -373,3 +427,239 @@ def test_non_utf8_byte_in_input_does_not_abort(tmp_path: Path) -> None:
     in_f.write_bytes(b"\xff\xfe garbage byte line\n" + valid_line + b"\n")
     assert common_transcript_convert.convert(str(in_f), str(out_f)) == 2
     assert _steps(out_f)[0]["message"] == "real"
+
+
+def test_generic_tool_steps_pair_multiple_parallel_calls_by_native_id_across_passes(tmp_path: Path) -> None:
+    in_f, out_f = tmp_path / "in.jsonl", tmp_path / "out.jsonl"
+    planner = _planner_response(
+        "c1",
+        1,
+        text="checking two files",
+        tool_calls=[
+            {"id": "call_a", "name": "read_file", "args": '{"Path":"a.txt"}'},
+            {"id": "call_b", "name": "run_command", "args": '{"CommandLine":"echo ok"}'},
+        ],
+    )
+    _write(in_f, [planner])
+    assert common_transcript_convert.convert(str(in_f), str(out_f)) == 2
+    step = _steps(out_f)[0]
+    assert [tc["tool_call_id"] for tc in step["tool_calls"]] == ["call_a", "call_b"]
+
+    # Results arrive in reverse call order on a subsequent incremental pass, and call_b's
+    # GENERIC event omits tool_call.name so the converter recovers it from call_b's registration.
+    _write(
+        in_f,
+        [
+            planner,
+            _generic_tool("c1", 2, "ok\n", call_id="call_b", tool_name="", exit_code=0),
+            _generic_tool("c1", 3, "contents of a", call_id="call_a", tool_name="read_file"),
+        ],
+    )
+    assert common_transcript_convert.convert(str(in_f), str(out_f)) == 2
+
+    obs = _observations(out_f)
+    assert len(obs) == 2
+    assert obs[0]["results"] == [
+        {
+            "source_call_id": "call_b",
+            "content": "ok\n",
+            "extra": {
+                "is_error": False,
+                "tool_name": "run_command",
+                "conversation_id": "c1",
+                "step_index": 2,
+                "exit_code": 0,
+            },
+        }
+    ]
+    assert obs[1]["results"] == [
+        {
+            "source_call_id": "call_a",
+            "content": "contents of a",
+            "extra": {
+                "is_error": False,
+                "tool_name": "read_file",
+                "conversation_id": "c1",
+                "step_index": 3,
+            },
+        }
+    ]
+    _assert_all_conform(_records(out_f))
+
+
+def test_generic_tool_step_marks_nonzero_exit_code_and_timeout_as_errors(tmp_path: Path) -> None:
+    in_f, out_f = tmp_path / "in.jsonl", tmp_path / "out.jsonl"
+    _write(
+        in_f,
+        [
+            _planner_response(
+                "c1",
+                1,
+                tool_calls=[
+                    {"id": "call_fail", "name": "run_command", "args": '{"CommandLine":"diag-missing"}'},
+                    {"id": "call_timeout", "name": "run_command", "args": '{"CommandLine":"sleep 99"}'},
+                    {"name": "read_file", "args": '{"Path":"legacy"}'},
+                ],
+            ),
+            # agy marks a completed shell invocation with a non-zero exit code as status DONE;
+            # RunCommand.exit_code surfaces the command failure as is_error=True.
+            _generic_tool("c1", 2, "Command exited with code 127.", call_id="call_fail", exit_code=127),
+            _generic_tool("c1", 3, "Timed out.", call_id="call_timeout", timed_out=True),
+            # A GENERIC event whose tool_call lacks a native id falls back to the pending turn call.
+            _generic_tool("c1", 4, "legacy body", call_id="", tool_name=""),
+        ],
+    )
+    common_transcript_convert.convert(str(in_f), str(out_f))
+    obs = _observations(out_f)
+    assert len(obs) == 3
+    assert obs[0]["results"][0]["extra"]["is_error"] is True
+    assert obs[0]["results"][0]["extra"]["exit_code"] == 127
+    assert obs[1]["results"][0]["extra"]["is_error"] is True
+    assert obs[2]["results"][0]["source_call_id"] == "c1-1-tc2"
+    assert obs[2]["results"][0]["extra"]["tool_name"] == "read_file"
+    _assert_all_conform(_records(out_f))
+
+
+def test_planner_response_stamps_model_name_effort_message_id_and_cache_inclusive_metrics(tmp_path: Path) -> None:
+    in_f, out_f = tmp_path / "in.jsonl", tmp_path / "out.jsonl"
+    _write(
+        in_f,
+        [
+            _planner_response(
+                "c1",
+                1,
+                text="measured reply",
+                model_name="gemini-4-carbon",
+                reasoning_effort="high",
+                usage={
+                    "input_tokens": 1000,
+                    "output_tokens": 250,
+                    "cache_read_tokens": 3000,
+                    "cache_write_tokens": 400,
+                    "thinking_output_tokens": 150,
+                    "message_id": "msg-abc",
+                },
+            ),
+            # Empty or malformed usage objects must omit metrics rather than fabricate zeros.
+            _planner_response("c1", 2, text="unmeasured reply", usage={"message_id": "only-id"}),
+        ],
+    )
+    common_transcript_convert.convert(str(in_f), str(out_f))
+    measured, unmeasured = _steps(out_f)
+    assert measured["model_name"] == "gemini-4-carbon"
+    assert measured["reasoning_effort"] == "high"
+    assert measured["extra"]["message_id"] == "msg-abc"
+    assert measured["metrics"] == {
+        "prompt_tokens": 4400,
+        "completion_tokens": 250,
+        "cached_tokens": 3000,
+        "extra": {
+            "cache_creation_input_tokens": 400,
+            "reasoning_output_tokens": 150,
+        },
+    }
+    assert "metrics" not in unmeasured
+    assert unmeasured["extra"]["message_id"] == "only-id"
+    _assert_all_conform(_records(out_f))
+
+
+def test_sqlite_decode_through_atif_trajectory_build_round_trips_tools_model_and_metrics(tmp_path: Path) -> None:
+    conv_id = "11111111-2222-3333-4444-555555555555"
+    state_dir, app_data_dir = _setup(
+        tmp_path,
+        conv_id,
+        rows=[
+            (0, 14, 3, _user_step("run two checks", seconds=1780000000)),
+            (
+                1,
+                15,
+                3,
+                _assistant_step(
+                    "running both",
+                    thinking="check version and missing file",
+                    tool_calls=(
+                        ("call_1", "run_command", '{"CommandLine":"echo NONCE-7"}'),
+                        ("call_2", "read_file", '{"Path":"/missing"}'),
+                    ),
+                    usage={
+                        "input_tokens": 500,
+                        "output_tokens": 120,
+                        "cache_read_tokens": 1500,
+                        "thinking_output_tokens": 80,
+                        "message_id": "resp-1",
+                    },
+                    seconds=1780000005,
+                ),
+            ),
+            (
+                2,
+                132,
+                3,
+                _generic_tool_step(
+                    "Command exited with code 0.\n\nCommand output:\nNONCE-7\n",
+                    call_id="call_1",
+                    tool_name="run_command",
+                    tool_args='{"CommandLine":"echo NONCE-7"}',
+                    run_command_exit_code=0,
+                    seconds=1780000006,
+                ),
+            ),
+            (
+                3,
+                132,
+                STATUS_ERROR,
+                _generic_tool_step(
+                    "",
+                    call_id="call_2",
+                    tool_name="read_file",
+                    tool_args='{"Path":"/missing"}',
+                    status=STATUS_ERROR,
+                    error_short="file does not exist",
+                    seconds=1780000007,
+                ),
+            ),
+        ],
+        gen_metadata_rows=[
+            (
+                0,
+                _gen_meta(
+                    response_model="gemini-4-carbon",
+                    model_display_name="Gemini 4 Carbon (High)",
+                    step_indices=(1,),
+                ),
+            )
+        ],
+    )
+
+    assert decode_agy_transcript.run_once(state_dir, app_data_dir) == 4
+    raw_file = state_dir / "logs" / "antigravity_transcript" / "events.jsonl"
+    common_file = tmp_path / "common.jsonl"
+    assert common_transcript_convert.convert(str(raw_file), str(common_file), agent_id="agent-roundtrip") == 5
+
+    parsed = parse_stream_content(common_file.read_text(), "common.jsonl")
+    built = build_trajectory_from_records(
+        parsed,
+        enrichment=TrajectoryEnrichment(
+            agent_name="antigravity",
+            agent_version="1.5.24",
+            session_id="agent-roundtrip",
+            trajectory_id="traj-roundtrip",
+        ),
+        subagent_by_call_id={},
+    )
+    assert built.warnings == ()
+    assert len(built.trajectory.steps) == 2
+    agent_step = built.trajectory.steps[1]
+    assert agent_step.model_name == "gemini-4-carbon"
+    assert agent_step.reasoning_effort == "high"
+    assert agent_step.metrics is not None
+    assert agent_step.metrics.prompt_tokens == 2000
+    assert agent_step.metrics.completion_tokens == 120
+    assert agent_step.metrics.cached_tokens == 1500
+    assert agent_step.observation is not None
+    assert [
+        (r.source_call_id, (r.extra or {}).get("is_error"), r.content) for r in agent_step.observation.results
+    ] == [
+        ("call_1", False, "Command exited with code 0.\n\nCommand output:\nNONCE-7\n"),
+        ("call_2", True, "file does not exist"),
+    ]

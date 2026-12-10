@@ -8,27 +8,23 @@ per-conversation offset persistence, and conversation-id scoping.
 from __future__ import annotations
 
 import json
+import sqlite3
 from pathlib import Path
 
 import pytest
 
 from imbue.mngr_antigravity.resources import decode_agy_transcript as dat
+from imbue.mngr_antigravity.resources.testing import STATUS_CANCELED
+from imbue.mngr_antigravity.resources.testing import STATUS_ERROR
 from imbue.mngr_antigravity.resources.testing import assistant_step as _assistant_step
 from imbue.mngr_antigravity.resources.testing import error_step as _error_step
+from imbue.mngr_antigravity.resources.testing import generator_metadata_blob as _gen_meta
+from imbue.mngr_antigravity.resources.testing import generic_tool_step as _generic_tool_step
+from imbue.mngr_antigravity.resources.testing import make_agent_conversation as _setup
 from imbue.mngr_antigravity.resources.testing import make_conversation_db as _make_db
 from imbue.mngr_antigravity.resources.testing import step_blob as _step
+from imbue.mngr_antigravity.resources.testing import tool_call_step as _tool_call_step
 from imbue.mngr_antigravity.resources.testing import user_step as _user_step
-
-
-def _setup(tmp_path: Path, conv_id: str, rows: list[tuple[int, int, int, bytes]]) -> tuple[Path, Path]:
-    """Create the agent state dir + app-data dir with a conversation .db and ids file."""
-    state_dir = tmp_path / "state"
-    app_data_dir = tmp_path / "appdata"
-    (app_data_dir / "conversations").mkdir(parents=True)
-    state_dir.mkdir(parents=True)
-    _make_db(app_data_dir / "conversations" / f"{conv_id}.db", rows)
-    (state_dir / "antigravity_conversation_ids").write_text(conv_id + "\n")
-    return state_dir, app_data_dir
 
 
 def _read_events(state_dir: Path) -> list[dict[str, object]]:
@@ -62,13 +58,257 @@ def test_decode_planner_response_includes_thinking() -> None:
 def test_decode_planner_response_extracts_tool_calls() -> None:
     blob = _assistant_step(
         "running it",
-        tool_calls=(("run_command", '{"CommandLine":"uv --version"}'), ("read_file", '{"path":"x"}')),
+        tool_calls=(("run_command", '{"CommandLine":"uv --version"}'), ("call_2", "read_file", '{"path":"x"}')),
     )
     record = dat.decode_step(_CONV, 3, 15, 3, blob)
     assert record["tool_calls"] == [
         {"name": "run_command", "args": '{"CommandLine":"uv --version"}'},
-        {"name": "read_file", "args": '{"path":"x"}'},
+        {"id": "call_2", "name": "read_file", "args": '{"path":"x"}'},
     ]
+
+
+def test_decode_planner_response_extracts_model_usage_and_fallback_model_info() -> None:
+    blob = _assistant_step(
+        "counted",
+        usage={
+            "input_tokens": 1200,
+            "output_tokens": 350,
+            "cache_read_tokens": 4000,
+            "cache_write_tokens": 500,
+            "thinking_output_tokens": 200,
+            "message_id": "msg-99",
+        },
+        model_info_name="gemini-4-carbon",
+    )
+    record = dat.decode_step(_CONV, 1, 15, 3, blob)
+    assert record["model_name"] == "gemini-4-carbon"
+    assert record["usage"] == {
+        "input_tokens": 1200,
+        "output_tokens": 350,
+        "cache_read_tokens": 4000,
+        "cache_write_tokens": 500,
+        "thinking_output_tokens": 200,
+        "message_id": "msg-99",
+    }
+
+
+def test_decode_model_usage_handles_empty_and_split_output_counters() -> None:
+    # An empty ModelUsageStats sub-message must not fabricate zero token metrics.
+    empty_usage_step = _assistant_step("no counters", usage={})
+    assert "usage" not in dat.decode_step(_CONV, 1, 15, 3, empty_usage_step)
+
+    # When output_tokens (f3) is omitted, thinking + response output counters sum to output_tokens.
+    split_output_step = _assistant_step(
+        "split counters",
+        usage={"thinking_output_tokens": 90, "response_output_tokens": 60},
+    )
+    assert dat.decode_step(_CONV, 1, 15, 3, split_output_step)["usage"] == {
+        "input_tokens": 0,
+        "output_tokens": 150,
+        "cache_read_tokens": 0,
+        "thinking_output_tokens": 90,
+    }
+
+
+def test_decode_generic_tool_step_extracts_result_call_id_and_exit_code() -> None:
+    blob = _generic_tool_step(
+        "Command exited with code 127.\n\nCommand output:\nzsh: command not found: missing",
+        call_id="call_abc",
+        tool_name="run_command",
+        tool_args='{"CommandLine":"missing"}',
+        run_command_exit_code=127,
+    )
+    record = dat.decode_step(_CONV, 4, 132, 3, blob)
+    assert record["type"] == "GENERIC"
+    assert record["status"] == "DONE"
+    assert record["tool_call"] == {"id": "call_abc", "name": "run_command", "args": '{"CommandLine":"missing"}'}
+    assert record["content"] == "Command exited with code 127.\n\nCommand output:\nzsh: command not found: missing"
+    assert record["exit_code"] == 127
+
+
+def test_decode_generic_tool_step_handles_signed_exit_code_timeout_and_unknown_exit() -> None:
+    canceled = _generic_tool_step(
+        "Command was terminated.",
+        call_id="call_sig",
+        status=STATUS_CANCELED,
+        run_command_exit_code=-1,
+        run_command_timed_out=True,
+    )
+    record = dat.decode_step(_CONV, 5, 132, STATUS_CANCELED, canceled)
+    assert record["status"] == "CANCELED"
+    assert record["exit_code"] == -1
+    assert record["timed_out"] is True
+
+    backgrounded = _generic_tool_step(
+        "Backgrounded.",
+        call_id="call_bg",
+        run_command_exit_code_unknown=True,
+    )
+    bg_record = dat.decode_step(_CONV, 6, 132, 3, backgrounded)
+    assert "exit_code" not in bg_record
+
+
+def test_decode_generic_tool_step_falls_back_to_step_error_and_preserves_empty_output() -> None:
+    failed = _generic_tool_step(
+        "",
+        call_id="call_read",
+        tool_name="read_file",
+        tool_args='{"Path":"/missing"}',
+        status=STATUS_ERROR,
+        error_short="file does not exist",
+        error_full="open /missing: no such file or directory",
+    )
+    record = dat.decode_step(_CONV, 7, 132, STATUS_ERROR, failed)
+    assert record["status"] == "ERROR"
+    assert record["content"] == "file does not exist"
+
+    silent = _generic_tool_step("", call_id="call_silent", tool_name="update_steps")
+    silent_record = dat.decode_step(_CONV, 8, 132, 3, silent)
+    assert silent_record["content"] == ""
+
+
+def test_decode_non_generic_step_surfaces_tool_call_and_step_error_only_when_present() -> None:
+    failed = _tool_call_step(5, call_id="call_edit", tool_name="edit_file", status=STATUS_ERROR, error_short="denied")
+    failed_record = dat.decode_step(_CONV, 9, 5, STATUS_ERROR, failed)
+    assert failed_record["tool_call"] == {"id": "call_edit", "name": "edit_file", "args": "{}"}
+    assert failed_record["content"] == "denied"
+
+    succeeded = dat.decode_step(_CONV, 10, 5, 3, _tool_call_step(5, call_id="call_ok", tool_name="edit_file"))
+    assert succeeded["tool_call"] == {"id": "call_ok", "name": "edit_file", "args": "{}"}
+    assert "content" not in succeeded
+
+    unattributed = dat.decode_step(_CONV, 11, 5, 3, _tool_call_step(5, error_short="ignored"))
+    assert "tool_call" not in unattributed
+    assert "content" not in unattributed
+
+
+def test_stream_conversation_resolves_model_and_effort_from_gen_metadata(tmp_path: Path) -> None:
+    state_dir, app_data_dir = _setup(
+        tmp_path,
+        _CONV,
+        [
+            (0, 14, 3, _user_step("run check")),
+            # idx 1 resolves via packed step_indices on gen_metadata idx 0.
+            (1, 15, 3, _assistant_step("first", usage={"input_tokens": 100, "output_tokens": 20})),
+            # idx 2 resolves via metadata.source_trajectory_step_info.metadata_index == 1.
+            (2, 15, 3, _assistant_step("second", metadata_index=1)),
+            # idx 3 resolves via matching ModelUsageStats.message_id on gen_metadata idx 2.
+            (3, 15, 3, _assistant_step("third", usage={"input_tokens": 50, "message_id": "resp-3"})),
+        ],
+        gen_metadata_rows=[
+            (
+                0,
+                _gen_meta(
+                    response_model="gemini-4-carbon",
+                    model_display_name="Gemini 4 Carbon (High)",
+                    step_indices=(1,),
+                    packed_step_indices=True,
+                ),
+            ),
+            (
+                1,
+                _gen_meta(
+                    model_display_name="Gemini 4 Carbon (Medium)",
+                    thinking_level=4,
+                ),
+            ),
+            (
+                2,
+                _gen_meta(
+                    response_model="gemini-4-neon",
+                    model_display_name="Custom Preview (Beta)",
+                    step_indices=(99,),
+                    packed_step_indices=False,
+                    message_id="resp-3",
+                ),
+            ),
+            # A truncated gen_metadata blob must be skipped without aborting step streaming.
+            (3, b"\x0a\x99truncated"),
+        ],
+    )
+    assert dat.run_once(state_dir, app_data_dir) == 4
+    events = _read_events(state_dir)
+    assert events[1]["model_name"] == "gemini-4-carbon"
+    assert events[1]["reasoning_effort"] == "high"
+    assert events[2]["model_name"] == "Gemini 4 Carbon"
+    assert events[2]["reasoning_effort"] == "medium"
+    assert events[3]["model_name"] == "gemini-4-neon"
+    assert "reasoning_effort" not in events[3]
+
+
+_SETTLE_DELAYS = (0.01, 0.02, 0.03)
+
+
+def test_stream_conversation_waits_for_gen_metadata_committed_by_a_concurrent_wal_writer(tmp_path: Path) -> None:
+    db_path = tmp_path / f"{_CONV}.db"
+    _make_db(db_path, [(0, 14, 3, _user_step("go")), (1, 15, 3, _assistant_step("done"))], gen_metadata_rows=[])
+    writer = sqlite3.connect(db_path)
+    try:
+        assert writer.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+        sleeps: list[float] = []
+
+        def commit_gen_metadata_on_second_sleep(delay: float) -> None:
+            sleeps.append(delay)
+            if len(sleeps) == 2:
+                blob = _gen_meta(response_model="gemini-4-carbon", thinking_level=2, step_indices=(1,))
+                writer.execute("INSERT INTO gen_metadata (idx, data, size) VALUES (0, ?, ?)", (blob, len(blob)))
+                writer.commit()
+
+        lines, new_offset = dat.stream_conversation(
+            db_path, _CONV, -1, metadata_settle_delays=_SETTLE_DELAYS, sleep=commit_gen_metadata_on_second_sleep
+        )
+    finally:
+        writer.close()
+    assert sleeps == [0.01, 0.02]
+    assert new_offset == 1
+    planner = json.loads(lines[1])
+    assert planner["model_name"] == "gemini-4-carbon"
+    assert planner["reasoning_effort"] == "high"
+
+
+def test_stream_conversation_emits_steps_without_model_once_the_shared_settle_budget_runs_out(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / f"{_CONV}.db"
+    _make_db(
+        db_path,
+        [(0, 15, 3, _assistant_step("first")), (1, 15, 3, _assistant_step("second"))],
+        gen_metadata_rows=[],
+    )
+    sleeps: list[float] = []
+    lines, new_offset = dat.stream_conversation(
+        db_path, _CONV, -1, metadata_settle_delays=_SETTLE_DELAYS, sleep=sleeps.append
+    )
+    # Both unresolved steps share one schedule rather than each waiting it out.
+    assert sleeps == list(_SETTLE_DELAYS)
+    assert new_offset == 1
+    records = [json.loads(line) for line in lines]
+    assert [record["content"] for record in records] == ["first", "second"]
+    assert all("model_name" not in record for record in records)
+
+
+def test_stream_conversation_does_not_wait_without_gen_metadata_table_or_when_already_resolved(
+    tmp_path: Path,
+) -> None:
+    sleeps: list[float] = []
+    legacy_db = tmp_path / "legacy.db"
+    _make_db(legacy_db, [(0, 15, 3, _assistant_step("legacy"))])
+    legacy_lines, _ = dat.stream_conversation(
+        legacy_db, _CONV, -1, metadata_settle_delays=_SETTLE_DELAYS, sleep=sleeps.append
+    )
+    assert "model_name" not in json.loads(legacy_lines[0])
+
+    resolved_db = tmp_path / "resolved.db"
+    _make_db(
+        resolved_db,
+        [(0, 15, 3, _assistant_step("resolved"))],
+        gen_metadata_rows=[(0, _gen_meta(response_model="gemini-4-carbon", step_indices=(0,)))],
+    )
+    resolved_lines, _ = dat.stream_conversation(
+        resolved_db, _CONV, -1, metadata_settle_delays=_SETTLE_DELAYS, sleep=sleeps.append
+    )
+    assert json.loads(resolved_lines[0])["model_name"] == "gemini-4-carbon"
+    assert sleeps == []
 
 
 def test_decode_planner_response_without_tool_calls_omits_the_key() -> None:
@@ -163,7 +403,7 @@ def test_truncated_payload_is_skipped(tmp_path: Path) -> None:
     assert [e["content"] for e in _read_events(state_dir)] == ["complete"]
 
 
-# --- coverage of error/edge branches and the CLI entrypoint ------------------------------
+# Error/edge branches and CLI entrypoint coverage.
 
 
 def test_decode_error_message_extracts_text() -> None:

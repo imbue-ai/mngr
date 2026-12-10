@@ -112,18 +112,16 @@ class _AntigravityReleaseProfile(AgentReleaseProfile):
     agent_type = "antigravity"
     common_transcript_subdir = "antigravity"
     # agy observes the RUNNING marker (it sets the marker on PreInvocation and its Enter path
-    # waits on the busy-signal, so the marker is present once `message` returns). It does not
-    # report token usage, so that assertion is off.
+    # waits on the busy-signal, so the marker is present once `message` returns). The decoder
+    # maps agy's per-step ModelUsageStats onto agent-step metrics, but the usage assertion stays
+    # off until a live agy run confirms the seed turn's planner steps carry it.
     # FIXME(agy-forces-tool-call): forces_tool_call stays False because a single forced-tool
     # turn never carries a tool_result. agy DOES make the call (the converter surfaces the
-    # nested assistant tool_call), but no tool_result lands, for two compounding reasons:
-    # agy runs the command async (WaitMsBeforeAsync) and ends the turn before the result step
-    # settles, and decode_agy_transcript.py never decodes CODE_ACTION/tool-output content (it
-    # fills `content` only for USER_INPUT/PLANNER_RESPONSE/ERROR_MESSAGE), so the converter
-    # drops it. Capture is a live ~1s SQLite poll plus a turn-end flush, not a turn snapshot.
+    # nested assistant tool_call), but agy runs the command async (WaitMsBeforeAsync) and ends
+    # the turn before the GENERIC result step settles, so the result lands only after the
+    # turn. Capture is a live ~1s SQLite poll plus a turn-end flush, not a turn snapshot.
     # Confirmed independent of quota (reproduced on a quota-healthy Gemini model) and prompt.
-    # Enabling this needs the decoder to surface the real tool-output step type AND agy to
-    # persist a settled result in-turn; see the investigation noted in the PR.
+    # Enabling this needs agy to persist a settled result in-turn.
     forces_tool_call = False
     asserts_usage = False
     # This is the store the adopt-from-preserved arc adopts: after destroy, the harness
