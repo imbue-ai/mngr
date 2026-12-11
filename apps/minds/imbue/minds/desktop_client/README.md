@@ -264,8 +264,8 @@ they draw from the `/ui/ws` channel's ``workspaces`` frame: each live owned entr
 `/ui/api/workspaces/<agent_id>/held-settings` (GET, `ui_api_held_settings.py`, requires the session):
     What the workspace's owning account says the workspace should hold: the profile snapshot
     document, the release channel this app is on, the tier's release feed, the account's
-    auto-update switch and quiet hours, and the workspace's own auto-update answer and own
-    quiet hours as `config.toml` keeps them. The app's page writes these into the workspace
+    auto-update switch and update window, and the workspace's own auto-update answer and own
+    update window as `config.toml` keeps them. The app's page writes these into the workspace
     through the workspace's own routes (the profile, the timezone and the update settings) when
     the workspace is opened and when the account's settings change; what `config.toml` keeps for
     the workspace alone goes in once, with the first update settings the workspace is given, and

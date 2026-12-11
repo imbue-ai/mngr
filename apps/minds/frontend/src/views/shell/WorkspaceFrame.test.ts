@@ -102,8 +102,6 @@ function makeContract() {
     OPEN_LOCAL_FILES: "minds:open-local-files",
     OPEN_WORKSPACE_SETTINGS: "minds:open-workspace-settings",
     HIGHLIGHT_CHROME: "minds:highlight-chrome",
-    LOCATE_CHROME_ANCHOR: "minds:locate-chrome-anchor",
-    CHROME_ANCHOR_BOX: "minds:chrome-anchor-box",
     CHROME_ANCHORS: [
       "workspace-switcher",
       "permissions",
@@ -116,7 +114,6 @@ function makeContract() {
 }
 
 const WORKSPACE_AGENT_ID = "agent-ab12";
-const SHARE_BOX = { left: 1180, top: -36, width: 72, height: 28 };
 
 function makeHandlers(
   options: {
@@ -145,7 +142,6 @@ function makeHandlers(
   const externalLinks: string[] = [];
   const immersiveRequests: boolean[] = [];
   const highlights: (string | null)[] = [];
-  const located: string[] = [];
   const handlers = buildEmbedHandlers({
     contract,
     navigate: (path, params) => navigations.push({ path, params }),
@@ -179,10 +175,6 @@ function makeHandlers(
         ? (url) => externalLinks.push(url)
         : null,
     highlightChrome: (anchor) => highlights.push(anchor),
-    locateChromeAnchor: (anchor) => {
-      located.push(anchor);
-      return anchor === "share" ? SHARE_BOX : null;
-    },
     popout:
       options.canPopOut === true
         ? {
@@ -225,7 +217,6 @@ function makeHandlers(
     externalLinks,
     immersiveRequests,
     highlights,
-    located,
   };
 }
 
@@ -322,7 +313,6 @@ describe("buildEmbedHandlers", () => {
         immersive: true,
         washesFirstRunExit: true,
         declinesProviderRelay: false,
-        locatesChromeAnchors: true,
       },
     ]);
     const desktop = makeHandlers({ canPopOut: true, opensExternalLinks: true });
@@ -338,7 +328,6 @@ describe("buildEmbedHandlers", () => {
         immersive: true,
         washesFirstRunExit: true,
         declinesProviderRelay: false,
-        locatesChromeAnchors: true,
       },
     ]);
     const frameless = makeHandlers({ canImmerse: false });
@@ -354,7 +343,6 @@ describe("buildEmbedHandlers", () => {
         immersive: false,
         washesFirstRunExit: true,
         declinesProviderRelay: false,
-        locatesChromeAnchors: true,
       },
     ]);
     // Someone else's workspace is neither pulled out nor given local files,
@@ -372,7 +360,6 @@ describe("buildEmbedHandlers", () => {
         immersive: true,
         washesFirstRunExit: false,
         declinesProviderRelay: false,
-        locatesChromeAnchors: true,
       },
     ]);
   });
@@ -651,19 +638,6 @@ describe("buildEmbedHandlers", () => {
     // Unreachable through the real endpoint (the validator rejects it); pins the handler's own fallback.
     handlers[contract.HIGHLIGHT_CHROME]({ anchor: "sidebar" });
     expect(highlights).toEqual(["share", "help", null, null]);
-  });
-
-  it("tells the workspace where the chrome control a tour names is drawn, and nothing of an anchor it does not know", () => {
-    const { contract, handlers, sent, located } = makeHandlers();
-    handlers[contract.LOCATE_CHROME_ANCHOR]({ anchor: "share" });
-    handlers[contract.LOCATE_CHROME_ANCHOR]({ anchor: "help" });
-    // Unreachable through the real endpoint (the validator rejects it); pins the handler's own guard.
-    handlers[contract.LOCATE_CHROME_ANCHOR]({ anchor: "sidebar" });
-    expect(located).toEqual(["share", "help"]);
-    expect(sent).toEqual([
-      { type: contract.CHROME_ANCHOR_BOX, payload: { anchor: "share", box: SHARE_BOX } },
-      { type: contract.CHROME_ANCHOR_BOX, payload: { anchor: "help", box: null } },
-    ]);
   });
 
   it("floats help over this workspace, without opening the popup", () => {

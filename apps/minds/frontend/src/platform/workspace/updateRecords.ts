@@ -121,43 +121,28 @@ export const UPDATE_SKIP_REASONS = [
   "DISPATCH_FAILED",
   "WINDOW_CLOSED",
 ] as const;
-/** Why quiet hours ended without the scheduled run starting, as the
+/** Why an update window closed without its scheduled run starting, as the
  * workspace's dispatcher recorded it. Every one leaves the schedule armed for
- * the next quiet hours. */
+ * the next window. */
 export type UpdateSkipReason = (typeof UPDATE_SKIP_REASONS)[number];
-/** Every skip code this build words: the closed list, and those a workspace
- * carries in last_skip_code alone. */
-const SKIP_CODES = [...UPDATE_SKIP_REASONS, "CHAT_BUSY"] as const;
 
-// Each names the condition, not the code path. Relative to quiet hours rather
-// than "last night": quiet hours can be set to any hours.
-const SKIP_REASON_MESSAGES: Readonly<
-  Record<(typeof SKIP_CODES)[number], string>
-> = {
+// Each names the condition, not the code path. Window-relative rather than
+// "last night": the window is configurable to any hours.
+const SKIP_REASON_MESSAGES: Readonly<Record<UpdateSkipReason, string>> = {
   UPDATE_IN_FLIGHT:
-    "An update was already running in this workspace during the last quiet hours.",
+    "An update was already running in this workspace during the last update window.",
   LEASE_HELD:
-    "An agent was already updating this workspace during the last quiet hours.",
+    "An agent was already updating this workspace during the last update window.",
   NEEDS_SIGN_IN:
-    "No AI account was signed in to this workspace during the last quiet hours.",
+    "No AI account was signed in to this workspace during the last update window.",
   DISPATCH_FAILED:
-    "The update couldn't be started during the last quiet hours.",
-  WINDOW_CLOSED: "Quiet hours ended before the update could start.",
-  CHAT_BUSY:
-    "The Updates chat was in use, so the update did not start during the last quiet hours.",
+    "The update couldn't be started during the last update window.",
+  WINDOW_CLOSED: "The last update window closed before the update could start.",
 };
 
-/** The line for a skip whose code only a newer workspace knows. */
-const UNKNOWN_SKIP_SENTENCE =
-  "The last quiet hours passed without the update starting.";
-
-/** The line for a skip, by the code the workspace's dispatcher recorded; ""
- * for none. */
-export function describeSkipReason(code: string): string {
-  if (code === "") return "";
-  return isOneOf(SKIP_CODES, code)
-    ? SKIP_REASON_MESSAGES[code]
-    : UNKNOWN_SKIP_SENTENCE;
+/** The line for a recorded skip; "" for none. */
+export function describeSkipReason(reason: UpdateSkipReason | null): string {
+  return reason === null ? "" : SKIP_REASON_MESSAGES[reason];
 }
 
 function formatHour(hour: number): string {
@@ -171,7 +156,7 @@ export function formatUpdateWindow(window: readonly [number, number]): string {
 }
 
 export const UPDATE_STARTED_BYS = [
-  // The workspace's own cron tick dispatched it inside quiet hours.
+  // The workspace's own cron tick dispatched it inside the update window.
   "SCHEDULED",
   // The user pressed "Update now" (or "Update all").
   "IMMEDIATE",
@@ -246,10 +231,6 @@ export interface UpdateRun {
   readonly in_place_compatible_ref: string;
   /** The version a run that landed left the workspace on, until that note is dismissed. */
   readonly updated_to: string;
-  /** The recurrence of the Updates chat the run is, which tells it from every
-   * other update under that chat's name; "" for a run outside a recurring
-   * chat, and from a workspace that does not say. */
-  readonly recurrence_id: string;
 }
 
 /** The last accepted start that made no chat. */
@@ -271,10 +252,7 @@ export interface UpdateSchedule {
    * no window. */
   readonly window_opens_at: number | null;
   readonly window_closes_at: number | null;
-  /** Why the last window closed without the update starting, as the
-   * workspace's dispatcher recorded it, whether or not this build knows it;
-   * "" for none. */
-  readonly last_skip_code: string;
+  readonly last_skip_reason: UpdateSkipReason | null;
 }
 
 /** Everything a workspace says about its updates, as it worked them out when asked. */
@@ -405,7 +383,6 @@ function parseRun(raw: unknown): UpdateRun | null {
     verdict_detail: textOf(run.verdict_detail),
     in_place_compatible_ref: textOf(run.in_place_compatible_ref),
     updated_to: textOf(run.updated_to),
-    recurrence_id: textOf(run.recurrence_id),
   };
 }
 
@@ -428,18 +405,10 @@ function parseSchedule(raw: unknown): UpdateSchedule | null {
     is_auto_armed: schedule.is_auto_armed === true,
     window_opens_at: epochOf(schedule.window_opens_at),
     window_closes_at: epochOf(schedule.window_closes_at),
-    last_skip_code: skipCodeOf(schedule),
+    last_skip_reason: isOneOf(UPDATE_SKIP_REASONS, schedule.last_skip_reason)
+      ? schedule.last_skip_reason
+      : null,
   };
-}
-
-function skipCodeOf(schedule: JsonObject): string {
-  if ("last_skip_code" in schedule) return textOf(schedule.last_skip_code);
-  // CLEANUP: drop this reading of the closed list, with UPDATE_SKIP_REASONS,
-  // once WORKSPACE_COMPATIBILITY is next raised: every template this build
-  // takes then sends last_skip_code.
-  return isOneOf(UPDATE_SKIP_REASONS, schedule.last_skip_reason)
-    ? schedule.last_skip_reason
-    : "";
 }
 
 /** A workspace's account of its updates out of the JSON it answered, or null

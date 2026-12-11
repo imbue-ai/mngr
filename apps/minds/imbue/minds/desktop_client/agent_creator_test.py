@@ -24,7 +24,6 @@ from datetime import timezone
 from http.server import BaseHTTPRequestHandler
 from http.server import HTTPServer
 from pathlib import Path
-from typing import Final
 from uuid import uuid4
 
 import httpx2
@@ -1946,15 +1945,6 @@ def test_wait_for_workspace_ready_short_circuits_without_a_ca_certificate(tmp_pa
     assert log_sink.appended_line_count == 0
 
 
-# A readiness wait returns at the first 200, so a budget far past what the scripted
-# boot takes costs a passing test nothing, and keeps a starved sandbox from ending
-# the wait before the probes it needs have answered.
-_READY_BUDGET_SECONDS_FOR_A_PROBE_THAT_SUCCEEDS: Final[float] = 30.0
-
-
-# Needs real TLS round trips to finish against a wall-clock budget, which a
-# starved sandbox can outlast.
-@pytest.mark.flaky
 def test_wait_for_workspace_ready_returns_when_probe_succeeds(tmp_path) -> None:
     """The probe stops as soon as the (subdomain) endpoint returns 200."""
     with scripted_workspace_probe_server(ca_cert_path=_forward_ca_cert_path(tmp_path), not_ready_count=2) as port:
@@ -1962,7 +1952,7 @@ def test_wait_for_workspace_ready_returns_when_probe_succeeds(tmp_path) -> None:
             tmp_path,
             mngr_forward_port=port,
             preauth_cookie="any-preauth",
-            timeout_seconds=_READY_BUDGET_SECONDS_FOR_A_PROBE_THAT_SUCCEEDS,
+            timeout_seconds=2.0,
             poll_interval_seconds=0.02,
             probe_timeout_seconds=0.5,
         )
@@ -2003,7 +1993,7 @@ def test_wait_for_workspace_ready_calls_record_probe_success_on_ready(tmp_path) 
             tmp_path,
             mngr_forward_port=port,
             preauth_cookie="any-preauth",
-            timeout_seconds=_READY_BUDGET_SECONDS_FOR_A_PROBE_THAT_SUCCEEDS,
+            timeout_seconds=2.0,
             poll_interval_seconds=0.02,
             probe_timeout_seconds=0.5,
             system_interface_health_tracker=tracker,

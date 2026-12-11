@@ -4,24 +4,6 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
-## 2026-12-09
-
-`mngr create` fails before it sets anything up, naming the key, the value mngr requires and the fix, when a grok agent's `settings_overrides` changes or drops `[ui] multiline_default`, `compact_mode`, `screen_mode` or `follow_up_behavior`, `[keys] vim`, `[hints] new_session_worktree_mode` or `[sandbox] profile`, or its `cli_args` or arguments after `--` pass `--minimal` or a `--sandbox` other than `off`.
-
-A grok agent's `config.toml` sets `[features] send_feedback_tool = false`, so on grok's daemon route the model is not offered grok's tool for drafting feedback to xAI; `/feedback` still works, and `settings_overrides` can turn the tool back on. The launch removes `GROK_SEND_FEEDBACK_TOOL`.
-
-- `mngr message` refuses `/multiline` (`/ml`), `/compact-mode`, `/minimal`, `/vim-mode` and `/settings` with its aliases, in any letter case: mngr cannot drive grok in the mode they switch to. Run them from `mngr connect`, and switch the mode back off before mngr sends again.
-
-- mngr refuses to press Ctrl+D, which quits grok like Ctrl+Q.
-
-A grok agent no longer reads `WAITING` between a background subagent's end and grok's follow-up turn. Grok 2.0.13 marks that turn's run a few milliseconds after it starts the subagent's `SessionEnd` hook, and mngr dropped the subagent's record at that hook, so the agent read `WAITING` with no background task for up to about a second. A background subagent that ended by itself now stays in `background_tasks`, and the agent `RUNNING_BACKGROUND`, until the follow-up turn starts; the agent then reads `RUNNING` through that turn. A subagent that a Ctrl+C or a failure stopped still leaves at once, now with a `mngr/activity` event, so `mngr observe` reads the agent again. Existing agents get this with `mngr upgrade <name>`.
-
-Two cases can still read `WAITING` before the follow-up turn: a subagent that ends while another top-level turn runs, when mngr reads the run marker in the 30 ms or so between that turn and the follow-up turn; and one that ends after a top-level run that did not end with an end-of-turn `Stop` (a failed turn, a `/compact`, a `!` shell command).
-
-Grok release tests no longer assume that mngr has recorded a turn once its prompt is submitted. Grok can run a prompt's `UserPromptSubmit` hook before it writes the prompt's run marker, and mngr then records the turn at its next reading of the marker, up to about a second later; until then it refuses Ctrl+C as `grok is idle`. Nine tests now wait for the turn's record, or for a failed turn's `StopFailure` hook.
-
-The background-subagent wake-turn release test is no longer marked flaky: it requires that the agent never reads `WAITING` before the follow-up turn ends. A new release test covers a Ctrl+C in the `Stop` hook of a turn that left a background subagent.
-
 ## 2026-12-08
 
 Two grok release tests no longer fail on timing, and the docs say what grok does with a `Task` call's line.

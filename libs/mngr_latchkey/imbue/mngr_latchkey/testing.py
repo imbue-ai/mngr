@@ -223,8 +223,8 @@ class FakeLatchkey(Latchkey):
         del service_name, is_ephemeral, account, is_system_browser
         return (True, "")
 
-    def add_account(self, service_name: str, *, is_system_browser: bool = False) -> tuple[bool, str]:
-        del service_name, is_system_browser
+    def add_account(self, service_name: str) -> tuple[bool, str]:
+        del service_name
         return (True, "")
 
     def auth_browser_github_app(self, *, is_ephemeral: bool, is_system_browser: bool) -> tuple[bool, str]:

@@ -1,8 +1,8 @@
 // The fixed titlebar. At its left, after the window controls, the trail: Home
 // (the wordmark), the window's account, and the workspace open in it, the last
-// two each a button that opens its own menu. At its right: the new-referrals
-// gift, the notification bell, Report a bug, the Settings gear, Share, and the
-// non-mac window controls. The start flow's bar is the centered mark alone.
+// two each a button that opens its own menu. At its right: the notification
+// bell, Report a bug, the Settings gear, Share, and the non-mac window
+// controls. The start flow's bar is the centered mark alone.
 //
 // The bell counts notification reminders. The gear separately stays badged
 // while the workspace on screen has unanswered permission requests, even
@@ -18,12 +18,10 @@ import { TitlebarButton } from "../components/TitlebarButton";
 import { TrafficLights } from "./TrafficLights";
 import { electronBridge } from "../../electron-bridge";
 import { isSharedEntry } from "../../models/sharedWithMe";
-import type { ShellState } from "./shell-state";
-import { chromeAnchorRingClass } from "./chrome-anchors";
+import type { ChromeAnchor, ShellState } from "./shell-state";
 import { classifyRoute } from "./classify";
 import { DeviceResourceWarning, DeviceResourceWarningSlot } from "./ResourceWarning";
 import {
-  HELP_BUTTON_ID,
   SETTINGS_BUTTON_ID,
   SHARE_BUTTON_CLASS,
   SHARE_BUTTON_ID,
@@ -42,8 +40,6 @@ import {
 import { titlebarStatusFor } from "./workspace-notices";
 import { getPlatform } from "../../platform/current";
 import { warmPermissionsOverview } from "../../models/permissionsPrefetch";
-import { getReferralsModel } from "../../models/referrals";
-import { LOCAL_PROFILE_USER_ID } from "../../models/providers";
 
 export interface TitlebarAttrs {
   shell: ShellState;
@@ -56,6 +52,16 @@ export interface TitlebarAttrs {
 export const CHROME_BAR_STYLE = "background-color: var(--titlebar-bg, var(--c-surface-app));";
 export const CHROME_BAR_CLASS =
   "fixed top-0 left-0 right-0 h-(--titlebar-height) flex items-center select-none z-[100] px-1";
+
+/** The ring a workspace's tour asks for around one chrome control (minds:highlight-chrome), as extra classes. */
+export function chromeAnchorRingClass(
+  shell: ShellState,
+  anchor: ChromeAnchor,
+): string {
+  return shell.highlightedChromeAnchor === anchor
+    ? " ring-2 ring-accent ring-offset-2 animate-pulse"
+    : "";
+}
 
 /** The room a bar leaves under the native traffic lights on macOS (main.js
  * places them at the bar's left edge). The page under the native lights sets
@@ -227,7 +233,7 @@ export function Titlebar(): m.Component<TitlebarAttrs> {
                       variant: "trail",
                       extra: trailButtonExtra(
                         isWorkspaceMenuOpen,
-                        popupHiddenClass + chromeAnchorRingClass(shell, WORKSPACE_BUTTON_ID),
+                        popupHiddenClass + chromeAnchorRingClass(shell, "workspace-switcher"),
                       ),
                       onclick: () =>
                         isWorkspaceMenuOpen ? shell.closeWorkspaceSwitcher() : shell.openWorkspaceSwitcher(),
@@ -261,7 +267,6 @@ export function Titlebar(): m.Component<TitlebarAttrs> {
           // This computer's resource warning: about the device, not the account. Only its place is kept
           // here; the live pill is drawn above the bar (see ResourceWarning.ts).
           capabilities.hasComputer ? m(DeviceResourceWarningSlot, { store: shell.stores.deviceResources }) : null,
-          newReferralsGift(shell, popupHiddenClass),
           // The feed's entries are what the app keeps on the user's computer, and the requests a
           // workspace's agents wait on, which a platform with no computer has too.
           capabilities.hasComputer || capabilities.hasMachinePermissions
@@ -272,11 +277,11 @@ export function Titlebar(): m.Component<TitlebarAttrs> {
             ? m(
                 TitlebarButton,
                 {
-                  id: HELP_BUTTON_ID,
+                  id: "help-toggle",
                   "aria-label": "Report a bug",
                   "data-tooltip": "Report a bug",
                   tone: "muted",
-                  extra: popupHiddenClass + chromeAnchorRingClass(shell, HELP_BUTTON_ID),
+                  extra: popupHiddenClass + chromeAnchorRingClass(shell, "help"),
                   onclick: () => shell.openHelp(),
                 },
                 m(Icon16, { name: "bug" }),
@@ -291,7 +296,11 @@ export function Titlebar(): m.Component<TitlebarAttrs> {
               "aria-label": "Settings",
               "data-tooltip": "Settings",
               tone: "muted",
-              extra: "relative " + popupHiddenClass + chromeAnchorRingClass(shell, SETTINGS_BUTTON_ID),
+              extra:
+                "relative " +
+                popupHiddenClass +
+                chromeAnchorRingClass(shell, "settings") +
+                chromeAnchorRingClass(shell, "permissions"),
               // Pointing at the gear starts the read the Permissions pane makes on its first mount, so opening
               // it on a waiting request usually lands on an answer instead of on "Loading permissions...".
               onpointerenter: () => {
@@ -321,7 +330,7 @@ export function Titlebar(): m.Component<TitlebarAttrs> {
                   type: "button",
                   id: SHARE_BUTTON_ID,
                   "aria-label": "Share",
-                  class: `ml-1 ${SHARE_BUTTON_CLASS} ${popupHiddenClass}${chromeAnchorRingClass(shell, SHARE_BUTTON_ID)}`,
+                  class: `ml-1 ${SHARE_BUTTON_CLASS} ${popupHiddenClass}${chromeAnchorRingClass(shell, "share")}`,
                   onclick: () => shell.pressShare(),
                 },
                 shareButtonContent(),
@@ -387,47 +396,6 @@ export function Titlebar(): m.Component<TitlebarAttrs> {
       return [bar, resourceWarning, dialog];
     },
   };
-}
-
-/** The gift that announces referrals the window's account has not looked at
- * yet. Clicking it marks them seen, which takes it away, and opens Settings at
- * Accounts, where the referral link is. */
-function newReferralsGift(
-  shell: ShellState,
-  popupHiddenClass: string,
-): m.Children {
-  const accountId = shell.accountId;
-  if (
-    accountId === LOCAL_PROFILE_USER_ID ||
-    !shell.stores.accounts.isSignedIn(accountId)
-  )
-    return null;
-  const referrals = getReferralsModel();
-  referrals.ensureFresh(accountId);
-  if (!referrals.hasUnseenReferrals(accountId)) return null;
-  return m(
-    TitlebarButton,
-    {
-      id: "new-referrals-toggle",
-      "aria-label": "You have new invites to share Studio",
-      "data-tooltip": "You have new invites to share Studio",
-      tone: "muted",
-      extra: "relative " + popupHiddenClass,
-      onclick: () => {
-        void referrals.markSeen(accountId);
-        shell.openSettings({ tab: "account" });
-      },
-    },
-    [
-      m(Icon16, { name: "gift" }),
-      m(
-        "span",
-        // A plain dot sits on the glyph's corner, as the gear's does; the bell's offset is for its numbered badge.
-        { class: "pointer-events-none absolute top-0.5 right-0.5 flex" },
-        m(Badge, { id: "new-referrals-badge" }),
-      ),
-    ],
-  );
 }
 
 /** The notification bell + its unresolved-count badge. Clicking opens the

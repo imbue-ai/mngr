@@ -31,7 +31,7 @@
 // types, or by adding optional fields to an existing type. CONTRACT_VERSION
 // below tracks doc revisions only.
 
-export const CONTRACT_VERSION = "21";
+export const CONTRACT_VERSION = "20";
 
 // workspace -> embedder: open the shell's permission-request modal focused on
 // one request. Payload: { requestId }.
@@ -151,18 +151,12 @@ export const OPEN_LOCAL_FILES = "minds:open-local-files";
 // know, opens General. Sent only to an embedder that said
 // `opensWorkspaceSettings` with EMBEDDER_CAPABILITIES. Fire-and-forget (no ack).
 export const OPEN_WORKSPACE_SETTINGS = "minds:open-workspace-settings";
-// workspace -> embedder: ring one of the chrome's own controls while the
-// workspace's tour talks about it, or clear the ring. Payload: { anchor }, one
-// of CHROME_ANCHORS or null to clear. Fire-and-forget; a chrome that does not
-// know the anchor ignores it, and the tour's words never depend on the ring.
+// workspace -> embedder: pulse a ring around one of the chrome's own controls
+// while the workspace's tour talks about it, or clear the ring. Payload:
+// { anchor }, one of CHROME_ANCHORS or null to clear. Fire-and-forget; a
+// chrome that does not know the anchor ignores it, and the tour's words never
+// depend on the ring.
 export const HIGHLIGHT_CHROME = "minds:highlight-chrome";
-// workspace -> embedder: ask where one of the chrome's own controls is drawn,
-// so that what the workspace shows about it can point at it. Payload:
-// { anchor }, one of CHROME_ANCHORS. The embedder answers with
-// CHROME_ANCHOR_BOX. Sent only to an embedder that said
-// `locatesChromeAnchors` with EMBEDDER_CAPABILITIES; with any other, the
-// workspace guesses the control's place.
-export const LOCATE_CHROME_ANCHOR = "minds:locate-chrome-anchor";
 // workspace -> embedder: enter (`on: true`) or leave (`on: false`) immersive
 // mode for this window: the chrome takes the workspace frame Fullscreen-API
 // fullscreen, locks the keyboard so every key reaches the frame, and silences
@@ -206,8 +200,7 @@ export const PROVIDER_SIGN_IN_ACK = "minds:provider-sign-in-ack";
 // embedder -> workspace: what this chrome can do, sent right after
 // WORKSPACE_READY. Payload: { canPopOut, opensExternalLinks?,
 // opensCustomSchemeLinks?, opensLocalFiles?, immersive?, washesFirstRunExit?,
-// opensWorkspaceSettings?, showsCoachMarks?, declinesProviderRelay?,
-// locatesChromeAnchors? }:
+// opensWorkspaceSettings?, showsCoachMarks?, declinesProviderRelay? }:
 // `opensExternalLinks: true` says
 // it takes OPEN_EXTERNAL, `opensCustomSchemeLinks: true` that it takes
 // custom-scheme links there too, `opensLocalFiles: true` that it takes
@@ -216,16 +209,14 @@ export const PROVIDER_SIGN_IN_ACK = "minds:provider-sign-in-ack";
 // color on FIRST_RUN_PROVIDER_STEP's end (see FIRST_RUN_EXIT_COVER_MS),
 // `opensWorkspaceSettings: true` that it takes OPEN_WORKSPACE_SETTINGS,
 // `showsCoachMarks: true` that it draws the bubble OPEN_SHARE_SETTINGS's
-// `coachMark` asks for, `declinesProviderRelay: true` that it relays no
+// `coachMark` asks for, and `declinesProviderRelay: true` that it relays no
 // provider sign-in (a chrome with no computer behind it cannot listen for the
 // callback), so the workspace sends it no PROVIDER_SIGN_IN and opens the
-// sign-in's page itself, and `locatesChromeAnchors: true` that it answers
-// LOCATE_CHROME_ANCHOR. A workspace that never receives it (an older chrome, a
+// sign-in's page itself. A workspace that never receives it (an older chrome, a
 // plain browser) keeps its pull-out gesture off, opens external links itself,
 // offers no way to reach the Local files settings or the workspace settings,
 // never asks for immersive mode, offers no suggestion that needs the chrome to
-// draw, asks for a relay of each sign-in as before, and guesses where the
-// chrome's controls are.
+// draw, and asks for a relay of each sign-in as before.
 export const EMBEDDER_CAPABILITIES = "minds:embedder-capabilities";
 // embedder -> workspace: return a pulled-out window to the desktop, shown and
 // raised. Payload: { windowId, frame? }; `frame` ({ x, y, width, height } in
@@ -265,15 +256,10 @@ export const OPEN_LINK = "minds:open-link";
 // expired). Sent after every change, including one the chrome made on its own
 // (the user held Escape, the OS left fullscreen, the frame navigated).
 export const IMMERSIVE_CHANGED = "minds:immersive-changed";
-// embedder -> workspace: where the control a LOCATE_CHROME_ANCHOR asked about
-// is drawn. Payload: { anchor, box }: `box` is { left, top, width, height } in
-// CSS px of the workspace frame's own viewport, so a control of the bar above
-// the frame has a negative top; null when the chrome does not show the control.
-export const CHROME_ANCHOR_BOX = "minds:chrome-anchor-box";
 
-// The chrome controls a workspace may ask to have ringed (HIGHLIGHT_CHROME)
-// or located (LOCATE_CHROME_ANCHOR): the workspace switcher, the Settings gear
-// (for both `permissions` and `settings`), Share, and the help button.
+// The chrome controls a workspace may ask to have ringed (HIGHLIGHT_CHROME):
+// the workspace switcher, the Settings gear (for both `permissions` and
+// `settings`), Share, and the help button.
 export const CHROME_ANCHORS = ['workspace-switcher', 'permissions', 'settings', 'share', 'help'];
 
 // Upper bound on entries per message, bounding the work it can demand; the
@@ -388,20 +374,6 @@ function isLinkUrlValid(value) {
   return LINK_SCHEMES.indexOf(parsed.protocol) !== -1 || IN_BROWSER_SCHEMES.indexOf(parsed.protocol) === -1;
 }
 
-function isChromeAnchorValid(value) {
-  return CHROME_ANCHORS.indexOf(value) !== -1;
-}
-
-// A control's box: four finite numbers, its size not negative; or null.
-function isChromeAnchorBoxValid(value) {
-  if (value === null) return true;
-  if (!value || typeof value !== 'object') return false;
-  const isEveryNumberFinite = ['left', 'top', 'width', 'height'].every(function (key) {
-    return isFiniteNumber(value[key]);
-  });
-  return isEveryNumberFinite && value.width >= 0 && value.height >= 0;
-}
-
 function isOptionalBoolean(value) {
   return value === undefined || typeof value === 'boolean';
 }
@@ -484,10 +456,7 @@ const WORKSPACE_TO_EMBEDDER_VALIDATORS = {
     return data.group === undefined || (typeof data.group === 'string' && WORKSPACE_SETTINGS_GROUP_PATTERN.test(data.group));
   },
   [HIGHLIGHT_CHROME]: function (data) {
-    return data.anchor === null || isChromeAnchorValid(data.anchor);
-  },
-  [LOCATE_CHROME_ANCHOR]: function (data) {
-    return isChromeAnchorValid(data.anchor);
+    return data.anchor === null || CHROME_ANCHORS.indexOf(data.anchor) !== -1;
   },
 };
 
@@ -526,8 +495,7 @@ const EMBEDDER_TO_WORKSPACE_VALIDATORS = {
       isOptionalBoolean(data.washesFirstRunExit) &&
       isOptionalBoolean(data.opensWorkspaceSettings) &&
       isOptionalBoolean(data.showsCoachMarks) &&
-      isOptionalBoolean(data.declinesProviderRelay) &&
-      isOptionalBoolean(data.locatesChromeAnchors)
+      isOptionalBoolean(data.declinesProviderRelay)
     );
   },
   [REATTACH_WINDOW]: function (data) {
@@ -543,9 +511,6 @@ const EMBEDDER_TO_WORKSPACE_VALIDATORS = {
     if (typeof data.on !== 'boolean' || typeof data.keyboardLocked !== 'boolean') return false;
     if (data.error === undefined) return true;
     return typeof data.error === 'string' && data.error.length <= MAX_IMMERSIVE_ERROR_LENGTH;
-  },
-  [CHROME_ANCHOR_BOX]: function (data) {
-    return isChromeAnchorValid(data.anchor) && isChromeAnchorBoxValid(data.box);
   },
 };
 

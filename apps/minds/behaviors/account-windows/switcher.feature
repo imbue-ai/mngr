@@ -22,7 +22,7 @@ Feature: The account switcher
     And Alice's row carries a check at its right and a tint fainter than the highlight's, and no other row is marked
     And each account's row starts with a person icon, dimmed on Carol's, and the local account's with a monitor icon, all in one column
     And it does not list Dave
-    And straight after those rows, with no rule between, it offers "New account", which starts the browser sign-in
+    And straight after those rows, with no rule between, it offers "New account", which starts the browser sign-in and leaves the window on Alice
     And it ends, under a rule, with "Account settings", which opens Settings on its Account tab
 
   @choosing-own-account
@@ -64,34 +64,6 @@ Feature: The account switcher
     Given the account "carol@example.com" is signed out but has workspaces on this installation
     When the user chooses Carol in the switcher
     Then that window is for Carol, lists her workspaces, and its home page offers to log in
-
-  @new-account-moves-the-window
-  Scenario: Signing in from "New account" moves the window to the account that signed in
-    Given a window for the account "alice@example.com"
-    And the account "bob@example.com" is not signed in and has no workspace on this installation
-    When the user chooses "New account" in the switcher and signs in as Bob in the browser
-    Then the sign-in dialog closes without a confirmation to dismiss
-    And that window shows Bob's home page
-
-  @row-sign-in-moves-the-window
-  Scenario: Signing in from another account's "Sign in" control moves the window to the account that signed in
-    Given the account "carol@example.com" is signed out but has workspaces on this installation
-    And a window for the account "alice@example.com"
-    When the user chooses the "Sign in" control on Carol's row in the switcher and signs in as Carol in the browser
-    Then that window is for Carol, signed in, and lands where choosing Carol's row lands
-
-  @row-sign-in-on-own-account-stays
-  Scenario: Signing the window's own account back in from its row leaves the window where it is
-    Given a window for the account "carol@example.com", which is signed out but has workspaces on this installation
-    When the user chooses the "Sign in" control on Carol's row in the switcher and signs in as Carol in the browser
-    Then the window keeps what it shows, and the switcher no longer marks Carol signed out
-
-  @dismissed-sign-in-moves-nothing
-  Scenario: A sign-in the user dismissed does not move the window when it lands afterwards
-    Given the user chose "New account" in the switcher of a window for the account "alice@example.com"
-    When the user closes the sign-in dialog and then finishes signing in as "bob@example.com" in the browser
-    Then that window is still for Alice and keeps what it shows
-    And its switcher lists Bob
 
   @sign-in-adopts-the-account
   Scenario: A sign-in asked for by a page adopts the account into the window without leaving the page

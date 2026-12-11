@@ -44,9 +44,6 @@ export interface WebLoginStartOptions {
   // Close the modal when the sign-in lands instead of showing "You're signed
   // in": for a page that shows the new account itself (Settings' Account tab).
   isClosedOnSignIn?: boolean;
-  // Told the account that signed in, once the sign-in lands. A flow the user
-  // dismissed tells nothing, even if its sign-in lands afterwards.
-  onSignedIn?: (userId: string) => void;
 }
 
 export class WebLoginModel {
@@ -70,7 +67,7 @@ export class WebLoginModel {
   private readonly bringAppToFront: () => void;
   private readonly openInBrowser: (url: string) => void;
   private activeFlowId = "";
-  private options: WebLoginStartOptions = {};
+  private isClosedOnSignIn = false;
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   // Bumped by dismiss() (and each start()) so a start() continuation that
   // resolves after the user cancelled can detect it has been superseded and
@@ -105,7 +102,7 @@ export class WebLoginModel {
       return;
     }
     this.state = "starting";
-    this.options = options;
+    this.isClosedOnSignIn = options.isClosedOnSignIn ?? false;
     this.loginUrl = "";
     this.error = null;
     this.isRetryOffered = true;
@@ -150,7 +147,7 @@ export class WebLoginModel {
 
   /** Start the flow again after an error, as it was first started. */
   async retry(): Promise<void> {
-    await this.start(this.message, this.options);
+    await this.start(this.message, { isClosedOnSignIn: this.isClosedOnSignIn });
   }
 
   /** Hide the modal. The plugin subprocess (if still waiting) keeps running. */
@@ -233,9 +230,11 @@ export class WebLoginModel {
       typeof body.active_workspace_count === "number" ? body.active_workspace_count : this.activeWorkspaceCount;
     if (body.state === "done") {
       this.raiseApp();
-      if (this.options.isClosedOnSignIn) this.dismiss();
-      else this.state = "done";
-      if (this.userId !== "") this.options.onSignedIn?.(this.userId);
+      if (this.isClosedOnSignIn) {
+        this.dismiss();
+        return;
+      }
+      this.state = "done";
     } else if (body.state === "error") {
       this.state = "error";
       this.isRetryOffered = body.is_retry_offered !== false;

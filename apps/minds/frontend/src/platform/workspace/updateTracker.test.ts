@@ -1177,36 +1177,6 @@ describe("a workspace that says an update is running", () => {
       { workspaceId: AGENT, chatAgentName: "update-again" },
     ]);
   });
-
-  it("a run is told to the backend once per recurrence, even under one chat name", async () => {
-    const recurrenceRun = (recurrenceId: string, startedAt: number | null) =>
-      updateState({
-        activity: "RUNNING",
-        run: run({
-          chat_agent_name: "Updates",
-          started_at: startedAt,
-          recurrence_id: recurrenceId,
-        }),
-      });
-    const { tracker, underWay } = await readOnce({
-      [`GET ${UPDATE}`]: [
-        () => jsonResponse(updateState(STUCK)),
-        () => jsonResponse(recurrenceRun("recurrence-1", null)),
-        // Its lead has written its record, which names its start.
-        () => jsonResponse(recurrenceRun("recurrence-1", RUN_STARTED_AT)),
-        () => jsonResponse(recurrenceRun("recurrence-2", null)),
-      ],
-    });
-
-    await tracker.sweep(AGENT);
-    await tracker.sweep(AGENT);
-    expect(underWay).toEqual([
-      { workspaceId: AGENT, chatAgentName: "Updates" },
-    ]);
-
-    await tracker.sweep(AGENT);
-    expect(underWay).toHaveLength(2);
-  });
 });
 
 describe("an apply the platform's own source reports", () => {
@@ -2047,7 +2017,7 @@ describe("scheduling, skipping and dismissing", () => {
       status: 409,
       body: {
         error:
-          "Couldn't reach this workspace to schedule its update. Make sure it's running, then try again. It has to be running during quiet hours too.",
+          "Couldn't reach this workspace to schedule its update. Make sure it's running, then try again. It has to be running during the update window too.",
         detail: "connection refused",
         code: "NOT_RUNNING",
       },
@@ -2610,7 +2580,7 @@ describe("an action on every listed workspace", () => {
       "schedules",
       "scheduleEvery",
       SCHEDULE,
-      "Couldn't reach this workspace to schedule its update. Make sure it's running, then try again. It has to be running during quiet hours too.",
+      "Couldn't reach this workspace to schedule its update. Make sure it's running, then try again. It has to be running during the update window too.",
       "NOT_RUNNING",
     ],
   ] as const)(

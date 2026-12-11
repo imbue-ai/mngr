@@ -45,7 +45,7 @@ _FAST_INCIDENT_ONSET_DELAY: float = 0.45
         # Connection-level failure (no HTTP status) enrolls.
         (SystemInterfaceBackendFailureReason.CONNECT_ERROR, None, True),
         (SystemInterfaceBackendFailureReason.SSE_EOF, None, True),
-        # The causes split out of CONNECT_ERROR enroll exactly as it does. Three
+        # The causes split out of CONNECT_ERROR enroll exactly as it does. Two
         # are provably this device's fault and one says the host answered, but
         # none of them establishes whether the workspace itself is reachable --
         # only a probe does, so declining to enroll would trade a wrong label
@@ -53,7 +53,6 @@ _FAST_INCIDENT_ONSET_DELAY: float = 0.45
         (SystemInterfaceBackendFailureReason.TUNNEL_SETUP_FAILED, None, True),
         (SystemInterfaceBackendFailureReason.POOL_EXHAUSTED, None, True),
         (SystemInterfaceBackendFailureReason.BACKEND_NOT_LISTENING, None, True),
-        (SystemInterfaceBackendFailureReason.LOCAL_TUNNEL_REFUSED, None, True),
         # Infrastructure 5xx: the backend is unreachable / not serving.
         (SystemInterfaceBackendFailureReason.ERROR_RESPONSE, 502, True),
         (SystemInterfaceBackendFailureReason.ERROR_RESPONSE, 503, True),
@@ -1529,27 +1528,6 @@ def test_an_envelope_that_reached_the_backend_enrolls_without_naming_a_cause(
 
     assert aid in tracker.snapshot_probe_targets()
     assert tracker.get_connection_failure(aid) is None
-
-
-def test_a_local_tunnel_refusal_enrolls_without_displacing_a_recorded_cause() -> None:
-    """A refusal by this device's end of a tunnel passes on its own and says nothing about either side.
-
-    It must not replace a cause that does: a device-side one is what tells the
-    user to restart Imbue Studio, and a passing refusal is no reason to.
-    """
-    tracker = SystemInterfaceHealthTracker()
-    aid = AgentId()
-    recorder = BackendFailureRecorder(tracker=tracker)
-
-    recorder(aid, SystemInterfaceBackendFailureReason.LOCAL_TUNNEL_REFUSED, None, "connection refused")
-    assert aid in tracker.snapshot_probe_targets()
-    assert tracker.get_connection_failure(aid) is None
-
-    recorder(aid, SystemInterfaceBackendFailureReason.TUNNEL_SETUP_FAILED, None, "no known_hosts")
-    recorder(aid, SystemInterfaceBackendFailureReason.LOCAL_TUNNEL_REFUSED, None, "connection refused")
-    observation = tracker.get_connection_failure(aid)
-    assert observation is not None
-    assert observation.reason == SystemInterfaceBackendFailureReason.TUNNEL_SETUP_FAILED
 
 
 def test_an_envelope_minds_ignores_never_touches_the_tracker() -> None:

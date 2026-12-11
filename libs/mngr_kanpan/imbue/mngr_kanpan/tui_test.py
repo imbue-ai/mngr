@@ -40,17 +40,14 @@ from imbue.mngr.config.data_types import CommandDefaults
 from imbue.mngr.config.data_types import MngrConfig
 from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.config.data_types import TmuxConfig
-from imbue.mngr.errors import MngrError
 from imbue.mngr.hosts.tmux import AGENT_ID_OPTION
 from imbue.mngr.interfaces.data_types import AgentDetails
 from imbue.mngr.interfaces.data_types import TmuxPaneListing
-from imbue.mngr.primitives import AgentAddress
 from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import AgentInstanceKey
 from imbue.mngr.primitives import AgentLifecycleState
 from imbue.mngr.primitives import AgentName
 from imbue.mngr.primitives import BackgroundTaskKind
-from imbue.mngr.primitives import HostAddress
 from imbue.mngr.primitives import HostId
 from imbue.mngr.primitives import HostState
 from imbue.mngr.primitives import ProviderInstanceName
@@ -113,9 +110,6 @@ from imbue.mngr_kanpan.testing import make_pr_field
 from imbue.mngr_kanpan.testing import make_state_cell_config
 from imbue.mngr_kanpan.tui import HEADER_TITLE
 from imbue.mngr_kanpan.tui import PEEK_BODY_HEIGHT
-from imbue.mngr_kanpan.tui import PEEK_FIRST_POLL_SECONDS
-from imbue.mngr_kanpan.tui import PEEK_REFRESH_SECONDS
-from imbue.mngr_kanpan.tui import SPINNER_INTERVAL_SECONDS
 from imbue.mngr_kanpan.tui import _BUILTIN_COLUMN_DEFS
 from imbue.mngr_kanpan.tui import _BUILTIN_COMMANDS
 from imbue.mngr_kanpan.tui import _BUILTIN_COMMAND_KEY_DELETE
@@ -211,7 +205,6 @@ from imbue.mngr_kanpan.tui import _on_batch_poll
 from imbue.mngr_kanpan.tui import _on_deferred_refresh
 from imbue.mngr_kanpan.tui import _on_local_refresh_alarm
 from imbue.mngr_kanpan.tui import _on_peek_capture_poll
-from imbue.mngr_kanpan.tui import _on_peek_capture_tick
 from imbue.mngr_kanpan.tui import _on_peek_reply_poll
 from imbue.mngr_kanpan.tui import _on_stamp_tick
 from imbue.mngr_kanpan.tui import _on_transient_expire
@@ -219,7 +212,7 @@ from imbue.mngr_kanpan.tui import _open_prompt
 from imbue.mngr_kanpan.tui import _open_prompt_for_command
 from imbue.mngr_kanpan.tui import _open_search
 from imbue.mngr_kanpan.tui import _packed_width
-from imbue.mngr_kanpan.tui import _peek_address
+from imbue.mngr_kanpan.tui import _peek_agent_address
 from imbue.mngr_kanpan.tui import _peek_body_lines
 from imbue.mngr_kanpan.tui import _peek_body_markup
 from imbue.mngr_kanpan.tui import _poll_periodic_local_refresh
@@ -245,7 +238,6 @@ from imbue.mngr_kanpan.tui import _short_header
 from imbue.mngr_kanpan.tui import _show_transient_message
 from imbue.mngr_kanpan.tui import _shutdown_executors
 from imbue.mngr_kanpan.tui import _start_local_refresh
-from imbue.mngr_kanpan.tui import _start_peek_capture
 from imbue.mngr_kanpan.tui import _start_periodic_local_refresh
 from imbue.mngr_kanpan.tui import _start_refresh
 from imbue.mngr_kanpan.tui import _submit_batch_item
@@ -2403,84 +2395,17 @@ def test_cancel_peek_alarm_removes_pending_alarm() -> None:
     assert loop.removed == [7]
 
 
-def _finished_peek_read(transcript: str) -> Future[str]:
-    future: Future[str] = Future()
-    future.set_result(transcript)
-    return future
-
-
-def _failed_peek_read(error: Exception) -> Future[str]:
-    future: Future[str] = Future()
-    future.set_exception(error)
-    return future
-
-
-def _last_alarm(loop: Any) -> tuple[object, ...]:
-    """The delay and callback of the loop's most recently set alarm."""
-    return loop._alarm_tracker.calls[-1][:2]
-
-
 def test_on_peek_capture_poll_renders_body_when_done() -> None:
     state = _make_state()
     state.loop = _make_mock_loop()
     state.peek_agent_name = AgentName("agent-a")
     state.peek_body_text = Text("")
-    state.peek_capture_future = _finished_peek_read("alpha\nbeta\n")
+    future: Future[subprocess.CompletedProcess[str]] = Future()
+    future.set_result(subprocess.CompletedProcess(args=[], returncode=0, stdout="alpha\nbeta\n", stderr=""))
+    state.peek_capture_future = future
     _on_peek_capture_poll(state.loop, state)
     assert state.peek_capture_future is None
     assert "beta" in str(state.peek_body_text.text)
-
-
-def test_on_peek_capture_poll_says_why_there_is_no_transcript_before_any_read_succeeds() -> None:
-    state = _make_state()
-    state.loop = _make_mock_loop()
-    state.peek_agent_name = AgentName("agent-a")
-    state.peek_body_text = Text("(loading...)")
-    state.peek_capture_future = _failed_peek_read(MngrError("No common transcript found for agent 'x'."))
-
-    _on_peek_capture_poll(state.loop, state)
-
-    assert state.peek_body_text.text == "(no transcript: No common transcript found for agent 'x'.)"
-    assert _last_alarm(state.loop) == (PEEK_REFRESH_SECONDS, _on_peek_capture_tick)
-
-
-def test_on_peek_capture_poll_keeps_the_last_transcript_under_a_failed_refresh_until_a_read_succeeds() -> None:
-    state = _make_state()
-    state.loop = _make_mock_loop()
-    state.peek_agent_name = AgentName("agent-a")
-    state.peek_body_text = Text("")
-    state.peek_capture_future = _finished_peek_read("[2026-01-01T00:00:00Z] user:\nfirst message\n")
-    _on_peek_capture_poll(state.loop, state)
-
-    state.peek_capture_future = _failed_peek_read(OSError("Connection reset by peer"))
-    _on_peek_capture_poll(state.loop, state)
-
-    assert "first message" in str(state.peek_body_text.text)
-    assert str(state.peek_body_text.text).endswith("(refresh failed: Connection reset by peer)")
-    assert _last_alarm(state.loop) == (PEEK_REFRESH_SECONDS, _on_peek_capture_tick)
-
-    state.peek_capture_future = _finished_peek_read("[2026-01-01T00:00:00Z] user:\nsecond message\n")
-    _on_peek_capture_poll(state.loop, state)
-
-    assert "second message" in str(state.peek_body_text.text)
-    assert "refresh failed" not in str(state.peek_body_text.text)
-
-
-def test_opening_the_peek_polls_for_its_first_read_sooner_than_for_each_refresh() -> None:
-    entry = make_board_entry(name="agent-a")
-    state = _make_state_with_walker((entry,))
-    state.loop = _make_mock_loop()
-    state.frame.footer = Text("keybinding-bar")
-    state.list_walker.set_focus(next(k for k, v in state.index_to_entry.items() if v.name == AgentName("agent-a")))
-    # The reads stop before touching the stand-in context; only the poll alarms are under test.
-    state.quit_event.set()
-
-    _toggle_peek(state)
-    _on_peek_capture_tick(state.loop, state)
-
-    poll_delays = [call[0] for call in state.loop._alarm_tracker.calls if call[1] is _on_peek_capture_poll]
-    assert poll_delays == [PEEK_FIRST_POLL_SECONDS, SPINNER_INTERVAL_SECONDS]
-    _shutdown_executors(state)
 
 
 def test_on_peek_capture_poll_reschedules_while_running() -> None:
@@ -2571,18 +2496,17 @@ def test_submit_peek_reply_empty_input_is_noop() -> None:
 def test_peek_addresses_an_agent_on_the_board_pinned_to_its_host_and_provider() -> None:
     entry = make_board_entry(name="agent-a", provider_name="modal")
     state = _make_state_with_walker((entry,))
+    state.peek_instance_key = entry.instance_key
 
-    assert str(_peek_address(state, entry.instance_key)) == f"{entry.agent_id}@{entry.host_id}.modal"
+    assert _peek_agent_address(state) == f"{entry.agent_id}@{entry.host_id}.modal"
 
 
 def test_peek_addresses_an_agent_whose_row_is_gone_by_its_instance_key() -> None:
     gone_entry = make_board_entry(name="agent-gone")
     state = _make_state_with_walker((make_board_entry(name="agent-a"),))
+    state.peek_instance_key = gone_entry.instance_key
 
-    address = _peek_address(state, gone_entry.instance_key)
-
-    assert address == AgentAddress(agent=gone_entry.agent_id, host=HostAddress(host=gone_entry.host_id))
-    assert str(address) == str(gone_entry.instance_key)
+    assert _peek_agent_address(state) == str(gone_entry.instance_key)
 
 
 def test_message_command_passes_start_for_a_non_live_agent() -> None:
@@ -2726,7 +2650,9 @@ def test_submit_then_transcript_refresh_keeps_reply_error_visible() -> None:
     state.peek_reply_error = "agent not running"
     # A successful transcript refresh re-renders the body through _set_peek_body, which
     # must keep the failure notice visible rather than wiping it.
-    state.peek_capture_future = _finished_peek_read("alpha\n")
+    future: Future[subprocess.CompletedProcess[str]] = Future()
+    future.set_result(subprocess.CompletedProcess(args=[], returncode=0, stdout="alpha\n", stderr=""))
+    state.peek_capture_future = future
     _on_peek_capture_poll(state.loop, state)
     assert "alpha" in str(state.peek_body_text.text)
     assert "reply failed" in str(state.peek_body_text.text)
@@ -5568,8 +5494,7 @@ def test_quitting_lets_every_board_read_in_flight_finish_on_the_command_group() 
     local_refresh_executor = ThreadPoolExecutor(max_workers=1)
     state.executor = full_refresh_executor
     state.local_refresh_executor = local_refresh_executor
-    peek_executor = _ensure_peek_executor(state)
-    reads_started = threading.Barrier(4, timeout=5)
+    reads_started = threading.Barrier(3, timeout=5)
 
     with ConcurrencyGroup(name=f"kanpan-quit-{uuid4().hex}") as command_cg:
 
@@ -5580,14 +5505,14 @@ def test_quitting_lets_every_board_read_in_flight_finish_on_the_command_group() 
 
         reads = [
             executor.submit(_read_outlasting_the_keypress)
-            for executor in (full_refresh_executor, local_refresh_executor, peek_executor)
+            for executor in (full_refresh_executor, local_refresh_executor)
         ]
         reads_started.wait()
         _shutdown_executors(state)
         is_every_read_done_when_quit_returned = all(read.done() for read in reads)
 
     assert is_every_read_done_when_quit_returned
-    assert [read.exception() for read in reads] == [None, None, None]
+    assert [read.exception() for read in reads] == [None, None]
 
 
 def test_mngr_logging_stays_off_until_the_board_reads_in_flight_at_quit_finish() -> None:
@@ -5607,16 +5532,10 @@ def test_mngr_logging_stays_off_until_the_board_reads_in_flight_at_quit_finish()
     assert log_output.getvalue() == "board returned\n"
 
 
-def _start_peek_read(loop: Any, state: _KanpanState) -> None:
-    state.peek_agent_name = AgentName("peeked-agent")
-    state.peek_instance_key = _random_instance_key()
-    _start_peek_capture(state, PEEK_FIRST_POLL_SECONDS)
-
-
 @pytest.mark.parametrize(
     "start_board_read",
-    (_start_refresh, _start_local_refresh, _start_periodic_local_refresh, _start_peek_read),
-    ids=("full", "local", "periodic-local", "peek"),
+    (_start_refresh, _start_local_refresh, _start_periodic_local_refresh),
+    ids=("full", "local", "periodic-local"),
 )
 def test_every_kind_of_board_read_stops_once_the_board_has_quit(
     start_board_read: Callable[[Any, _KanpanState], None],
@@ -5627,11 +5546,7 @@ def test_every_kind_of_board_read_stops_once_the_board_has_quit(
 
     start_board_read(state.loop, state)
 
-    (read,) = [
-        future
-        for future in (state.refresh_future, state.local_refresh_future, state.peek_capture_future)
-        if future is not None
-    ]
+    (read,) = [future for future in (state.refresh_future, state.local_refresh_future) if future is not None]
     assert isinstance(read.exception(timeout=5), BoardQuitError)
     _shutdown_executors(state)
 

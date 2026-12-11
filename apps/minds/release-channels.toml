@@ -57,76 +57,45 @@ platforms = ["mac", "linux"]
 mac_minimum_system_version = "22.0.0"
 
 [channels.alpha]
-build_id = "2612117n9agcnvm"
-version = "0.11.5"
-fallback_branch = "minds-v0.11.5"
+build_id = "261209e6jdkxcrm"
+version = "0.11.3"
+fallback_branch = "minds-v0.11.3"
 rollout_percentage = 100
 platforms = ["mac", "linux"]
 mac_minimum_system_version = "22.0.0"
 
-# Which default-workspace-template release each channel's workspaces are
-# created at from the web, and which release they update to. Two pins, each a
-# `minds-vX.Y.Z` tag, moved independently: letting new web workspaces start on
-# a release does not also update every existing workspace on the channel to it.
+# Which default-workspace-template tag browser-created workspaces pin to, per
+# channel. The hosted web chrome's create (the connector's POST /hosts/claim)
+# leases a pool host baked at exactly this tag and has no rebuild fallback, so
+# the pool must be baked at a tag BEFORE an entry names it
+# (apps/minds/docs/deploy/ops/pool-hosts.md).
 #
-# Both are independent of the desktop entries above on purpose: the web client
-# has no ToDesktop build, so a web-only template fix moves a pin ahead of (or
-# behind) the desktop on its own. Which channel a web user is on is their own
-# choice, in the web chrome's Settings (default stable); a desktop user's
-# workspaces follow the desktop's channel.
+# Independent of the desktop entries above on purpose: the web client has no
+# ToDesktop build, so a web-only template fix moves this pin ahead of (or
+# behind) the desktop on its own. Published as `<channel>-web.json`; the
+# connector reads it on every web create (cached about a minute), so moving the
+# pin is a merge of this file, never a connector deploy. Which channel a web
+# user is on is their own choice, in the web chrome's Settings (default
+# stable). The publish refuses a tag that is not on the template remote.
 #
-# Each pin is gated the same way. The publish refuses a tag that is not on the
-# template remote, and one that pins mngr from the private repo. A release of
-# the template names the doorway it was released with, in its
-# `system/config/doorway.toml`, and a workspace's update asks its machine for
+# This pin is also the release a workspace on the channel updates to, and a
+# release of the template names the doorway it was released with, in its
+# `system/config/doorway.toml`. A workspace's update asks its machine for
 # exactly that version before it changes anything, so the publish refuses a
 # tag that names a doorway version unless this file declares that version's
 # `[doorway_packages]` table, the channel's `[doorway_channels]` version is
 # not older than it, and the channel's suite of the doorway's repository
-# already serves it. Promote the doorway to all three channels and publish it
-# first (below), and then, in a pull request of its own, the template that
-# names it.
-
-# The web create pin: the tag browser-created workspaces on the channel start
-# at. The hosted web chrome's create (the connector's POST /hosts/claim) leases
-# a pool host baked at exactly this tag and has no rebuild fallback, and a
-# sign-in from the web uses the sandbox image baked at it, so the pool must be
-# baked at a tag BEFORE an entry names it
-# (apps/minds/docs/deploy/ops/pool-hosts.md). Published as
-# `<channel>-web-create.json`; the connector reads it on every web create
-# (cached about a minute), so moving it is a merge of this file, never a
-# connector deploy.
+# already serves it. Promote the doorway to a channel and publish it first
+# (below), and then, in a pull request of its own, the template that names it.
 
 [web_channels.stable]
-template_ref = "minds-v0.11.5"
+template_ref = "minds-v0.11.3"
 
 [web_channels.beta]
-template_ref = "minds-v0.11.5"
+template_ref = "minds-v0.11.3"
 
 [web_channels.alpha]
-template_ref = "minds-v0.11.5"
-
-# The workspace update pin: the release every workspace on the channel updates
-# to, whether it was created from the desktop or the web. Published as
-# `<channel>-workspace.json` (and, for templates from before that file
-# existed, as `<channel>-web.json`); each workspace reads it itself at most
-# once an hour and, with auto-update on, arms an update to it in its window.
-# Moving it reaches every such workspace on the channel, with no app release.
-#
-# The publish warns, without refusing, when this names a release newer than
-# the channel's desktop build: those workspaces would run a template no
-# desktop app on the channel was released with. That is meant only for a
-# template fix that ships no desktop build; otherwise promote the desktop
-# first, or in the same pull request.
-
-[workspace_channels.stable]
 template_ref = "minds-v0.11.3"
-
-[workspace_channels.beta]
-template_ref = "minds-v0.11.3"
-
-[workspace_channels.alpha]
-template_ref = "minds-v0.11.5"
 
 # Which release of the doorway (libs/doorway, the `imbue-doorway` package a
 # workspace's machine runs) each channel serves, and the digests of each
@@ -141,14 +110,9 @@ template_ref = "minds-v0.11.5"
 # operator runs `just doorway-release-publish` from a clean checkout at the tip
 # of main, which signs and publishes what this file declares there.
 #
-# The three channel tables are declared together, and always name ONE version:
-# a file that declares some and not all is refused, and so is one whose three
-# versions differ. A promotion moves all three to the released version and adds
-# that release's packages table, in one pull request and one publish. A doorway
-# channel stages nothing: a machine takes a version when its workspace is
-# updated to a template that names it, so the template pins above are what
-# stage a release, channel by channel. The same pull request adds the line the
-# release run printed to libs/doorway/released-inputs.json.
+# The three channel tables are declared together: a file that declares some
+# and not all is refused. A promotion moves one channel's `version`, and adds
+# the packages table of a release no channel has named before.
 #
 # A `[doorway_packages."X.Y.Z"]` table is what makes a release publishable. A
 # suite lists exactly the versions that have a table and are not newer than its
@@ -162,24 +126,24 @@ template_ref = "minds-v0.11.5"
 # Keep the table of every earlier release. A suite goes on listing them, which
 # is what lets a machine put back the version it ran before an update.
 #
-# No channel moves back to a version older than its suite serves: a machine
-# would not go back to it, so a bad release is withdrawn by releasing a newer
-# one.
+# Channels stay ordered (alpha >= beta >= stable), and none moves back to a
+# version older than its suite serves: a machine would not go back to it, so a
+# bad release is withdrawn by releasing a newer one.
 #
 # A machine installs a release when its workspace's update asks it to, for the
 # version the workspace's template names (`system/config/doorway.toml` in
-# default-workspace-template). The channels therefore reach a doorway version
-# BEFORE any `[web_channels]` or `[workspace_channels]` entry above names a
-# template tag that names that version: the publish refuses the other order.
+# default-workspace-template). A channel therefore reaches a doorway version
+# BEFORE its `[web_channels]` entry above names a template tag that names that
+# version: the publish refuses the other order.
 
 [doorway_channels.stable]
-version = "0.1.2"
+version = "0.1.1"
 
 [doorway_channels.beta]
-version = "0.1.2"
+version = "0.1.1"
 
 [doorway_channels.alpha]
-version = "0.1.2"
+version = "0.1.1"
 
 [doorway_packages."0.1.0"]
 amd64 = "f9193e1d2c6848309e1adf868e0d2e09a93b8a54fc13e24301d44cd03410a8c6"
@@ -188,7 +152,3 @@ arm64 = "3f89268e799bacdd928a2e647140cfb9658cbc72c04fdeea9bc7c0c9b8d00b00"
 [doorway_packages."0.1.1"]
 amd64 = "f62e6411f95cf0a0f43ab3f911481be59349694a7dd3f5ecd070bd3c66c80d6b"
 arm64 = "487fba94c1299e1e995745b13bcfb74dd5512330fad9fe74980cb25a7ed2ee61"
-
-[doorway_packages."0.1.2"]
-amd64 = "7ee6814543664332125dcf0db0630545657dffae4b4bdd062a0c444e8b13f984"
-arm64 = "8d0fc9a657bbd11f76177dd20c4c0b1ec00cb5061969834febe843ee90839acd"

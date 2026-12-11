@@ -1,3 +1,0 @@
-- The latchkey version installed on remote hosts moves to 3.33.1, and so does the minimum version of a locally installed latchkey CLI (`LATCHKEY_MIN_VERSION`, previously 3.32.0), which follows the release the doorway loads. Nothing this package runs as a command needs the new release.
-
-- Latchkey 3.33.0 added a built-in `google-chat` service, which is hidden for now: `HIDDEN_BUILTIN_SERVICES` names it beside `notion`, so every gateway's `settings.hideBuiltinServices` lists it and the bundled `services.json` leaves it out. The catalog generated from detent 1.20.0, which the release ships, is otherwise the one already bundled.

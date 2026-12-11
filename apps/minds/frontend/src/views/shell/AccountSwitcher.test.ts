@@ -5,7 +5,6 @@
 import m from "mithril";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createEmptyStores } from "../../models/boot";
-import type { WebLoginStartOptions } from "../../models/webLogin";
 import { webLogin } from "../../models/webLogin";
 import type { AnyVnode } from "../../testing";
 import {
@@ -126,23 +125,6 @@ function currentAccountIds(nodes: AnyVnode[]): unknown[] {
     .map((row) => attrsOf(row)["data-account-id"]);
 }
 
-/** The shared sign-in, stilled, with what its one start was asked: the message and the options. */
-function stilledSignIn(): { startCount: () => number; asked: () => [string, WebLoginStartOptions] } {
-  const start = vi.spyOn(webLogin, "start").mockResolvedValue(undefined);
-  return {
-    startCount: () => start.mock.calls.length,
-    asked: () => {
-      expect(start).toHaveBeenCalledTimes(1);
-      const [message = "", options = {}] = start.mock.calls[0];
-      return [message, options];
-    },
-  };
-}
-
-function signInControls(nodes: AnyVnode[]): AnyVnode[] {
-  return nodes.filter((node) => attrsOf(node)["data-account-sign-in"] !== undefined);
-}
-
 describe("AccountSwitcherMenu", () => {
   it("lists every account by its email, the window's own among them, and moves the window on another's click", () => {
     const shell = shellWithMenuOpen(BOB.user_id);
@@ -231,8 +213,8 @@ describe("AccountSwitcherMenu", () => {
 
   it("offers Sign in beside a signed-out account's row only, which closes the menu and starts a sign-in naming it", () => {
     const shell = shellWithMenuOpen(ALICE.user_id);
-    const signIn = stilledSignIn();
-    const signIns = signInControls(menuRenderer(shell)());
+    const start = vi.spyOn(webLogin, "start").mockResolvedValue(undefined);
+    const signIns = menuRenderer(shell)().filter((node) => attrsOf(node)["data-account-sign-in"] !== undefined);
 
     expect(signIns.map((node) => [attrsOf(node)["data-account-sign-in"], allText(node)])).toEqual([
       [CAROL.user_id, "Sign in"],
@@ -240,22 +222,7 @@ describe("AccountSwitcherMenu", () => {
     (attrsOf(signIns[0]).onclick as () => void)();
 
     expect(shell.isAccountSwitcherOpen).toBe(false);
-    const [message, options] = signIn.asked();
-    expect(message).toBe(`Sign in as ${CAROL.email} again.`);
-    expect(options.isClosedOnSignIn).toBe(true);
-  });
-
-  it("moves the window to whichever account lands from another account's Sign in", () => {
-    const shell = shellWithMenuOpen(ALICE.user_id);
-    const switchAccount = vi.spyOn(shell, "switchAccount").mockResolvedValue(undefined);
-    const signIn = stilledSignIn();
-    (attrsOf(signInControls(menuRenderer(shell)())[0]).onclick as () => void)();
-
-    expect(switchAccount).not.toHaveBeenCalled();
-    // The account that signed in, whichever the row named.
-    required(signIn.asked()[1].onSignedIn)("user-9");
-
-    expect(switchAccount.mock.calls).toEqual([["user-9"]]);
+    expect(start).toHaveBeenCalledWith(`Sign in as ${CAROL.email} again.`, { isClosedOnSignIn: true });
   });
 
   it("keeps the 'Signed out' line and Sign in on the row of a window's own signed-out account", () => {
@@ -265,22 +232,13 @@ describe("AccountSwitcherMenu", () => {
     const own = accountRow(nodes, CAROL.user_id);
     expect(allText(own)).toBe(`${CAROL.email} Signed out`);
     expect(iconNames(own)).toEqual(["user", "check"]);
-    expect(signInControls(nodes).map((node) => attrsOf(node)["data-account-sign-in"])).toEqual([CAROL.user_id]);
-  });
-
-  it("signs the window's own account back in without asking to be moved anywhere", () => {
-    const shell = shellWithMenuOpen(CAROL.user_id);
-    const signIn = stilledSignIn();
-
-    (attrsOf(signInControls(menuRenderer(shell)())[0]).onclick as () => void)();
-
-    expect(shell.isAccountSwitcherOpen).toBe(false);
-    expect(signIn.asked()).toEqual([`Sign in as ${CAROL.email} again.`, { isClosedOnSignIn: true }]);
+    const signIns = nodes.filter((node) => attrsOf(node)["data-account-sign-in"] !== undefined);
+    expect(signIns.map((node) => attrsOf(node)["data-account-sign-in"])).toEqual([CAROL.user_id]);
   });
 
   it("'New account' closes the menu and starts a browser sign-in that closes itself on landing", () => {
     const shell = shellWithMenuOpen("local");
-    const signIn = stilledSignIn();
+    const start = vi.spyOn(webLogin, "start").mockResolvedValue(undefined);
     const add = required(byId(menuRenderer(shell)(), "account-switcher-add"));
 
     expect(allText(add)).toBe("New account");
@@ -288,22 +246,9 @@ describe("AccountSwitcherMenu", () => {
     (attrsOf(add).onclick as () => void)();
 
     expect(shell.isAccountSwitcherOpen).toBe(false);
-    const [message, options] = signIn.asked();
-    expect(message).toBe("");
-    expect(options.isClosedOnSignIn).toBe(true);
+    // The window stays on its account: the sign-in names none to move to.
+    expect(start).toHaveBeenCalledWith("", { isClosedOnSignIn: true });
     expect(shell.accountId).toBe("local");
-  });
-
-  it("moves the window to the account 'New account' signs in", () => {
-    const shell = shellWithMenuOpen(ALICE.user_id);
-    const switchAccount = vi.spyOn(shell, "switchAccount").mockResolvedValue(undefined);
-    const signIn = stilledSignIn();
-    (attrsOf(required(byId(menuRenderer(shell)(), "account-switcher-add"))).onclick as () => void)();
-
-    expect(switchAccount).not.toHaveBeenCalled();
-    required(signIn.asked()[1].onSignedIn)(BOB.user_id);
-
-    expect(switchAccount.mock.calls).toEqual([[BOB.user_id]]);
   });
 
   it("closes on a click on the dimmed window, and not on one inside the menu", () => {
@@ -516,12 +461,12 @@ describe("the account menu's keyboard", () => {
   it("chooses nothing on Enter while no row is highlighted", () => {
     const shell = shellWithMenuOpen(BOB.user_id);
     const switchAccount = vi.spyOn(shell, "switchAccount").mockResolvedValue(undefined);
-    const signIn = stilledSignIn();
+    const start = vi.spyOn(webLogin, "start").mockResolvedValue(undefined);
 
     pressKey(mountMenu(shell), "Enter");
 
     expect(switchAccount).not.toHaveBeenCalled();
-    expect(signIn.startCount()).toBe(0);
+    expect(start).not.toHaveBeenCalled();
     expect(shell.isAccountSwitcherOpen).toBe(true);
   });
 

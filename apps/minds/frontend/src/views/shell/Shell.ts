@@ -120,8 +120,7 @@ function anchoredOverlayAttrs(
     shell,
     placement: "anchored",
     selected: id,
-    // Both right-align to the bug button, so the box does not move when you click the other one. A bar with no
-    // bug button has only the feed, which then hangs from its own bell.
+    // Both right-align to the bug button, so the box does not move when you click the other one.
     alignTo: "help",
     panelId: isFeed ? "notifications-panel" : "help-panel",
     backdropId: isFeed ? "notifications-backdrop" : "help-backdrop",

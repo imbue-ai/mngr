@@ -19,9 +19,7 @@ from imbue.concurrency_group.concurrency_group import ConcurrentShutdownError
 from imbue.concurrency_group.concurrency_group import InvalidConcurrencyGroupStateError
 from imbue.concurrency_group.concurrency_group import StrandTimedOutError
 from imbue.concurrency_group.errors import ProcessError
-from imbue.concurrency_group.event_utils import ShutdownEvent
 from imbue.concurrency_group.local_process import RunningProcess
-from imbue.concurrency_group.subprocess_utils import FinishedProcess
 from imbue.concurrency_group.test_utils import IdleChildrenCpuMeasurement
 from imbue.concurrency_group.test_utils import LONG_SLEEP_SECONDS
 from imbue.concurrency_group.test_utils import make_idle_child_script
@@ -329,77 +327,6 @@ def test_do_not_allow_starting_new_strands_if_the_previous_failed() -> None:
     assert process1 is not None
     assert process1.poll() == 1
     assert process2 is None
-
-
-class _ProcessThatEndsOnRequest(RunningProcess):
-    """Ends its run with ``returncode`` once ``may_end`` is set, which ``wait_until_finished`` does before waiting.
-
-    So a group exit that found the run unfinished is already waiting on it when the run ends.
-    """
-
-    def __init__(self, returncode: int | None, is_checked: bool = False) -> None:
-        super().__init__(
-            command=("fake",), output_queue=None, shutdown_event=ShutdownEvent.build_root(), is_checked=is_checked
-        )
-        self._returncode = returncode
-        self.may_end = Event()
-        self.run_ended = Event()
-
-    def wait_until_finished(self, timeout: float | None = None) -> None:
-        self.may_end.set()
-        super().wait_until_finished(timeout)
-
-    def run(self, kwargs: dict[str, Any]) -> None:
-        kwargs["on_initialization_complete"](None)
-        self.may_end.wait(timeout=5.0)
-        self._completed_process = FinishedProcess(
-            command=tuple(self.command),
-            returncode=self._returncode,
-            stdout="",
-            stderr="",
-            is_output_already_logged=False,
-        )
-        self.run_ended.set()
-
-
-def _start_in_group(cg: ConcurrencyGroup, process: _ProcessThatEndsOnRequest) -> None:
-    def _start() -> RunningProcess:
-        process.start(kwargs={})
-        return process
-
-    cg.start_background_process_from_factory(_start)
-
-
-@pytest.mark.parametrize("is_ended_before_exit", [True, False], ids=["ended_before_exit", "ends_while_exit_waits"])
-def test_exiting_a_group_does_not_report_a_process_whose_run_ends_without_an_exit_code(
-    is_ended_before_exit: bool,
-) -> None:
-    process = _ProcessThatEndsOnRequest(returncode=None)
-    with ConcurrencyGroup(name="unconfirmed-kill") as cg:
-        _start_in_group(cg, process)
-        if is_ended_before_exit:
-            process.may_end.set()
-            assert process.run_ended.wait(timeout=5.0)
-
-    assert process.is_finished()
-    assert process.returncode is None
-
-
-def test_exiting_a_group_reports_a_checked_process_that_fails_while_the_exit_waits_for_it() -> None:
-    process = _ProcessThatEndsOnRequest(returncode=3, is_checked=True)
-    with pytest.raises(ConcurrencyExceptionGroup) as exception_info:
-        with ConcurrencyGroup(name="fails-during-exit") as cg:
-            _start_in_group(cg, process)
-
-    assert exception_info.value.only_exception_is_instance_of(ProcessError)
-    assert process.returncode == 3
-
-
-def test_exiting_a_group_with_no_exit_timeout_waits_for_a_process_still_running() -> None:
-    with ConcurrencyGroup(name="no-exit-timeout", exit_timeout_seconds=float("inf")) as cg:
-        process = cg.run_process_in_background(["sleep", "0.3"])
-
-    assert process.returncode == 0
 
 
 def test_all_failure_modes_get_combined() -> None:

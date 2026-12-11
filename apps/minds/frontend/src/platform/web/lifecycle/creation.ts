@@ -505,10 +505,7 @@ export function createWebCreation(context: LifecycleContext): WebCreation {
     }
     if (!answered.ok) {
       const failure = claimFailureOf(answered);
-      return failedCreate(failure.error, {
-        ...failure,
-        requestedRegion: region,
-      });
+      return failedCreate(failure.error, failure);
     }
     const workspaceId = answered.body.agent_id;
     claimed(workspaceId);

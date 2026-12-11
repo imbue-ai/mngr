@@ -84,10 +84,6 @@ const PROVISIONING_SENTENCE =
   "Generating a secure link. This takes a while because we want to protect " +
   "you from bad actors on the internet.";
 
-const SUPPORT_NEEDED_SENTENCE =
-  "Something has gone wrong with the sharing setup for this workspace, and " +
-  "Imbue Studio can't fix it automatically. *Report a bug* so we can look into it.";
-
 const CONFIRM_BODY =
   "Anyone granted access to this workspace will be able to see and change " +
   "everything within it, including all files, agent chats and terminal. If " +
@@ -212,9 +208,6 @@ export interface ShareTabAttrs {
   connections: readonly PermissionConnection[] | null;
   /** Open a connection's own page (Permissions). */
   onOpenConnection: (sectionId: string) => void;
-  /** Open Settings > Account, where the account's Studio referrals are; null when the window has no signed-in
-   * account, which leaves the pointer out. */
-  onOpenReferrals: (() => void) | null;
 }
 
 interface ShareTabLocalState {
@@ -328,7 +321,6 @@ function renderShareNotices(share: SharePanelModel, local: ShareTabLocalState): 
     publishFailure?.isWorkspaceUnreachable === true ? null : share.loadFailure;
   const notices: m.Children[] = [
     share.isLinkBeingSetUp ? renderProvisioning(share, local) : null,
-    share.isLive && share.isPublishedLinkFailing ? renderGatewayTrouble(share) : null,
     publishFailure === null
       ? null
       : renderShareFailure(share, local, "ws-share-publish-error", publishFailure),
@@ -453,9 +445,7 @@ function renderProvisioning(
   share: SharePanelModel,
   local: ShareTabLocalState,
 ): m.Children {
-  // A failure only we can clear is why the link does not answer, so it is what
-  // the user is shown, then too.
-  if (share.isLinkDeadlinePassed && !share.isGatewaySupportNeeded)
+  if (share.isLinkDeadlinePassed)
     return m(
       "div",
       { id: "ws-share-provisioning", class: "flex flex-col gap-2" },
@@ -499,13 +489,6 @@ function renderProvisioning(
 
 function renderGatewayTrouble(share: SharePanelModel): m.Children {
   const gatewayError = share.gatewayError ?? "";
-  // Retrying cannot help, so a report is the one action.
-  if (share.isGatewaySupportNeeded)
-    return m(ErrorNotice, {
-      id: "ws-share-gateway-trouble",
-      error: { message: SUPPORT_NEEDED_SENTENCE, details: gatewayError },
-      isBugReportOffered: true,
-    });
   if (share.isProvisioningHalted) {
     return m(ErrorNotice, {
       id: "ws-share-gateway-trouble",
@@ -892,7 +875,6 @@ function renderTargetPage(
           )
         : null,
       renderAccessList(share, local, name),
-      renderReferralsPointer(attrs.onOpenReferrals),
     ]),
     pageDivider(),
     renderVisitingAgentsSection(share, local, target),
@@ -900,21 +882,6 @@ function renderTargetPage(
     isWhole && share.perAppTargets.length > 0 ? [pageDivider(), renderAppGrid(share)] : null,
     isWhole && getPlatform().capabilities.hasPublishing ? [pageDivider(), renderPublishWidget(share, local)] : null,
   ];
-}
-
-/** A pointer to the one place Studio referrals live: sharing gives someone this workspace or app, a referral gives
- * them a Studio of their own (specs/studio-referrals/spec.md). */
-function renderReferralsPointer(onOpenReferrals: (() => void) | null): m.Children {
-  if (onOpenReferrals === null) return null;
-  return m("p", { id: "ws-share-referrals-pointer", class: "mt-4 type-helper text-tertiary" }, [
-    "Want someone to have their own Studio? Your Studio invites are in ",
-    m(
-      "button",
-      { type: "button", class: "text-accent hover:underline", onclick: onOpenReferrals },
-      "Account settings",
-    ),
-    ".",
-  ]);
 }
 
 /** Who has access, folded until asked for, so the sections under it stay in view. */

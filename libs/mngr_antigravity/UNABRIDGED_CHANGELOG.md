@@ -4,14 +4,6 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
-## 2026-12-09
-
-Antigravity's transcript decoder and ATIF converter surface `agy >= 1.1.20` `GENERIC` (`step_type = 132`) tool results, model identity, and per-inference token usage metrics in `common_transcript`:
-
-- Tool calls on `PLANNER_RESPONSE` emit `ChatToolCall.id`, and `GENERIC` tool steps pair 1-to-1 with their originating calls (including parallel multi-tool turns), surfacing `GenericStepResult.result` text, `Step.error` (`CortexErrorDetails`) messages when a tool invocation fails, and `is_error` / `exit_code` from `RunCommand` payloads alongside non-`DONE` step statuses.
-
-- `PLANNER_RESPONSE` steps resolve `model_name` and `reasoning_effort` from the conversation database's `gen_metadata` table (`CortexStepGeneratorMetadata.chat_model`, falling back to `CortexStepMetadata.model_info`; a step read before its `gen_metadata` row is committed waits up to about 2 s for it) and map `CortexStepMetadata.model_usage` (`ModelUsageStats`) onto cache-inclusive ATIF `metrics`.
-
 ## 2026-12-08
 
 An antigravity agent's background supervisor now refreshes `activity/agent` while a turn is open or agy holds a background task or running subagent, as claude and grok agents already do. `mngr list` now reports an antigravity agent's `agent_activity_time`, and a docker, lima, vps or modal host with idle detection on no longer stops while an antigravity agent is working.

@@ -26,9 +26,6 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Changed: `mngr start` waits for grok's SessionStart hook, so a grok that exits at launch makes `mngr start` exit 1 and list the agent under `failed_agents`.
 - Changed: `config.toml` pins the grok settings mngr needs to drive the agent (e.g. `[ui] screen_mode`, `follow_up_behavior`, `single_ctrl_c_quit = false`, `[keys] vim`, `[sandbox] profile`), overridable only via `settings_overrides`, and the launch unsets `AGENT_CLI_EXIT_ON_COMPLETION` and the `GROK_*` variables that would override them; existing agents need `mngr create <name> --reuse --update`.
 - Changed: The transcript shows tool calls (including `Task` subagent calls) and submitted prompts within about a second, from grok's `PreToolUse` and `UserPromptSubmit` hooks; calls grok did not run get a content-less result marked `is_permission_denied` or `is_result_missing`.
-- Changed: `mngr create` fails up front when a grok agent's `settings_overrides`, `cli_args` or arguments after `--` change a setting mngr relies on (e.g. `[ui] multiline_default`, `screen_mode`, `[keys] vim`, `[sandbox] profile`, `--minimal`, a `--sandbox` other than `off`).
-- Changed: `mngr message` refuses grok's mode-switching commands (`/multiline`, `/compact-mode`, `/minimal`, `/vim-mode`, `/settings`), and mngr refuses to press Ctrl+D.
-- Changed: grok agents turn off grok's feedback-drafting tool (`[features] send_feedback_tool = false`, overridable via `settings_overrides`); `/feedback` still works.
 
 ### Removed
 

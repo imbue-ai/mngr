@@ -37,8 +37,6 @@ export interface EmbedContractModule {
   OPEN_LOCAL_FILES: string;
   OPEN_WORKSPACE_SETTINGS: string;
   HIGHLIGHT_CHROME: string;
-  LOCATE_CHROME_ANCHOR: string;
-  CHROME_ANCHOR_BOX: string;
   CHROME_ANCHORS: readonly string[];
   REQUEST_ID_PATTERN: RegExp;
   createEmbedderEndpoint(options: {

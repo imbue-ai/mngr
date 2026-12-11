@@ -356,8 +356,8 @@ def test_shutdown_popen_reaps_already_exited_process_with_its_own_exit_code() ->
 
 
 # Tokens unique to these tests, carried in the grandchildren's argv so ``pgrep`` finds only them.
-_SIGTERM_IGNORING_GRANDCHILD_MARKER: Final[str] = "sigterm-ignoring-grandchild-36311"
-_ORPHANED_GRANDCHILD_COMMAND: Final[str] = "sleep 36312"
+_SIGTERM_IGNORING_GRANDCHILD_MARKER: Final[str] = "36311"
+_ORPHANED_GRANDCHILD_SLEEP_SECONDS: Final[str] = "36312"
 
 
 def _spawn_session_leader(script: str) -> subprocess.Popen[bytes]:
@@ -401,11 +401,11 @@ def test_shutdown_popen_kills_what_a_child_that_exits_on_sigterm_left_in_its_pro
 def test_shutdown_popen_kills_what_an_already_exited_child_left_in_its_process_group() -> None:
     # The commonest leak: a wrapper that starts work in the background and exits at once.
     # Its exit is reaped with its own code, and the group it led is swept all the same.
-    process = _spawn_session_leader(f"{_ORPHANED_GRANDCHILD_COMMAND} &")
+    process = _spawn_session_leader(f"sleep {_ORPHANED_GRANDCHILD_SLEEP_SECONDS} &")
     exited_event = _start_exit_waiter(process, on_exit=_do_nothing)
     try:
         assert exited_event.wait(timeout=5.0)
-        assert is_process_with_marker_running(_ORPHANED_GRANDCHILD_COMMAND)
+        assert is_process_with_marker_running(_ORPHANED_GRANDCHILD_SLEEP_SECONDS)
 
         returncode = _shutdown_popen(
             process,
@@ -416,7 +416,7 @@ def test_shutdown_popen_kills_what_an_already_exited_child_left_in_its_process_g
         )
 
         assert returncode == 0
-        assert poll_until(lambda: not is_process_with_marker_running(_ORPHANED_GRANDCHILD_COMMAND))
+        assert poll_until(lambda: not is_process_with_marker_running(_ORPHANED_GRANDCHILD_SLEEP_SECONDS))
     finally:
         _send_shutdown_signal(process, signal.SIGKILL, is_own_process_group=True)
 

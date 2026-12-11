@@ -82,8 +82,7 @@ export interface AccountSwitcherMenuAttrs {
 /**
  * The "Sign in" at the right of a signed-out account's row: closes the menu
  * and starts the browser sign-in, naming the account the user is picking up
- * again. On another account's row the window moves to the account that signs
- * in; on the window's own it stays, and the accounts frame that follows the
+ * again. The window keeps its account; the accounts frame that follows the
  * sign-in is what turns the row (and the bar's mark) back to signed in.
  */
 function signInControl(shell: ShellState, row: AccountSwitcherRow): m.Children {
@@ -98,9 +97,7 @@ function signInControl(shell: ShellState, row: AccountSwitcherRow): m.Children {
         "shrink-0 h-8 px-2 rounded-md type-label text-accent cursor-pointer hover:bg-fill-hover hover:underline bg-transparent border-0",
       onclick: () => {
         shell.closeAccountSwitcher();
-        const message = `Sign in as ${row.label} again.`;
-        if (row.accountId === shell.accountId) void webLogin.start(message, { isClosedOnSignIn: true });
-        else shell.signInAndSwitch(message);
+        void webLogin.start(`Sign in as ${row.label} again.`, { isClosedOnSignIn: true });
         if (!electronBridge.isDesktop) m.redraw();
       },
     },
@@ -199,7 +196,9 @@ export function AccountSwitcherMenu(): m.Component<AccountSwitcherMenuAttrs> {
                     disabled: webLogin.isOpen,
                     onclick: () => {
                       close();
-                      shell.signInAndSwitch();
+                      // The window keeps its account: the start flow and the create form take a landed sign-in up
+                      // themselves, and the new account appears in this menu.
+                      void webLogin.start("", { isClosedOnSignIn: true });
                       if (!electronBridge.isDesktop) m.redraw();
                     },
                   })

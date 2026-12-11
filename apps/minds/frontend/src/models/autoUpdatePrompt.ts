@@ -4,7 +4,7 @@
 // the first time a workspace reads as behind, whichever comes first, and only
 // while no answer is recorded. "Not now" is an answer -- the prompt does not
 // come back -- and "Turn on auto-updates" turns the setting on as well, and
-// saves the quiet hours picked in the prompt.
+// saves the update window picked in the prompt.
 // Closing it without answering only puts it away for this window's session.
 
 import m from "mithril";
@@ -58,7 +58,7 @@ interface PromptSettings {
 export class AutoUpdatePromptModel {
   isBusy = false;
   failure: SettingsRequestFailure | null = null;
-  /** The quiet hours picked in the prompt, starting from the saved ones;
+  /** The update window picked in the prompt, starting from the saved one;
    * saved only by turning auto-update on. */
   startHour = 0;
   endHour = 0;
@@ -191,14 +191,14 @@ export class AutoUpdatePromptModel {
     return this.decision === undefined ? null : this.decision !== null;
   }
 
-  /** Pick the quiet hours that turning auto-update on will save. */
+  /** Pick the update window that turning auto-update on will save. */
   setWindow(startHour: number, endHour: number): void {
     this.startHour = startHour;
     this.endHour = endHour;
   }
 
   /** Record the answer through the window's account's settings PUT, with the
-   * picked quiet hours (and auto-update turned on) when it was accepted.
+   * picked window (and auto-update turned on) when it was accepted.
    * A refused write keeps the prompt up with the reason. */
   async choose(decision: AutoUpdatePromptDecision, accountId: string): Promise<void> {
     this.isBusy = true;

@@ -19,7 +19,6 @@ import type {
   WorkspaceAutoUpdateMode,
 } from "../feed/messages";
 import type { MachineUpdateRow } from "./machineUpdateRow";
-import type { QuietHoursRow } from "./ownQuietHours";
 import {
   describeSkipReason,
   formatUpdateWindow,
@@ -34,7 +33,6 @@ import type {
   UpdateActivity,
   UpdateAvailability,
   UpdateDispatchFailure,
-  UpdateStartFailure,
   UpdateState,
   UpdateUnknownReason,
 } from "./updateRecords";
@@ -185,35 +183,6 @@ export const START_FAILED_SENTENCE =
   "Couldn't start the update agent in this workspace. Try again. If this persists, report a bug.";
 export const START_FAILED_CODE = "SPAWN_FAILED";
 
-/** What a start the workspace accepted and then refused, or got no answer
- * for, tells the user, by its code, which the row keeps: each names its own
- * next step. Any other code is a start that failed. */
-const START_REFUSAL_SENTENCES: ReadonlyMap<string, string> = new Map([
-  ["CHAT_BUSY", "The Updates chat is busy. Try again once it is idle."],
-  ["ALREADY_RUNNING", "An update is already starting in this workspace."],
-  [
-    "NO_ANSWER",
-    "The Updates chat did not answer in time. Try again; if the update did start, it will show here.",
-  ],
-]);
-
-function startFailureOf(
-  startFailure: UpdateStartFailure,
-): UpdateDispatchFailure {
-  const refusal = START_REFUSAL_SENTENCES.get(startFailure.code);
-  return refusal === undefined
-    ? {
-        message: START_FAILED_SENTENCE,
-        detail: startFailure.detail,
-        code: START_FAILED_CODE,
-      }
-    : {
-        message: refusal,
-        detail: startFailure.detail,
-        code: startFailure.code,
-      };
-}
-
 /** What the row's run is doing: the workspace's word, under what this
  * client knows that the workspace has not said yet. A start on its way reads
  * as starting, and an apply the workspace cannot report as applying. */
@@ -252,7 +221,13 @@ export function composeUpdateRow(
   const failure: UpdateDispatchFailure | null = isRunUnseen
     ? null
     : (parts.failure ??
-      (startFailure === null ? null : startFailureOf(startFailure)));
+      (startFailure === null
+        ? null
+        : {
+            message: START_FAILED_SENTENCE,
+            detail: startFailure.detail,
+            code: START_FAILED_CODE,
+          }));
   const isHolding = activity === "WAITING" && (run?.is_holding ?? false);
   return {
     availability: detection.availability,
@@ -273,7 +248,7 @@ export function composeUpdateRow(
     is_schedule_auto_armed: schedule?.is_auto_armed ?? false,
     schedule_window_opens_at: schedule?.window_opens_at ?? null,
     schedule_window_closes_at: schedule?.window_closes_at ?? null,
-    last_skip_reason: describeSkipReason(schedule?.last_skip_code ?? ""),
+    last_skip_reason: describeSkipReason(schedule?.last_skip_reason ?? null),
     needs_sign_in: state?.needs_sign_in ?? false,
     is_update_skipped: state?.is_update_skipped ?? false,
     is_decision_pending: run?.verdict === "NEEDS_DECISION",
@@ -291,7 +266,6 @@ export function composeUpdateRow(
     update_window: "",
     auto_update_override: null,
     release_channel: null,
-    quiet_hours: null,
     kernel,
     machine: null,
   };
@@ -329,9 +303,6 @@ export interface UpdateRowExtras {
   /** The release channel the workspace's own update settings name; null for
    * a workspace that holds none, which follows no channel. */
   readonly releaseChannel: string | null;
-  /** The quiet hours in force for the workspace, as its own update settings
-   * hold them; null for a workspace that holds none. */
-  readonly quietHours: QuietHoursRow | null;
   /** What the workspace's machine said of its own software
    * (`machineUpdateRow.ts`); null for a machine that was not read. */
   readonly machine: MachineUpdateRow | null;
@@ -349,7 +320,6 @@ export function updateRowOf(
     update_window: formatUpdateWindow(extras.updateWindow),
     auto_update_override: uiAutoUpdateOverride(extras.autoUpdateOverride),
     release_channel: extras.releaseChannel,
-    quiet_hours: extras.quietHours,
     machine: extras.machine,
   };
 }

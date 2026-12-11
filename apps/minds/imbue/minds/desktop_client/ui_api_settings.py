@@ -7,7 +7,7 @@ revokes, connector add/disconnect, trim, logout) are reused by the SPA as-is
 and stay in ``app.py``. An account's master password has routes of its own
 (``ui_api_master_password``).
 
-The account-keyed settings (quiet hours, the auto-update toggle and its
+The account-keyed settings (the update window, the auto-update toggle and its
 one-time offer's answer, the master notifications toggle) are edited through
 one route pair, ``GET``/``PUT /ui/api/settings/<account_id>`` (spec section
 7.3). Each account id reads and writes its own replica of the synced
@@ -652,7 +652,7 @@ def _handle_account_settings(account_id: str) -> Response:
     if isinstance(write, Response):
         return write
     if (write.update_window_start_hour is None) != (write.update_window_end_hour is None):
-        return _error_response("Quiet hours need both a start and an end hour", 400)
+        return _error_response("The update window needs both its start and end hours", 400)
     if write.update_window_start_hour is not None and write.update_window_start_hour == write.update_window_end_hour:
         return _empty_update_window_response()
     try:

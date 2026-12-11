@@ -31,7 +31,7 @@ UPDATE_CHANNEL_FILENAME: Final[str] = "update-channel.json"
 
 def release_channel_name(channel: ReleaseChannel) -> str:
     """The channel's lowercase name: how the shell stores it (``CHANNELS`` in electron/update-channel.js), how the
-    release feed names its files (``<name>-workspace.json``), and how a workspace's update settings name it."""
+    release feed names its files (``<name>-web.json``), and how a workspace's update settings name it."""
     return channel.value.lower()
 
 

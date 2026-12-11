@@ -1363,27 +1363,21 @@ describe("a browser that is not remembered", () => {
     await allDestroyed();
   });
 
-  // Carrying 4 MiB of browser state through the flow takes under a second
-  // alone, but past the default time on a machine busy with the other files.
-  it(
-    "is sent when it is exactly as large as a machine takes back",
-    { timeout: 20_000 },
-    async () => {
-      const { machine, sandbox, signingIn, askedAgain } = await scene();
-      machine.browserStateChoice = "KEEP";
-      const { ending } = await signingIn();
-      sandbox().browserStateAfter = btoa(
-        "a".repeat(BROWSER_STATE_TAKE_BACK_LIMIT_BYTES),
-      );
+  it("is sent when it is exactly as large as a machine takes back", async () => {
+    const { machine, sandbox, signingIn, askedAgain } = await scene();
+    machine.browserStateChoice = "KEEP";
+    const { ending } = await signingIn();
+    sandbox().browserStateAfter = btoa(
+      "a".repeat(BROWSER_STATE_TAKE_BACK_LIMIT_BYTES),
+    );
 
-      sandbox().succeed();
-      await askedAgain();
-      await ending;
+    sandbox().succeed();
+    await askedAgain();
+    await ending;
 
-      expect(machine.browserState).toBe(sandbox().browserStateAfter);
-      expect(warnings()).toEqual([]);
-    },
-  );
+    expect(machine.browserState).toBe(sandbox().browserStateAfter);
+    expect(warnings()).toEqual([]);
+  });
 
   it.each([
     [

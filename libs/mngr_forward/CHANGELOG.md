@@ -9,8 +9,6 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 ### Added
 
 - Added: 502/503/504 responses the proxy generates itself carry `X-Mngr-Forward-Reason` (the cause) and `X-Mngr-Forward-Request-Sent` (`no` only when the request never reached the backend).
-- Added: An HTTP request whose tunnel connection fails to open is re-dialed up to twice before the proxy gives up.
-- Added: Reason `LOCAL_TUNNEL_REFUSED` (in the failure envelope and `X-Mngr-Forward-Reason`) for a request refused by this device's own end of a tunnel, instead of `CONNECT_ERROR` / `NOT_ANSWERING`.
 
 ### Changed
 
@@ -29,7 +27,6 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Fixed: `mngr forward` sessions no longer end 30 days after sign-in while in use: every HTTP response to a request with a valid signed session cookie re-issues a fresh one (WebSocket handshakes, expired or altered cookies and preauth values are not renewed).
 - Fixed: `HEAD` requests through `mngr forward` report the backend's `Content-Length` instead of 0.
 - Fixed: Reverse tunnels sharing one SSH connection each reach their own local port (previously all reached the last tunnel's), and removing one no longer stops the others.
-- Fixed: On macOS, a page opening many connections to one remote agent no longer gets 503s: each tunnel's local socket backlog is the system maximum instead of 8.
 
 ## [v0.2.1] - 2026-10-28
 

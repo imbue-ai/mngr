@@ -6,8 +6,8 @@ import m from "mithril";
 import { getPlatform } from "../../../platform/current";
 import { getAppContext } from "../../../app-context";
 import type {
-  UiWorkspaceAutoUpdateOverride,
   UiWorkspaceUpdate,
+  WorkspaceAutoUpdateMode,
 } from "../../../platform/feed/messages";
 import {
   KERNEL_FIX_DETAILS,
@@ -33,6 +33,7 @@ import type {
 import {
   devBuildTargetRef,
   displayVersion,
+  formatClockMinute,
   isWorkspaceTooNew,
   recordedDispatchFailure,
   skipConfirmationLine,
@@ -91,11 +92,6 @@ interface UpdatesGroupState {
   /** Why the last automatic-updates write failed, said beside the choices
    * rather than the update, and the write its Try again sends again. */
   autoUpdateError: { error: UpdateDispatchError; retry: () => void } | null;
-  /** A write of the workspace's quiet hours is out. */
-  isQuietHoursWriting: boolean;
-  /** Why the last write of the workspace's quiet hours failed, and the write
-   * its Try again sends again. */
-  quietHoursError: { error: UpdateDispatchError; retry: () => void } | null;
   /** The release channel a change that is out moves the workspace to, which
    * the select shows until the change ends; null while none is out. */
   channelBeingWritten: ReleaseChannelName | null;
@@ -127,8 +123,6 @@ function freshState(): UpdatesGroupState {
     error: null,
     isAutoUpdateWriting: false,
     autoUpdateError: null,
-    isQuietHoursWriting: false,
-    quietHoursError: null,
     channelBeingWritten: null,
     channelError: null,
     isSecurityDetailsOpen: false,
@@ -411,7 +405,6 @@ const PRESS_FAILURE: Record<Press, string> = {
 };
 const SIGN_IN_FAILURE = "Couldn't open a chat in this workspace to sign in";
 const AUTO_UPDATE_FAILURE = "Couldn't save this workspace's automatic updates";
-const QUIET_HOURS_FAILURE = "Couldn't save this workspace's quiet hours";
 const RELEASE_CHANNEL_FAILURE = "Couldn't change this workspace's release channel";
 const KERNEL_FIX_FAILURE = "Couldn't restart this machine onto the fixed kernel";
 
@@ -766,7 +759,6 @@ export function UpdatesGroup(): m.Component<UpdatesGroupAttrs> {
                 m(SectionHeader, "Automatic updates"),
                 automaticUpdatesSection(agentId, autoUpdate, local, askAgent),
               ]),
-              quietHoursSection(agentId, local, askAgent),
               releaseChannelSection(agentId, local, askAgent),
             ]),
       ]);
@@ -1119,14 +1111,13 @@ function specificVersionField(
 }
 
 /** Which of the three automatic-update choices a workspace is on. */
-type AutoUpdateChoice = "studio" | "automatic" | "manual";
+type AutoUpdateChoice = "studio" | WorkspaceAutoUpdateMode;
 
 /**
  * The workspace's Automatic updates section: the one-time offer's pitch while
  * that offer is unanswered, the app-wide switch is off and the workspace
- * follows it, otherwise the three choices -- follow Studio settings, update
- * automatically, or manually. When it updates is its quiet hours, which are
- * set apart from these choices.
+ * follows it, otherwise the three choices -- follow Studio settings, a custom
+ * window, or manual.
  */
 function automaticUpdatesSection(
   agentId: string,
@@ -1152,7 +1143,7 @@ function automaticUpdatesSection(
         m(
           "p",
           { class: "type-body text-primary" },
-          "Studio can keep your workspaces current, updating any that fall behind during quiet hours:",
+          "Studio can keep your workspaces current, updating any that fall behind overnight:",
         ),
         renderUpdateWindowPicker({
           idSuffix: "pitch",
@@ -1169,7 +1160,7 @@ function automaticUpdatesSection(
           },
           [
             m("li", "Uses tokens from your plan or API usage"),
-            m("li", "Workspaces need to be running during quiet hours"),
+            m("li", "Workspaces need to be running during this window"),
             m(
               "li",
               "Applies to every workspace; you can change this anytime in Studio settings",
@@ -1203,45 +1194,39 @@ function automaticUpdatesSection(
       ],
     );
   }
-  const override = autoUpdate.override;
-  const choice: AutoUpdateChoice =
-    override === null
-      ? "studio"
-      : override.mode === "manual"
-        ? "manual"
-        : "automatic";
-  // Only a workspace on a template from before it held its own update
-  // settings keeps hours beside its own setting, which start from Studio's
-  // quiet hours; any other keeps its quiet hours whatever is chosen here.
+  // Studio's own window is what "Use Studio settings" names and where a custom one starts from.
   const studioHours = updates.updateWindowHours;
-  const overrideOf = (
-    next: AutoUpdateChoice,
-  ): UiWorkspaceAutoUpdateOverride | null =>
-    next === "studio"
-      ? null
-      : next === "manual"
-        ? { mode: "manual" }
-        : {
-            mode: "custom_window",
-            window_start_hour: override?.window_start_hour ?? studioHours.start,
-            window_end_hour: override?.window_end_hour ?? studioHours.end,
-          };
+  const override = autoUpdate.override;
+  const choice: AutoUpdateChoice = override === null ? "studio" : override.mode;
   const isBusy = local.isAutoUpdateWriting;
-  const write = (next: AutoUpdateChoice): void => {
+  const write = (next: AutoUpdateChoice, start: number, end: number): void => {
     local.isAutoUpdateWriting = true;
     local.autoUpdateError = null;
     void updates
-      .setAutoUpdateOverride(agentId, overrideOf(next))
+      .setAutoUpdateOverride(
+        agentId,
+        next === "studio"
+          ? null
+          : next === "manual"
+            ? { mode: "manual" }
+            : {
+                mode: "custom_window",
+                window_start_hour: start,
+                window_end_hour: end,
+              },
+      )
       .then((result) => {
         local.isAutoUpdateWriting = false;
         if (!result.isOk)
           local.autoUpdateError = {
             error: updateActionError(result, AUTO_UPDATE_FAILURE),
-            retry: () => write(next),
+            retry: () => write(next, start, end),
           };
         m.redraw();
       });
   };
+  const customStart = override?.window_start_hour ?? studioHours.start;
+  const customEnd = override?.window_end_hour ?? studioHours.end;
   // Studio's settings are a page of the app's own, kept on the user's computer.
   const change = getPlatform().capabilities.hasComputer
     ? m(
@@ -1271,6 +1256,7 @@ function automaticUpdatesSection(
     value: AutoUpdateChoice,
     title: string,
     description: m.Children,
+    extra: m.Children = null,
   ): m.Children =>
     m(
       "label",
@@ -1285,7 +1271,7 @@ function automaticUpdatesSection(
           class: "mt-1 shrink-0",
           checked: choice === value,
           disabled: isBusy,
-          onchange: () => write(value),
+          onchange: () => write(value, customStart, customEnd),
         }),
         m("span", { class: "min-w-0" }, [
           m(
@@ -1301,6 +1287,7 @@ function automaticUpdatesSection(
             { class: "mt-0.5 block type-body text-secondary" },
             description,
           ),
+          extra,
         ]),
       ],
     );
@@ -1317,7 +1304,11 @@ function automaticUpdatesSection(
           "studio",
           "Use Studio settings",
           updates.isAutoUpdateEnabled
-            ? [studioTag, "Updates during this workspace's quiet hours. ", change]
+            ? [
+                studioTag,
+                `Updates between ${formatClockMinute(studioHours.start * 60)} and ${formatClockMinute(studioHours.end * 60)}. `,
+                change,
+              ]
             : [
                 studioTag,
                 "No automatic updates; you'll be asked when one is available. ",
@@ -1325,9 +1316,18 @@ function automaticUpdatesSection(
               ],
         ),
         option(
-          "automatic",
-          "Update this workspace automatically",
-          "During its quiet hours, whatever Studio settings say.",
+          "custom_window",
+          "Custom window",
+          "Update this workspace at a different time.",
+          choice === "custom_window"
+            ? renderUpdateWindowPicker({
+                idSuffix: "workspace",
+                startHour: customStart,
+                endHour: customEnd,
+                onChange: (start, end) => write("custom_window", start, end),
+                class: "mt-2",
+              })
+            : null,
         ),
         option(
           "manual",
@@ -1351,90 +1351,6 @@ function automaticUpdatesSection(
         )
       : null,
   ];
-}
-
-/** The workspace's quiet hours, shown whatever its auto-update setting is:
- * the hours in force, its own or else Studio's, the picker that gives it
- * hours of its own, and the way back to Studio's. Nothing for a workspace
- * that holds no update settings: it keeps no hours apart from its
- * auto-update setting. */
-function quietHoursSection(
-  agentId: string,
-  local: UpdatesGroupState,
-  askAgent: AskAgentModel,
-): m.Children {
-  const { stores, shell } = getAppContext();
-  const updates = stores.updates;
-  const hours = updates.quietHoursFor(agentId);
-  if (hours === null) return null;
-  const write = (next: readonly [number, number] | null): void => {
-    local.isQuietHoursWriting = true;
-    local.quietHoursError = null;
-    void updates.setQuietHours(agentId, next).then((result) => {
-      local.isQuietHoursWriting = false;
-      if (!result.isOk)
-        local.quietHoursError = {
-          error: updateActionError(result, QUIET_HOURS_FAILURE),
-          retry: () => write(next),
-        };
-      m.redraw();
-    });
-  };
-  return m("div", { id: "ws-quiet-hours-section", class: "mt-8" }, [
-    m(SectionHeader, "Quiet hours"),
-    m(
-      "p",
-      { id: "ws-quiet-hours-note", class: "mb-3 type-body text-secondary" },
-      "When this workspace does its own work: its automatic updates, if they're on, and its nightly " +
-        "Caretaker, which repairs things and hardens apps. Set them to hours you're unlikely to be using it.",
-    ),
-    m("div", { class: "flex flex-wrap items-center gap-3" }, [
-      renderUpdateWindowPicker({
-        idSuffix: "workspace",
-        startHour: hours.start_hour,
-        endHour: hours.end_hour,
-        onChange: (start, end) => write([start, end]),
-      }),
-      local.isQuietHoursWriting ? m(Spinner, { size: "sm" }) : null,
-    ]),
-    hours.is_own
-      ? m("div", { class: "mt-2 flex flex-wrap items-center gap-3" }, [
-          m(
-            "span",
-            { id: "ws-quiet-hours-source", class: "type-helper text-tertiary" },
-            "This workspace's own quiet hours.",
-          ),
-          m(
-            Button,
-            {
-              variant: "secondary",
-              id: "ws-quiet-hours-use-studio",
-              disabled: local.isQuietHoursWriting,
-              onclick: () => write(null),
-            },
-            "Use Studio's quiet hours",
-          ),
-        ])
-      : m(
-          "p",
-          { id: "ws-quiet-hours-source", class: "mt-2 type-helper text-tertiary" },
-          "Studio's quiet hours. Changing them here gives this workspace its own.",
-        ),
-    local.quietHoursError !== null
-      ? m(
-          "div",
-          { class: "mt-2" },
-          updateDispatchErrorNotice({
-            id: "ws-quiet-hours-error",
-            agentId,
-            error: local.quietHoursError.error,
-            askAgent,
-            onCreateWorkspace: () => shell.routeToHub("/create"),
-            onRetry: local.quietHoursError.retry,
-          }),
-        )
-      : null,
-  ]);
 }
 
 /** The release channel the workspace follows, and the select that moves it.

@@ -409,20 +409,8 @@ It is one request with no second try.
 | The web | A route of the workspace's shell, `POST /api/workspace/chats/<chat id>/message`, which passes the message on: the chat app admits a request from no other site (`createRouteChatMessages`) |
 
 The workspace's status names the shell's route as the operation `chats.message.send`, and the send goes through `routes.call` like every workspace route.
-A workspace that does not name it is on a template from before the route: nothing is sent, and the page says the agent was not told.
+A workspace that does not name it is on a template from before the route: nothing is sent, and the page says the agent was not told, as it does for a workspace that was not reached and for a message the chat app refused.
 A 200 and a 202 (a message held while the chat is between agents) both count as told.
-
-A send that fails says why (`ChatMessageFailureKind`), and the page words its notice by it (`agentNotToldNotice`):
-
-| Kind | What happened | What the page says |
-|---|---|---|
-| `CHAT_NOT_FOUND` | The chat app answered a 404: the workspace has no such chat | The answer was saved, and the chat that asked no longer exists |
-| `NOT_REACHED` | Nothing answered, or whatever carried the request answered for itself with anything but its refusal of a lapsed login or of a workspace too new for this build | The answer was saved, the workspace was not reached, and the chat's card shows the answer once it is open |
-| `NOT_TAKEN` | Anything else: the chat app refused the message, the workspace serves no route for it or is too new for this build, or this client's login has lapsed | The answer was saved and the agent could not be told |
-
-The desktop reads a 404 as the chat app's own only when the answer is the workspace's (`desktopCarriersOwnAnswer`) and its body is JSON.
-On the web the shell passes the chat app's 404 on, and `routes.call` answers it as a failure of a route the workspace still names.
-A failed send is logged to the console with its kind, status and body, which a bug report's console log then holds.
 
 `workspace/accountConnectors.ts` reads and changes whether a workspace's agents load the connectors of their own AI accounts (claude.ai connectors, ChatGPT apps), which the Cloud connectors section of a workspace's Permissions page draws as one switch.
 The workspace calls the setting its cloud connections and serves it at `GET` and `PUT /api/workspace/cloud-connections`, the operations `cloud_connections.read` and `cloud_connections.write`: `is_enabled`.
@@ -659,16 +647,14 @@ A last update the machine ended because it already ran a later version than it w
 A machine names no outcome while an update of it is under way, so the second line goes when a later update begins, and stays gone when it applies.
 An update that stopped part-way has no outcome either, and the machine says `STALLED` of it (the row's `activity`): the second line is drawn for it as for one that ended, and no other word beside a missing outcome draws it.
 
-Three of a workspace's update settings are its own, which its owner sets on the Updates page: its own answer on auto-update, and its own quiet hours, which are set apart from that answer (`workspace/heldSettings.ts`).
-`heldSettings.setOwnUpdateSettings` names only what it is given: the answer (`workspace/ownAutoUpdate.ts`), or both hours, null for both to go back to the account's (`workspace/ownQuietHours.ts`).
-A write of the account's settings (`heldSettings.write`) leaves all three out: the workspace's route keeps the stored value of one a request leaves out, so no client wipes an answer the owner gave in another, and neither of the owner's two writes undoes the other.
-The row names the quiet hours in force for the workspace, its own or else the account's, and whether they are its own (`quiet_hours`, null for a workspace that holds no update settings).
+Three of a workspace's update settings are its own, which its owner sets on the Updates page: its own answer on auto-update, and its own hours (`workspace/heldSettings.ts`).
+`heldSettings.setOwnUpdateSettings` names all three, and a write of the account's settings (`heldSettings.write`) leaves all three out: the workspace's route keeps the stored value of one a request leaves out, so no client wipes an answer the owner gave in another.
 The one exception is a workspace that holds no update settings yet: its first write carries what its client kept for it before workspaces held these (`own_auto_update`, `own_window_start_hour` and `own_window_end_hour` of the source, all null on a platform that kept none).
 The update settings are sent with every write, also to a workspace that holds them as they are, which the write then reports as unchanged: the workspace's route puts its own update dispatcher back on the cron line with each write, which a desktop from before the routes points at the dispatcher it ships (`CLEANUP:` in `heldSettings.ts`).
 The release channel is the workspace's own too, once it holds one.
 A write of the account's settings sends back the channel the workspace holds, and gives a workspace that holds no settings the channel the client is on.
 The owner moves a workspace to another channel on its Updates page (`heldSettings.setChannel`, through `workspace/releaseChannel.ts`, which both adapters call), and the row names the channel the workspace follows (`release_channel`, null for a workspace that holds no update settings).
-What a page is told of any of these writes, of the channel, the workspace's own auto-update setting or its own quiet hours, is one rule, `resultOfUpdateSettingsWrite` in `workspace/updateSettingsWrite.ts`.
+What a page is told of either write, of the channel or of the workspace's own auto-update setting (`workspace/ownAutoUpdate.ts`), is one rule, `resultOfUpdateSettingsWrite` in `workspace/updateSettingsWrite.ts`.
 Before it answers the page, that rule hands the tracker the account the workspace answered the write with (`takeWritten`), so the row names what the write left by the time the page hears that it ended.
 A workspace moved to a channel whose version is older than its own stays where it is: it arms an update only to a version it is behind.
 A write that changed the update settings a workspace held is followed by a read of its row, whoever asked for the write: the tracker reads after the write it makes when the account's settings move, and a platform hands its pages `tracker.readingAfterWrites(heldSettings)`.
@@ -1076,7 +1062,7 @@ The page is served under a base (`routePrefix` on the adapter, `/web`), which th
 `account.access` (`account/access.ts`) says what stands between the page and its account, and `index.ts` draws the gate (`views/shell/AccountGate.ts`) until nothing does.
 A read that is not answered at once is waited for with the gate drawn as a spinner, so that a slow read does not leave the page blank.
 The desktop answers that nothing ever does.
-The web answers that the browser has no session (with where to sign in), that the account's email address is not verified (with where its emailed link is waited for), that a desktop the account was used from recently is older than the release the web needs (`DESKTOP_TOO_OLD`), that the account is from before the connector recorded its desktops and none has been seen on such a release (`DESKTOP_REQUIRED`), that the account is locked (it has a master password, and its key is not in the tab), that its master password was removed elsewhere (`MASTER_PASSWORD_REMOVED`: this browser has seen one for it, and the connector stores none), or that the connector could not be asked.
+The web answers that the browser has no session (with where to sign in), that the account's email address is not verified (with where its emailed link is waited for), that a desktop the account was used from recently is older than the release the web needs (`DESKTOP_TOO_OLD`, with those desktops), that the account is from before the connector recorded its desktops and none has been seen on such a release (`DESKTOP_REQUIRED`), that the account is locked (it has a master password, and its key is not in the tab), that its master password was removed elsewhere (`MASTER_PASSWORD_REMOVED`: this browser has seen one for it, and the connector stores none), or that the connector could not be asked.
 An account whose address is not verified is read no further: the read takes the browser to the connector's check-inbox page (`/check-inbox?next=<the page it left>`), which waits for the emailed link and comes back, and the gate links to the same page.
 The connector judges the account's desktops (`GET /account/web-access`), and for either answer about them the gate offers one button, which reads again.
 An account with no master password opens with no question: the tab reads its default key and holds it.

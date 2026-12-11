@@ -3,8 +3,7 @@
 The skills under each project's ``skills_plugin/`` directory are exported verbatim into the public
 ``imbue-ai/imbue-skills`` marketplace, where agents copy their examples and run them. The drift
 tests (each project's ``test_agent_skills.py``) use these helpers to hold every ``mngr
-<subcommand>`` and API path a skill names, in its ``SKILL.md`` or a reference, to the live CLI
-and schema.
+<subcommand>`` and API path a skill names to the live CLI and schema.
 """
 
 import re
@@ -48,17 +47,12 @@ def skill_files(skills_dir: Path) -> list[Path]:
     return sorted(skills_dir.glob("*/SKILL.md"))
 
 
-def skill_markdown(skill_dir: Path) -> str:
-    """The text of every markdown file a skill ships: its ``SKILL.md`` and the references it points at."""
-    return "\n".join(path.read_text(encoding="utf-8") for path in sorted(skill_dir.rglob("*.md")))
-
-
 def split_skill_frontmatter(markdown: str) -> SkillDocument:
     """Split a skill into its frontmatter fields and its body.
 
     The frontmatter is read line by line as ``key: value`` pairs rather than as
-    YAML: Claude Code's loader is that lenient (it accepts an unquoted
-    ``argument-hint`` of ``[agent] [instructions...]``, which is not valid YAML), and
+    YAML: Claude Code's loader is that lenient (an ``argument-hint`` of
+    ``[agent] [instructions...]`` is not valid YAML but is a published skill), and
     a strict parser would reject skills the loader accepts. A document with no
     frontmatter block is reported as having no fields and its whole text as body.
     """

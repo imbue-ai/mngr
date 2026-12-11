@@ -350,17 +350,6 @@ describe("the dialog of a predefined request", () => {
 
     expect(predefinedDetail({ catalog }).is_system_browser_login_supported).toBe(isSystemBrowserSupported);
   });
-
-  it.each([
-    { name: "the service asks there which account to use", services: ["slack"], isSupported: true, expected: true },
-    { name: "the service takes the account logged in there", services: ["aws"], isSupported: true, expected: false },
-    { name: "the sign-in cannot run there", services: ["slack"], isSupported: false, expected: false },
-  ])("reports whether adding an account opens the system browser when $name", ({ services, isSupported, expected }) => {
-    const catalog = machineCatalog([slackService({ is_system_browser_supported: isSupported })]);
-    const computer = thisComputer("", { accountChoosingSignInServices: services });
-
-    expect(predefinedDetail({ catalog, computer }).is_system_browser_add_account_supported).toBe(expected);
-  });
 });
 
 describe("the credentials form of a predefined request's dialog", () => {

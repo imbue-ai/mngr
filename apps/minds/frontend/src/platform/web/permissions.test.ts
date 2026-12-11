@@ -573,14 +573,6 @@ describe("a request for a computer's own feature", () => {
 });
 
 describe("telling the agent a verdict", () => {
-  const DENIAL_NOT_TAKEN_DIALOG = {
-    title: "Couldn't tell the agent",
-    error: {
-      message:
-        "Your denial was saved, but the agent couldn't be told. If it's still waiting, tell it yourself.",
-    },
-  };
-
   it("says the agent was not told for a workspace on a template from before the route", async () => {
     const { world, browser, workspaceId, machine, inbox, dialogs } =
       await scene();
@@ -600,7 +592,7 @@ describe("telling the agent a verdict", () => {
     expect(machine.resolved).toMatchObject([
       { request_id: "req-1", verdict: "DENIED" },
     ]);
-    expect(dialogs[0]).toMatchObject(DENIAL_NOT_TAKEN_DIALOG);
+    expect(dialogs[0]).toMatchObject({ title: "Couldn't tell the agent" });
     // A workspace that does not name the route is sent nothing for it.
     expect(world.shell.lines).not.toContain(
       `POST /api/workspace/chats/${CHAT_ID}/message`,
@@ -618,38 +610,7 @@ describe("telling the agent a verdict", () => {
     model.deny();
     await until(() => dialogs.length === 1);
 
-    expect(dialogs[0]).toMatchObject(DENIAL_NOT_TAKEN_DIALOG);
-  });
-
-  it("says the chat no longer exists when the workspace has no such chat", async () => {
-    const { world, machine, inbox, dialogs } = await scene();
-    machine.catalog = machineCatalog([catalogService()]);
-    machine.pending = [machineRequest()];
-    const { model } = inbox();
-    await model.select("req-1");
-    const shell = world.gateway.shellAnswer;
-    world.gateway.shellAnswer = (request) =>
-      new URL(request.url).pathname ===
-      `/api/workspace/chats/${CHAT_ID}/message`
-        ? new Response(
-            JSON.stringify({ detail: `Chat '${CHAT_ID}' not found` }),
-            { status: 404 },
-          )
-        : shell(request);
-
-    model.deny();
-    await until(() => dialogs.length === 1);
-
-    expect(machine.resolved).toMatchObject([
-      { request_id: "req-1", verdict: "DENIED" },
-    ]);
-    expect(dialogs[0]).toMatchObject({
-      title: "Couldn't tell the agent",
-      error: {
-        message:
-          "Your denial was saved. The chat that asked for it no longer exists, so there was no agent to tell.",
-      },
-    });
+    expect(dialogs[0]).toMatchObject({ title: "Couldn't tell the agent" });
   });
 });
 

@@ -34,7 +34,8 @@
  *      the generated utility resolve THROUGH var(--c-*) at runtime, so adding
  *      / removing the ``.dark`` class on <html> reskins the whole app live.
  *
- * Text colors: regular text contrasts the current surface; inverse text contrasts an
+ * --- Text colors (Stage 1: text) ---
+ * Regular text contrasts the current surface; inverse text contrasts an
  * inverted surface, each at three alpha steps (primary 100%, secondary,
  * tertiary). Light mode draws regular text in its ink (the deep brown) and
  * inverse text in white; dark mode in white and black.
@@ -504,60 +505,6 @@ body:has(#notice-band) .workspace-surface {
 .titlebar-btn-danger:hover {
   color: #ffffff;
   background-color: var(--c-important);
-}
-
-/*
- * The ring a workspace's tour asks for around one of the bar's controls
- * (views/shell/chrome-anchors.ts), drawn as the tour rings the controls inside
- * the workspace (the default workspace template's ``.tour-ring``), so that a
- * card pointing up at the bar rings its control the same way. The band is the
- * pseudo-element's transparent border, painted by the gradient and cut out of
- * its fill by the mask; the turn animates a registered angle, since a plain
- * custom property does not animate.
- */
-@property --chrome-anchor-ring-angle {
-  syntax: "<angle>";
-  inherits: false;
-  initial-value: 0deg;
-}
-@keyframes chrome-anchor-ring-turn {
-  to {
-    --chrome-anchor-ring-angle: 360deg;
-  }
-}
-.chrome-anchor-ring {
-  position: relative;
-}
-.chrome-anchor-ring::after {
-  --chrome-anchor-ring-band: 4px;
-  --chrome-anchor-ring-gap: 1px;
-  content: "";
-  position: absolute;
-  inset: calc(-1 * (var(--chrome-anchor-ring-band) + var(--chrome-anchor-ring-gap)));
-  border: var(--chrome-anchor-ring-band) solid transparent;
-  border-radius: calc(var(--radius-md) + var(--chrome-anchor-ring-gap) + var(--chrome-anchor-ring-band));
-  background: conic-gradient(
-      from var(--chrome-anchor-ring-angle),
-      oklch(0.7 0.16 0),
-      oklch(0.7 0.16 60),
-      oklch(0.7 0.16 120),
-      oklch(0.7 0.16 180),
-      oklch(0.7 0.16 240),
-      oklch(0.7 0.16 300),
-      oklch(0.7 0.16 360)
-    )
-    border-box;
-  mask:
-    linear-gradient(black 0 0) padding-box,
-    linear-gradient(black 0 0);
-  mask-composite: exclude;
-  pointer-events: none;
-  animation: chrome-anchor-ring-turn 4s linear infinite;
-}
-@media (prefers-reduced-motion: reduce) {
-  .chrome-anchor-ring::after {
-    animation: none;
-  }
 }
 
 /*

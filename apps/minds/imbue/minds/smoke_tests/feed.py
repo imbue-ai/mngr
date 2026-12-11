@@ -2,18 +2,15 @@
 
 A desktop channel publishes one electron-updater manifest per platform
 (``<channel>-mac.yml``, ``<channel>-linux.yml``) listing the installers the
-CDN serves. Each channel also publishes two template pins, each naming a
-default-workspace-template release tag: ``<channel>-web-create.json``, the tag
-browser creates lease, and ``<channel>-workspace.json``, the release a
-workspace on the channel updates to. The parsers here read the few fields the
-suite checks without a YAML parser, which this project keeps out.
+CDN serves; a web channel publishes ``<channel>-web.json``, which pins the
+template release tag browser creates lease. The parsers here read the few
+fields the suite checks without a YAML parser, which this project keeps out.
 """
 
 import json
 import re
 from collections.abc import Sequence
 from typing import Final
-from typing import assert_never
 
 import httpx2
 from pydantic import AnyUrl
@@ -22,9 +19,8 @@ from imbue.imbue_common.primitives import NonEmptyStr
 from imbue.imbue_common.pure import pure
 from imbue.minds.smoke_tests.accounts import origin_of
 from imbue.minds.smoke_tests.data_types import ManifestArtifact
-from imbue.minds.smoke_tests.data_types import TemplatePin
-from imbue.minds.smoke_tests.data_types import TemplatePinKind
 from imbue.minds.smoke_tests.data_types import UpdateManifest
+from imbue.minds.smoke_tests.data_types import WebChannelPin
 from imbue.minds.smoke_tests.primitives import ReleaseChannelName
 from imbue.minds.smoke_tests.primitives import ReleasePlatformName
 from imbue.minds.smoke_tests.primitives import SmokeManifestError
@@ -39,7 +35,7 @@ MAC_PLATFORM: Final[ReleasePlatformName] = ReleasePlatformName("mac")
 RELEASE_PLATFORMS: Final[tuple[ReleasePlatformName, ...]] = (MAC_PLATFORM, LINUX_PLATFORM)
 
 RELEASE_VERSION_PATTERN: Final[re.Pattern[str]] = re.compile(r"^\d+\.\d+\.\d+$")
-# A template pin names a default-workspace-template release tag; the version in
+# A web channel pins a default-workspace-template release tag; the version in
 # the tag is what the manifest's own ``version`` field repeats.
 TEMPLATE_RELEASE_TAG_PATTERN: Final[re.Pattern[str]] = re.compile(r"^minds-v(\d+\.\d+\.\d+)$")
 
@@ -109,30 +105,15 @@ def parse_update_manifest(manifest_text: str) -> UpdateManifest:
 
 
 @pure
-def template_pin_urls(feed_base_url: AnyUrl, channel: ReleaseChannelName, kind: TemplatePinKind) -> tuple[str, ...]:
-    """Every object a channel's pin of ``kind`` is published as, e.g. ``<feed>/alpha-workspace.json``."""
-    match kind:
-        case TemplatePinKind.WEB_CREATE:
-            platforms = ("web-create",)
-        case TemplatePinKind.WORKSPACE_UPDATE:
-            # CLEANUP: drop "web" when the publisher stops writing the workspace
-            # update pin as ``<channel>-web.json`` for templates that still read it.
-            platforms = ("workspace", "web")
-        case _ as unreachable:
-            assert_never(unreachable)
-    return tuple(f"{origin_of(feed_base_url)}/{channel}-{platform}.json" for platform in platforms)
-
-
-@pure
-def parse_template_pin(manifest_text: str) -> TemplatePin:
-    """Read a template pin manifest: the template release tag it names, and its version."""
+def parse_web_channel_pin(manifest_text: str) -> WebChannelPin:
+    """Read a ``<channel>-web.json`` manifest: the template release tag browser creates pin to, and its version."""
     try:
         payload = json.loads(manifest_text)
     except json.JSONDecodeError as exc:
-        raise SmokeManifestError(f"The template pin manifest is not JSON: {exc}") from exc
+        raise SmokeManifestError(f"The web channel manifest is not JSON: {exc}") from exc
     if not isinstance(payload, dict) or "templateRef" not in payload or "version" not in payload:
-        raise SmokeManifestError(f"The template pin manifest lacks templateRef or version: {manifest_text[:200]!r}")
-    return TemplatePin(
+        raise SmokeManifestError(f"The web channel manifest lacks templateRef or version: {manifest_text[:200]!r}")
+    return WebChannelPin(
         version=NonEmptyStr(str(payload["version"])), template_ref=NonEmptyStr(str(payload["templateRef"]))
     )
 
@@ -170,11 +151,12 @@ def fetch_update_manifest(
     return parse_update_manifest(response.text)
 
 
-def fetch_template_pin(client: httpx2.Client, url: str) -> TemplatePin:
+def fetch_web_channel_pin(client: httpx2.Client, feed_base_url: AnyUrl, channel: ReleaseChannelName) -> WebChannelPin:
+    url = f"{origin_of(feed_base_url)}/{channel}-web.json"
     response = client.get(url)
     if response.status_code != 200:
         raise SmokeManifestError(f"{url} answered {response.status_code}: {response.text[:200]!r}")
-    return parse_template_pin(response.text)
+    return parse_web_channel_pin(response.text)
 
 
 def probe_artifact_status(client: httpx2.Client, url: AnyUrl) -> int:

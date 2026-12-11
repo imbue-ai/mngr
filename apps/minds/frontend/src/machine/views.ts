@@ -254,9 +254,6 @@ export interface PredefinedPermissionDetail {
   wildcard_permission: string;
   is_browser_auth_supported: boolean;
   is_system_browser_login_supported: boolean;
-  /** Whether adding an account to a connected service opens the user's own
-   * browser too: only where that sign-in asks which account to use. */
-  is_system_browser_add_account_supported: boolean;
   manual_credentials: ManualCredentialsPrompt | null;
   proxy: RequestedProxy | null;
 }

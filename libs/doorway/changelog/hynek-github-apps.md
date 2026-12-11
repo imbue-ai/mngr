@@ -1,0 +1,1 @@
+- The doorway loads latchkey 3.32.0 as its library, with detent 1.19.0.

@@ -25,11 +25,10 @@ class SystemInterfaceBackendFailureReason(UpperCaseStrEnum):
       host a remote backend lives on -- e.g. when the agent's host has
       gone away). It is the residual class: a failure that leaves the
       backend's own health unresolved, where it really may be at fault.
-      ``TUNNEL_SETUP_FAILED``, ``POOL_EXHAUSTED``, ``LOCAL_TUNNEL_REFUSED`` and
-      ``BACKEND_NOT_LISTENING`` were split out of it precisely because
-      they are *not* that. The plugin's own refusal to dial host loopback
-      for an agent with no tunnel is reported here too -- the one case
-      that dialed nothing and still leaves the backend unresolved.
+      ``TUNNEL_SETUP_FAILED``, ``POOL_EXHAUSTED`` and ``BACKEND_NOT_LISTENING``
+      were split out of it precisely because they are *not* that. The plugin's own refusal to dial host loopback for
+      an agent with no tunnel is reported here too -- the one case that
+      dialed nothing and still leaves the backend unresolved.
     - ``TUNNEL_SETUP_FAILED``: this device could not build its own end of
       the tunnel -- no known_hosts file to pin the host key against, no
       private key to authenticate with, a local socket it could not
@@ -44,13 +43,6 @@ class SystemInterfaceBackendFailureReason(UpperCaseStrEnum):
       leaked streaming responses), so the backend was never dialed and
       its health is unknown. Again evidence about the plugin, not the
       backend.
-    - ``LOCAL_TUNNEL_REFUSED``: this device's end of an established tunnel
-      refused the request's connection -- macOS does when more connections
-      are waiting on the local socket than its queue holds, and any
-      platform does in the instant a rebuilt tunnel's socket exists but
-      is not yet listening. Evidence about the plugin, not the backend,
-      which was never dialed, and unlike ``TUNNEL_SETUP_FAILED`` it
-      passes on its own.
     - ``BACKEND_NOT_LISTENING``: the SSH tunnel to the agent's host was
       established and the host refused the ``direct-tcpip`` channel to
       the inner port -- the host is reachable and nothing is serving the
@@ -84,7 +76,6 @@ class SystemInterfaceBackendFailureReason(UpperCaseStrEnum):
     CONNECT_ERROR = auto()
     TUNNEL_SETUP_FAILED = auto()
     POOL_EXHAUSTED = auto()
-    LOCAL_TUNNEL_REFUSED = auto()
     BACKEND_NOT_LISTENING = auto()
     SSE_EOF = auto()
     ERROR_RESPONSE = auto()
@@ -111,8 +102,6 @@ class ProxyAnswerReason(UpperCaseStrEnum):
       is not running, so routes it would deliver cannot arrive yet.
     - ``LOCAL_CONNECTION_FAILED``: this device could not build its own end of
       the connection to the agent's host (``TUNNEL_SETUP_FAILED``).
-    - ``LOCAL_TUNNEL_REFUSED``: this device's end of the connection to the
-      agent's host refused the request's connection; it passes on its own.
     - ``UNREACHABLE``: the connection to the agent's host failed beyond this
       device, or the backend's address is one the proxy may not dial.
     - ``NOT_LISTENING``: the agent's host refused the connection to the
@@ -136,7 +125,6 @@ class ProxyAnswerReason(UpperCaseStrEnum):
     CONNECTION_LOST = auto()
     TIMED_OUT = auto()
     POOL_EXHAUSTED = auto()
-    LOCAL_TUNNEL_REFUSED = auto()
 
 
 class BackendUrl(NonEmptyStr):

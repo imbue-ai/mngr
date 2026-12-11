@@ -5,10 +5,6 @@ import {
   writeOwnAutoUpdate,
 } from "../../workspace/ownAutoUpdate";
 import {
-  ownQuietHoursUnwritten,
-  writeOwnQuietHours,
-} from "../../workspace/ownQuietHours";
-import {
   releaseChannelUnwritten,
   writeReleaseChannel,
 } from "../../workspace/releaseChannel";
@@ -26,9 +22,7 @@ const OK: RequestResult = { ok: true, status: 200, body: { ok: true } };
  * only for a run it knows of. A run's own record is written some time after
  * its chat is created, so the backend is told of the run by its chat, and of
  * the start the workspace names for it: the run may have begun long before,
- * and the backend tells its record from an earlier run's by that. Every
- * update in the Updates chat has that chat's name, so it is told of the
- * run's recurrence too. */
+ * and the backend tells its record from an earlier run's by that. */
 export function createRunWatch(
   transport: DesktopTransport,
 ): (workspaceId: string, run: UpdateRun) => void {
@@ -47,7 +41,6 @@ export function createRunWatch(
             run.started_at === null
               ? null
               : new Date(run.started_at * 1000).toISOString(),
-          recurrence_id: run.recurrence_id,
         }),
       })
       .then((result) => {
@@ -148,18 +141,6 @@ export function createDesktopUpdates(
       // A workspace the tracker tracks holds its own update settings, so one
       // that says it serves no route for them did not take the write.
       return written === "OLDER_TEMPLATE" ? ownAutoUpdateUnwritten() : written;
-    },
-    setQuietHours: async (workspaceId, hours) => {
-      // A workspace the tracker does not track holds no update settings:
-      // its page offers no quiet hours apart from its auto-update setting.
-      if (!tracker.tracks(workspaceId)) return ownQuietHoursUnwritten();
-      const written = await writeOwnQuietHours(
-        heldSettings,
-        tracker,
-        workspaceId,
-        hours,
-      );
-      return written === "OLDER_TEMPLATE" ? ownQuietHoursUnwritten() : written;
     },
     setReleaseChannel: async (workspaceId, channel) => {
       // A workspace the tracker does not track holds no update settings: it

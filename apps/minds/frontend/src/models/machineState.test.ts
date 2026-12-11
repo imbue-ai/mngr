@@ -204,7 +204,6 @@ describe("reading what this computer knows", () => {
         home_dir: "/home/kim",
         is_command_execution_enabled: true,
         is_folder_sync_supported: true,
-        account_choosing_sign_in_services: ["google-gmail"],
       }),
     );
 
@@ -215,7 +214,6 @@ describe("reading what this computer knows", () => {
       homeDirectory: "/home/kim",
       isCommandExecutionAllowed: true,
       isFolderSyncSupported: true,
-      accountChoosingSignInServices: ["google-gmail"],
     });
     expect(asked).toEqual(["/ui/api/this-computer"]);
   });

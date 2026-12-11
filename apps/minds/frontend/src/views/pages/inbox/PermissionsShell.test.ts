@@ -63,7 +63,6 @@ const MANUAL_DETAIL: PredefinedPermissionDetail = {
   proxy: null,
   is_browser_auth_supported: false,
   is_system_browser_login_supported: false,
-  is_system_browser_add_account_supported: false,
   manual_credentials: AWS_PROMPT,
 };
 

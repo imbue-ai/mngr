@@ -4,20 +4,6 @@ Full, unedited changelog entries for the `doorway` project, consolidated nightly
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
-## 2026-12-10
-
-- The doorway is version 0.1.2: the version that carries latchkey 3.32.0 and detent 1.19.0, which `main` had moved to under the released number 0.1.1. Nothing is released by this change.
-
-- The doorway's version is held to what was released. `released-inputs.json` records, for each released version (0.1.0 and 0.1.1 so far), a digest of everything its release build read, and the doorway's tests fail, with a sentence that says to raise `version`, while `package.json` names a recorded version and the checkout reads anything else. A version with no record is not released yet and may hold anything, so the first change after a release raises the version and later changes ride on it until the next release.
-
-- `node scripts/print-released-inputs.mjs` prints the line that records a checkout as a release, which the release workflow prints for the promotion pull request to commit.
-
-`released-inputs.json` records doorway 0.1.2 as released, built by `doorway-release.yml` run 48651002783 at `ed5b6f2d64`. From here the doorway's tests refuse a checkout that names 0.1.2 and reads anything else: the next change to the doorway raises its version.
-
-## 2026-12-09
-
-- The doorway loads latchkey 3.32.0 as its library, with detent 1.19.0.
-
 ## 2026-12-08
 
 `scripts/build-package.mjs` takes `--with-program` beside `--no-packages`: it builds the doorway as well as the installer alone, which is what Imbue Studio started from a checkout needs against an env whose machines install a released doorway. A build that builds the doorway records what it read in `dist/inputs.sha256`, and with `--if-stale` the doorway is built again only once that has moved.

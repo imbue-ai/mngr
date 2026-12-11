@@ -12,13 +12,13 @@
 //             joined to it, with no close X: it is put away by its own
 //             button, by Escape, or by a click on the dimmed window.
 //
-// A flyout whose bar shows no button to hang it from (a cold-start deep link
-// drawn before the bar, or vitest's node environment) falls back to centered
-// rather than drawing at a guessed rect.
+// A placement that needs the titlebar and cannot find it (a cold-start deep
+// link, or vitest's node environment) falls back to centered rather than
+// drawing at a guessed rect.
 
 import m from "mithril";
 import type { ShellState } from "./shell-state";
-import type { AnchorRect, TitlebarAnchors, TitlebarPopupId } from "./RaisedTitlebarIcons";
+import type { TitlebarPopupId } from "./RaisedTitlebarIcons";
 import {
   RaisedTitlebarIcons,
   openTitlebarPopup,
@@ -33,7 +33,7 @@ import { takeFocusFromFrame } from "./frame-focus";
 
 export type OverlayPlacement = "centered" | "anchored";
 
-/** Gutter an anchored flyout keeps from the window's left and right edges. */
+/** Gutter an anchored flyout keeps from the window's right edge. */
 const ANCHORED_MIN_GUTTER_PX = 8;
 
 /** The width the feed and Get help both take. They are one window shown two
@@ -57,7 +57,7 @@ export interface OverlayShellAttrs {
    * button for, which raise no strip at all. */
   selected: TitlebarPopupId | null;
   /** The bar button an anchored flyout right-aligns to; its own (`selected`) unless it shares its box with
-   * another flyout. Where the bar draws no such button, the flyout hangs from its own. */
+   * another flyout. */
   alignTo?: TitlebarPopupId;
   panelId: string;
   backdropId: string;
@@ -76,27 +76,11 @@ export interface OverlayShellAttrs {
   animatesBox?: boolean;
 }
 
-/** What a centered card adds to the caller's own `cardClass`. */
-const CENTERED_BOUNDS = " max-w-full max-h-[calc(100%-64px)] border border-subtle";
-
-/** The bar button a flyout hangs from, with where that button measures. */
-interface FlyoutAnchor {
-  id: TitlebarPopupId;
-  rect: AnchorRect;
-}
-
-/** The first of the flyout's buttons the bar is showing: the one `alignTo`
- * names, else its own. Null for a centered card, and for a flyout whose bar
- * shows neither. */
-function flyoutAnchor(attrs: OverlayShellAttrs, anchors: TitlebarAnchors): FlyoutAnchor | null {
-  if (attrs.placement !== "anchored") return null;
-  for (const id of [attrs.alignTo, attrs.selected]) {
-    if (id === undefined || id === null) continue;
-    const rect = anchors.rectOf(id);
-    if (rect !== null) return { id, rect };
-  }
-  return null;
-}
+/** What a placement adds to the caller's own `cardClass`. */
+const PLACEMENT_BOUNDS: Record<OverlayPlacement, string> = {
+  centered: " max-w-full max-h-[calc(100%-64px)] border border-subtle",
+  anchored: " max-w-[calc(100%-16px)]",
+};
 
 export function OverlayShell(): m.Component<OverlayShellAttrs> {
   // The titlebar persists across an open, so on the common in-app open it is
@@ -238,7 +222,7 @@ export function OverlayShell(): m.Component<OverlayShellAttrs> {
         class:
           "fixed inset-0 flex items-center justify-center p-4 pointer-events-none",
       },
-      cardAndStrip(attrs, children, CENTERED_BOUNDS, undefined),
+      cardAndStrip(attrs, children, PLACEMENT_BOUNDS.centered, undefined),
     );
   }
 
@@ -266,34 +250,31 @@ export function OverlayShell(): m.Component<OverlayShellAttrs> {
     view(vnode) {
       const attrs = vnode.attrs;
       const children = vnode.children;
-      const anchor = flyoutAnchor(attrs, anchors);
+      const alignTo = attrs.alignTo ?? attrs.selected;
+      const anchor = attrs.placement === "anchored" && alignTo !== null ? anchors.rectOf(alignTo) : null;
 
       let region: m.Children;
       if (anchor === null) {
         region = centered(attrs, children);
       } else {
-        const { rect } = anchor;
         const rightPx = Math.max(
           ANCHORED_MIN_GUTTER_PX,
-          Math.round(window.innerWidth - (rect.x + rect.width)),
+          Math.round(window.innerWidth - (anchor.x + anchor.width)),
         );
         // Square the top-right corner only when the button standing at it is
         // the selected one -- then flyout and button join into one shape with
         // a tab. Under the other button of a shared box that corner has an
         // unselected, bar-coloured button above it and nothing to join, so it
         // stays rounded like the rest of the card.
-        const corner = attrs.selected === anchor.id ? " rounded-tr-none" : "";
-        // The card grows leftwards from its button, so where the window is too
-        // narrow for it, it narrows instead of running off the left edge.
-        const maxWidth = `calc(100% - ${rightPx + ANCHORED_MIN_GUTTER_PX}px)`;
+        const corner = attrs.selected === alignTo ? " rounded-tr-none" : "";
         region = m(
           "div",
           { class: "fixed inset-0 pointer-events-none" },
           cardAndStrip(
             attrs,
             children,
-            corner,
-            `position: fixed; top: ${rect.y + rect.height}px; right: ${rightPx}px; max-width: ${maxWidth}`,
+            PLACEMENT_BOUNDS.anchored + corner,
+            `position: fixed; top: ${anchor.y + anchor.height}px; right: ${rightPx}px`,
           ),
         );
       }

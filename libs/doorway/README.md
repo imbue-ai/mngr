@@ -325,7 +325,7 @@ It also answers none that holds the permission for every forwarded route under a
 Such a build keeps the policy it has, and the policy it then sends the machine is refused by `apply-state`.
 A desktop of this build does not need the policy from that answer: it reads and changes such a machine's policy through its operations.
 
-No desktop sends a machine latchkey's `config.json` either, so a machine's doorway also writes what this package keeps there when it starts: the built-in services it hides from agents, and the registrations of the additional services its catalog offers.
+No desktop sends a machine latchkey's `config.json` either, so a machine's doorway also writes what this package keeps there when it starts: the built-in service it hides from agents, and the registrations of the additional services its catalog offers.
 Everything else the file holds is kept.
 The user's own computer migrates nothing: the policy it keeps for a workspace on it holds both kinds of grant, in the format Imbue Studio writes, and its `grants_before_split` is always null.
 
@@ -563,14 +563,6 @@ Any other build is `X.Y.Z~dev.<time>.<hash>`: the time of the commit it was buil
 dpkg sorts `~` before the end of a version, so every development build of `0.3.0` is older than `0.3.0`, and of two the later commit's is the newer.
 Both architectures of one build have one version.
 `SOURCE_DATE_EPOCH` takes the place of the commit's time where it is set.
-
-**The version is held to what was released.**
-`released-inputs.json`, beside `package.json`, records for each released version a digest of everything its release build read: the files `package/inputs.mjs` lists, for both architectures (`package/released-inputs.mjs`).
-`tests/releasedInputs.test.ts` fails while `package.json` names a recorded version and this checkout's digest is another, with a sentence that says to raise `version`: the release pool never replaces a version, so a doorway that differs from a released one is another version.
-A version with no record is not released yet, and a checkout that names one may hold anything.
-So the first change to the doorway after a release raises the version, which releases nothing, and every later change rides on that number until the next release.
-The release workflow prints the line that records a release (`node scripts/print-released-inputs.mjs`), and the pull request that promotes the release commits it (`apps/minds/docs/deploy/ops/app-release.md`, step 9c).
-`tests/` is no input of a build, so a change to the tests alone needs no new version.
 
 **What it writes** to `dist-package/`: `install.sh`, a `.deb` for each architecture that was asked for, and `manifest.json`.
 

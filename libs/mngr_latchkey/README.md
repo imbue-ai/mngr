@@ -1923,10 +1923,10 @@ non-empty permission set and leaves an empty one empty. An agent may
 still name one in a permission request (the gateway accepts every catalog
 permission); it is simply not offered as a choice.
 
-Services hidden from agents (`core.HIDDEN_BUILTIN_SERVICES`, currently
-`notion` and `google-chat`) are left out of the catalog: latchkey never
-injects their credentials, so an entry for one would only offer grants that
-can never be used. The generator skips them, so the catalog and the gateway's
+Services hidden from agents (`core.HIDDEN_BUILTIN_SERVICES`, currently just
+`notion`) are left out of the catalog: latchkey never injects their
+credentials, so an entry for one would only offer grants that can never be
+used. The generator skips them, so the catalog and the gateway's
 `settings.hideBuiltinServices` cannot drift apart.
 
 `services.json` also carries Imbue Studio's own *additional* (custom) services --

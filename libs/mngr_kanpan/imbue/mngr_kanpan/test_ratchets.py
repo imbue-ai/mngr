@@ -152,7 +152,7 @@ def test_prevent_num_prefix() -> None:
 
 
 def test_prevent_trailing_comments() -> None:
-    rc.check_trailing_comments(_DIR, snapshot(11))
+    rc.check_trailing_comments(_DIR, snapshot(12))
 
 
 def test_prevent_init_docstrings() -> None:
@@ -241,7 +241,7 @@ def test_prevent_bare_urwid_tty_signal_keys() -> None:
 
 
 def test_prevent_direct_subprocess() -> None:
-    rc.check_direct_subprocess(_DIR, snapshot(5))
+    rc.check_direct_subprocess(_DIR, snapshot(6))
 
 
 def test_prevent_bare_tmux_targets() -> None:

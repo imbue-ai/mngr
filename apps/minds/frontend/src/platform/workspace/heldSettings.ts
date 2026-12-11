@@ -12,10 +12,9 @@
 //
 // Three of the update settings are the workspace's own, which its owner sets
 // in the workspace's settings: its own answer on auto-update, and its own
-// quiet hours, which are set apart from that answer. A write of the account's
-// settings leaves all three out, a write of one of the owner's two leaves the
-// other out, and the route keeps the stored value of one a request leaves
-// out, so no client can wipe an answer the owner gave in another.
+// hours. A write of the account's settings leaves all three out, and the
+// route keeps the stored value of one a request leaves out, so no client can
+// wipe an answer the owner gave in another.
 //
 // The release channel is the workspace's own too, once it holds one: its
 // owner changes it on the workspace's Updates page, and a write of the
@@ -76,19 +75,18 @@ export type HeldUpdateSettings = AccountUpdateSettings & OwnUpdateSettingsFields
 type UpdateSettingsRequest = AccountUpdateSettings &
   Partial<OwnUpdateSettingsFields>;
 
-/** What a workspace's owner set for this workspace alone. Each is left as
- * the workspace holds it when absent. */
+/** What a workspace's owner set for this workspace alone. */
 export interface OwnUpdateSettings {
   /** On, off, or null to follow the account's setting. */
-  readonly isAutoUpdateEnabledHere?: boolean | null;
-  /** The quiet hours [start, end) the workspace does its own work in, or
-   * null for the account's. */
-  readonly windowHere?: readonly [number, number] | null;
+  readonly isAutoUpdateEnabledHere: boolean | null;
+  /** The hours [start, end) an armed update may start in, or null for the
+   * account's. */
+  readonly windowHere: readonly [number, number] | null;
 }
 
 /** What a page changes of the update settings a workspace holds. */
 interface UpdateSettingsChange {
-  /** What replaces the settings that are the workspace's own; null leaves them all as they are. */
+  /** What replaces the settings that are the workspace's own; null leaves them as they are. */
   readonly own: OwnUpdateSettings | null;
   /** The release channel the workspace moves to; null leaves it on its own. */
   readonly channel: string | null;
@@ -419,15 +417,9 @@ export function createHeldSettings(
   ): Partial<OwnUpdateSettingsFields> => {
     if (own !== null)
       return {
-        ...(own.isAutoUpdateEnabledHere === undefined
-          ? {}
-          : { is_auto_update_enabled_here: own.isAutoUpdateEnabledHere }),
-        ...(own.windowHere === undefined
-          ? {}
-          : {
-              window_start_hour_here: own.windowHere?.[0] ?? null,
-              window_end_hour_here: own.windowHere?.[1] ?? null,
-            }),
+        is_auto_update_enabled_here: own.isAutoUpdateEnabledHere,
+        window_start_hour_here: own.windowHere?.[0] ?? null,
+        window_end_hour_here: own.windowHere?.[1] ?? null,
       };
     // CLEANUP: drop this branch with `own_auto_update` and the two
     // `own_window_*_hour` fields, once no client keeps a workspace's own

@@ -46,7 +46,6 @@ from imbue.minds.desktop_client.region_preference import known_regions_for_provi
 from imbue.minds.desktop_client.region_preference import modal_region_choices
 from imbue.minds.desktop_client.region_preference import resolve_default_region
 from imbue.minds.desktop_client.session_store import MultiAccountSessionStore
-from imbue.minds.desktop_client.share_materials_injection import ShareStateReader
 from imbue.minds.desktop_client.shared_workspaces import SHARED_WORKSPACES_PAGE_PATH
 from imbue.minds.desktop_client.sharing_handler import ShareQuotaExceededError
 from imbue.minds.desktop_client.sharing_handler import SharingError
@@ -401,10 +400,6 @@ class WebAccessEnabler(MutableModel):
         frozen=True,
         description="Calls the new workspace's own routes for its share state (captured in the request context)",
     )
-    share_state_reader: ShareStateReader = Field(
-        frozen=True,
-        description="Reads and keeps the new workspace's share state with the app's other sharing requests",
-    )
 
     def __call__(self, agent_id: AgentId, host_id: HostId) -> None:
         try:
@@ -420,7 +415,6 @@ class WebAccessEnabler(MutableModel):
                 forward_identity=self.forward_identity,
                 machine_operator=self.machine_operator,
                 workspace_routes=self.workspace_routes,
-                share_state_reader=self.share_state_reader,
             )
         except ShareQuotaExceededError as exc:
             logger.warning("Could not enable web access for {}: {}", agent_id, exc)
@@ -538,7 +532,6 @@ def _build_web_access_enabler(launch_mode: LaunchMode, is_web_access_enabled: bo
         forward_identity=get_state().forward_identity,
         machine_operator=get_state().machine_operator,
         workspace_routes=get_state().workspace_routes_client,
-        share_state_reader=get_state().share_state_reader,
     )
 
 

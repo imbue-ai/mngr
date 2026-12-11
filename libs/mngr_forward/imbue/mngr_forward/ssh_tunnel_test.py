@@ -1868,31 +1868,6 @@ def test_tunnel_listener_is_listening_before_it_is_returned() -> None:
             server.close()
 
 
-def test_tunnel_listener_queues_a_burst_of_connections_before_accepting_any() -> None:
-    """A page's burst of new connections waits for the accept loop instead of being turned away.
-
-    Nothing accepts here, so every connection must fit in the listen queue. A
-    connection that finds the queue full is refused on macOS (``ECONNREFUSED``)
-    and reported as ``EAGAIN`` on Linux, so a queue too small for the burst
-    fails on both.
-    """
-    burst_size = 64
-    with _short_path_tmpdir() as tmpdir:
-        socket_path = tmpdir / "t.sock"
-        server = _create_tunnel_listener(socket_path)
-        clients: list[socket.socket] = []
-        try:
-            for _ in range(burst_size):
-                client_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                clients.append(client_sock)
-                client_sock.setblocking(False)
-                assert client_sock.connect_ex(str(socket_path)) == 0, f"refused after {len(clients) - 1} queued"
-        finally:
-            for client_sock in clients:
-                client_sock.close()
-            server.close()
-
-
 def test_tunnel_listener_bind_failure_leaves_the_existing_socket_alone() -> None:
     """A path this call did not bind is not ours to unlink, even though a later failure would.
 

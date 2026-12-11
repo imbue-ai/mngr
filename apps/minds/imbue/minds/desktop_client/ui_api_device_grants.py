@@ -69,7 +69,6 @@ from imbue.minds.desktop_client.ui_api_passthrough import not_authenticated_answ
 from imbue.minds.desktop_client.ui_auth import is_ui_request_authenticated
 from imbue.minds.errors import FolderSyncError
 from imbue.mngr.primitives import HostId
-from imbue.mngr_latchkey.core import ACCOUNT_CHOOSING_SYSTEM_BROWSER_SERVICES
 from imbue.mngr_latchkey.desktop_egress import DesktopEgressError
 from imbue.mngr_latchkey.desktop_egress import DesktopEgressRoute
 from imbue.mngr_latchkey.desktop_egress import build_desktop_egress_grant
@@ -94,12 +93,6 @@ class UiThisComputer(FrozenModel):
     home_dir: str = Field(description="The user's home directory here, which a shared path is shown relative to")
     is_command_execution_enabled: bool = Field(description="Whether agents may be allowed to run commands here")
     is_folder_sync_supported: bool = Field(description="Whether this build can keep a shared folder in sync")
-    account_choosing_sign_in_services: tuple[str, ...] = Field(
-        description=(
-            "The services whose sign-in in the user's own browser asks which account to use, so that another "
-            "account of one is signed in to there and not in the browser latchkey controls"
-        )
-    )
 
 
 class _PolicyRouteBody(OperationBody):
@@ -541,7 +534,6 @@ def _handle_this_computer() -> Response:
             home_dir=str(Path.home()) if manager is None else str(manager.home_dir),
             is_command_execution_enabled=is_agent_command_execution_allowed(),
             is_folder_sync_supported=manager is not None,
-            account_choosing_sign_in_services=tuple(sorted(ACCOUNT_CHOOSING_SYSTEM_BROWSER_SERVICES)),
         )
     )
 

@@ -3,7 +3,7 @@
 // page tells the agent. `inbox.test.ts` is the same popup over a machine
 // whose requests the user's computer keeps.
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import {
   DENIAL_NOT_RECORDED_TITLE,
   DENIED_ELSEWHERE_ACCOUNT_CONNECTED_NOTICE,
@@ -164,10 +164,6 @@ beforeEach(() => {
   forgetWarmedRequestDetails();
 });
 
-afterEach(() => {
-  vi.restoreAllMocks();
-});
-
 describe("approving a request for a third-party service on a machine that keeps its requests", () => {
   it("writes the grant and records the verdict in one change, then tells the agent", async () => {
     const { model, sent, resolved, raised, isClosed } = await openRequest(keptWorld());
@@ -198,7 +194,7 @@ describe("approving a request for a third-party service on a machine that keeps 
 
     answerNotice(forwardedResponse({ detail: "The chat app is not ready." }, 503));
     await settle();
-    expect(raised).toEqual([noticeOf(agentNotToldNotice("GRANTED", "NOT_TAKEN"))]);
+    expect(raised).toEqual([noticeOf(agentNotToldNotice("GRANTED"))]);
   });
 
   it("runs the steps before the grant as for any machine: the sign-in first", async () => {
@@ -334,33 +330,6 @@ describe("approving a request for a third-party service on a machine that keeps 
     expect(paneReloads).toBe(1);
   });
 
-  it("says the account a sign-in for another account stored stays when another client denied the request first", async () => {
-    let paneReloads = 0;
-    const workStored = machineSnapshot({
-      accounts: [{ service: "slack", account: "work@x", credential_type: "browser" }],
-    });
-    const { model, raised, isClosed } = await openRequest(
-      keptWorld({
-        requests: [slackRequest({ payload: { ...REQUEST.payload, account: "gn@x" } })],
-        snapshot: machineSnapshot(),
-      }),
-      answering({
-        [machineRoute(WORKSPACE, "credentials/sign-in")]: () => jsonResponse({ snapshot: workStored, account: "work@x" }),
-        [RESOLVE]: () => refusal("REQUEST_RESOLVED", 409, { verdict: "DENIED" }),
-      }),
-      { onPermissionsChangedWithoutVerdict: () => paneReloads++ },
-    );
-    await model.approve();
-    expect(isClosed()).toBe(false);
-
-    model.selectedAccount = "work@x";
-    await model.approve();
-
-    expect(isClosed()).toBe(true);
-    expect(raised).toEqual([noticeOf(DENIED_ELSEWHERE_ACCOUNT_CONNECTED_NOTICE)]);
-    expect(paneReloads).toBe(1);
-  });
-
   it("ends a request whose verdict the machine no longer names, with only Close to press", async () => {
     const gone: string[] = [];
     const { model, resolved, isClosed } = await openRequest(
@@ -389,7 +358,7 @@ describe("approving a request for a third-party service on a machine that keeps 
 
     expect(resolved).toEqual([{ requestId: "evt-a", agentId: WORKSPACE, verdict: "granted" }]);
     expect(isClosed()).toBe(true);
-    expect(raised).toEqual([noticeOf(agentNotToldNotice("GRANTED", "NOT_REACHED"))]);
+    expect(raised).toEqual([noticeOf(agentNotToldNotice("GRANTED"))]);
     expect(writesOf(sent).filter((request) => request.path === TELL)).toHaveLength(1);
   });
 
@@ -406,7 +375,7 @@ describe("approving a request for a third-party service on a machine that keeps 
     await model.approve();
     await settle();
 
-    expect(raised).toEqual([noticeOf(agentNotToldNotice("GRANTED", "NOT_REACHED"))]);
+    expect(raised).toEqual([noticeOf(agentNotToldNotice("GRANTED"))]);
   });
 
   describe("when the answer to the verdict never arrived and the request then leaves the pending set", () => {
@@ -686,7 +655,7 @@ describe("denying a request on a machine that keeps its requests", () => {
     expect(raised).toEqual([]);
   });
 
-  it("says the agent was not told when the chat app did not take the notice", async () => {
+  it("says the agent was not told when the workspace could not be reached", async () => {
     const { model, raised } = await openRequest(
       keptWorld(),
       answering({ [TELL]: () => forwardedResponse({ detail: "The agent's daemon is still starting." }, 503) }),
@@ -695,37 +664,7 @@ describe("denying a request on a machine that keeps its requests", () => {
     model.deny();
     await settle();
 
-    expect(raised).toEqual([noticeOf(agentNotToldNotice("DENIED", "NOT_TAKEN"))]);
-  });
-
-  it("says the chat no longer exists when the workspace has no such chat", async () => {
-    const { model, raised } = await openRequest(
-      keptWorld(),
-      answering({ [TELL]: () => forwardedResponse({ detail: "Chat 'agent-gone' not found" }, 404) }),
-    );
-
-    model.deny();
-    await settle();
-
-    expect(raised).toEqual([noticeOf(agentNotToldNotice("DENIED", "CHAT_NOT_FOUND"))]);
-  });
-
-  it("logs a notice that did not get to its chat as one line of text that holds the chat app's answer", async () => {
-    const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    const { model } = await openRequest(
-      keptWorld(),
-      answering({ [TELL]: () => forwardedResponse({ detail: "Chat 'agent-gone' not found" }, 404) }),
-    );
-
-    model.deny();
-    await settle();
-
-    expect(warned.mock.calls).toEqual([
-      [
-        `The notice of request evt-a did not get to chat ${CHAT} of workspace ${WORKSPACE}: CHAT_NOT_FOUND, ` +
-          "answered by upstream: HTTP 404\nChat 'agent-gone' not found",
-      ],
-    ]);
+    expect(raised).toEqual([noticeOf(agentNotToldNotice("DENIED"))]);
   });
 
   it("takes its denial back, and says so, when another client had approved the request first", async () => {
@@ -1232,7 +1171,7 @@ describe("a request for a computer's own feature on a machine that keeps its req
     expect(raised).toEqual([noticeOf(alreadyResolvedNotice("GRANTED"))]);
   });
 
-  it("says the chat no longer exists when the workspace has no such chat", async () => {
+  it("says the agent was not told when the notice did not reach its chat", async () => {
     const { model, raised, isClosed } = await openRequest(
       fileWorld(),
       answering({ ...granting(FILE_GRANTED), [TELL]: () => forwardedResponse({ detail: "No such chat." }, 404) }),
@@ -1242,7 +1181,7 @@ describe("a request for a computer's own feature on a machine that keeps its req
     await settle();
 
     expect(isClosed()).toBe(true);
-    expect(raised).toEqual([noticeOf(agentNotToldNotice("GRANTED", "CHAT_NOT_FOUND"))]);
+    expect(raised).toEqual([noticeOf(agentNotToldNotice("GRANTED"))]);
   });
 
   it("denies on the machine, not through the backend's deny route, and words the denial itself", async () => {

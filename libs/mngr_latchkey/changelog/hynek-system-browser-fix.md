@@ -1,1 +1,0 @@
-- `Latchkey.add_account` takes `is_system_browser`, which signs the new account in through the user's own browser instead of latchkey's ephemeral one. Only the Google OAuth services accept it (`ACCOUNT_CHOOSING_SYSTEM_BROWSER_SERVICES`, `is_account_chosen_in_system_browser_login`): from latchkey 3.26.0 on, a Google sign-in asks which account to use.

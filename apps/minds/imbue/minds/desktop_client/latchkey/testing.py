@@ -464,10 +464,7 @@ class FakeAccountsLatchkey(Latchkey):
         default=(True, ""),
         description="What every browser sign-in of the fake (``add_account`` and ``auth_browser``) returns.",
     )
-    added_account_calls: list[tuple[str, bool]] = Field(
-        default_factory=list,
-        description="Every ``add_account`` call as ``(service_name, is_system_browser)``.",
-    )
+    added_account_calls: list[str] = Field(default_factory=list)
     auth_browser_calls: list[tuple[str, bool]] = Field(
         default_factory=list,
         description="Every ``auth_browser`` call as ``(service_name, is_system_browser)``.",
@@ -503,8 +500,8 @@ class FakeAccountsLatchkey(Latchkey):
             is_system_browser_login_supported=service_name in self.system_browser_services,
         )
 
-    def add_account(self, service_name: str, *, is_system_browser: bool = False) -> tuple[bool, str]:
-        self.added_account_calls.append((service_name, is_system_browser))
+    def add_account(self, service_name: str) -> tuple[bool, str]:
+        self.added_account_calls.append(service_name)
         return self._complete_sign_in(service_name)
 
     def auth_browser(

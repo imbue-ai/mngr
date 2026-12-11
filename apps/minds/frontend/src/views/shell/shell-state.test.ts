@@ -10,7 +10,7 @@ import { createEmptyStores } from "../../models/boot";
 import { recoveryRoute } from "../../models/create";
 import { takePendingHelpLaunch } from "../../models/help";
 import { ErrorDialogQueue } from "../../models/errorDialog";
-import { POLL_INTERVAL_MS, WebLoginModel } from "../../models/webLogin";
+import { WebLoginModel } from "../../models/webLogin";
 import { READ_FRESH_MS } from "../../models/workspaceTimezone";
 import type { ClientPermissionAnswer } from "../../electron-bridge";
 import { ClientPermissionPromptModel } from "../../models/clientPermissions";
@@ -24,7 +24,6 @@ import {
   attrsOf,
   jsonResponse,
   platformWithForwardOrigin,
-  platformWithWebLoginStatusScript,
   publishPendingRequests,
   renderRoot,
   secondAccountEntry,
@@ -3911,95 +3910,6 @@ describe("ShellState's account", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(shell.accountId).toBe(BOB.user_id);
     expect(routeSet).toHaveBeenCalledTimes(1);
-  });
-
-  describe("after a sign-in asked for as a way onto another account", () => {
-    const BOB_LANDED = { state: "done", user_id: BOB.user_id, email: BOB.email };
-    /** Long enough for the sign-in's start to be answered and every status its flow will read to be polled. */
-    const SIGN_IN_SETTLE_MS = POLL_INTERVAL_MS * 4;
-
-    /** A shell on Alice's hub over a sign-in whose status polls answer `statuses` in turn, and a backend that
-     * answers a switch with the account's hub. */
-    function shellSigningIn(statuses: readonly object[]): {
-      shell: ShellState;
-      webLoginModel: WebLoginModel;
-      switchedTo: string[];
-    } {
-      const switchedTo: string[] = [];
-      stubAccentPainting();
-      vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
-        const accountId = (JSON.parse(String(init?.body)) as { account_id: string }).account_id;
-        switchedTo.push(accountId);
-        return jsonResponse({ route: `/account/${accountId}/` });
-      });
-      const webLoginModel = new WebLoginModel(
-        platformWithWebLoginStatusScript(statuses),
-        () => {},
-        () => {},
-      );
-      const shell = new ShellState(createEmptyStores(), webLoginModel);
-      vi.spyOn(m, "redraw").mockImplementation(() => undefined);
-      vi.spyOn(m.route, "set").mockImplementation(() => undefined);
-      land(shell, `/account/${ALICE.user_id}/`);
-      return { shell, webLoginModel, switchedTo };
-    }
-
-    beforeEach(() => {
-      vi.useFakeTimers();
-    });
-
-    afterEach(() => {
-      vi.useRealTimers();
-    });
-
-    it("moves the window to the account that lands, with the sign-in closed and nothing to confirm", async () => {
-      const { shell, webLoginModel, switchedTo } = shellSigningIn([{ state: "waiting" }, BOB_LANDED]);
-
-      shell.signInAndSwitch();
-      await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
-      expect([shell.accountId, webLoginModel.state]).toEqual([ALICE.user_id, "waiting"]);
-      await vi.advanceTimersByTimeAsync(SIGN_IN_SETTLE_MS);
-
-      expect(switchedTo).toEqual([BOB.user_id]);
-      expect(shell.accountId).toBe(BOB.user_id);
-      expect(webLoginModel.isOpen).toBe(false);
-    });
-
-    it("leaves the window where it is when the sign-in was dismissed before it landed", async () => {
-      const { shell, webLoginModel, switchedTo } = shellSigningIn([{ state: "waiting" }, BOB_LANDED]);
-
-      shell.signInAndSwitch();
-      await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
-      webLoginModel.dismiss();
-      await vi.advanceTimersByTimeAsync(SIGN_IN_SETTLE_MS);
-
-      expect(switchedTo).toEqual([]);
-      expect(shell.accountId).toBe(ALICE.user_id);
-    });
-
-    it("still moves the window when the sign-in lands on a retry", async () => {
-      const { shell, webLoginModel, switchedTo } = shellSigningIn([{ state: "error" }, BOB_LANDED]);
-
-      shell.signInAndSwitch();
-      await vi.advanceTimersByTimeAsync(SIGN_IN_SETTLE_MS);
-      expect([shell.accountId, webLoginModel.state]).toEqual([ALICE.user_id, "error"]);
-
-      await webLoginModel.retry();
-      await vi.advanceTimersByTimeAsync(SIGN_IN_SETTLE_MS);
-
-      expect(switchedTo).toEqual([BOB.user_id]);
-      expect(shell.accountId).toBe(BOB.user_id);
-    });
-
-    it("stays put when the account that lands is the window's own", async () => {
-      const { shell, switchedTo } = shellSigningIn([{ state: "done", user_id: ALICE.user_id }]);
-
-      shell.signInAndSwitch();
-      await vi.advanceTimersByTimeAsync(SIGN_IN_SETTLE_MS);
-
-      expect(switchedTo).toEqual([]);
-      expect(shell.accountId).toBe(ALICE.user_id);
-    });
   });
 
   it("lands on the hub when another desktop window claims the workspace the switch answered", async () => {

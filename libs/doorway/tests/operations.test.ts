@@ -1561,7 +1561,7 @@ describe('services/register', () => {
     ) as JsonObject;
     expect(config).toEqual({
       browser: { kept: true },
-      settings: { hideBuiltinServices: ['notion', 'google-chat'] },
+      settings: { hideBuiltinServices: ['notion'] },
       registeredServices: {
         'my-gitlab': { baseApiUrl: 'https://gitlab.internal/' },
         'claude-ai': expect.objectContaining({ baseApiUrl: 'https://claude.ai/' }) as JsonObject,

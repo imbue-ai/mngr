@@ -60,7 +60,6 @@ import {
   predefinedGrantedMessage,
   removeRegistrationAction,
   resolutionNotice,
-  signedInAsAnotherAccountSentence,
   typedCredentialsRejectedSentence,
 } from "../machine/wording";
 import type { FailedAction, MachineFailure, ResolutionWord } from "../machine/wording";
@@ -80,15 +79,14 @@ import type { ClientResult, RequestResult } from "../platform/result";
 import { readCatalog } from "./machineState";
 import type { MachineState } from "./machineState";
 import { tellAgent } from "./requestNotice";
-import type { AgentTold } from "./requestNotice";
 
 export type ApprovalOutcome =
   /** The verdict is recorded. `telling` resolves to whether the agent was
    * told: the notice may still be on its way to its chat. */
-  | { kind: "GRANTED"; telling: Promise<AgentTold> }
+  | { kind: "GRANTED"; telling: Promise<boolean> }
   /** The request was denied in place of approved: nothing the user could do
    * would have made it right. */
-  | { kind: "DENIED"; telling: Promise<AgentTold> }
+  | { kind: "DENIED"; telling: Promise<boolean> }
   /** Another client gave the request its verdict first. `isAccountConnected`
    * says this approval had put an account's credentials in place by then,
    * which stay whatever the verdict. */
@@ -97,9 +95,6 @@ export type ApprovalOutcome =
   | { kind: "CANCELLED" }
   /** The credential form has to be filled in, or filled in again. */
   | { kind: "NEEDS_CREDENTIALS"; prompt: ManualCredentialsPrompt; isRejection: boolean; details: string }
-  /** The sign-in for the account the agent asked for stored `account`
-   * instead, which stays stored but is not granted. */
-  | { kind: "SIGNED_IN_AS_ANOTHER_ACCOUNT"; account: string; message: string }
   /** A step failed. `isRequestGone` says the request has a verdict all the
    * same. `unconfirmed` is the verdict the failed step sent the machine that
    * keeps the request, or null when it sent none. */
@@ -134,9 +129,6 @@ export interface ApprovalProgress {
   isProxyOnWhenDecided: boolean;
   /** Whether this approval registered the service, as opposed to finding it registered. */
   didRegisterService: boolean;
-  /** Whether a step of this approval stored an account's credentials, which
-   * stay whatever becomes of the request. */
-  didConnectAccount: boolean;
 }
 
 export function newApprovalProgress(state: MachineState): ApprovalProgress {
@@ -148,7 +140,6 @@ export function newApprovalProgress(state: MachineState): ApprovalProgress {
     proxy: null,
     isProxyOnWhenDecided: false,
     didRegisterService: false,
-    didConnectAccount: false,
   };
 }
 
@@ -327,7 +318,7 @@ function verdictRefused(
 ): ApprovalOutcome {
   const given = verdictAlreadyGiven(result);
   if (given !== null)
-    return { kind: "ALREADY_RESOLVED", verdict: given, isAccountConnected: context.progress.didConnectAccount };
+    return { kind: "ALREADY_RESOLVED", verdict: given, isAccountConnected: context.progress.account !== null };
   const code = refusalCodeOf(result);
   const isRequestGone = code === UNKNOWN_REQUEST_CODE || code === REQUEST_RESOLVED_CODE;
   return failed(context, action, result, isRequestGone, isRequestGone ? null : sent);
@@ -351,7 +342,7 @@ async function recordVerdict(
   if (!context.isKeptOnMachine) {
     const resolved = await platform.machine.requests.resolve(workspaceId, request.request_id, { verdict, notice });
     if (!resolved.ok) return verdictRefused(context, RESOLVE_REQUEST, resolved);
-    return { kind: verdict, telling: Promise.resolve("TOLD") };
+    return { kind: verdict, telling: Promise.resolve(true) };
   }
   const resolved =
     onMachine.grant !== undefined && context.useLimit !== null
@@ -495,14 +486,13 @@ async function establishPredefinedAccount(
         : credentialsRejected(prompt, rejection, added);
     }
     progress.state = { ...progress.state, snapshot: added.body.snapshot };
-    progress.didConnectAccount = true;
     return { account, isCredentialStepRun: true };
   }
 
   // The first sign-in to a service, and a stored account's sign-in again, run
   // where the user is already logged in. Another account of a connected
-  // service is signed in to where a different one can be picked: an empty
-  // browser, or the user's own where the service asks which account to use.
+  // service is signed in to in an empty browser, so it is not bound to the
+  // session the first one left behind.
   const signedIn = await signIn(
     context,
     detail.service_name,
@@ -515,16 +505,6 @@ async function establishPredefinedAccount(
     return failed(context, approvalSignInAction(detail.display_name, latchkeyDetailOf(signedIn)), signedIn);
   }
   adoptSignInSnapshot(progress, signedIn.body.snapshot);
-  progress.didConnectAccount = true;
-  // A sign-in that names no account stores whichever one the user signs in
-  // as, which can be another than the one the agent asked for and will go on using.
-  const isRequestedAccount = chosen === null && selectedAccount !== detail.new_account_value;
-  if (isRequestedAccount && signedIn.body.account !== selectedAccount)
-    return {
-      kind: "SIGNED_IN_AS_ANOTHER_ACCOUNT",
-      account: signedIn.body.account,
-      message: signedInAsAnotherAccountSentence(detail.display_name, signedIn.body.account, selectedAccount),
-    };
   return { account: signedIn.body.account, isCredentialStepRun: true };
 }
 
@@ -704,7 +684,6 @@ export async function approveCustomServiceRequest(
       }
       adoptSignInSnapshot(progress, signedIn.body.snapshot);
       progress.account = signedIn.body.account;
-      progress.didConnectAccount = true;
     } else {
       // No browser sign-in this client can run, so the credentials are
       // typed. They can only be asked for once the service is registered,
@@ -728,7 +707,6 @@ export async function approveCustomServiceRequest(
       }
       progress.state = { ...progress.state, snapshot: added.body.snapshot };
       progress.account = DEFAULT_ACCOUNT;
-      progress.didConnectAccount = true;
     }
   }
   const account = progress.account;

@@ -14,11 +14,18 @@
 # root_conversation, written by statusline.sh. See
 # AntigravityAgent.assemble_command and CONVERSATION_IDS_FILENAME.
 #
-# The file name is kept in sync with CONVERSATION_IDS_FILENAME in
-# antigravity_config.py. This script must never write to stdout: agy treats
-# non-empty PreInvocation stdout as injected steps. It also deliberately
-# avoids `set -e`/non-zero exits on the common paths so a malformed payload
-# never disrupts agy's execution loop.
+# For a subagent invocation the payload also names its parent (or a root
+# conversation different from its own). That `<conv_id> <parent_id>` pair -- or
+# a bare `<conv_id>` when only a distinct root id is present -- is appended
+# once to antigravity_conversation_parents, which decode_agy_transcript.py
+# reads to mark the subagent's transcript records as a sidechain when its
+# conversation .db carries no trajectory metadata.
+#
+# The file names are kept in sync with CONVERSATION_IDS_FILENAME and
+# CONVERSATION_PARENTS_FILENAME in antigravity_config.py. This script must
+# never write to stdout: agy treats non-empty PreInvocation stdout as injected
+# steps. It also deliberately avoids `set -e`/non-zero exits on the common
+# paths so a malformed payload never disrupts agy's execution loop.
 
 # mngr sets MNGR_AGENT_STATE_DIR for every agent process, and agy invokes this
 # script through a path that embeds it (`$MNGR_AGENT_STATE_DIR/commands/...`),
@@ -34,25 +41,44 @@ if [ -z "${MNGR_AGENT_STATE_DIR:-}" ]; then
 fi
 
 ids_file="$MNGR_AGENT_STATE_DIR/antigravity_conversation_ids"
+parents_file="$MNGR_AGENT_STATE_DIR/antigravity_conversation_parents"
 
 payload=$(cat)
 
-# Extract the first `"conversationId":"<uuid>"` value. POSIX grep/sed only --
-# no jq dependency (jq may be absent on remote hosts).
-# `|| true` keeps a payload with no conversationId match (grep exits 1)
-# from tripping `set -e` via `pipefail` -- a missing id is a normal case
-# handled by the empty-id branch below, not an error.
-conv_id=$(
+# Extract the first `"<key>":"<uuid>"` value. POSIX grep/sed only -- no jq
+# dependency (jq may be absent on remote hosts). `|| true` keeps a payload with
+# no match (grep exits 1) from tripping `set -e` via `pipefail`.
+_extract_uuid_field() {
     printf '%s' "$payload" \
-        | grep -oE '"conversationId":"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"' \
+        | grep -oE "\"$1\"[[:space:]]*:[[:space:]]*\"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\"" \
         | head -n 1 \
-        | sed -E 's/.*:"([0-9a-f-]+)".*/\1/' \
+        | sed -E 's/.*"([0-9a-f-]+)".*/\1/' \
         || true
-)
+}
+
+conv_id=$(_extract_uuid_field conversationId)
 
 # No id in the payload -> nothing to record (never clobber the file).
 if [ -z "$conv_id" ]; then
     exit 0
+fi
+
+# Record subagent lineage before appending to ids_file so the decoder never
+# reads a newly-added subagent id before its lineage entry exists. Only a true
+# parentConversationId is recorded as the parent; a distinct rootConversationId
+# alone marks the conversation as a sidechain without guessing its parent.
+parent_id=$(_extract_uuid_field parentConversationId)
+if [ -n "$parent_id" ] && [ "$parent_id" != "$conv_id" ]; then
+    if ! grep -qE "^${conv_id}( |$)" "$parents_file" 2>/dev/null; then
+        printf '%s %s\n' "$conv_id" "$parent_id" >> "$parents_file"
+    fi
+else
+    root_id=$(_extract_uuid_field rootConversationId)
+    if [ -n "$root_id" ] && [ "$root_id" != "$conv_id" ]; then
+        if ! grep -qE "^${conv_id}( |$)" "$parents_file" 2>/dev/null; then
+            printf '%s\n' "$conv_id" >> "$parents_file"
+        fi
+    fi
 fi
 
 # Append each distinct id once. Order/recency does not matter: the only

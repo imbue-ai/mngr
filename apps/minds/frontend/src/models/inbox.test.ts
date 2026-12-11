@@ -2373,156 +2373,6 @@ describe("the steps of an approval", () => {
     ]);
   });
 
-  describe("a request for an account that is not connected here", () => {
-    const ASKED = slackRequest({ payload: { scope: "slack-api", permissions: ["slack-read-all"], account: "gn@x" } });
-
-    function storingSlack(...accounts: string[]): MachineSnapshot {
-      return machineSnapshot({
-        accounts: accounts.map((account) => ({ service: "slack", account, credential_type: "browser" })),
-      });
-    }
-
-    /** The first sign-in to Slack, which stores `account`. */
-    function signingInAs(account: string): Answer {
-      return () => jsonResponse({ snapshot: storingSlack(account), account });
-    }
-
-    function grantedFor(account: string): string {
-      return grantedNotice(
-        `Your permission request for Slack was granted for account '${account}' with the following permissions: slack-read-all.`,
-      );
-    }
-
-    it("grants nothing when the sign-in stores another account, and offers that account beside the one asked for", async () => {
-      const resolved: ResolvedRequest[] = [];
-      const { model, sent } = await openRequest(
-        signInWorld({ requests: [ASKED] }),
-        answering({ [SIGN_IN]: signingInAs("work@x") }),
-        { onResolved: (entry) => resolved.push(entry) },
-      );
-      expect(model.selectedAccount).toBe("gn@x");
-
-      await model.approve();
-
-      expect(writesOf(sent)).toEqual([
-        operation("credentials/sign-in", { service: "slack", account: null, is_new_account: false, method: null }),
-      ]);
-      expect(resolved).toEqual([]);
-      expect(model.approvalError?.message).toBe(
-        "You signed in to Slack as work@x, but this request is for gn@x. *Approve again and sign in as gn@x*, " +
-          "or choose work@x to grant that instead.",
-      );
-      expect(model.isApprovalErrorReportable).toBe(false);
-      expect(model.selectedAccount).toBe("gn@x");
-      expect(predefinedDetailOf(model).account_choices.map((choice) => [choice.value, choice.is_stored])).toEqual([
-        ["work@x", true],
-        ["gn@x", false],
-        [NEW_ACCOUNT, false],
-      ]);
-    });
-
-    it("signs in afresh on the next Approve, and grants the account asked for once the sign-in stores it", async () => {
-      const signedInInTurn = ["work@x", "other@x", "gn@x"];
-      const stored: string[] = [];
-      const { model, sent } = await openRequest(
-        signInWorld({ requests: [ASKED] }),
-        answering({
-          [SIGN_IN]: () => {
-            const account = signedInInTurn.shift() ?? "";
-            stored.push(account);
-            return jsonResponse({ snapshot: storingSlack(...stored), account });
-          },
-        }),
-      );
-
-      await model.approve();
-      await model.approve();
-      expect(model.approvalError?.message).toContain("You signed in to Slack as other@x");
-      await model.approve();
-
-      expect(writesOf(sent)).toEqual([
-        operation("credentials/sign-in", { service: "slack", account: null, is_new_account: false, method: null }),
-        operation("credentials/sign-in", { service: "slack", account: null, is_new_account: true, method: null }),
-        operation("credentials/sign-in", { service: "slack", account: null, is_new_account: true, method: null }),
-        operation("policy/grant", { scope: "slack-api", account: "gn@x", permissions: ["slack-read-all"] }),
-        verdict("GRANTED", grantedFor("gn@x")),
-      ]);
-    });
-
-    it("grants the account the sign-in stored when the user then chooses it, with no sign-in", async () => {
-      const { model, sent } = await openRequest(
-        signInWorld({ requests: [ASKED] }),
-        answering({ [SIGN_IN]: signingInAs("work@x") }),
-      );
-      await model.approve();
-
-      model.selectedAccount = "work@x";
-      await model.approve();
-
-      expect(writesOf(sent)).toEqual([
-        operation("credentials/sign-in", { service: "slack", account: null, is_new_account: false, method: null }),
-        operation("policy/grant", { scope: "slack-api", account: "work@x", permissions: ["slack-read-all"] }),
-        verdict("GRANTED", grantedFor("work@x")),
-      ]);
-    });
-
-    it("grants with no sign-in a stored account the check found stale once the sign-in stored it again", async () => {
-      const { model, sent } = await openRequest(
-        signInWorld({
-          requests: [ASKED],
-          snapshot: storingSlack("work@x"),
-          check: { accounts: [{ account: "work@x", status: "INVALID" }] },
-        }),
-        answering({ [SIGN_IN]: signingInAs("work@x") }),
-      );
-      await model.approve();
-
-      expect(predefinedDetailOf(model).account_choices[0]).toMatchObject({
-        value: "work@x",
-        is_credential_setup_needed: false,
-      });
-      model.selectedAccount = "work@x";
-      await model.approve();
-
-      expect(writesOf(sent)).toEqual([
-        operation("credentials/sign-in", { service: "slack", account: null, is_new_account: true, method: null }),
-        operation("policy/grant", { scope: "slack-api", account: "work@x", permissions: ["slack-read-all"] }),
-        verdict("GRANTED", grantedFor("work@x")),
-      ]);
-    });
-
-    it("grants the account asked for when the sign-in stores it", async () => {
-      const { model, sent } = await openRequest(
-        signInWorld({ requests: [ASKED] }),
-        answering({ [SIGN_IN]: signingInAs("gn@x") }),
-      );
-
-      await model.approve();
-
-      expect(writesOf(sent)).toEqual([
-        operation("credentials/sign-in", { service: "slack", account: null, is_new_account: false, method: null }),
-        operation("policy/grant", { scope: "slack-api", account: "gn@x", permissions: ["slack-read-all"] }),
-        verdict("GRANTED", grantedFor("gn@x")),
-      ]);
-    });
-
-    it("grants whatever account an Add account sign-in stores", async () => {
-      const { model, sent } = await openRequest(
-        signInWorld({ requests: [ASKED] }),
-        answering({ [SIGN_IN]: signingInAs("work@x") }),
-      );
-      model.selectedAccount = NEW_ACCOUNT;
-
-      await model.approve();
-
-      expect(writesOf(sent)).toEqual([
-        operation("credentials/sign-in", { service: "slack", account: null, is_new_account: false, method: null }),
-        operation("policy/grant", { scope: "slack-api", account: "work@x", permissions: ["slack-read-all"] }),
-        verdict("GRANTED", grantedFor("work@x")),
-      ]);
-    });
-  });
-
   it("reads the machine again after a sign-in that answers no snapshot", async () => {
     const { model, sent } = await openRequest(
       signInWorld(),
@@ -3859,7 +3709,7 @@ describe("the Chrome sign-in import offer", () => {
     // The first sign-in to a service that can use the user's own browser does.
     const first = await openSignIn({}, signInWorld({ catalog: USERS_OWN_BROWSER }));
     expect(first.model.isLatchkeyBrowserSignInPending()).toBe(false);
-    // Adding an account keeps latchkey's browser where the sign-in takes the account logged in.
+    // Adding an account keeps latchkey's browser, whatever the service can do.
     const adding = await openRequest(slackWorld({ catalog: USERS_OWN_BROWSER }));
     adding.model.selectedAccount = NEW_ACCOUNT;
     expect(adding.model.isBrowserSignInPending()).toBe(true);
@@ -3914,25 +3764,6 @@ describe("the Chrome sign-in import offer", () => {
 
     model.chooseGithubApp(false);
     expect(model.isLatchkeyBrowserSignInPending()).toBe(true);
-  });
-
-  it("knows that adding an account opens the user's own browser where the service asks there which account to use", async () => {
-    // Said of this suite's Slack, as a computer says it of Google's services.
-    const accountChoosing: Partial<InboxWorld> = {
-      catalog: USERS_OWN_BROWSER,
-      thisComputer: { device_id: "", account_choosing_sign_in_services: ["slack"] },
-    };
-    const adding = await openRequest(slackWorld(accountChoosing));
-    adding.model.selectedAccount = NEW_ACCOUNT;
-    expect(adding.model.isBrowserSignInPending()).toBe(true);
-    expect(adding.model.isLatchkeyBrowserSignInPending()).toBe(false);
-    const addingRequested = await openRequest(slackWorld({ ...accountChoosing, requests: [requestFor("personal")] }));
-    expect(addingRequested.model.isBrowserSignInPending()).toBe(true);
-    expect(addingRequested.model.isLatchkeyBrowserSignInPending()).toBe(false);
-    // The capability is latchkey's to report: without it the sign-in stays in latchkey's browser.
-    const withoutCapability = await openRequest(slackWorld({ thisComputer: accountChoosing.thisComputer }));
-    withoutCapability.model.selectedAccount = NEW_ACCOUNT;
-    expect(withoutCapability.model.isLatchkeyBrowserSignInPending()).toBe(true);
   });
 
   it("goes straight to the approval when the sign-in opens the user's own browser", async () => {

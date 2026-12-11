@@ -1952,50 +1952,32 @@ describe("a workspace the web can act on", () => {
     });
   });
 
-  it("gives a workspace quiet hours and an auto-update setting of its own apart from each other, and takes each away again, through the workspace's update settings", async () => {
+  it("gives a workspace a window of its own, and takes it away again, through the workspace's update settings", async () => {
     const { world, browser, workspaceId } = await created();
     const updates = browser.platform.workspace.updates;
 
-    expect(await updates.setQuietHours(workspaceId, [1, 4])).toMatchObject({
-      ok: true,
-    });
+    expect(
+      await updates.setAutoUpdate(workspaceId, {
+        mode: "custom_window",
+        window_start_hour: 1,
+        window_end_hour: 4,
+      }),
+    ).toMatchObject({ ok: true });
     // Beside what is the workspace's own goes what the account holds: the
     // browser's release channel, the tier's feed as the connector names it,
-    // and the account's auto-update setting and quiet hours.
+    // and the account's auto-update setting and window.
     expect(world.shell.updateSettings).toEqual({
       channel: "stable",
       feed_base_url: world.connector.updateFeedBaseUrl,
       is_auto_update_enabled: false,
       window_start_hour: 2,
       window_end_hour: 5,
-      window_start_hour_here: 1,
-      window_end_hour_here: 4,
-    });
-
-    // An override's window is not the workspace's quiet hours, which stay.
-    expect(
-      await updates.setAutoUpdate(workspaceId, {
-        mode: "custom_window",
-        window_start_hour: 9,
-        window_end_hour: 11,
-      }),
-    ).toMatchObject({ ok: true });
-    expect(world.shell.updateSettings).toMatchObject({
       is_auto_update_enabled_here: true,
       window_start_hour_here: 1,
       window_end_hour_here: 4,
     });
 
     expect(await updates.setAutoUpdate(workspaceId, null)).toMatchObject({
-      ok: true,
-    });
-    expect(world.shell.updateSettings).toMatchObject({
-      is_auto_update_enabled_here: null,
-      window_start_hour_here: 1,
-      window_end_hour_here: 4,
-    });
-
-    expect(await updates.setQuietHours(workspaceId, null)).toMatchObject({
       ok: true,
     });
     expect(world.shell.updateSettings).toMatchObject({

@@ -9,7 +9,6 @@ describe("this computer, as it answers who it is", () => {
       home_dir: "/home/kim",
       is_command_execution_enabled: true,
       is_folder_sync_supported: true,
-      account_choosing_sign_in_services: ["google-gmail", 7],
     });
 
     expect(computer).toEqual({
@@ -17,15 +16,12 @@ describe("this computer, as it answers who it is", () => {
       homeDirectory: "/home/kim",
       isCommandExecutionAllowed: true,
       isFolderSyncSupported: true,
-      accountChoosingSignInServices: ["google-gmail"],
     });
   });
 
   it("reads a fact an answer does not carry as one the computer has none of", () => {
     expect(thisComputerFrom({})).toEqual(NO_COMPUTER);
-    expect(
-      thisComputerFrom({ device_id: 7, is_folder_sync_supported: "yes", account_choosing_sign_in_services: "all" }),
-    ).toEqual(NO_COMPUTER);
+    expect(thisComputerFrom({ device_id: 7, is_folder_sync_supported: "yes" })).toEqual(NO_COMPUTER);
   });
 
   it("reads a read nobody answered as no computer", () => {

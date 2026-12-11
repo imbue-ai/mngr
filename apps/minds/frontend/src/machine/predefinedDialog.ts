@@ -165,7 +165,6 @@ export function buildPredefinedDialog(
   if (found === null) return { kind: "unknown_scope", request_id: request.request_id, scope: payload.scope };
   const { service, info } = found;
   const isBrowserSupported = service.sign_in.is_browser_supported && hasBrowserSignIn;
-  const isSystemBrowserSupported = isBrowserSupported && service.sign_in.is_system_browser_supported;
   const { choices, selected } = buildAccountChoices(
     storedAccountsOf(snapshot, service.name),
     payload.account,
@@ -190,9 +189,7 @@ export function buildPredefinedDialog(
     new_account_value: NEW_ACCOUNT_FORM_VALUE,
     wildcard_permission: WILDCARD_PERMISSION_NAME,
     is_browser_auth_supported: isBrowserSupported,
-    is_system_browser_login_supported: isSystemBrowserSupported,
-    is_system_browser_add_account_supported:
-      isSystemBrowserSupported && computer.accountChoosingSignInServices.includes(service.name),
+    is_system_browser_login_supported: isBrowserSupported && service.sign_in.is_system_browser_supported,
     manual_credentials: manualCredentialsPromptFor(service, info.displayName, hasBrowserSignIn),
     proxy: buildRequestedProxy(payload.isProxyRequested, service.name, snapshot, computer),
   };

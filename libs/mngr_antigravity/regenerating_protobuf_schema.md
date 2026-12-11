@@ -109,6 +109,12 @@ exa.cortex_pb.CortexStepGeneratorMetadata (gen_metadata.data):
                           f21 model_display_name (e.g. "Gemini 4 Carbon (High)")
                         }
   f2   step_indices     repeated uint32 (steps.idx values produced by this LLM invocation)
+
+exa.cortex_pb.CortexTrajectoryMetadata (trajectory_metadata_blob.data WHERE id = 'main'):
+  f5   parent_conversation_id   string (spawning parent UUID on subagent conversations; absent on root)
+  f6   root_conversation_id     string (root conversation UUID; equals conv_id on root conversations)
+  f8   subagent_spec            exa.cortex_pb.SubagentSpec (present on subagent conversations)
+  f17  nesting_depth            uint32 (> 0 on subagent conversations; absent/0 on root)
 ```
 
 Enums (subset relevant to a transcript):

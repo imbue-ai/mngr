@@ -771,7 +771,6 @@ def test_meminfo_publisher_replaces_a_leftover_file_of_another_length_whole(tmp_
     assert published["MemTotal"] == 6415 * 1024
 
 
-@pytest.mark.flaky
 def test_meminfo_publisher_starts_no_process_between_container_lookups(tmp_path: Path) -> None:
     # It rewrites the file four times a second on every VM, so each rewrite
     # must cost no process start; only a lookup (every 10 s) runs docker. The
@@ -786,7 +785,7 @@ def test_meminfo_publisher_starts_no_process_between_container_lookups(tmp_path:
     # inodes would not show it: ext4 hands the replaced file's inode to the next.)
     with _running_publisher(tmp_path, cgroup_parent, volume_dir, btrfs_sysfs_root=btrfs_sysfs_root) as docker_log:
         for _ in range(4):
-            _read_published(target, _MEMINFO_KEYS, timeout_seconds=10)
+            _read_published(target, _MEMINFO_KEYS, timeout_seconds=5)
             target.unlink()
         for _ in range(2):
             _read_published(diskinfo, _DISKINFO_KEYS, timeout_seconds=10)

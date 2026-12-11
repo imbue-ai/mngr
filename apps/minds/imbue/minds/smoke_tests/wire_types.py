@@ -38,11 +38,3 @@ class SmokeWorkspaceRecord(WireModel):
         default="",
         description="The provider the workspace runs under on its device (``docker``, ``imbue_cloud_<slug>``).",
     )
-
-
-class SmokeBackupRepository(WireModel):
-    """One backup repository of a smoke account, as ``GET /backups/repositories`` lists it."""
-
-    workspace_id: NonEmptyStr = Field(
-        description="The workspace the repository backs up, which its delete route takes."
-    )

@@ -1209,9 +1209,7 @@ describe("SharePanelModel publication state", () => {
     await loading;
 
     const statusReads = requests.filter(
-      (request) =>
-        !request.url.endsWith("/invitation-outcomes") &&
-        !request.url.endsWith("/readiness"),
+      (request) => !request.url.endsWith("/invitation-outcomes"),
     );
     expect(statusReads).toHaveLength(1);
     expect(model.isRevalidating).toBe(false);
@@ -1517,123 +1515,6 @@ describe("SharePanelModel publishing", () => {
   });
 });
 
-describe("SharePanelModel link published before this session", () => {
-  /** A model loading an already-published workspace whose readiness check
-   * answers `readiness`. */
-  async function loadedPublishedPanel(
-    readiness: unknown,
-  ): Promise<SharePanelModel> {
-    const { model } = makeSharePanel((url) =>
-      url.endsWith("/readiness")
-        ? okResult(readiness)
-        : okResult(sharingResponse()),
-    );
-    await model.load();
-    await settle();
-    return model;
-  }
-
-  it("names a link that is down for a reason the workspace's gateway gave, keeping the link shown", async () => {
-    const model = await loadedPublishedPanel({
-      ready: false,
-      gateway_state: "up",
-      gateway_error:
-        "relay relay-1 presented a certificate other than the one pinned for it, so its tunnel stays down",
-      gateway_is_support_needed: true,
-    });
-
-    expect(model.isLive).toBe(true);
-    expect(model.isPublishedLinkFailing).toBe(true);
-    expect(model.isGatewaySupportNeeded).toBe(true);
-  });
-
-  it("says nothing when the link only failed to answer, which can be a blip", async () => {
-    const model = await loadedPublishedPanel({
-      ready: false,
-      gateway_state: "up",
-    });
-
-    expect(model.isLive).toBe(true);
-    expect(model.isPublishedLinkFailing).toBe(false);
-  });
-
-  it("says nothing about a link that answers", async () => {
-    const model = await loadedPublishedPanel({ ready: true });
-
-    expect(model.isPublishedLinkFailing).toBe(false);
-  });
-
-  it("checks a link published again elsewhere afresh, dropping the old link's failure", async () => {
-    let isPublished = true;
-    let readiness: unknown = {
-      ready: false,
-      gateway_state: "up",
-      gateway_is_support_needed: true,
-    };
-    const { model, requests } = makeSharePanel((url) => {
-      if (url.endsWith("/readiness")) return okResult(readiness);
-      return okResult(
-        isPublished
-          ? sharingResponse()
-          : sharingResponse({ enabled: false, url: null }),
-      );
-    });
-    await model.load();
-    await settle();
-    expect(model.isPublishedLinkFailing).toBe(true);
-
-    isPublished = false;
-    await model.load();
-    await settle();
-    isPublished = true;
-    readiness = { ready: true };
-    await model.load();
-    await settle();
-
-    expect(model.isLive).toBe(true);
-    expect(model.isPublishedLinkFailing).toBe(false);
-    expect(
-      requests.filter((request) => request.url.endsWith("/readiness")),
-    ).toHaveLength(2);
-  });
-
-  it("does not check again a link it watched go live", async () => {
-    let isPublished = false;
-    const scheduled: (() => void)[] = [];
-    const { model, requests } = makeSharePanel(
-      (url, init) => {
-        if (url.endsWith("/readiness")) return okResult({ ready: true });
-        if (init?.method === "PUT") isPublished = true;
-        return okResult(
-          isPublished
-            ? sharingResponse()
-            : sharingResponse({ enabled: false, url: null }),
-        );
-      },
-      {
-        setTimer: (callback: () => void) => {
-          scheduled.push(callback);
-          return scheduled.length;
-        },
-        clearTimer: () => undefined,
-      },
-    );
-    await model.load();
-    await model.publish();
-    scheduled.shift()?.();
-    await settle();
-    expect(model.isLive).toBe(true);
-
-    await model.load();
-    await settle();
-
-    expect(model.isLive).toBe(true);
-    expect(
-      requests.filter((request) => request.url.endsWith("/readiness")),
-    ).toHaveLength(1);
-  });
-});
-
 describe("SharePanelModel provisioning", () => {
   /** A model that answers the readiness poll from `readinessBodies` in turn,
    * with the scheduled probes for the test to run and the timers it cleared. */
@@ -1756,8 +1637,7 @@ describe("SharePanelModel provisioning", () => {
         ready: false,
         gateway_state: "halted",
         gateway_error:
-          "certificate provisioning failed: connector refused the CSR (409)",
-        gateway_is_support_needed: true,
+          "certificate provisioning failed: connector refused the CSR (400)",
         gateway_failed_attempt_count: 3,
         gateway_next_retry_at: null,
       },
@@ -1771,7 +1651,6 @@ describe("SharePanelModel provisioning", () => {
     expect(model.gatewayError).toContain("refused the CSR (503)");
     expect(model.gatewayFailedAttemptCount).toBe(2);
     expect(model.gatewayNextRetryAt).toBe("2026-09-13T12:01:00+00:00");
-    expect(model.isGatewaySupportNeeded).toBe(false);
     expect(model.isProvisioningHalted).toBe(false);
     expect(scheduled).toHaveLength(1);
 
@@ -1780,8 +1659,7 @@ describe("SharePanelModel provisioning", () => {
     scheduled.shift()?.();
     await settle();
     expect(model.isProvisioningHalted).toBe(true);
-    expect(model.gatewayError).toContain("refused the CSR (409)");
-    expect(model.isGatewaySupportNeeded).toBe(true);
+    expect(model.gatewayError).toContain("refused the CSR (400)");
     expect(model.isLive).toBe(false);
     expect(model.isAwaitingLink).toBe(true);
     expect(scheduled).toHaveLength(0);
@@ -2694,9 +2572,7 @@ describe("SharePanelModel status read failures", () => {
     await settle();
 
     const statusReads = requests.filter(
-      (request) =>
-        !request.url.endsWith("/invitation-outcomes") &&
-        !request.url.endsWith("/readiness"),
+      (request) => !request.url.endsWith("/invitation-outcomes"),
     );
     expect(statusReads).toHaveLength(2);
     expect(model.loadStatus).toBe("ready");
@@ -3173,9 +3049,7 @@ describe("SharePanelModel invitations", () => {
     expect(
       requests.filter(
         (request) =>
-          request.method === "GET" &&
-          !request.url.endsWith(OUTCOMES_SUFFIX) &&
-          !request.url.endsWith("/readiness"),
+          request.method === "GET" && !request.url.endsWith(OUTCOMES_SUFFIX),
       ),
     ).toHaveLength(2);
     // Synced now: nothing more to schedule.
@@ -4663,14 +4537,9 @@ describe("SharePanelModel on a workspace that serves the sharing routes", () => 
         notes: { label: "notes-r4nd", display_name: "Notes" },
       },
     });
-    // The backend's own handler is not asked for a workspace that serves the route. Readiness is the backend's for
-    // every workspace, so the check of the already-shared link may ask it.
+    // The backend's own handler is not asked for a workspace that serves the route.
     expect(
-      sent.some(
-        (request) =>
-          request.line.includes("/api/v1/workspace-sharing/") &&
-          !request.line.endsWith("/readiness"),
-      ),
+      sent.some((request) => request.line.includes("/api/v1/workspace-sharing/")),
     ).toBe(false);
   });
 

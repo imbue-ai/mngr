@@ -12,7 +12,6 @@ from imbue.minds.desktop_client.conftest import make_fake_imbue_cloud_cli
 from imbue.minds.desktop_client.conftest import make_resolver_with_data
 from imbue.minds.desktop_client.conftest import make_session_store_for_test
 from imbue.minds.desktop_client.session_store import MultiAccountSessionStore
-from imbue.minds.desktop_client.share_materials_injection import ShareStateReader
 from imbue.minds.desktop_client.shared_workspaces import clear_materials_of_shares_retired_elsewhere
 from imbue.minds.desktop_client.shared_workspaces import hosted_workspace_ids_of_account
 from imbue.minds.desktop_client.shared_workspaces import stop_sharing_hosted_workspace
@@ -48,9 +47,7 @@ def test_a_share_whose_workspace_is_not_here_is_left_to_the_caller(tmp_path: Pat
     store = make_session_store_for_test(tmp_path, cli=cli)
     resolver = StaticBackendResolver(url_by_agent_and_service={})
 
-    is_stopped = stop_sharing_hosted_workspace(
-        _EMAIL, host_id, cli, store, resolver, None, None, None, ShareStateReader()
-    )
+    is_stopped = stop_sharing_hosted_workspace(_EMAIL, host_id, cli, store, resolver, None, None)
 
     assert is_stopped is False
     assert cli.deleted_share_host_ids == []
@@ -72,9 +69,7 @@ def test_stop_sharing_unpublishes_a_workspace_this_device_runs(tmp_path: Path) -
     host_id = associate_hosted_workspace(store, agent_id, resolver, _USER_ID)
     cli.add_share(_EMAIL, host_id)
 
-    is_stopped = stop_sharing_hosted_workspace(
-        _EMAIL, host_id, cli, store, resolver, None, None, None, ShareStateReader()
-    )
+    is_stopped = stop_sharing_hosted_workspace(_EMAIL, host_id, cli, store, resolver, None, None)
 
     assert is_stopped is True
     assert cli.deleted_share_host_ids == [host_id]
@@ -96,9 +91,7 @@ def test_the_accounts_share_of_a_hosted_workspace_it_does_not_own_is_left_to_the
     host_id = str(display_info.host_id)
     cli.add_share(_EMAIL, host_id)
 
-    is_stopped = stop_sharing_hosted_workspace(
-        _EMAIL, host_id, cli, store, resolver, None, None, None, ShareStateReader()
-    )
+    is_stopped = stop_sharing_hosted_workspace(_EMAIL, host_id, cli, store, resolver, None, None)
 
     assert is_stopped is False
     assert cli.deleted_share_host_ids == []
@@ -115,9 +108,7 @@ def test_stop_sharing_retires_a_suspended_share_of_a_workspace_this_device_runs(
     host_id = associate_hosted_workspace(store, agent_id, resolver, _USER_ID)
     cli.shares_by_account[_EMAIL] = {host_id: "suspended"}
 
-    is_stopped = stop_sharing_hosted_workspace(
-        _EMAIL, host_id, cli, store, resolver, None, None, None, ShareStateReader()
-    )
+    is_stopped = stop_sharing_hosted_workspace(_EMAIL, host_id, cli, store, resolver, None, None)
 
     assert is_stopped is True
     assert cli.deleted_share_host_ids == [host_id]
@@ -201,9 +192,7 @@ def test_stop_sharing_refuses_a_hosted_workspace_that_is_too_new_and_leaves_its_
     requests, too_new_routes = too_new_workspace_routes_client()
 
     with pytest.raises(SharingError) as raised:
-        stop_sharing_hosted_workspace(
-            _EMAIL, host_id, cli, store, resolver, None, None, too_new_routes, ShareStateReader()
-        )
+        stop_sharing_hosted_workspace(_EMAIL, host_id, cli, store, resolver, None, None, too_new_routes)
 
     assert raised.value.reason is SharingFailureReason.NEWER_WORKSPACE
     assert str(raised.value) == NEWER_WORKSPACE_SENTENCE

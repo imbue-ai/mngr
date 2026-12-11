@@ -35,18 +35,6 @@ const RIGHT_HAND_BUTTONS: Record<string, StubRect> = {
   "settings-btn": GEAR_RECT,
 };
 
-/** A button nearer the window's right edge than the gutter a flyout keeps from it. */
-const FLUSH_RECT: StubRect = { left: WINDOW_WIDTH - 30, top: 8, width: 28, height: 28 };
-/** Where a flyout under `FLUSH_RECT` hangs: the gutter in from the window's right edge, not on the button's. */
-const HUNG_FROM_FLUSH = "position: fixed; top: 36px; right: 8px; max-width: calc(100% - 16px)";
-
-/** The style that hangs a flyout from `button`'s bottom edge with its right edge on the button's, and keeps
- * its left edge a gutter inside the window. */
-function hungFrom(button: StubRect): string {
-  const rightPx = WINDOW_WIDTH - (button.left + button.width);
-  return `position: fixed; top: ${button.top + button.height}px; right: ${rightPx}px; max-width: calc(100% - ${rightPx + 8}px)`;
-}
-
 /** A window `WINDOW_WIDTH` wide whose titlebar shows `rects`' buttons, and nothing else. */
 function stubTitlebar(rects: Record<string, StubRect>): void {
   vi.stubGlobal("window", { innerWidth: WINDOW_WIDTH });
@@ -131,7 +119,9 @@ describe("OverlayShell as an anchored flyout", () => {
     // It is put away by its own button, by Escape, or by a click on the dimmed window.
     expect(closeButton(nodes)).toBeUndefined();
     const flyout = card(nodes);
-    expect(attrsOf(flyout).style).toBe(hungFrom(GEAR_RECT));
+    expect(attrsOf(flyout).style).toBe(
+      `position: fixed; top: ${GEAR_RECT.top + GEAR_RECT.height}px; right: ${WINDOW_WIDTH - (GEAR_RECT.left + GEAR_RECT.width)}px`,
+    );
     // Square where it joins its raised button.
     expect(classTokensOf(flyout)).toContain("rounded-tr-none");
     expect(classTokensOf(region(nodes))).not.toContain("items-center");
@@ -162,7 +152,7 @@ describe("OverlayShell as an anchored flyout", () => {
 
   it("right-aligns to the button `alignTo` names, so two flyouts that share a box do not move it", () => {
     // The feed and Report a bug both align to the bug button, the rightmost of the pair.
-    const expectedStyle = hungFrom(BUG_RECT);
+    const expectedStyle = `position: fixed; top: ${BUG_RECT.top + BUG_RECT.height}px; right: ${WINDOW_WIDTH - (BUG_RECT.left + BUG_RECT.width)}px`;
 
     const feed = renderOverlay(RIGHT_HAND_BUTTONS, { selected: "notifications", alignTo: "help" }).nodes;
     expect(attrsOf(card(feed)).style).toBe(expectedStyle);
@@ -176,16 +166,11 @@ describe("OverlayShell as an anchored flyout", () => {
   });
 
   it("keeps a gutter from the window's right edge under a button flush against it", () => {
-    const { nodes } = renderOverlay({ "settings-btn": FLUSH_RECT }, { selected: "settings" });
+    const flush: StubRect = { left: WINDOW_WIDTH - 30, top: 8, width: 28, height: 28 };
 
-    expect(attrsOf(card(nodes)).style).toBe(HUNG_FROM_FLUSH);
-  });
+    const { nodes } = renderOverlay({ "settings-btn": flush }, { selected: "settings" });
 
-  it("is no wider than the room to the left of its button, so a narrow window narrows it instead of cutting it off", () => {
-    const { nodes } = renderOverlay(RIGHT_HAND_BUTTONS, { selected: "notifications" });
-
-    // The bell's right edge is 112px from the window's, and a gutter is kept at the left.
-    expect(attrsOf(card(nodes)).style).toBe("position: fixed; top: 36px; right: 112px; max-width: calc(100% - 120px)");
+    expect(attrsOf(card(nodes)).style).toBe("position: fixed; top: 36px; right: 8px");
   });
 
   it("falls back to the middle of the window when its button has no rect, rather than drawing at a guessed one", () => {
@@ -205,36 +190,11 @@ describe("OverlayShell as an anchored flyout", () => {
     }
   });
 
-  it("hangs from its own button where the bar draws none for `alignTo`", () => {
-    // A bar with no Report a bug: the feed has only its bell to hang from.
-    const { nodes } = renderOverlay(
-      { "notifications-toggle": BELL_RECT, "settings-btn": GEAR_RECT },
-      { selected: "notifications", alignTo: "help" },
-    );
-
-    const flyout = card(nodes);
-    expect(attrsOf(flyout).style).toBe(hungFrom(BELL_RECT));
-    // The button above that corner is its own, so the two join.
-    expect(classTokensOf(flyout)).toContain("rounded-tr-none");
-    expect(classTokensOf(region(nodes))).not.toContain("items-center");
-    expect(closeButton(nodes)).toBeUndefined();
-    expect((attrsOf(required(strip(nodes))) as unknown as RaisedTitlebarIconsAttrs).selected).toBe("notifications");
-  });
-
-  it("keeps the gutter under its own button too, where that one is flush against the window's right edge", () => {
-    const { nodes } = renderOverlay(
-      { "notifications-toggle": FLUSH_RECT },
-      { selected: "notifications", alignTo: "help" },
-    );
-
-    expect(attrsOf(card(nodes)).style).toBe(HUNG_FROM_FLUSH);
-  });
-
-  it("falls back to the middle of the window only when the bar draws neither the `alignTo` button nor its own", () => {
-    const { nodes } = renderOverlay({ "settings-btn": GEAR_RECT }, { selected: "notifications", alignTo: "help" });
+  it("falls back the same way when the button `alignTo` names is the one missing", () => {
+    const { nodes } = renderOverlay({ "notifications-toggle": BELL_RECT }, { selected: "notifications", alignTo: "help" });
 
     expect(attrsOf(card(nodes)).style).toBeUndefined();
-    expect(classTokensOf(region(nodes))).toEqual(expect.arrayContaining(["items-center", "justify-center"]));
+    expect(classTokensOf(region(nodes))).toContain("items-center");
   });
 });
 

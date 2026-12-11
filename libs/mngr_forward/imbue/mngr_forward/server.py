@@ -65,7 +65,6 @@ from pydantic import Field
 from starlette.types import Send
 from websockets import ClientConnection
 
-from imbue.imbue_common.errors import SwitchError
 from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.mutable_model import MutableModel
 from imbue.mngr.primitives import AgentId
@@ -197,12 +196,6 @@ _PROXY_POOL_LIMITS: Final[httpx2.Limits] = httpx2.Limits(max_connections=1000, m
 # with the number of remote agents -- which is the reason to keep the per-tunnel
 # number well below the shared one.
 _TUNNEL_POOL_LIMITS: Final[httpx2.Limits] = httpx2.Limits(max_connections=200, max_keepalive_connections=20)
-
-# How many times a per-tunnel transport re-dials a connection that failed to open.
-# The tunnel's local socket refuses a connection when more are waiting than its
-# listen queue holds (macOS), which clears as soon as the accept loop catches up;
-# a failed open never sent the request, so re-dialing is safe for every method.
-_TUNNEL_CONNECT_RETRIES: Final[int] = 2
 
 # How much of a backend's body the proxy holds before the client sees anything.
 # A body that fits is sent whole, so a backend lost partway through it can
@@ -581,9 +574,7 @@ def _get_tunnel_http_client(
         cached = ssh_http_clients.get(socket_path_str)
         if cached is not None:
             return cached
-        transport = httpx2.AsyncHTTPTransport(
-            uds=socket_path_str, limits=_TUNNEL_POOL_LIMITS, retries=_TUNNEL_CONNECT_RETRIES
-        )
+        transport = httpx2.AsyncHTTPTransport(uds=socket_path_str, limits=_TUNNEL_POOL_LIMITS)
         client = httpx2.AsyncClient(
             transport=transport,
             follow_redirects=False,
@@ -658,43 +649,13 @@ def _tunnel_setup_failure_reason(exc: BaseException) -> SystemInterfaceBackendFa
     return SystemInterfaceBackendFailureReason.CONNECT_ERROR
 
 
-def _is_local_dial_refusal(exc: BaseException) -> bool:
-    """Whether ``exc`` is, or was raised from, a dial refused before the connection was accepted.
-
-    Follows ``__context__`` as well as ``__cause__``: httpcore's connection pool
-    re-raises the dial's ``ConnectError`` ``from None``, which drops the cause
-    but leaves the ``ConnectionRefusedError`` it was raised while handling.
-    Python breaks cycles only in ``__context__``, so a chain can still loop
-    back through a ``__cause__``; the walk stops at the first repeat.
-    """
-    seen_ids: set[int] = set()
-    cause: BaseException | None = exc
-    while cause is not None and id(cause) not in seen_ids:
-        if isinstance(cause, ConnectionRefusedError):
-            return True
-        seen_ids.add(id(cause))
-        cause = cause.__cause__ if cause.__cause__ is not None else cause.__context__
-    return False
-
-
-def _connect_failure_reason(
-    exc: BaseException, is_tunneled: bool, was_backend_refused: Callable[[], bool]
-) -> SystemInterfaceBackendFailureReason:
+def _connect_failure_reason(was_backend_refused: Callable[[], bool]) -> SystemInterfaceBackendFailureReason:
     """Classify a connect-time failure of a request that was actually dialed.
 
-    A tunneled request dials this device's own Unix socket, and a host that
-    refuses the inner port shows up as that socket accepting and then closing.
-    So a tunneled dial refused outright was turned away by this device (macOS
-    refuses a connection that finds the listen queue full) and is
-    ``LOCAL_TUNNEL_REFUSED``. A missing socket file is not: it is what a dial
-    gets when the tunnel retired under it after its SSH transport failed.
-    Otherwise, a refusal recorded against this request's tunnel while it was in
-    flight means the host answered and nothing is listening on the inner port;
-    anything else leaves the backend's reachability unresolved and stays
-    ``CONNECT_ERROR``.
+    A refusal recorded against this request's tunnel while it was in flight means
+    the host answered and nothing is listening on the inner port; anything else
+    leaves the backend's reachability unresolved and stays ``CONNECT_ERROR``.
     """
-    if is_tunneled and _is_local_dial_refusal(exc):
-        return SystemInterfaceBackendFailureReason.LOCAL_TUNNEL_REFUSED
     if was_backend_refused():
         return SystemInterfaceBackendFailureReason.BACKEND_NOT_LISTENING
     return SystemInterfaceBackendFailureReason.CONNECT_ERROR
@@ -1062,7 +1023,6 @@ async def _forward_workspace_http(
     agent_id: AgentId,
     envelope_writer: EnvelopeWriter,
     stall_notice_seconds: float,
-    is_tunneled: bool,
     was_backend_refused: Callable[[], bool],
     is_shell_target: bool,
     answered_envelope_limiter: ForwardRepeatRateLimiter,
@@ -1076,8 +1036,7 @@ async def _forward_workspace_http(
     bare origin reaches the same service, so an answer here is the same
     evidence such a probe would have produced.
 
-    ``is_tunneled`` is whether ``http_client`` dials an SSH tunnel's local
-    socket. ``was_backend_refused`` must have been armed by
+    ``was_backend_refused`` must have been armed by
     :func:`_snapshot_backend_refusals` before this is called: it is what tells a
     connect-time failure over a live tunnel (the host refused the inner port)
     from one that leaves the backend's reachability unknown.
@@ -1149,8 +1108,13 @@ async def _forward_workspace_http(
             # choice, not a distinction about the backend. A peer that closes a
             # socket still holding the unread request is a clean EOF on macOS
             # (``RemoteProtocolError``) and an RST on Linux (``ReadError``).
-            return _connect_failure_response(
-                request, e, agent_id, backend_url, envelope_writer, is_tunneled, was_backend_refused
+            logger.debug("Failed to reach the backend for {} at {}: {}", agent_id, backend_url, e)
+            failure_reason = _connect_failure_reason(was_backend_refused)
+            _emit_backend_failure(envelope_writer, agent_id, failure_reason, None, e)
+            return _service_unavailable_response(
+                request,
+                _connect_failure_answer_reason(failure_reason),
+                is_request_sent=_was_request_sent(e, was_backend_refused),
             )
         except httpx2.PoolTimeout as e:
             # PoolTimeout fires while waiting to check out a pooled connection,
@@ -1281,7 +1245,8 @@ async def _forward_workspace_http(
         # connection before sending headers (typical during startup). Surface
         # a 503 (and the failure envelope below) so a consumer can react (e.g.
         # navigate the user to its recovery UI); non-HTML callers can interpret
-        # the 503 programmatically.
+        # the 503 programmatically. Logged at debug, since a workspace that has
+        # not finished starting is the expected source of it.
         #
         # ``ReadError`` belongs here rather than with the mid-response failure
         # below because the read that produces one is the read of the headers:
@@ -1289,8 +1254,13 @@ async def _forward_workspace_http(
         # clean EOF on macOS (``RemoteProtocolError``) and an RST on Linux
         # (``ReadError``). Which one arrives is the platform's choice, not a
         # distinction about the backend.
-        return _connect_failure_response(
-            request, e, agent_id, backend_url, envelope_writer, is_tunneled, was_backend_refused
+        logger.debug("Failed to reach the backend for {} at {}: {}", agent_id, backend_url, e)
+        failure_reason = _connect_failure_reason(was_backend_refused)
+        _emit_backend_failure(envelope_writer, agent_id, failure_reason, None, e)
+        return _service_unavailable_response(
+            request,
+            _connect_failure_answer_reason(failure_reason),
+            is_request_sent=_was_request_sent(e, was_backend_refused),
         )
     except _BackendBodyError as e:
         # The headers arrived and the body did not finish before the client was
@@ -1323,9 +1293,9 @@ async def _forward_workspace_http(
         # Either the dial timed out, or the backstop expired on a backend that
         # never answered at all. Both are genuine failures (the stall notice
         # already covers merely-slow), so surface CONNECT_ERROR.
-        # Logged at warning while a backend-side connect failure above is not: a
-        # backend still starting refuses the connection or closes it, so one
-        # that accepted it and then stayed silent is a different condition.
+        # Logged at warning while the connect failure above is not: a backend
+        # still starting refuses the connection or closes it, so one that
+        # accepted it and then stayed silent is a different condition.
         logger.warning("Timed out reaching the backend for {} at {}: {}", agent_id, backend_url, e)
         _emit_backend_failure(envelope_writer, agent_id, SystemInterfaceBackendFailureReason.CONNECT_ERROR, None, e)
         return _proxy_answer_response(
@@ -1511,46 +1481,11 @@ def _was_request_sent(exc: BaseException, was_backend_refused: Callable[[], bool
     return not was_backend_refused()
 
 
-def _connect_failure_response(
-    request: Request,
-    exc: BaseException,
-    agent_id: AgentId,
-    backend_url: str,
-    envelope_writer: EnvelopeWriter,
-    is_tunneled: bool,
-    was_backend_refused: Callable[[], bool],
-) -> Response:
-    """Report a request whose backend never answered, and answer it with the 503 that says why."""
-    failure_reason = _connect_failure_reason(exc, is_tunneled, was_backend_refused)
-    if failure_reason is SystemInterfaceBackendFailureReason.LOCAL_TUNNEL_REFUSED:
-        logger.warning(
-            "Refused a connection to the tunnel for {} at {} on this device: {}",
-            agent_id,
-            backend_url,
-            exc,
-        )
-    else:
-        # A workspace that has not finished starting is the expected source of these.
-        logger.debug("Failed to reach the backend for {} at {}: {}", agent_id, backend_url, exc)
-    _emit_backend_failure(envelope_writer, agent_id, failure_reason, None, exc)
-    return _service_unavailable_response(
-        request,
-        _connect_failure_answer_reason(failure_reason),
-        is_request_sent=_was_request_sent(exc, was_backend_refused),
-    )
-
-
 def _connect_failure_answer_reason(failure_reason: SystemInterfaceBackendFailureReason) -> ProxyAnswerReason:
     """The page reason for a request that was dialed and got no response headers."""
-    match failure_reason:
-        case SystemInterfaceBackendFailureReason.LOCAL_TUNNEL_REFUSED:
-            return ProxyAnswerReason.LOCAL_TUNNEL_REFUSED
-        case SystemInterfaceBackendFailureReason.BACKEND_NOT_LISTENING:
-            return ProxyAnswerReason.NOT_LISTENING
-        case SystemInterfaceBackendFailureReason.CONNECT_ERROR:
-            return ProxyAnswerReason.NOT_ANSWERING
-        case _:
-            raise SwitchError(f"{failure_reason} is not a reason a connect failure is classified as")
+    if failure_reason is SystemInterfaceBackendFailureReason.BACKEND_NOT_LISTENING:
+        return ProxyAnswerReason.NOT_LISTENING
+    return ProxyAnswerReason.NOT_ANSWERING
 
 
 def _sanitize_next_url(value: str) -> str:
@@ -1811,7 +1746,6 @@ async def _handle_workspace_forward_http(
         agent_id=agent_id,
         envelope_writer=envelope_writer,
         stall_notice_seconds=stall_notice_seconds,
-        is_tunneled=tunnel_client is not None,
         # Armed here rather than inside the forward, so the count it compares
         # against is read before the request is dialed.
         was_backend_refused=_snapshot_backend_refusals(tunnel_manager, backend_url, target.ssh_info),
@@ -2003,6 +1937,7 @@ async def _handle_workspace_forward_websocket(
         # above must keep propagating.
         websockets.exceptions.InvalidHandshake,
     ) as connection_error:
+        logger.debug("Backend WS connection failed for {}: {}", agent_id, connection_error)
         # A failure after the backend answered is a mid-connection failure, and
         # says nothing about the inner port: this connection's own channel open
         # succeeded, so any refusal the count has picked up since belongs to
@@ -2011,16 +1946,8 @@ async def _handle_workspace_forward_websocket(
         reason = (
             SystemInterfaceBackendFailureReason.CONNECT_ERROR
             if is_backend_connected
-            else _connect_failure_reason(connection_error, tunnel_socket_path is not None, was_backend_refused)
+            else _connect_failure_reason(was_backend_refused)
         )
-        if reason is SystemInterfaceBackendFailureReason.LOCAL_TUNNEL_REFUSED:
-            logger.warning(
-                "Refused a WS connection to the tunnel for {} on this device: {}",
-                agent_id,
-                connection_error,
-            )
-        else:
-            logger.debug("Backend WS connection failed for {}: {}", agent_id, connection_error)
         _emit_backend_failure(envelope_writer, agent_id, reason, None, connection_error)
         try:
             await websocket.close(code=1011, reason="Backend connection failed")

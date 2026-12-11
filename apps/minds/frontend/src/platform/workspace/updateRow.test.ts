@@ -325,7 +325,6 @@ describe("the composed row", () => {
       update_window: "",
       auto_update_override: null,
       release_channel: null,
-      quiet_hours: null,
       kernel: undefined,
       machine: null,
     });
@@ -350,7 +349,6 @@ describe("the composed row", () => {
           window_opens_at: 1_800_003_600,
           window_closes_at: 1_800_014_400,
           last_skip_reason: "WINDOW_CLOSED",
-          last_skip_code: "WINDOW_CLOSED",
         }),
         needs_sign_in: true,
         is_update_skipped: true,
@@ -379,7 +377,7 @@ describe("the composed row", () => {
       schedule_window_opens_at: 1_800_003_600,
       schedule_window_closes_at: 1_800_014_400,
       last_skip_reason:
-        "Quiet hours ended before the update could start.",
+        "The last update window closed before the update could start.",
       needs_sign_in: true,
       is_update_skipped: true,
       is_decision_pending: false,
@@ -397,7 +395,6 @@ describe("the composed row", () => {
       update_window: "",
       auto_update_override: null,
       release_channel: null,
-      quiet_hours: null,
       kernel: undefined,
       machine: null,
     });
@@ -689,69 +686,6 @@ describe("why the last update asked for never went out", () => {
     expect(START_FAILED_CODE).toBe("SPAWN_FAILED");
   });
 
-  it("is a start the busy Updates chat refused, which says so under the code that offers no bug report", () => {
-    expect(
-      row(
-        saying({
-          start_failure: { attempt_id: "try-1", code: "CHAT_BUSY", detail: "" },
-        }),
-      ),
-    ).toMatchObject({
-      dispatch_failure: "The Updates chat is busy. Try again once it is idle.",
-      dispatch_failure_code: "CHAT_BUSY",
-    });
-  });
-
-  it("is a start the Updates chat was already starting another for, which says so under the code that offers no bug report", () => {
-    expect(
-      row(
-        saying({
-          start_failure: {
-            attempt_id: "try-1",
-            code: "ALREADY_RUNNING",
-            detail: "",
-          },
-        }),
-      ),
-    ).toMatchObject({
-      dispatch_failure: "An update is already starting in this workspace.",
-      dispatch_failure_code: "ALREADY_RUNNING",
-    });
-  });
-
-  it.each([
-    [
-      "its call was cut off at its bound",
-      "The call timed out after 630 seconds.",
-    ],
-    [
-      "the process making it is gone",
-      "The process that was starting the update is gone.",
-    ],
-  ])(
-    "ends a start the workspace showed as starting once it says the attempt got no answer, as when %s",
-    (_case, detail) => {
-      // No limit of the client's ends it.
-      const starting = row(saying({ activity: "STARTING", run: null }));
-      const ended = row(
-        saying({
-          activity: "IDLE",
-          run: null,
-          start_failure: { attempt_id: "try-1", code: "NO_ANSWER", detail },
-        }),
-      );
-
-      expect(starting.activity).toBe("STARTING");
-      expect(ended).toMatchObject({
-        activity: "IDLE",
-        dispatch_failure:
-          "The Updates chat did not answer in time. Try again; if the update did start, it will show here.",
-        dispatch_failure_detail: detail,
-        dispatch_failure_code: "NO_ANSWER",
-      });
-    },
-  );
-
   it("is this client's own failure over the workspace's", () => {
     expect(
       row(
@@ -784,7 +718,6 @@ describe("the row with what the workspace's account does not hold", () => {
     updateWindow: [2, 5],
     autoUpdateOverride: null,
     releaseChannel: null,
-    quietHours: null,
     machine: null,
   };
 

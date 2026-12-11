@@ -125,11 +125,8 @@ class FakeBackend {
       .map(({ path, body }) => ({ path, body }));
   }
 
-  /** Reads of the master password's status (the card's other sections read elsewhere). */
   get readCount(): number {
-    return this.requests.filter(
-      (request) => request.method === "GET" && request.path === BASE_PATH,
-    ).length;
+    return this.requests.filter((request) => request.method === "GET").length;
   }
 }
 

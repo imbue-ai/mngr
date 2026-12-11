@@ -66,7 +66,6 @@ from imbue.minds.desktop_client.request_handler import RequestEventHandler
 from imbue.minds.desktop_client.session_store import MultiAccountSessionStore
 from imbue.minds.desktop_client.share_materials_injection import MachineSharingLockRegistry
 from imbue.minds.desktop_client.share_materials_injection import ShareGatewayStatusCache
-from imbue.minds.desktop_client.share_materials_injection import ShareStateReader
 from imbue.minds.desktop_client.shared_with_me_store import SharedWithMeStore
 from imbue.minds.desktop_client.sign_in_browser import InstalledSignInBrowsers
 from imbue.minds.desktop_client.sign_in_browser import SignInBrowsersInterface
@@ -510,14 +509,6 @@ class DesktopClientState(MutableModel):
         description=(
             "Short-TTL cache of in-workspace share gateway status reads for the sharing readiness poll "
             "(invalidated by the sharing PUT/DELETE handlers)"
-        ),
-    )
-    share_state_reader: ShareStateReader = Field(
-        default_factory=ShareStateReader,
-        frozen=True,
-        description=(
-            "Reads workspaces' share state one exec at a time per workspace, and keeps the state each was last "
-            "read or left in"
         ),
     )
 

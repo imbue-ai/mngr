@@ -198,10 +198,10 @@ PERMISSIONS_CONFIG_FILENAME: Final[str] = "permissions.json"
 # is how a sign-in to GitHub through the app is run
 # (:meth:`Latchkey.auth_browser_github_app`); an older CLI refuses the option,
 # and with it the sign-in. Nothing this package runs as a command needs
-# 3.33.1: the floor is there because the doorway (``libs/doorway``) loads that
+# 3.32.0: the floor is there because the doorway (``libs/doorway``) loads that
 # release as a library, and one computer is not left running two releases of
 # latchkey.
-LATCHKEY_MIN_VERSION: Final[str] = "3.33.1"
+LATCHKEY_MIN_VERSION: Final[str] = "3.32.0"
 
 # Fixed port at which every containerized/VM/VPS agent reaches the Latchkey
 # gateway. A desktop-gateway agent sees it on its own 127.0.0.1 (a per-agent
@@ -279,9 +279,8 @@ REMOTE_GATEWAY_EXTENSION_FILENAME: Final[str] = "desktop_gateway_proxy.mjs"
 # Built-in latchkey services hidden from agents via
 # ``settings.hideBuiltinServices``. ``notion`` is hidden because agents get
 # confused when latchkey's built-in ``notion`` service appears alongside the
-# separate ``notion-mcp`` integration. ``google-chat`` is hidden until it is
-# offered.
-HIDDEN_BUILTIN_SERVICES: Final[tuple[str, ...]] = ("notion", "google-chat")
+# separate ``notion-mcp`` integration.
+HIDDEN_BUILTIN_SERVICES: Final[tuple[str, ...]] = ("notion",)
 
 
 class LatchkeyError(Exception):
@@ -346,8 +345,7 @@ LATCHKEY_CREDENTIAL_TYPE_ZOOM_SERVER_TO_SERVER: Final[str] = "zoomServerToServer
 
 # Env var the upstream ``latchkey`` CLI (>= 3.0.0) reads to run browser auth
 # flows without persisting or reusing any saved browser session state. We set
-# it for the "Add account" flow of a service whose sign-in takes whichever
-# account the browser is logged in to, so the user lands on a fresh sign-in
+# it for the "Add account" flow so the user always lands on a fresh sign-in
 # screen and can log in to a brand-new account instead of being silently
 # re-authenticated as the account whose session the browser happens to hold.
 # Only the browser latchkey controls can start from a clean state, so latchkey
@@ -394,13 +392,6 @@ MINDS_GOOGLE_OAUTH_SERVICES: Final[frozenset[str]] = frozenset(
         "google-analytics",
     }
 )
-
-# Services whose sign-in in the user's own browser asks which account to use,
-# rather than taking the one logged in there: only Google's, for which latchkey
-# (>= 3.26.0) requests the account chooser on every sign-in. Every other
-# service's system-browser sign-in lands on whichever account the browser
-# already holds.
-ACCOUNT_CHOOSING_SYSTEM_BROWSER_SERVICES: Final[frozenset[str]] = MINDS_GOOGLE_OAUTH_SERVICES
 
 # The Google OAuth client Imbue Studio provides, registered for a ``google-*``
 # service via ``latchkey auth prepare`` so the user signs in against the
@@ -769,15 +760,6 @@ def _parse_is_system_browser_login_supported(payload: Mapping[str, object], serv
         )
         return False
     return raw_flag
-
-
-@pure
-def is_account_chosen_in_system_browser_login(service_name: str) -> bool:
-    """Whether a system-browser sign-in to the service asks which account to use, rather than taking the one logged in.
-
-    That is what lets an account be added there (:meth:`Latchkey.add_account`).
-    """
-    return service_name in ACCOUNT_CHOOSING_SYSTEM_BROWSER_SERVICES
 
 
 def _require_browser_modes_compatible(*, is_ephemeral: bool, is_system_browser: bool) -> None:
@@ -2363,35 +2345,22 @@ class Latchkey(MutableModel):
 
     # Interactive auth
 
-    def add_account(self, service_name: str, *, is_system_browser: bool = False) -> tuple[bool, str]:
-        """Sign in to a *new* account for ``service_name``, one the service does not have yet.
+    def add_account(self, service_name: str) -> tuple[bool, str]:
+        """Sign in to a *new* account for ``service_name`` from the settings page.
 
-        The sign-in has to let the user pick an account other than the one
-        their browser is logged in to. By default it runs like an Approve
-        (:meth:`auth_browser`) but with the ephemeral-browser mode enabled
-        (:data:`LATCHKEY_EPHEMERAL_BROWSER_ENV_VAR`): the browser latchkey
-        controls starts with no saved session, so the user lands on a fresh
-        sign-in screen.
+        Runs the same sign-in flow as an Approve (:meth:`auth_browser`) but with
+        the ephemeral-browser mode enabled (:data:`LATCHKEY_EPHEMERAL_BROWSER_ENV_VAR`),
+        so the browser starts with no saved session and the user lands on a
+        fresh sign-in screen -- letting them add a genuinely new account rather
+        than being silently re-authenticated as an already-signed-in one.
 
-        ``is_system_browser`` runs it in the user's own browser instead, which
-        cannot start from a clean session. Callers pass it only for a service
-        that reports the system-browser capability and whose sign-in there
-        asks which account to use
-        (:func:`is_account_chosen_in_system_browser_login`); any other would be
-        silently signed in as the account already logged in, so it is refused.
-
-        Either way the service-level preparation is renewed rather than
-        reused, so the new account is never bound to a client an existing
-        account left behind. Returns ``(is_success, detail)``.
+        That fresh session is the point, and only the browser latchkey
+        controls can provide it, so this never signs in through the system
+        browser even for a service that supports it (see :meth:`auth_browser`):
+        in the user's own browser the sign-in lands on whichever account is
+        already logged in there. Returns ``(is_success, detail)``.
         """
-        if not is_system_browser:
-            return self.auth_browser(service_name, is_ephemeral=True)
-        if not is_account_chosen_in_system_browser_login(service_name):
-            raise LatchkeyError(
-                f"An account cannot be added to '{service_name}' in the system browser: "
-                "its sign-in there takes the account already logged in."
-            )
-        return self._authenticate_with_minds_google_client(service_name, is_system_browser=True)
+        return self.auth_browser(service_name, is_ephemeral=True)
 
     def auth_browser(
         self,
@@ -2411,9 +2380,8 @@ class Latchkey(MutableModel):
         refuses the flag for any other. It cannot be combined with
         ``is_ephemeral``: the system browser's state is the user's own, so it
         cannot start from a clean session, and latchkey refuses the two
-        together. A sign-in that needs the clean session (adding an account
-        to a service whose sign-in takes the one logged in, :meth:`add_account`)
-        therefore stays in the browser latchkey controls.
+        together. A sign-in that needs the clean session (adding an account,
+        :meth:`add_account`) therefore stays in the browser latchkey controls.
         Latchkey cannot tell when the system browser is closed, so an
         abandoned sign-in only fails once latchkey times it out (after 15
         minutes) rather than as soon as the window goes.
@@ -2522,20 +2490,18 @@ class Latchkey(MutableModel):
     ) -> tuple[bool, str]:
         """Register the Imbue Studio Google OAuth client and run the bare sign-in against it.
 
-        Reached for a service in :data:`MINDS_GOOGLE_OAUTH_SERVICES` -- either
-        from :meth:`auth_browser` because the bare sign-in reported that no
-        client is registered yet, or because a new account is being added
-        (:meth:`add_account`, or :meth:`auth_browser` in ephemeral mode) and we
-        deliberately re-prepare rather than reuse an existing client. Registers
-        the client Imbue Studio provides via :meth:`auth_prepare` (so the user
-        signs in against the Imbue Studio consent screen) and runs
-        :meth:`auth_browser_login`.
+        Reached from :meth:`auth_browser` for a service in
+        :data:`MINDS_GOOGLE_OAUTH_SERVICES` -- either because the bare sign-in
+        reported that no client is registered yet, or because we are in
+        ephemeral mode (adding a new account) and deliberately re-prepare rather
+        than reuse an existing client. Registers the client Imbue Studio provides via
+        :meth:`auth_prepare` (so the user signs in against the Imbue Studio consent
+        screen) and runs :meth:`auth_browser_login`.
 
         On a failed sign-in the just-registered client is left in place: the
-        next attempt signs in against it (or, when adding an account,
-        re-registers the same one), and a clear would wipe every other
-        account's stored credentials for the service. Returns
-        ``(is_success, detail)``.
+        next attempt signs in against it (or, in ephemeral mode, re-registers
+        the same one), and a clear would wipe every other account's stored
+        credentials for the service. Returns ``(is_success, detail)``.
         """
         is_prepared, prepare_detail = self.auth_prepare(
             service_name,

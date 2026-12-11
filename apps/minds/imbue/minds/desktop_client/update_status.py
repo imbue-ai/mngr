@@ -156,9 +156,9 @@ IN_FLIGHT_ACTIVITIES: Final[frozenset[UpdateActivity]] = frozenset(
 
 
 class UpdateSkipReason(UpperCaseStrEnum):
-    """Why quiet hours ended without the scheduled run starting, as the workspace's dispatcher recorded it.
+    """Why an update window closed without its scheduled run starting, as the workspace's dispatcher recorded it.
 
-    Every one leaves the schedule armed for the next quiet hours.
+    Every one leaves the schedule armed for the next window.
     """
 
     UPDATE_IN_FLIGHT = auto()
@@ -168,19 +168,19 @@ class UpdateSkipReason(UpperCaseStrEnum):
     WINDOW_CLOSED = auto()
 
 
-# Shown on the Updates tab; each names the condition, not the code path. Relative to quiet
-# hours rather than "last night": quiet hours can be set to any hours.
+# Shown on the Updates tab; each names the condition, not the code path. Window-relative
+# rather than "last night": the window is configurable to any hours.
 SKIP_REASON_MESSAGES: Final[dict[UpdateSkipReason, str]] = {
-    UpdateSkipReason.UPDATE_IN_FLIGHT: "An update was already running in this workspace during the last quiet hours.",
-    UpdateSkipReason.LEASE_HELD: "An agent was already updating this workspace during the last quiet hours.",
-    UpdateSkipReason.NEEDS_SIGN_IN: "No AI account was signed in to this workspace during the last quiet hours.",
-    UpdateSkipReason.DISPATCH_FAILED: "The update couldn't be started during the last quiet hours.",
-    UpdateSkipReason.WINDOW_CLOSED: "Quiet hours ended before the update could start.",
+    UpdateSkipReason.UPDATE_IN_FLIGHT: "An update was already running in this workspace during the last update window.",
+    UpdateSkipReason.LEASE_HELD: "An agent was already updating this workspace during the last update window.",
+    UpdateSkipReason.NEEDS_SIGN_IN: "No AI account was signed in to this workspace during the last update window.",
+    UpdateSkipReason.DISPATCH_FAILED: "The update couldn't be started during the last update window.",
+    UpdateSkipReason.WINDOW_CLOSED: "The last update window closed before the update could start.",
 }
 
 
-# Every route that sets quiet hours refuses an empty range in these words.
-EMPTY_UPDATE_WINDOW_MESSAGE: Final[str] = "Quiet hours need a start and end that differ."
+# Every route that sets an update window refuses an empty one in these words.
+EMPTY_UPDATE_WINDOW_MESSAGE: Final[str] = "The update window needs a start and end that differ."
 
 
 def format_update_window(window: tuple[int, int]) -> str:
@@ -198,7 +198,7 @@ class UpdateStartedBy(UpperCaseStrEnum):
     """How an update run was started, as the in-workspace command stamped it."""
 
     SCHEDULED = auto()
-    """The workspace's own cron tick dispatched it inside quiet hours."""
+    """The workspace's own cron tick dispatched it inside the update window."""
     IMMEDIATE = auto()
     """The user pressed "Update now" (or "Update all")."""
 
@@ -297,11 +297,6 @@ class UpdateRunStatus(FrozenModel):
     started_by: UpdateStartedBy | None = Field(
         default=None, description="How the run was started; None when the record does not say (an older template)"
     )
-    recurrence_id: str = Field(
-        default="",
-        description="The recurrence of the Updates chat the run is, which tells it from every other run under that "
-        "name; '' when the record does not say (an older template, or an update in a chat of its own)",
-    )
 
     @property
     def is_apply_in_progress(self) -> bool:
@@ -376,7 +371,6 @@ def parse_update_run_record(raw: object) -> UpdateRunStatus | None:
         in_place_compatible_ref=str(record.get("in_place_compatible_ref") or ""),
         verdict_at=parse_update_epoch(record.get("verdict_at")),
         started_by=_parse_started_by(record.get("started_by")),
-        recurrence_id=str(record.get("recurrence_id") or ""),
     )
 
 

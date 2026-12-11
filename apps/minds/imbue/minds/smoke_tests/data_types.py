@@ -275,17 +275,6 @@ class SmokeRunManifestEntry(FrozenModel):
     created_at: datetime = Field(description="When the test created it (timezone-aware UTC).")
 
 
-class SmokeBackupCleanup(FrozenModel):
-    """What a teardown removed of the backups a smoke account's destroyed workspaces left behind."""
-
-    deleted_repository_workspace_ids: tuple[str, ...] = Field(
-        description="The workspace id of every backup repository it deleted."
-    )
-    removed_record_workspace_ids: tuple[str, ...] = Field(
-        description="The workspace id of every destroyed workspace record it removed."
-    )
-
-
 class SmokeAccountDeletionReport(FrozenModel):
     """What the connector's finalize step reported for one account.
 
@@ -319,18 +308,13 @@ class UpdateManifest(FrozenModel):
     artifacts: tuple[ManifestArtifact, ...] = Field(description="Every installer the manifest lists, in order.")
 
 
-class TemplatePinKind(UpperCaseStrEnum):
-    """Which of a channel's two template pins: the release web creates lease, or the release workspaces update to."""
+class WebChannelPin(FrozenModel):
+    """A ``<channel>-web.json`` manifest: the default-workspace-template release tag browser creates pin to."""
 
-    WEB_CREATE = auto()
-    WORKSPACE_UPDATE = auto()
-
-
-class TemplatePin(FrozenModel):
-    """A channel's template pin manifest: the default-workspace-template release tag it names."""
-
-    version: NonEmptyStr = Field(description="The version the tag names.")
-    template_ref: NonEmptyStr = Field(description="The ``minds-v<version>`` template tag the pin's readers take.")
+    version: NonEmptyStr = Field(description="The app version the channel's desktop entry is at.")
+    template_ref: NonEmptyStr = Field(
+        description="The ``minds-v<version>`` template tag web creates lease an exact match on."
+    )
 
 
 class StudioBinaryKind(UpperCaseStrEnum):

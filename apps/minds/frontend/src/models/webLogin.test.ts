@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { jsonResponse, platformOverFetch, platformWithWebLoginStatusScript } from "../testing";
+import { describe, expect, it, vi } from "vitest";
+import { jsonResponse, platformOverFetch } from "../testing";
 import { POLL_INTERVAL_MS, WebLoginModel, consumeWebLoginParams } from "./webLogin";
 
 /** A model whose start request stays pending until the test settles it, so
@@ -31,9 +31,15 @@ function makeModelWithStatusScript(states: readonly string[]): {
   model: WebLoginModel;
   raiseCount: () => number;
 } {
+  const remaining = [...states];
   let raises = 0;
   const model = new WebLoginModel(
-    platformWithWebLoginStatusScript(states.map((state) => ({ state }))),
+    platformOverFetch((input) =>
+      Promise.resolve(
+        String(input).includes("/web-login/start")
+          ? jsonResponse({ flow_id: "flow-1" })
+          : jsonResponse({ state: remaining.shift() ?? "waiting" }),
+      )),
     () => {},
     () => {
       raises += 1;
@@ -290,7 +296,12 @@ describe("WebLoginModel a failed sign-in", () => {
   /** A model whose flow starts and then reports `failure` as its status. */
   async function failedWith(failure: Record<string, unknown>): Promise<WebLoginModel> {
     const model = new WebLoginModel(
-      platformWithWebLoginStatusScript([{ state: "error", ...failure }]),
+      platformOverFetch((input) =>
+        Promise.resolve(
+          String(input).includes("/web-login/start")
+            ? jsonResponse({ flow_id: "flow-1" })
+            : jsonResponse({ state: "error", ...failure }),
+        )),
       () => {},
       () => {},
     );
@@ -349,7 +360,10 @@ describe("WebLoginModel's landed account", () => {
         { state: "waiting" },
       ];
       const model = new WebLoginModel(
-        platformWithWebLoginStatusScript(bodies),
+        platformOverFetch((input) =>
+          Promise.resolve(
+            String(input).includes("/web-login/start") ? jsonResponse({ flow_id: "flow-1" }) : jsonResponse(bodies.shift()),
+          )),
         () => {},
         () => {},
       );
@@ -370,127 +384,6 @@ describe("WebLoginModel's landed account", () => {
     } finally {
       vi.useRealTimers();
     }
-  });
-});
-
-describe("WebLoginModel telling who signed in", () => {
-  const LANDED = { state: "done", user_id: "user-9", email: "nine@example.com" };
-
-  /** A model whose status polls answer `bodies` in turn, and an `onSignedIn` that records what it is told. */
-  function makeModel(bodies: readonly object[]): {
-    model: WebLoginModel;
-    onSignedIn: (userId: string) => void;
-    toldUserIds: string[];
-  } {
-    const toldUserIds: string[] = [];
-    const model = new WebLoginModel(
-      platformWithWebLoginStatusScript(bodies),
-      () => {},
-      () => {},
-    );
-    return { model, onSignedIn: (userId) => toldUserIds.push(userId), toldUserIds };
-  }
-
-  beforeEach(() => {
-    vi.useFakeTimers();
-  });
-
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  it("tells the account once the sign-in lands, and not before or again", async () => {
-    const { model, onSignedIn, toldUserIds } = makeModel([{ state: "finishing", user_id: "user-9" }, LANDED]);
-    await model.start("", { onSignedIn });
-
-    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
-    expect(model.state).toBe("finishing");
-    expect(toldUserIds).toEqual([]);
-
-    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS * 3);
-    expect(model.state).toBe("done");
-    expect(toldUserIds).toEqual(["user-9"]);
-  });
-
-  it("has closed by the time it tells, for a sign-in that closes on landing", async () => {
-    const { model } = makeModel([LANDED]);
-    const statesWhenTold: string[] = [];
-    await model.start("", { isClosedOnSignIn: true, onSignedIn: () => statesWhenTold.push(model.state) });
-
-    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
-
-    expect(statesWhenTold).toEqual(["idle"]);
-  });
-
-  it("tells nobody about a sign-in that lands after the user dismissed it", async () => {
-    const { model, onSignedIn, toldUserIds } = makeModel([LANDED]);
-    await model.start("", { isClosedOnSignIn: true, onSignedIn });
-
-    model.dismiss();
-    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS * 3);
-
-    expect(model.state).toBe("idle");
-    expect(toldUserIds).toEqual([]);
-  });
-
-  it("tells nobody when the user dismisses while the poll that reads the landing is still out", async () => {
-    let answerStatus = (_response: Response): void => {};
-    const toldUserIds: string[] = [];
-    const model = new WebLoginModel(
-      platformOverFetch((input) =>
-        String(input).includes("/web-login/start")
-          ? Promise.resolve(jsonResponse({ flow_id: "flow-1" }))
-          : new Promise<Response>((resolve) => {
-              answerStatus = resolve;
-            })),
-      () => {},
-      () => {},
-    );
-    await model.start("", { isClosedOnSignIn: true, onSignedIn: (userId) => toldUserIds.push(userId) });
-    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
-
-    model.dismiss();
-    answerStatus(jsonResponse(LANDED));
-    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
-
-    expect(toldUserIds).toEqual([]);
-  });
-
-  it("still tells it when the sign-in lands on a retry", async () => {
-    const { model, onSignedIn, toldUserIds } = makeModel([{ state: "error" }, LANDED]);
-    await model.start("", { isClosedOnSignIn: true, onSignedIn });
-    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
-    expect(model.state).toBe("error");
-    expect(toldUserIds).toEqual([]);
-
-    await model.retry();
-    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
-
-    expect(model.state).toBe("idle");
-    expect(toldUserIds).toEqual(["user-9"]);
-  });
-
-  it("tells nobody when the next sign-in is started without asking", async () => {
-    const { model, onSignedIn, toldUserIds } = makeModel([{ state: "error" }, LANDED]);
-    await model.start("", { onSignedIn });
-    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
-    model.dismiss();
-
-    await model.start();
-    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
-
-    expect(model.state).toBe("done");
-    expect(toldUserIds).toEqual([]);
-  });
-
-  it("tells nobody when the landing names no account", async () => {
-    const { model, onSignedIn, toldUserIds } = makeModel([{ state: "done" }]);
-    await model.start("", { onSignedIn });
-
-    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
-
-    expect(model.state).toBe("done");
-    expect(toldUserIds).toEqual([]);
   });
 });
 

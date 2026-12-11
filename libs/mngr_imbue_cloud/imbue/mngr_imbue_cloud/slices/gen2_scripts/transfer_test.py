@@ -3,7 +3,6 @@ import hashlib
 import os
 import re
 import subprocess
-from collections.abc import Mapping
 from pathlib import Path
 
 from inline_snapshot import snapshot
@@ -21,12 +20,6 @@ from imbue.mngr_imbue_cloud.slices.gen2_scripts.layout import Gen2Reservation
 from imbue.mngr_imbue_cloud.slices.gen2_scripts.layout import SlicePortDeclaration
 from imbue.mngr_imbue_cloud.slices.gen2_scripts.layout import SlicePortProtocol
 from imbue.mngr_imbue_cloud.slices.gen2_scripts.testing import assert_valid_bash
-from imbue.mngr_imbue_cloud.slices.gen2_scripts.testing import make_transfer_script_sandbox
-from imbue.mngr_imbue_cloud.slices.gen2_scripts.testing import read_run_log
-from imbue.mngr_imbue_cloud.slices.gen2_scripts.testing import read_transfer_status
-from imbue.mngr_imbue_cloud.slices.gen2_scripts.testing import requires_linux_box_tools
-from imbue.mngr_imbue_cloud.slices.gen2_scripts.testing import run_transfer_script
-from imbue.mngr_imbue_cloud.slices.gen2_scripts.testing import wait_for_shipped_log
 from imbue.mngr_imbue_cloud.slices.gen2_scripts.transfer import GEN2_RESIZE_APPLIED_MARKER
 from imbue.mngr_imbue_cloud.slices.gen2_scripts.transfer import RESTORE_NO_PORTS_MARKER
 from imbue.mngr_imbue_cloud.slices.gen2_scripts.transfer import RESTORE_NO_SPACE_MARKER
@@ -45,16 +38,12 @@ from imbue.mngr_imbue_cloud.slices.gen2_scripts.transfer import render_gen2_rest
 from imbue.mngr_imbue_cloud.slices.gen2_scripts.transfer import render_transfer_env
 from imbue.mngr_imbue_cloud.slices.gen2_scripts.transfer import script_prelude
 from imbue.mngr_imbue_cloud.slices.gen2_scripts.transfer import transfer_dir
-from imbue.mngr_imbue_cloud.slices.gen2_scripts.transfer_diagnostics import DEFAULT_TRANSFER_DIAGNOSTICS_SETTINGS
-from imbue.mngr_imbue_cloud.slices.gen2_scripts.transfer_diagnostics import STATUS_KEY_STALL_COUNT
-from imbue.mngr_imbue_cloud.slices.gen2_scripts.transfer_diagnostics import STATUS_KEY_STALL_MAX_SECONDS
 
 _INSTANCE = "mngr-slice-test-" + "a" * 32
 _SCREEN_DECLARATIONS = (
     SlicePortDeclaration(guest_port=59000, protocol=SlicePortProtocol.UDP),
     SlicePortDeclaration(guest_port=59000, protocol=SlicePortProtocol.TCP),
 )
-_PLACEHOLDER_SHA_BY_NAME: Mapping[str, str] = {"DISK": "aa11", "DATADISK": "bb22", "META": "cc33"}
 
 
 def _render_reserve_script(
@@ -73,21 +62,6 @@ def _render_reserve_script(
         env_template_b64=payload,
         cidata=cidata,
         published_port_declarations=published_port_declarations,
-    )
-
-
-def _render_download_script(
-    expected_sha_by_name: Mapping[str, str] = _PLACEHOLDER_SHA_BY_NAME,
-    grow_data_disk_gib: int | None = None,
-) -> str:
-    return render_gen2_download_script(
-        instance_name=_INSTANCE,
-        ordinal=3,
-        expected_sha_by_name=expected_sha_by_name,
-        vm_ssh_port=23000,
-        container_ssh_port=23001,
-        grow_data_disk_gib=grow_data_disk_gib,
-        diagnostics_settings=DEFAULT_TRANSFER_DIAGNOSTICS_SETTINGS,
     )
 
 
@@ -241,7 +215,14 @@ def test_gen2_restore_reserve_reclaims_a_leftover_dir_before_the_capacity_guard(
 
 
 def test_gen2_download_script_verifies_shas_enables_and_waits() -> None:
-    script = _render_download_script()
+    script = render_gen2_download_script(
+        instance_name=_INSTANCE,
+        ordinal=3,
+        expected_sha_by_name={"DISK": "aa11", "DATADISK": "bb22", "META": "cc33"},
+        vm_ssh_port=23000,
+        container_ssh_port=23001,
+        grow_data_disk_gib=None,
+    )
     assert_valid_bash(script)
     assert "DISK aa11" in script
     assert "DATADISK bb22" in script
@@ -254,62 +235,19 @@ def test_gen2_download_script_verifies_shas_enables_and_waits() -> None:
 
 
 def test_gen2_download_script_grows_the_data_disk_before_the_boot() -> None:
-    script = _render_download_script(grow_data_disk_gib=56)
+    script = render_gen2_download_script(
+        instance_name=_INSTANCE,
+        ordinal=3,
+        expected_sha_by_name={"DISK": "aa11", "DATADISK": "bb22", "META": "cc33"},
+        vm_ssh_port=23000,
+        container_ssh_port=23001,
+        grow_data_disk_gib=56,
+    )
     assert_valid_bash(script)
     grow_line = 'qemu-img resize -q "$SLICE_DIR/datadisk.qcow2" 56G'
     assert grow_line in script
     # The grow happens after the download lands and before the unit boots.
     assert script.index("DATADISK bb22") < script.index(grow_line) < script.index("systemctl start")
-
-
-def test_gen2_download_script_keeps_the_identity_cleanup_beside_the_diagnostics_exit_handler() -> None:
-    script = _render_download_script()
-    # The script's own EXIT trap replaces the diagnostics block's: it must
-    # still delete the staged age identity, and do so first.
-    assert 'trap \'exit_status=$?; rm -f "$IDF"; transfer_diagnostics_on_exit "$exit_status"\' EXIT' in script
-    # s5cmd prints its debug and stat lines on stdout, which a download pipes
-    # into the decryption: only the upload may raise its log level.
-    assert 's5cmd --endpoint-url "$WS_S3_ENDPOINT" cat ' in script
-    assert "s5cmd --log" not in script
-
-
-@requires_linux_box_tools
-def test_gen2_download_stage_restores_verified_disks_with_the_diagnostics_running(tmp_path: Path) -> None:
-    transition_id = "c41d7a02-9b3e-4f68-8d15-6e0a2b7f9c33"
-    sandbox = make_transfer_script_sandbox(tmp_path, _INSTANCE, transition_id)
-    content_by_object = {
-        "disk.zst.age": b"boot disk bytes 5b1f\n" * 400,
-        "datadisk.zst.age": b"data disk bytes e7a0\n" * 900,
-    }
-    for object_name, content in content_by_object.items():
-        (sandbox.store_dir / object_name).write_bytes(content)
-    script = _render_download_script(
-        expected_sha_by_name={
-            "DISK": hashlib.sha256(content_by_object["disk.zst.age"]).hexdigest(),
-            "DATADISK": hashlib.sha256(content_by_object["datadisk.zst.age"]).hexdigest(),
-        }
-    )
-    # Only the download stage runs here: there is no VM to boot.
-    download_stage, boot_marker, _boot_stage = script.partition("status_kv STAGE booting\n")
-    assert boot_marker
-
-    process = run_transfer_script(sandbox, download_stage + "status_flush\n")
-
-    assert process.wait(timeout=9) == 0
-    assert (sandbox.slice_dir / "disk.qcow2").read_bytes() == content_by_object["disk.zst.age"]
-    assert (sandbox.slice_dir / "datadisk.qcow2").read_bytes() == content_by_object["datadisk.zst.age"]
-    assert read_transfer_status(sandbox) == {
-        "STAGE": "downloading",
-        "FINISHED": "0",
-        STATUS_KEY_STALL_COUNT: "0",
-        STATUS_KEY_STALL_MAX_SECONDS: "0",
-    }
-    assert "object_done object=DATADISK elapsed_s=" in read_run_log(sandbox)
-    shipped = wait_for_shipped_log(sandbox, "transfer_exit status=0")
-    assert f"kind=download instance={_INSTANCE} transition={transition_id} object_start object=DISK" in shipped
-    # The staged identity is gone and never reached the log.
-    assert not (sandbox.transfer_dir / "identity").exists()
-    assert "AGE-SECRET-KEY" not in shipped
 
 
 def test_gen2_resize_in_place_rechecks_budgets_and_grows_the_disk() -> None:

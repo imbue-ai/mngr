@@ -4,7 +4,7 @@ How to write and restructure an agent skill: its `SKILL.md`, the reference files
 
 Two things enforce this guide, and it is the source of truth for both:
 
-- Rules a script can decide are checked by a validator: `scripts/validate_skill.py` in mngr, and default-workspace-template's own `validate_skill.py`.
+- Rules a script can decide are checked by a validator, in a repository that has one (default-workspace-template's `validate_skill.py`).
 - Rules that need judgement are reviewed against this guide by the `skill_hygiene` category in `.reviewer/code-issue-categories.md`.
 
 ## Contents
@@ -118,7 +118,7 @@ Version-bound text is anything true only for some versions: a compatibility shim
 
 ## Exemptions
 
-A repository whose validator checks these rules may let a skill fail named checks for a time. The record is in the skill's own frontmatter (`metadata.exempt-checks`), and the repository says which reasons there are and who may write or clear one (default-workspace-template: `docs/system/skill_exemptions.md`). mngr has no exemptions: every skill it owns under `.agents/skills/`, which is what its validator reads, passes every check, and so does every skill it publishes from a project's `skills_plugin/`. Three rules hold wherever there are exemptions:
+A repository whose validator checks these rules may let a skill fail named checks for a time. The record is in the skill's own frontmatter (`metadata.exempt-checks`), and the repository says which reasons there are and who may write or clear one (default-workspace-template: `docs/system/skill_exemptions.md`). Three rules hold wherever there are exemptions:
 
 - A failing check is fixed by restructuring the skill: splitting, moving and rewriting its files is always permitted. An exemption is never the answer to a failure.
 - A new skill carries no exemption.

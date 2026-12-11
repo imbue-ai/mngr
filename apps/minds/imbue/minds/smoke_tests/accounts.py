@@ -3,13 +3,12 @@
 Every request carries the smoke User-Agent, so the connector's access log (and
 the download events it records) can tell a smoke run apart from a real user.
 
-The owner routes (sign in, list leases, workspaces, workspace records and
-backup repositories, release, retire or remove a record, delete a backup,
-unshare) are what a smoke test's own account can do; the admin routes (test
-signup, account lookup, operator release) and the pool-DB read are what only
-the setup and teardown jobs hold credentials for. Both live here because
-teardown drives them in one pass: release what the run leased, then delete the
-account that leased it.
+The owner routes (sign in, list leases, workspaces and workspace records,
+release, retire, unshare) are what a smoke test's own account can do; the admin
+routes (test signup, account lookup, operator release) and the pool-DB read are
+what only the setup and teardown jobs hold credentials for. Both live here
+because teardown drives them in one pass: release what the run leased, then
+delete the account that leased it.
 """
 
 import json
@@ -42,7 +41,6 @@ from imbue.minds.envs.vault_reader import write_vault_kv
 from imbue.minds.smoke_tests.backend import persistent_account_file_or_none
 from imbue.minds.smoke_tests.data_types import SmokeAccountCredentials
 from imbue.minds.smoke_tests.data_types import SmokeAccountDeletionReport
-from imbue.minds.smoke_tests.data_types import SmokeBackupCleanup
 from imbue.minds.smoke_tests.primitives import PERSISTENT_ACCOUNT_EMAIL_VAULT_KEY
 from imbue.minds.smoke_tests.primitives import PERSISTENT_ACCOUNT_PASSWORD_VAULT_KEY
 from imbue.minds.smoke_tests.primitives import SMOKE_ACCOUNT_EMAIL_ENV_VAR
@@ -53,7 +51,6 @@ from imbue.minds.smoke_tests.primitives import SmokeAccountExistsError
 from imbue.minds.smoke_tests.primitives import SmokeAccountHoldsWorkspacesError
 from imbue.minds.smoke_tests.primitives import SmokeSignInRefusedError
 from imbue.minds.smoke_tests.primitives import persistent_account_vault_dir
-from imbue.minds.smoke_tests.wire_types import SmokeBackupRepository
 from imbue.minds.smoke_tests.wire_types import SmokeWorkspaceRecord
 from imbue.minds.smoke_tests.wire_types import SmokeWorkspaceRecordState
 from imbue.mngr_imbue_cloud.primitives import tier_for_env_name
@@ -79,8 +76,6 @@ _WORKSPACE_POLL_SECONDS: Final[float] = 10.0
 _FIRST_SERVER_ERROR_STATUS: Final[int] = 500
 # The persistent account file holds a password, so only its owner may read it.
 _ACCOUNT_FILE_MODE: Final[int] = 0o600
-# The connector deletes a bounded number of a repository's objects per call and answers 202 while some remain.
-_REPOSITORY_DELETE_MAX_CALLS: Final[int] = 50
 
 
 @pure
@@ -358,14 +353,6 @@ def held_workspaces_refusal(email: str, host_db_ids: Sequence[str]) -> str:
     )
 
 
-@pure
-def _describe_validation_problems(exc: ValidationError) -> str:
-    """What made one listed entry unreadable, as ``<field>: <problem>`` for each, without the entry's contents."""
-    return "; ".join(
-        f"{'.'.join(str(part) for part in error['loc']) or 'entry'}: {error['msg']}" for error in exc.errors()
-    )
-
-
 def workspace_records_of(payload: object) -> tuple[SmokeWorkspaceRecord, ...]:
     """Every record in a ``GET /sync/records`` payload, tombstones included.
 
@@ -383,10 +370,12 @@ def workspace_records_of(payload: object) -> tuple[SmokeWorkspaceRecord, ...]:
         try:
             records.append(validate_wire(SmokeWorkspaceRecord, raw_record))
         except ValidationError as exc:
+            problems = "; ".join(
+                f"{'.'.join(str(part) for part in error['loc']) or 'entry'}: {error['msg']}" for error in exc.errors()
+            )
             raise SmokeAccountError(
                 f"Record {entry_idx + 1} of the {len(raw_records)} that GET /sync/records listed could not be read "
-                f"({_describe_validation_problems(exc)}), so whether the account has an active workspace record "
-                "is unknown."
+                f"({problems}), so whether the account has an active workspace record is unknown."
             ) from exc
     return tuple(records)
 
@@ -616,134 +605,6 @@ def retire_active_workspace_records(*, connector_url: AnyUrl, credentials: Smoke
             f"Retired {len(retired)} other(s) [{', '.join(retired)}]."
         )
     return retired
-
-
-@pure
-def backup_repository_workspace_ids_of(payload: object) -> tuple[str, ...]:
-    """The workspace id of every repository in a ``GET /backups/repositories`` payload.
-
-    An entry that cannot be read fails the whole listing instead of being left
-    out of it: a repository the listing skipped would stay behind, still
-    holding one of the account's repository slots.
-    """
-    if not isinstance(payload, list):
-        raise SmokeAccountError(
-            f"GET /backups/repositories answered a {type(payload).__name__} where a list of repositories was expected."
-        )
-    workspace_ids: list[str] = []
-    for entry_idx, raw_repository in enumerate(payload):
-        try:
-            repository = validate_wire(SmokeBackupRepository, raw_repository)
-        except ValidationError as exc:
-            raise SmokeAccountError(
-                f"Repository {entry_idx + 1} of the {len(payload)} that GET /backups/repositories listed could not "
-                f"be read ({_describe_validation_problems(exc)}), so which repositories the account holds is unknown."
-            ) from exc
-        workspace_ids.append(str(repository.workspace_id))
-    return tuple(workspace_ids)
-
-
-def list_backup_repository_workspace_ids(*, connector_url: AnyUrl, bearer: SecretStr) -> tuple[str, ...]:
-    """The workspace id of every backup repository the signed-in account holds in the backup store.
-
-    Read from the store's own listing, not from the account's workspace
-    records, so a repository whose record is already gone is listed too.
-    """
-    with httpx2.Client(timeout=_HTTP_TIMEOUT_SECONDS) as client:
-        response = client.get(f"{origin_of(connector_url)}/backups/repositories", headers=smoke_headers(bearer))
-    if response.status_code != 200:
-        raise SmokeAccountError(f"GET /backups/repositories answered {response.status_code}: {response.text[:300]!r}")
-    return backup_repository_workspace_ids_of(response.json())
-
-
-def delete_backup_repository(*, connector_url: AnyUrl, bearer: SecretStr, workspace_id: str) -> None:
-    """Delete one backup repository as its owner, asking again while the connector reports objects remaining.
-
-    The connector refuses the repository of a workspace whose record is still
-    active, which retiring the record is the way out of.
-    """
-    route = f"/backups/repositories/{quote(workspace_id, safe='')}"
-    with httpx2.Client(timeout=_HTTP_TIMEOUT_SECONDS) as client:
-        for _ in range(_REPOSITORY_DELETE_MAX_CALLS):
-            response = client.delete(f"{origin_of(connector_url)}{route}", headers=smoke_headers(bearer))
-            if response.status_code == 200:
-                return
-            if response.status_code != 202:
-                raise SmokeAccountError(f"DELETE {route} answered {response.status_code}: {response.text[:300]!r}")
-    raise SmokeAccountError(
-        f"DELETE {route} still reported objects remaining after {_REPOSITORY_DELETE_MAX_CALLS} calls."
-    )
-
-
-def remove_workspace_record(*, connector_url: AnyUrl, bearer: SecretStr, workspace_id: str) -> None:
-    """Remove one workspace record outright as its owner, tombstone or not.
-
-    The connector refuses a record whose workspace still holds a pool lease.
-    """
-    route = f"/sync/records/by-workspace/{quote(workspace_id, safe='')}"
-    with httpx2.Client(timeout=_HTTP_TIMEOUT_SECONDS) as client:
-        response = client.delete(f"{origin_of(connector_url)}{route}", headers=smoke_headers(bearer))
-    if response.status_code != 200:
-        raise SmokeAccountError(f"DELETE {route} answered {response.status_code}: {response.text[:300]!r}")
-
-
-def delete_destroyed_workspace_backups(
-    *, connector_url: AnyUrl, credentials: SmokeAccountCredentials
-) -> SmokeBackupCleanup:
-    """Delete every backup repository a smoke account holds, then remove every destroyed record it has.
-
-    The connector keeps a destroyed workspace's backup for a retention window,
-    and each one holds a repository slot of the account's plan. An account that
-    runs the journey again and again therefore reaches the plan's cap, and
-    every create after that goes through the app's quota eviction instead of
-    the create a new account gets.
-
-    Refuses any address that is not a smoke account's before signing in. Signs
-    in for itself, so it never acts on a token the steps before it outlived.
-    Every repository and record is tried before a refusal is raised, so one the
-    connector will not delete does not leave the others behind.
-    """
-    if not str(credentials.email).startswith(SMOKE_EMAIL_PREFIX):
-        raise SmokeAccountError(
-            f"Refusing to delete the workspace backups of {credentials.email}: not a smoke address."
-        )
-    bearer = sign_in(connector_url=connector_url, credentials=credentials)
-    deleted_repository_workspace_ids: list[str] = []
-    removed_record_workspace_ids: list[str] = []
-    refusals: list[str] = []
-    for workspace_id in list_backup_repository_workspace_ids(connector_url=connector_url, bearer=bearer):
-        try:
-            delete_backup_repository(connector_url=connector_url, bearer=bearer, workspace_id=workspace_id)
-        except SmokeAccountError as exc:
-            logger.warning("Could not delete backup repository {} of {}: {}", workspace_id, credentials.email, exc)
-            refusals.append(f"repository {workspace_id}: {exc}")
-        else:
-            logger.info("Deleted backup repository {} of {}", workspace_id, credentials.email)
-            deleted_repository_workspace_ids.append(workspace_id)
-    for record in list_workspace_records(connector_url=connector_url, bearer=bearer):
-        if record.state != SmokeWorkspaceRecordState.DESTROYED:
-            continue
-        try:
-            remove_workspace_record(connector_url=connector_url, bearer=bearer, workspace_id=str(record.agent_id))
-        except SmokeAccountError as exc:
-            logger.warning(
-                "Could not remove destroyed workspace record {} of {}: {}", record.agent_id, credentials.email, exc
-            )
-            refusals.append(f"record {describe_workspace_record(record)}: {exc}")
-        else:
-            logger.info("Removed destroyed workspace record {} of {}", record.agent_id, credentials.email)
-            removed_record_workspace_ids.append(str(record.agent_id))
-    if refusals:
-        raise SmokeAccountError(
-            f"Could not delete {len(refusals)} workspace backup(s) or destroyed record(s): {'; '.join(refusals)}. "
-            f"Deleted {len(deleted_repository_workspace_ids)} repositor(ies) "
-            f"[{', '.join(deleted_repository_workspace_ids)}] and removed {len(removed_record_workspace_ids)} "
-            f"record(s) [{', '.join(removed_record_workspace_ids)}]."
-        )
-    return SmokeBackupCleanup(
-        deleted_repository_workspace_ids=tuple(deleted_repository_workspace_ids),
-        removed_record_workspace_ids=tuple(removed_record_workspace_ids),
-    )
 
 
 def disable_share(*, connector_url: AnyUrl, bearer: SecretStr, host_id: str) -> bool:

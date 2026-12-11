@@ -371,7 +371,6 @@ export interface SharingReadinessResponse {
   /** The workspace gateway's own bring-up report while the link is not live. */
   gateway_state?: string | null;
   gateway_error?: string | null;
-  gateway_is_support_needed?: boolean | null;
   gateway_failed_attempt_count?: number | null;
   gateway_next_retry_at?: string | null;
 }

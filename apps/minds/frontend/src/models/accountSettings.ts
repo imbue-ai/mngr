@@ -1,4 +1,4 @@
-// The account-keyed settings record (quiet hours, the auto-update
+// The account-keyed settings record (the update window, the auto-update
 // toggle and its one-time offer's answer, the master notifications toggle),
 // as its one write path takes and answers it: the account client's
 // `settingsDocument.put`, which every surface that changes one of these goes
@@ -17,7 +17,7 @@ import type { RunningWorkspaceIds } from "./heldSettings";
 /** The record as the PUT echoes it back. */
 export type AccountSettings = UiAccountSettings;
 
-/** Any subset of the record's fields; the quiet hours come as a pair or not
+/** Any subset of the record's fields; the window hours come as a pair or not
  * at all. A field sent as null is one left out. */
 export type AccountSettingsWrite = UiAccountSettingsWrite;
 

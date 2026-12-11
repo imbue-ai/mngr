@@ -469,8 +469,6 @@ def test_this_computer_answers_what_a_page_reads_a_machines_grants_with(tmp_path
     assert answered["home_dir"] == str(Path.home())
     assert answered["is_command_execution_enabled"] is False
     assert answered["is_folder_sync_supported"] is False
-    assert "google-gmail" in answered["account_choosing_sign_in_services"]
-    assert "slack" not in answered["account_choosing_sign_in_services"]
 
 
 # The computer an operator over one machine is built as, which is the one its app has to be.

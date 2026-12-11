@@ -88,6 +88,7 @@ from imbue.minds.desktop_client.conftest import make_provider_materializer_for_t
 from imbue.minds.desktop_client.conftest import make_resolver_with_data
 from imbue.minds.desktop_client.conftest import make_service_log
 from imbue.minds.desktop_client.conftest import make_session_store_for_test
+from imbue.minds.desktop_client.conftest import make_share_probe_result
 from imbue.minds.desktop_client.conftest import make_shared_share
 from imbue.minds.desktop_client.conftest import make_shared_with_me_store_for_test
 from imbue.minds.desktop_client.conftest import protect_account_for_test
@@ -149,7 +150,6 @@ from imbue.minds.desktop_client.testing import DOORWAY_OFFERING_CLIENT_ENV_CONFI
 from imbue.minds.desktop_client.testing import FAKE_BACKUP_USER_SEGMENT
 from imbue.minds.desktop_client.testing import ForwardHandler
 from imbue.minds.desktop_client.testing import SYSTEM_SERVICES_PROVIDER_NAME
-from imbue.minds.desktop_client.testing import WorkspaceDirectoryMngrCaller
 from imbue.minds.desktop_client.testing import blocking_release_wait_body
 from imbue.minds.desktop_client.testing import build_resolver_with_system_services
 from imbue.minds.desktop_client.testing import capture_error_logs
@@ -158,13 +158,10 @@ from imbue.minds.desktop_client.testing import flushed_trace_events
 from imbue.minds.desktop_client.testing import forward_supervisor_holding_the_doorway_package
 from imbue.minds.desktop_client.testing import host_offline_exec_result
 from imbue.minds.desktop_client.testing import install_stub_mngr_on_path
-from imbue.minds.desktop_client.testing import is_share_env_written_by
 from imbue.minds.desktop_client.testing import is_span_within
 from imbue.minds.desktop_client.testing import make_fake_workspace_routes_client
-from imbue.minds.desktop_client.testing import make_share_workspace
 from imbue.minds.desktop_client.testing import restic_backup_a_file
 from imbue.minds.desktop_client.testing import routing_workspace_forward
-from imbue.minds.desktop_client.testing import share_files_removed_by
 from imbue.minds.desktop_client.testing import timezone_program_answer
 from imbue.minds.desktop_client.testing import too_new_workspace_forward
 from imbue.minds.desktop_client.testing import trace_spans_named
@@ -3957,7 +3954,6 @@ def _recorded_exec_commands(cli: FakeSharingCli) -> list[str]:
 _NO_GATEWAY_STATUS: dict[str, object] = {
     "gateway_state": None,
     "gateway_error": None,
-    "gateway_is_support_needed": None,
     "gateway_failed_attempt_count": None,
     "gateway_next_retry_at": None,
 }
@@ -3992,24 +3988,6 @@ def _active_share(host_id: str = _TEST_HOST_ID) -> ShareCliInfo:
     )
 
 
-def _unreachable_link_sharing_client(tmp_path: Path, caller: _GatewayStatusCaller) -> FlaskClient:
-    """A client for an active share whose link does not answer, so the readiness poll asks ``caller``'s gateway."""
-    agent_id = AgentId()
-
-    def _handler(request: httpx2.Request) -> httpx2.Response:
-        raise httpx2.ConnectError("no route to host")
-
-    return _sharing_client(
-        tmp_path,
-        agent_id,
-        _fake_sharing_cli(share=_active_share(), mngr_caller=caller),
-        http_client=httpx2.Client(transport=httpx2.MockTransport(_handler)),
-        service_logs={
-            str(agent_id): make_service_log("system_interface", "http://localhost:8000", "system_interface-shl1")
-        },
-    )
-
-
 def test_machine_sharing_status_disabled_when_no_share(tmp_path: Path) -> None:
     agent_id = AgentId()
     client = _sharing_client(tmp_path, agent_id, _fake_sharing_cli())
@@ -4025,7 +4003,7 @@ def test_machine_sharing_status_disabled_when_no_share(tmp_path: Path) -> None:
 def test_machine_sharing_status_lists_the_grants_of_an_unpublished_machine(tmp_path: Path) -> None:
     agent_id = AgentId()
     grants_toml = '[workspace]\nemails = ["viewer@example.com"]\nemail_domains = ["partner.org"]\n'
-    cli = _fake_sharing_cli(mngr_caller=_share_probe_caller(tmp_path, grants_stdout=grants_toml))
+    cli = _fake_sharing_cli(mngr_caller=_ShareProbeCaller(grants_stdout=grants_toml))
     client = _sharing_client(tmp_path, agent_id, cli)
 
     response = client.get(f"/api/v1/workspace-sharing/{agent_id}", headers=_auth_header())
@@ -4046,7 +4024,7 @@ def test_machine_sharing_status_enabled(tmp_path: Path) -> None:
     grants_toml = '[workspace]\nemails = ["viewer@example.com"]\nemail_domains = []\n'
     cli = _fake_sharing_cli(
         share=_active_share(),
-        mngr_caller=_share_probe_caller(tmp_path, is_share_env_present=True, grants_stdout=grants_toml),
+        mngr_caller=_ShareProbeCaller(is_share_env_present=True, grants_stdout=grants_toml),
         invitation_outcomes_to_return=[
             InvitationOutcomeCliEntry(
                 kind="email", value="viewer@example.com", app="system_interface", outcome="invited"
@@ -4090,7 +4068,7 @@ def test_machine_sharing_status_repairs_a_share_left_on_a_retired_content_domain
             relay_endpoints=TEST_RELAY_ENDPOINTS,
             needs_reshare=True,
         ),
-        mngr_caller=_share_probe_caller(tmp_path, is_share_env_present=True, grants_stdout=grants_toml),
+        mngr_caller=_ShareProbeCaller(is_share_env_present=True, grants_stdout=grants_toml),
     )
     client = _sharing_client(tmp_path, agent_id, cli)
 
@@ -4125,7 +4103,7 @@ def test_machine_sharing_status_reports_a_failed_domain_move_as_an_error(tmp_pat
     )
     cli = _fake_sharing_cli(
         share=stale_share,
-        mngr_caller=_share_probe_caller(tmp_path, is_share_env_present=True),
+        mngr_caller=_ShareProbeCaller(is_share_env_present=True),
         create_share_error_to_raise=ImbueCloudCliError("connector refused"),
     )
     client = _sharing_client(tmp_path, agent_id, cli)
@@ -4164,22 +4142,39 @@ def test_machine_sharing_status_reports_unknown_grants_when_the_read_fails(tmp_p
     assert body["grants"] is None
 
 
-def _share_probe_caller(
-    tmp_path: Path, *, is_gateway_present: bool = True, is_share_env_present: bool = False, grants_stdout: str = ""
-) -> WorkspaceDirectoryMngrCaller:
-    """A workspace, played by a directory under ``tmp_path``, holding the given share files.
+class _ShareProbeCaller(RecordingMngrCaller):
+    """Recording caller answering the publish flow's one-exec share state probe.
 
-    Every exec runs its real script there, so a flow that writes and then reads again sees what it wrote.
-    ``grants_stdout`` is the grants document ('' plays the absent-document case).
+    The probe command is recognized by its marker prefix; every other call
+    (the write exec) keeps the canned default result. ``grants_stdout`` is the
+    current grants document ('' plays the absent-document case). A write that
+    lands or removes share.env moves the probe's answer with it, as the real
+    workspace does, so a flow that publishes and then reads again sees what it
+    just wrote.
     """
-    return make_share_workspace(
-        tmp_path / f"workspace-{uuid4().hex}",
-        is_gateway_present=is_gateway_present,
-        grants_toml_text=grants_stdout or None,
-        share_env_text="export SHARE_WORKSPACE_DOMAIN=host.owner1234.us1.shares.example\n"
-        if is_share_env_present
-        else None,
-    )
+
+    is_gateway_present: bool = Field(default=True, description="Whether the probe reports the share gateway")
+    is_share_env_present: bool = Field(default=False, description="Whether the probe reports share.env present")
+    grants_stdout: str = Field(default="", description="The current grants document; '' means absent")
+
+    def call(
+        self,
+        argv: Sequence[str],
+        timeout: float | None = None,
+        env_overrides: Mapping[str, str] | None = None,
+        cwd: Path | None = None,
+    ) -> MngrCallResult:
+        result = super().call(argv, timeout=timeout, env_overrides=env_overrides, cwd=cwd)
+        if any("MNGR_SHARE_GATEWAY" in part for part in argv):
+            return make_share_probe_result(
+                is_gateway_present=self.is_gateway_present,
+                is_share_env_present=self.is_share_env_present,
+                grants_toml_text=self.grants_stdout or None,
+            )
+        command = " ".join(argv)
+        if "data/.secrets/share.env" in command:
+            self.is_share_env_present = "rm -f" not in command
+        return result
 
 
 def test_machine_sharing_status_reports_a_malformed_document_as_an_empty_one(tmp_path: Path) -> None:
@@ -4187,8 +4182,7 @@ def test_machine_sharing_status_reports_a_malformed_document_as_an_empty_one(tmp
     # different thing.
     agent_id = AgentId()
     cli = _fake_sharing_cli(
-        share=_active_share(),
-        mngr_caller=_share_probe_caller(tmp_path, is_share_env_present=True, grants_stdout="not toml [["),
+        share=_active_share(), mngr_caller=_ShareProbeCaller(is_share_env_present=True, grants_stdout="not toml [[")
     )
     client = _sharing_client(tmp_path, agent_id, cli)
 
@@ -4205,7 +4199,7 @@ def test_machine_sharing_put_replaces_a_malformed_grants_document(tmp_path: Path
     agent_id = AgentId()
     cli = _fake_sharing_cli(
         share=_active_share(),
-        mngr_caller=_share_probe_caller(tmp_path, is_share_env_present=True, grants_stdout="not toml [["),
+        mngr_caller=_ShareProbeCaller(is_share_env_present=True, grants_stdout="not toml [["),
     )
     client = _sharing_client(tmp_path, agent_id, cli)
 
@@ -4224,7 +4218,7 @@ def test_machine_sharing_put_refuses_a_bad_document_before_creating_a_share(tmp_
     # One operation, so a refusal leaves a never-published machine exactly as
     # it was.
     agent_id = AgentId()
-    cli = _fake_sharing_cli(mngr_caller=_share_probe_caller(tmp_path))
+    cli = _fake_sharing_cli(mngr_caller=_ShareProbeCaller())
     client = _sharing_client(tmp_path, agent_id, cli)
 
     response = client.put(
@@ -4243,7 +4237,7 @@ def test_machine_sharing_put_refuses_a_bad_document_before_creating_a_share(tmp_
 
 def test_machine_sharing_put_enables_and_injects_materials(tmp_path: Path) -> None:
     agent_id = AgentId()
-    cli = _fake_sharing_cli(mngr_caller=_share_probe_caller(tmp_path))
+    cli = _fake_sharing_cli(mngr_caller=_ShareProbeCaller())
     client = _sharing_client(tmp_path, agent_id, cli)
 
     response = client.put(
@@ -4269,7 +4263,7 @@ def test_machine_sharing_put_enables_and_injects_materials(tmp_path: Path) -> No
 def test_machine_sharing_put_publishes_with_a_document_that_grants_nobody(tmp_path: Path) -> None:
     # Publishing admits nobody by itself, so an empty document is ordinary.
     agent_id = AgentId()
-    cli = _fake_sharing_cli(mngr_caller=_share_probe_caller(tmp_path))
+    cli = _fake_sharing_cli(mngr_caller=_ShareProbeCaller())
     client = _sharing_client(tmp_path, agent_id, cli)
 
     response = client.put(
@@ -4297,7 +4291,7 @@ def test_machine_sharing_put_with_user_grants_pushes_them_once_and_reports_the_i
     # launches nothing else. Neither mirror affects who may visit.
     agent_id = AgentId()
     cli = _fake_sharing_cli(
-        mngr_caller=_share_probe_caller(tmp_path),
+        mngr_caller=_ShareProbeCaller(),
         identities_to_return=[UserIdentityCliInfo(user_id="user-2", email="carol@example.com", display_name="Carol")],
     )
     client = _sharing_client(tmp_path, agent_id, cli)
@@ -4336,9 +4330,7 @@ def test_machine_sharing_status_reports_the_share_target_labels(tmp_path: Path) 
     # domain does not route), so the document carries the label per share
     # target: the shell and the apps (system apps included), never internal services.
     agent_id = AgentId()
-    cli = _fake_sharing_cli(
-        share=_active_share(), mngr_caller=_share_probe_caller(tmp_path, is_share_env_present=True)
-    )
+    cli = _fake_sharing_cli(share=_active_share(), mngr_caller=_ShareProbeCaller(is_share_env_present=True))
     client = _sharing_client(
         tmp_path,
         agent_id,
@@ -4366,9 +4358,7 @@ def test_machine_sharing_status_reports_no_labels_before_the_registrations_arriv
     # reached this client yet: the document says so (no labels) instead of
     # letting a client guess a link from the bare domain.
     agent_id = AgentId()
-    cli = _fake_sharing_cli(
-        share=_active_share(), mngr_caller=_share_probe_caller(tmp_path, is_share_env_present=True)
-    )
+    cli = _fake_sharing_cli(share=_active_share(), mngr_caller=_ShareProbeCaller(is_share_env_present=True))
     client = _sharing_client(tmp_path, agent_id, cli)
 
     response = client.get(f"/api/v1/machines/{_TEST_HOST_ID}/sharing", headers=_auth_header())
@@ -4381,7 +4371,7 @@ def test_machine_sharing_status_reports_no_labels_before_the_registrations_arriv
 
 def test_machine_sharing_put_reports_the_share_target_labels(tmp_path: Path) -> None:
     agent_id = AgentId()
-    cli = _fake_sharing_cli(mngr_caller=_share_probe_caller(tmp_path))
+    cli = _fake_sharing_cli(mngr_caller=_ShareProbeCaller())
     client = _sharing_client(
         tmp_path,
         agent_id,
@@ -4405,9 +4395,7 @@ def test_machine_sharing_put_on_active_share_updates_grants_without_rotation(tmp
     agent_id = AgentId()
     # The probe reports materials present with no existing document, so the
     # guard sees nothing to protect and the grants-only path runs.
-    cli = _fake_sharing_cli(
-        share=_active_share(), mngr_caller=_share_probe_caller(tmp_path, is_share_env_present=True)
-    )
+    cli = _fake_sharing_cli(share=_active_share(), mngr_caller=_ShareProbeCaller(is_share_env_present=True))
     client = _sharing_client(tmp_path, agent_id, cli)
 
     response = client.put(
@@ -4432,9 +4420,7 @@ def test_machine_sharing_put_reprovisions_an_active_share_whose_materials_are_mi
     reuses the share row and rotates the token) and inject the materials.
     """
     agent_id = AgentId()
-    cli = _fake_sharing_cli(
-        share=_active_share(), mngr_caller=_share_probe_caller(tmp_path, is_share_env_present=False)
-    )
+    cli = _fake_sharing_cli(share=_active_share(), mngr_caller=_ShareProbeCaller(is_share_env_present=False))
     operator = _recording_machine_operator(tmp_path)
     client = _sharing_client(tmp_path, agent_id, cli, machine_operator=operator)
 
@@ -4454,7 +4440,7 @@ def test_machine_sharing_put_reprovisions_an_active_share_whose_materials_are_mi
 
 def test_workspace_sharing_put_publishes_a_workspace_that_grants_nobody(tmp_path: Path) -> None:
     agent_id = AgentId()
-    cli = _fake_sharing_cli(mngr_caller=_share_probe_caller(tmp_path))
+    cli = _fake_sharing_cli(mngr_caller=_ShareProbeCaller())
     operator = _recording_machine_operator(tmp_path)
     client = _sharing_client(tmp_path, agent_id, cli, machine_operator=operator)
 
@@ -4476,8 +4462,7 @@ def test_workspace_sharing_put_publishes_a_workspace_that_grants_nobody(tmp_path
 def test_workspace_sharing_put_keeps_the_grants_the_workspace_already_holds(tmp_path: Path) -> None:
     agent_id = AgentId()
     grants_toml = '[workspace]\nemails = ["viewer@example.com"]\nemail_domains = []\n'
-    workspace = _share_probe_caller(tmp_path, grants_stdout=grants_toml)
-    cli = _fake_sharing_cli(mngr_caller=workspace)
+    cli = _fake_sharing_cli(mngr_caller=_ShareProbeCaller(grants_stdout=grants_toml))
     client = _sharing_client(tmp_path, agent_id, cli)
 
     response = client.put(f"/api/v1/workspace-sharing/{agent_id}", headers=_auth_header())
@@ -4486,13 +4471,14 @@ def test_workspace_sharing_put_keeps_the_grants_the_workspace_already_holds(tmp_
     body = json.loads(response.data)
     assert body["enabled"] is True
     assert body["grants"]["workspace"]["emails"] == ["viewer@example.com"]
-    assert any(is_share_env_written_by(command) for command in _recorded_exec_commands(cli))
-    assert (workspace.work_dir / "data" / ".secrets" / "share_grants.toml").read_text() == grants_toml
+    write_commands = [call[2] for call in _recorded_mngr_calls(cli) if call and call[0] == "exec"][1:]
+    assert any("data/.secrets/share.env" in command for command in write_commands)
+    assert not any("share_grants.toml" in command for command in write_commands)
 
 
 def test_workspace_sharing_grants_put_saves_while_unpublished_and_publishes_nothing(tmp_path: Path) -> None:
     agent_id = AgentId()
-    cli = _fake_sharing_cli(mngr_caller=_share_probe_caller(tmp_path))
+    cli = _fake_sharing_cli(mngr_caller=_ShareProbeCaller())
     client = _sharing_client(tmp_path, agent_id, cli)
 
     response = client.put(
@@ -4512,14 +4498,12 @@ def test_workspace_sharing_grants_put_saves_while_unpublished_and_publishes_noth
     # and nothing that would publish the workspace.
     locked_writes = [argv for argv in recorded if "flock data/.secrets/share_grants.toml.lock" in " ".join(argv)]
     assert len(locked_writes) == 1
-    assert not any(is_share_env_written_by(command) for command in _recorded_exec_commands(cli))
+    assert not any("share.env" in " ".join(argv) and "printf" in " ".join(argv) for argv in recorded)
 
 
 def test_workspace_sharing_grants_put_on_a_published_workspace_keeps_its_link(tmp_path: Path) -> None:
     agent_id = AgentId()
-    cli = _fake_sharing_cli(
-        share=_active_share(), mngr_caller=_share_probe_caller(tmp_path, is_share_env_present=True)
-    )
+    cli = _fake_sharing_cli(share=_active_share(), mngr_caller=_ShareProbeCaller(is_share_env_present=True))
     client = _sharing_client(tmp_path, agent_id, cli)
 
     response = client.put(
@@ -4535,7 +4519,7 @@ def test_workspace_sharing_grants_put_on_a_published_workspace_keeps_its_link(tm
     assert body["grants"]["workspace"]["emails"] == ["viewer@example.com"]
     # A grants save never rotates the token or restarts the tunnel.
     assert cli.created_shares == []
-    assert not any(is_share_env_written_by(command) for command in _recorded_exec_commands(cli))
+    assert not any("share.env" in " ".join(argv) and "printf" in " ".join(argv) for argv in _recorded_mngr_calls(cli))
 
 
 @pytest.mark.parametrize("body", [{}, {"grants": None}])
@@ -4545,7 +4529,7 @@ def test_workspace_sharing_grants_put_rejects_a_body_carrying_no_document(
     # The route's model owns this: a missing or null document is a 422 from the
     # request schema, never a handler that parses None and 500s.
     agent_id = AgentId()
-    cli = _fake_sharing_cli(mngr_caller=_share_probe_caller(tmp_path))
+    cli = _fake_sharing_cli(mngr_caller=_ShareProbeCaller())
     client = _sharing_client(tmp_path, agent_id, cli)
 
     response = client.put(f"/api/v1/workspace-sharing/{agent_id}/grants", headers=_auth_header(), json=body)
@@ -4559,7 +4543,7 @@ def test_workspace_sharing_grants_put_names_every_entry_it_refuses(tmp_path: Pat
     # 400 with every refused entry named, so the panel can mark the rows a
     # client which skipped the same checks would have created.
     agent_id = AgentId()
-    cli = _fake_sharing_cli(mngr_caller=_share_probe_caller(tmp_path))
+    cli = _fake_sharing_cli(mngr_caller=_ShareProbeCaller())
     client = _sharing_client(tmp_path, agent_id, cli)
 
     response = client.put(
@@ -4610,7 +4594,7 @@ def test_workspace_sharing_grants_put_keeps_an_entry_the_document_already_carrie
     # already in force.
     agent_id = AgentId()
     stored = '[workspace]\nemails = ["owner@example.com"]\nemail_domains = []\n'
-    cli = _fake_sharing_cli(mngr_caller=_share_probe_caller(tmp_path, grants_stdout=stored))
+    cli = _fake_sharing_cli(mngr_caller=_ShareProbeCaller(grants_stdout=stored))
     client = _sharing_client(tmp_path, agent_id, cli)
 
     response = client.put(
@@ -4626,7 +4610,7 @@ def test_workspace_sharing_grants_put_keeps_an_entry_the_document_already_carrie
 
 def test_workspace_sharing_grants_put_refuses_the_granters_own_address_when_it_is_new(tmp_path: Path) -> None:
     agent_id = AgentId()
-    cli = _fake_sharing_cli(mngr_caller=_share_probe_caller(tmp_path))
+    cli = _fake_sharing_cli(mngr_caller=_ShareProbeCaller())
     client = _sharing_client(tmp_path, agent_id, cli)
 
     response = client.put(
@@ -4651,7 +4635,7 @@ def test_workspace_sharing_grants_put_adds_someone_beside_a_stored_malformed_ent
     # removed, and it never blocks granting someone else.
     agent_id = AgentId()
     stored = '[workspace]\nemails = ["not-an-address"]\nemail_domains = ["gmail.com"]\n'
-    cli = _fake_sharing_cli(mngr_caller=_share_probe_caller(tmp_path, grants_stdout=stored))
+    cli = _fake_sharing_cli(mngr_caller=_ShareProbeCaller(grants_stdout=stored))
     client = _sharing_client(tmp_path, agent_id, cli)
 
     response = client.put(
@@ -4670,7 +4654,7 @@ def test_workspace_sharing_grants_put_adds_someone_beside_a_stored_malformed_ent
 
 def test_workspace_sharing_grants_put_replaces_a_malformed_document(tmp_path: Path) -> None:
     agent_id = AgentId()
-    cli = _fake_sharing_cli(mngr_caller=_share_probe_caller(tmp_path, grants_stdout="not toml [["))
+    cli = _fake_sharing_cli(mngr_caller=_ShareProbeCaller(grants_stdout="not toml [["))
     client = _sharing_client(tmp_path, agent_id, cli)
 
     response = client.put(
@@ -4687,7 +4671,7 @@ def test_workspace_sharing_grants_put_stores_the_normalized_entries(tmp_path: Pa
     # What the file holds is what was checked, and what the gateway compares a
     # visitor's address against: trimmed, lowercased, no leading "@".
     agent_id = AgentId()
-    cli = _fake_sharing_cli(mngr_caller=_share_probe_caller(tmp_path))
+    cli = _fake_sharing_cli(mngr_caller=_ShareProbeCaller())
     client = _sharing_client(tmp_path, agent_id, cli)
 
     response = client.put(
@@ -4712,8 +4696,7 @@ def test_workspace_sharing_delete_keeps_the_grants_in_its_document(tmp_path: Pat
     agent_id = AgentId()
     grants_toml = '[workspace]\nemails = ["viewer@example.com"]\nemail_domains = []\n'
     cli = _fake_sharing_cli(
-        share=_active_share(),
-        mngr_caller=_share_probe_caller(tmp_path, is_share_env_present=True, grants_stdout=grants_toml),
+        share=_active_share(), mngr_caller=_ShareProbeCaller(is_share_env_present=True, grants_stdout=grants_toml)
     )
     operator = _recording_machine_operator(tmp_path)
     client = _sharing_client(tmp_path, agent_id, cli, machine_operator=operator)
@@ -4728,19 +4711,16 @@ def test_workspace_sharing_delete_keeps_the_grants_in_its_document(tmp_path: Pat
     # The list survives unpublishing, so the panel can keep showing it.
     assert body["grants"]["workspace"]["emails"] == ["viewer@example.com"]
     assert cli.deleted_shares == [_TEST_HOST_ID]
-    clear_commands = [command for command in _recorded_exec_commands(cli) if share_files_removed_by(command)]
+    clear_commands = [command for command in _recorded_exec_commands(cli) if "rm -f" in command]
     assert len(clear_commands) == 1
-    assert share_files_removed_by(clear_commands[0]) == (
-        "data/.secrets/share.env",
-        "data/.state/share_gateway/status.json",
-    )
+    assert "share_grants.toml" not in clear_commands[0]
 
 
 def test_machine_sharing_put_surfaces_connector_errors(tmp_path: Path) -> None:
     agent_id = AgentId()
     cli = _fake_sharing_cli(
         create_share_error_to_raise=ImbueCloudCliError("shares create failed (exit 1)"),
-        mngr_caller=_share_probe_caller(tmp_path),
+        mngr_caller=_ShareProbeCaller(),
     )
     client = _sharing_client(tmp_path, agent_id, cli)
 
@@ -4767,7 +4747,7 @@ def test_workspace_sharing_put_answers_a_full_share_quota_with_a_structured_code
         create_share_error_to_raise=_share_quota_refusal(
             "shares create: Shared workspace limit reached (50 of 50).", limit=50, current=50
         ),
-        mngr_caller=_share_probe_caller(tmp_path),
+        mngr_caller=_ShareProbeCaller(),
     )
     client = _sharing_client(tmp_path, agent_id, cli)
 
@@ -4791,7 +4771,7 @@ def test_workspace_sharing_put_answers_a_waitlisted_account_without_the_shared_w
         create_share_error_to_raise=_share_quota_refusal(
             "shares create: This account is on the waitlist.", limit=0, current=0
         ),
-        mngr_caller=_share_probe_caller(tmp_path),
+        mngr_caller=_ShareProbeCaller(),
     )
     client = _sharing_client(tmp_path, agent_id, cli)
 
@@ -4883,7 +4863,7 @@ def test_workspace_sharing_local_get_answers_from_the_workspace_alone_without_as
     grants_toml = '[workspace]\nemails = ["viewer@example.com"]\nemail_domains = []\n'
     cli = _fake_sharing_cli(
         share=_active_share(),
-        mngr_caller=_share_probe_caller(tmp_path, is_share_env_present=True, grants_stdout=grants_toml),
+        mngr_caller=_ShareProbeCaller(is_share_env_present=True, grants_stdout=grants_toml),
     )
     client = _sharing_client(tmp_path, agent_id, cli)
 
@@ -4909,7 +4889,7 @@ def test_workspace_sharing_local_get_builds_the_link_from_the_domain_imbue_cloud
 ) -> None:
     agent_id = AgentId()
     share = _active_share()
-    cli = _fake_sharing_cli(share=share, mngr_caller=_share_probe_caller(tmp_path, is_share_env_present=True))
+    cli = _fake_sharing_cli(share=share, mngr_caller=_ShareProbeCaller(is_share_env_present=True))
     cli.known_share_domains.remember(_TEST_HOST_ID, share)
     client = _sharing_client(tmp_path, agent_id, cli)
 
@@ -4925,7 +4905,7 @@ def test_workspace_sharing_local_get_shows_no_link_for_a_workspace_holding_no_sh
 ) -> None:
     # A domain remembered from before the workspace was unpublished must not come back as a link.
     agent_id = AgentId()
-    cli = _fake_sharing_cli(mngr_caller=_share_probe_caller(tmp_path, is_share_env_present=False))
+    cli = _fake_sharing_cli(mngr_caller=_ShareProbeCaller(is_share_env_present=False))
     cli.known_share_domains.remember(_TEST_HOST_ID, _active_share())
     client = _sharing_client(tmp_path, agent_id, cli)
 
@@ -4955,9 +4935,7 @@ def test_workspace_sharing_local_get_answers_unknown_grants_when_the_workspace_c
 
 def test_workspace_sharing_get_is_never_marked_as_waiting_on_imbue_cloud(tmp_path: Path) -> None:
     agent_id = AgentId()
-    cli = _fake_sharing_cli(
-        share=_active_share(), mngr_caller=_share_probe_caller(tmp_path, is_share_env_present=True)
-    )
+    cli = _fake_sharing_cli(share=_active_share(), mngr_caller=_ShareProbeCaller(is_share_env_present=True))
     client = _sharing_client(tmp_path, agent_id, cli)
 
     body = json.loads(client.get(f"/api/v1/workspace-sharing/{agent_id}", headers=_auth_header()).data)
@@ -4971,8 +4949,7 @@ def test_workspace_sharing_get_records_the_catalog_spans_under_its_request_span(
     agent_id = AgentId()
     grants_toml = '[workspace]\nemails = ["viewer@example.com"]\nemail_domains = []\n'
     cli = _fake_sharing_cli(
-        share=_active_share(),
-        mngr_caller=_share_probe_caller(tmp_path, is_share_env_present=True, grants_stdout=grants_toml),
+        share=_active_share(), mngr_caller=_ShareProbeCaller(is_share_env_present=True, grants_stdout=grants_toml)
     )
     client = _sharing_client(tmp_path, agent_id, cli)
 
@@ -4999,7 +4976,7 @@ def test_workspace_sharing_put_records_the_publish_spans_with_their_arguments(
     tmp_path: Path, profile_writer_path: Path
 ) -> None:
     agent_id = AgentId()
-    cli = _fake_sharing_cli(mngr_caller=_share_probe_caller(tmp_path))
+    cli = _fake_sharing_cli(mngr_caller=_ShareProbeCaller())
     client = _sharing_client(tmp_path, agent_id, cli)
 
     response = client.put(f"/api/v1/workspace-sharing/{agent_id}", headers=_auth_header())
@@ -5010,19 +4987,13 @@ def test_workspace_sharing_put_records_the_publish_spans_with_their_arguments(
     [publish_span] = trace_spans_named(events, "sharing.publish")
     [probe_span] = trace_spans_named(events, "sharing.probe_share_state")
     [write_span] = trace_spans_named(events, "sharing.write_share_files")
-    assert publish_span["args"] == {
-        "host_id": _TEST_HOST_ID,
-        "is_cloud_row": False,
-        "is_read_skipped": False,
-        "is_first_publish": True,
-    }
+    assert publish_span["args"] == {"host_id": _TEST_HOST_ID, "is_cloud_row": False, "is_first_publish": True}
     assert probe_span["args"]["agent_address"].startswith(str(agent_id))
-    # A publish from off seeds an empty grants document beside the share materials, and reads the state back.
+    # A publish from off seeds an empty grants document beside the share materials.
     assert write_span["args"] == {
         "agent_address": probe_span["args"]["agent_address"],
         "has_grants": True,
         "has_share_env": True,
-        "is_read_back": True,
     }
     assert is_span_within(publish_span, request_span)
     assert is_span_within(probe_span, publish_span)
@@ -5129,6 +5100,7 @@ def test_machine_sharing_readiness_not_ready_when_shell_label_unknown(tmp_path: 
 def test_machine_sharing_readiness_reports_the_gateway_status_while_not_live(tmp_path: Path) -> None:
     # The TLS probe fails (no route to the shared hostname), so the poll asks
     # the workspace's gateway why -- and reuses that read across polls.
+    agent_id = AgentId()
     status_json = json.dumps(
         {
             "state": "retrying",
@@ -5140,7 +5112,21 @@ def test_machine_sharing_readiness_reports_the_gateway_status_while_not_live(tmp
         }
     )
     caller = _GatewayStatusCaller(status_json=status_json)
-    client = _unreachable_link_sharing_client(tmp_path, caller)
+    cli = _fake_sharing_cli(share=_active_share(), mngr_caller=caller)
+
+    def _handler(request: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ConnectError("no route to host")
+
+    http_client = httpx2.Client(transport=httpx2.MockTransport(_handler))
+    client = _sharing_client(
+        tmp_path,
+        agent_id,
+        cli,
+        http_client=http_client,
+        service_logs={
+            str(agent_id): make_service_log("system_interface", "http://localhost:8000", "system_interface-shl1")
+        },
+    )
 
     first = json.loads(client.get(f"/api/v1/machines/{_TEST_HOST_ID}/sharing/readiness", headers=_auth_header()).data)
     second = json.loads(client.get(f"/api/v1/machines/{_TEST_HOST_ID}/sharing/readiness", headers=_auth_header()).data)
@@ -5154,28 +5140,6 @@ def test_machine_sharing_readiness_reports_the_gateway_status_while_not_live(tmp
     status_reads = [argv for argv in caller.calls if any("share_gateway/status.json" in part for part in argv)]
     assert len(status_reads) == 1
     assert status_reads[0][-3:] == ["--no-start", "--format", "json"]
-
-
-def test_machine_sharing_readiness_reports_a_gateway_failure_that_needs_support(tmp_path: Path) -> None:
-    status_json = json.dumps(
-        {
-            "state": "halted",
-            "workspace_domain": _active_share().workspace_domain,
-            "failed_attempt_count": 1,
-            "last_error": "certificate provisioning failed: connector refused the CSR (409)",
-            "is_support_needed": True,
-            "next_retry_at": None,
-            "updated_at": "2026-09-13T12:00:00+00:00",
-        }
-    )
-    client = _unreachable_link_sharing_client(tmp_path, _GatewayStatusCaller(status_json=status_json))
-
-    readiness = json.loads(
-        client.get(f"/api/v1/machines/{_TEST_HOST_ID}/sharing/readiness", headers=_auth_header()).data
-    )
-
-    assert readiness["gateway_state"] == "halted"
-    assert readiness["gateway_is_support_needed"] is True
 
 
 def test_machine_sharing_readiness_not_ready_when_disabled(tmp_path: Path) -> None:
@@ -8499,7 +8463,7 @@ def test_workspace_sharing_routes_resolve_the_workspace_to_its_machine(tmp_path:
 def test_workspace_sharing_put_delete_and_readiness_accept_the_workspace_coordinate(tmp_path: Path) -> None:
     """The mutating and readiness workspace-keyed routes resolve to the same machine as the shims."""
     agent_id = AgentId()
-    cli = _fake_sharing_cli(mngr_caller=_share_probe_caller(tmp_path))
+    cli = _fake_sharing_cli(mngr_caller=_ShareProbeCaller())
     client = _sharing_client(tmp_path, agent_id, cli)
 
     enabled = client.put(
@@ -8547,9 +8511,7 @@ def _invitation_client(
 
 def test_workspace_sharing_grants_put_pushes_the_document_to_imbue_cloud_while_published(tmp_path: Path) -> None:
     agent_id = AgentId()
-    cli = _fake_sharing_cli(
-        share=_active_share(), mngr_caller=_share_probe_caller(tmp_path, is_share_env_present=True)
-    )
+    cli = _fake_sharing_cli(share=_active_share(), mngr_caller=_ShareProbeCaller(is_share_env_present=True))
     client = _sharing_client(tmp_path, agent_id, cli)
 
     response = client.put(
@@ -8568,9 +8530,7 @@ def test_workspace_sharing_grants_put_pushes_the_document_to_imbue_cloud_while_p
 def test_workspace_sharing_grants_put_reports_a_failed_push_as_not_synced(tmp_path: Path) -> None:
     agent_id = AgentId()
     cli = _fake_sharing_cli(
-        share=_active_share(),
-        mngr_caller=_share_probe_caller(tmp_path, is_share_env_present=True),
-        is_grants_push_failing=True,
+        share=_active_share(), mngr_caller=_ShareProbeCaller(is_share_env_present=True), is_grants_push_failing=True
     )
     client = _sharing_client(tmp_path, agent_id, cli)
 
@@ -8591,7 +8551,7 @@ def test_workspace_sharing_grants_put_learns_the_share_from_the_push_and_reads_n
     agent_id = AgentId()
     cli = _fake_sharing_cli(
         share=_active_share(),
-        mngr_caller=_share_probe_caller(tmp_path, is_share_env_present=True),
+        mngr_caller=_ShareProbeCaller(is_share_env_present=True),
         invitation_outcomes_to_return=[
             InvitationOutcomeCliEntry(kind="email", value="viewer@example.com", app="system_interface", outcome=None)
         ],
@@ -8619,9 +8579,7 @@ def test_workspace_sharing_grants_put_learns_the_share_from_the_push_and_reads_n
 def test_workspace_sharing_grants_put_falls_back_to_a_status_read_when_the_push_fails(tmp_path: Path) -> None:
     agent_id = AgentId()
     cli = _fake_sharing_cli(
-        share=_active_share(),
-        mngr_caller=_share_probe_caller(tmp_path, is_share_env_present=True),
-        is_grants_push_failing=True,
+        share=_active_share(), mngr_caller=_ShareProbeCaller(is_share_env_present=True), is_grants_push_failing=True
     )
     client = _sharing_client(tmp_path, agent_id, cli)
 
@@ -8646,7 +8604,7 @@ def test_workspace_sharing_grants_put_treats_a_not_published_refusal_as_unpublis
     # is gone (unpublished from another device): the save lands and reports off.
     agent_id = AgentId()
     inactive = _active_share().model_copy_update(to_update(_active_share().field_ref().state, "inactive"))
-    cli = _fake_sharing_cli(share=inactive, mngr_caller=_share_probe_caller(tmp_path, is_share_env_present=True))
+    cli = _fake_sharing_cli(share=inactive, mngr_caller=_ShareProbeCaller(is_share_env_present=True))
     client = _sharing_client(tmp_path, agent_id, cli)
 
     response = client.put(
@@ -8665,7 +8623,7 @@ def test_workspace_sharing_grants_put_treats_a_not_published_refusal_as_unpublis
 
 def test_workspace_sharing_grants_put_pushes_nothing_while_unpublished(tmp_path: Path) -> None:
     agent_id = AgentId()
-    cli = _fake_sharing_cli(mngr_caller=_share_probe_caller(tmp_path))
+    cli = _fake_sharing_cli(mngr_caller=_ShareProbeCaller())
     client = _sharing_client(tmp_path, agent_id, cli)
 
     response = client.put(
@@ -8681,7 +8639,7 @@ def test_workspace_sharing_grants_put_pushes_nothing_while_unpublished(tmp_path:
 
 def test_workspace_sharing_invite_carries_the_targets_link_and_reports_the_outcome(tmp_path: Path) -> None:
     agent_id = AgentId()
-    cli = _fake_sharing_cli(mngr_caller=_share_probe_caller(tmp_path, is_share_env_present=True))
+    cli = _fake_sharing_cli(mngr_caller=_ShareProbeCaller(is_share_env_present=True))
     client = _invitation_client(tmp_path, agent_id, cli)
 
     response = client.post(
@@ -8704,7 +8662,7 @@ def test_workspace_sharing_invite_carries_the_targets_link_and_reports_the_outco
 
 def test_workspace_sharing_invite_carries_the_name_a_person_reads_for_the_app(tmp_path: Path) -> None:
     agent_id = AgentId()
-    cli = _fake_sharing_cli(mngr_caller=_share_probe_caller(tmp_path, is_share_env_present=True))
+    cli = _fake_sharing_cli(mngr_caller=_ShareProbeCaller(is_share_env_present=True))
     client = _invitation_client(
         tmp_path,
         agent_id,
@@ -8729,7 +8687,7 @@ def test_workspace_sharing_invite_carries_the_name_a_person_reads_for_the_app(tm
 
 def test_workspace_sharing_invite_sends_no_app_name_when_the_app_registered_none(tmp_path: Path) -> None:
     agent_id = AgentId()
-    cli = _fake_sharing_cli(mngr_caller=_share_probe_caller(tmp_path, is_share_env_present=True))
+    cli = _fake_sharing_cli(mngr_caller=_ShareProbeCaller(is_share_env_present=True))
     client = _invitation_client(
         tmp_path,
         agent_id,
@@ -8758,7 +8716,7 @@ def _out_of_date_error() -> ImbueCloudShareRefusedCliError:
 def test_workspace_sharing_invite_pushes_the_document_and_retries_once_when_out_of_date(tmp_path: Path) -> None:
     agent_id = AgentId()
     cli = _fake_sharing_cli(
-        mngr_caller=_share_probe_caller(tmp_path, is_share_env_present=True),
+        mngr_caller=_ShareProbeCaller(is_share_env_present=True),
         invite_results=[
             _out_of_date_error(),
             InvitationCliResult(outcome="invited", invited_at="2026-09-30T12:00:00+00:00"),
@@ -8780,9 +8738,7 @@ def test_workspace_sharing_invite_reports_a_refusal_by_its_code(tmp_path: Path) 
     agent_id = AgentId()
     not_invitable = ImbueCloudShareRefusedCliError("shares invite: this person has already joined")
     not_invitable.code = "not_invitable"
-    cli = _fake_sharing_cli(
-        mngr_caller=_share_probe_caller(tmp_path, is_share_env_present=True), invite_results=[not_invitable]
-    )
+    cli = _fake_sharing_cli(mngr_caller=_ShareProbeCaller(is_share_env_present=True), invite_results=[not_invitable])
     client = _invitation_client(tmp_path, agent_id, cli)
 
     refused = client.post(
@@ -8814,7 +8770,7 @@ def test_workspace_sharing_invite_names_the_address_an_unverified_granter_must_v
 ) -> None:
     agent_id = AgentId()
     cli = _fake_sharing_cli(
-        mngr_caller=_share_probe_caller(tmp_path, is_share_env_present=True),
+        mngr_caller=_ShareProbeCaller(is_share_env_present=True),
         invite_results=[*earlier_results, _unverified_error("shares invite")],
     )
     client = _invitation_client(tmp_path, agent_id, cli)
@@ -8832,7 +8788,7 @@ def test_workspace_sharing_invite_names_the_address_an_unverified_granter_must_v
 
 def test_workspace_sharing_invite_refuses_an_unpublished_workspace(tmp_path: Path) -> None:
     agent_id = AgentId()
-    cli = _fake_sharing_cli(mngr_caller=_share_probe_caller(tmp_path))
+    cli = _fake_sharing_cli(mngr_caller=_ShareProbeCaller())
     client = _sharing_client(tmp_path, agent_id, cli)
 
     response = client.post(
@@ -8847,7 +8803,7 @@ def test_workspace_sharing_invite_refuses_an_unpublished_workspace(tmp_path: Pat
 def test_workspace_sharing_invitation_outcomes_lists_each_entry(tmp_path: Path) -> None:
     agent_id = AgentId()
     cli = _fake_sharing_cli(
-        mngr_caller=_share_probe_caller(tmp_path, is_share_env_present=True),
+        mngr_caller=_ShareProbeCaller(is_share_env_present=True),
         invitation_outcomes_to_return=[
             InvitationOutcomeCliEntry(
                 kind="email",
@@ -8879,9 +8835,7 @@ def test_workspace_sharing_invitation_outcomes_is_empty_while_unpublished(tmp_pa
     agent_id = AgentId()
     not_published = ImbueCloudShareRefusedCliError("shares invitation-outcomes: not published")
     not_published.code = "not_published"
-    cli = _fake_sharing_cli(
-        mngr_caller=_share_probe_caller(tmp_path), invitation_outcomes_error_to_raise=not_published
-    )
+    cli = _fake_sharing_cli(mngr_caller=_ShareProbeCaller(), invitation_outcomes_error_to_raise=not_published)
     client = _sharing_client(tmp_path, agent_id, cli)
 
     response = client.get(f"/api/v1/workspace-sharing/{agent_id}/invitation-outcomes", headers=_auth_header())
@@ -8894,7 +8848,7 @@ def test_workspace_sharing_mobile_access_link_carries_the_whole_workspaces_link_
     tmp_path: Path,
 ) -> None:
     agent_id = AgentId()
-    cli = _fake_sharing_cli(mngr_caller=_share_probe_caller(tmp_path, is_share_env_present=True))
+    cli = _fake_sharing_cli(mngr_caller=_ShareProbeCaller(is_share_env_present=True))
     client = _invitation_client(tmp_path, agent_id, cli)
 
     response = client.post(f"/api/v1/workspace-sharing/{agent_id}/mobile-access-link", headers=_auth_header())
@@ -8911,7 +8865,7 @@ def test_workspace_sharing_mobile_access_link_for_an_app_carries_the_apps_link_a
     tmp_path: Path,
 ) -> None:
     agent_id = AgentId()
-    cli = _fake_sharing_cli(mngr_caller=_share_probe_caller(tmp_path, is_share_env_present=True))
+    cli = _fake_sharing_cli(mngr_caller=_ShareProbeCaller(is_share_env_present=True))
     client = _invitation_client(
         tmp_path,
         agent_id,
@@ -8946,7 +8900,7 @@ def test_workspace_sharing_mobile_access_link_leaves_an_app_with_no_link_yet_to_
     # An app registers its address when it first starts; until then the desktop
     # asks with the app's name and no link, which the connector refuses.
     agent_id = AgentId()
-    cli = _fake_sharing_cli(mngr_caller=_share_probe_caller(tmp_path, is_share_env_present=True))
+    cli = _fake_sharing_cli(mngr_caller=_ShareProbeCaller(is_share_env_present=True))
     client = _invitation_client(tmp_path, agent_id, cli)
 
     response = client.post(
@@ -8964,7 +8918,7 @@ def test_workspace_sharing_mobile_access_link_reports_a_refusal_by_its_code(tmp_
     no_link = ImbueCloudShareRefusedCliError("shares mobile-access-link: no link yet")
     no_link.code = "no_workspace_link"
     cli = _fake_sharing_cli(
-        mngr_caller=_share_probe_caller(tmp_path, is_share_env_present=True), mobile_access_link_results=[no_link]
+        mngr_caller=_ShareProbeCaller(is_share_env_present=True), mobile_access_link_results=[no_link]
     )
     client = _invitation_client(tmp_path, agent_id, cli)
 
@@ -8979,7 +8933,7 @@ def test_workspace_sharing_mobile_access_link_names_the_address_an_unverified_ac
 ) -> None:
     agent_id = AgentId()
     cli = _fake_sharing_cli(
-        mngr_caller=_share_probe_caller(tmp_path, is_share_env_present=True),
+        mngr_caller=_ShareProbeCaller(is_share_env_present=True),
         mobile_access_link_results=[_unverified_error("shares mobile-access-link")],
     )
     client = _invitation_client(tmp_path, agent_id, cli)
@@ -9000,7 +8954,7 @@ def test_workspace_sharing_mobile_access_link_leaves_an_unshared_workspace_to_im
     agent_id = AgentId()
     not_published = ImbueCloudShareRefusedCliError("shares mobile-access-link: not published")
     not_published.code = "not_published"
-    cli = _fake_sharing_cli(mngr_caller=_share_probe_caller(tmp_path), mobile_access_link_results=[not_published])
+    cli = _fake_sharing_cli(mngr_caller=_ShareProbeCaller(), mobile_access_link_results=[not_published])
     client = _sharing_client(tmp_path, agent_id, cli)
 
     response = client.post(f"/api/v1/workspace-sharing/{agent_id}/mobile-access-link", headers=_auth_header())
@@ -9122,8 +9076,8 @@ def test_folder_syncs_answers_with_none_in_a_build_that_cannot_sync(tmp_path: Pa
 # Visiting agents: the Share panel's routes onto the workspace's agent-access CLI.
 
 
-class _VisitingAgentsCaller(WorkspaceDirectoryMngrCaller):
-    """A workspace holding share files, also answering every ``agent-access`` exec with ``agent_access_answer``."""
+class _VisitingAgentsCaller(_ShareProbeCaller):
+    """The share probe caller, also answering every ``agent-access`` exec with ``agent_access_answer``."""
 
     agent_access_answer: str = Field(default="{}", description="The JSON the CLI prints")
     agent_access_returncode: int = Field(default=0, description="The CLI's exit code")
@@ -9137,7 +9091,7 @@ class _VisitingAgentsCaller(WorkspaceDirectoryMngrCaller):
         cwd: Path | None = None,
     ) -> MngrCallResult:
         if len(argv) > 2 and "agent-access" in argv[2]:
-            RecordingMngrCaller.call(self, argv, timeout=timeout, env_overrides=env_overrides, cwd=cwd)
+            super().call(argv, timeout=timeout, env_overrides=env_overrides, cwd=cwd)
             envelope = {
                 "results": [
                     {
@@ -9152,27 +9106,6 @@ class _VisitingAgentsCaller(WorkspaceDirectoryMngrCaller):
                 returncode=self.agent_access_returncode, stdout=json.dumps(envelope), stderr=self.agent_access_stderr
             )
         return super().call(argv, timeout=timeout, env_overrides=env_overrides, cwd=cwd)
-
-
-def _visiting_agents_caller(
-    tmp_path: Path,
-    *,
-    is_share_env_present: bool = False,
-    agent_access_answer: str = "{}",
-    agent_access_returncode: int = 0,
-    agent_access_stderr: str = "",
-) -> _VisitingAgentsCaller:
-    workspace = _share_probe_caller(tmp_path, is_share_env_present=is_share_env_present)
-    return _VisitingAgentsCaller(
-        work_dir=workspace.work_dir,
-        agent_access_answer=agent_access_answer,
-        agent_access_returncode=agent_access_returncode,
-        agent_access_stderr=agent_access_stderr,
-    )
-
-
-def _is_share_env_present(workspace: WorkspaceDirectoryMngrCaller) -> bool:
-    return (workspace.work_dir / "data" / ".secrets" / "share.env").exists()
 
 
 def _visiting_agents_client(
@@ -9205,8 +9138,7 @@ def _agent_access_exec_commands(caller: _VisitingAgentsCaller) -> list[str]:
 
 def test_visiting_agents_list_runs_the_workspaces_cli_and_reports_its_agents(tmp_path: Path) -> None:
     agent_id = AgentId()
-    caller = _visiting_agents_caller(
-        tmp_path,
+    caller = _VisitingAgentsCaller(
         is_share_env_present=True,
         agent_access_answer=json.dumps(
             {
@@ -9249,8 +9181,7 @@ def test_visiting_agents_list_runs_the_workspaces_cli_and_reports_its_agents(tmp
 
 def test_visiting_agents_invite_publishes_an_unpublished_workspace_then_mints_as_the_owner(tmp_path: Path) -> None:
     agent_id = AgentId()
-    caller = _visiting_agents_caller(
-        tmp_path,
+    caller = _VisitingAgentsCaller(
         is_share_env_present=False,
         agent_access_answer=json.dumps(
             {
@@ -9279,7 +9210,7 @@ def test_visiting_agents_invite_publishes_an_unpublished_workspace_then_mints_as
     assert "7K3M-QX9A-2PFH" in body["instructions"] and body["scope"] == "workspace"
     # The workspace was published first (the share was created and its materials written), then the CLI ran.
     assert len(cli.created_shares) == 1
-    assert _is_share_env_present(caller)
+    assert caller.is_share_env_present is True
     assert _agent_access_exec_commands(caller) == [
         "uv run --no-sync agent-access invite --granter user:33333333-3333-3333-3333-333333333333 "
         "--scope workspace --name-hint 'Josh Claude' --json"
@@ -9290,8 +9221,7 @@ def test_visiting_agents_invite_does_not_republish_a_published_workspace_and_pas
     tmp_path: Path,
 ) -> None:
     agent_id = AgentId()
-    caller = _visiting_agents_caller(
-        tmp_path,
+    caller = _VisitingAgentsCaller(
         is_share_env_present=True,
         agent_access_answer=json.dumps(
             {
@@ -9326,8 +9256,7 @@ def test_visiting_agents_invite_does_not_republish_a_published_workspace_and_pas
 def test_visiting_agents_invite_refuses_when_the_share_never_reached_the_workspace(tmp_path: Path) -> None:
     """The connector holds a share but the workspace has no materials: the CLI's placeholder origin is not handed out."""
     agent_id = AgentId()
-    caller = _visiting_agents_caller(
-        tmp_path,
+    caller = _VisitingAgentsCaller(
         is_share_env_present=False,
         agent_access_answer=json.dumps(
             {
@@ -9355,8 +9284,7 @@ def test_visiting_agents_invite_refuses_when_the_share_never_reached_the_workspa
 
 def test_visiting_agents_invite_reports_a_cli_refusal_as_a_bad_request(tmp_path: Path) -> None:
     agent_id = AgentId()
-    caller = _visiting_agents_caller(
-        tmp_path,
+    caller = _VisitingAgentsCaller(
         is_share_env_present=True,
         agent_access_returncode=2,
         agent_access_stderr=json.dumps({"error": "not a grantable app: owner-exec", "kind": "refused"}) + "\n",
@@ -9376,8 +9304,8 @@ def test_visiting_agents_invite_reports_a_cli_refusal_as_a_bad_request(tmp_path:
 
 def test_visiting_agents_revoke_runs_the_cli_as_the_owner_and_maps_an_unknown_agent_to_404(tmp_path: Path) -> None:
     agent_id = AgentId()
-    caller = _visiting_agents_caller(
-        tmp_path, is_share_env_present=True, agent_access_answer=json.dumps({"revoked": "va-" + "1" * 32, "name": "x"})
+    caller = _VisitingAgentsCaller(
+        is_share_env_present=True, agent_access_answer=json.dumps({"revoked": "va-" + "1" * 32, "name": "x"})
     )
     client = _visiting_agents_client(tmp_path, agent_id, caller)
 
@@ -9405,8 +9333,7 @@ def test_visiting_agents_revoke_runs_the_cli_as_the_owner_and_maps_an_unknown_ag
 def test_visiting_agents_on_a_workspace_without_the_cli_answer_409_with_the_update_hint(tmp_path: Path) -> None:
     """The exec's own capability check answers the CLI's refusal shape with kind ``unsupported``."""
     agent_id = AgentId()
-    caller = _visiting_agents_caller(
-        tmp_path,
+    caller = _VisitingAgentsCaller(
         is_share_env_present=True,
         agent_access_returncode=3,
         agent_access_stderr=json.dumps({"error": "predates visiting agents; update it", "kind": "unsupported"}),
@@ -9422,9 +9349,7 @@ def test_visiting_agents_on_a_workspace_without_the_cli_answer_409_with_the_upda
 
 def test_visiting_agents_routes_require_auth_and_a_known_workspace(tmp_path: Path) -> None:
     agent_id = AgentId()
-    caller = _visiting_agents_caller(
-        tmp_path, is_share_env_present=True, agent_access_answer=json.dumps({"agents": []})
-    )
+    caller = _VisitingAgentsCaller(is_share_env_present=True, agent_access_answer=json.dumps({"agents": []}))
     client = _visiting_agents_client(tmp_path, agent_id, caller)
     assert client.get(f"/api/v1/workspace-sharing/{agent_id}/agents").status_code == 401
     assert client.get(f"/api/v1/workspace-sharing/{AgentId()}/agents", headers=_auth_header()).status_code == 404
@@ -9603,9 +9528,7 @@ def _client_of_an_owned_workspace(
 
     Also the cloud CLI, whose caller records every ``mngr`` call.
     """
-    cli = _fake_sharing_cli(
-        share=_active_share(), mngr_caller=_share_probe_caller(tmp_path, is_share_env_present=True)
-    )
+    cli = _fake_sharing_cli(share=_active_share(), mngr_caller=_ShareProbeCaller(is_share_env_present=True))
     store = _associated_session_store(
         tmp_path, cli, agent_id, user_id="33333333-3333-3333-3333-333333333333", email="owner@example.com"
     )

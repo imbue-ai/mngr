@@ -1,4 +1,4 @@
-"""Release-marked checks that the transcript decoder's field map, turn_end_hook.sh's Stop fields and statusline.sh's payload fields still match agy.
+"""Release-marked checks that the transcript decoder's field map, the hook payload fields turn_end_hook.sh and capture_conversation_id.sh read, and statusline.sh's payload fields still match agy.
 
 ``decode_agy_transcript.py`` walks agy's ``gemini_coder.Step`` protobuf by hard-coded field
 numbers and enum values recovered from the binary's embedded descriptors (see
@@ -189,6 +189,12 @@ def test_decoder_field_map_matches_installed_antigravity_binary(tmp_path: Path) 
     completion_config = messages["exa.codeium_common_pb.CompletionConfiguration"]
     assert completion_config["thinking_level"] == dat._COMPLETION_CONFIG_THINKING_LEVEL
 
+    trajectory_meta = messages["exa.cortex_pb.CortexTrajectoryMetadata"]
+    assert trajectory_meta["parent_conversation_id"] == dat._TRAJECTORY_META_PARENT_CONVERSATION_ID
+    assert trajectory_meta["root_conversation_id"] == dat._TRAJECTORY_META_ROOT_CONVERSATION_ID
+    assert trajectory_meta["subagent_spec"] == dat._TRAJECTORY_META_SUBAGENT_SPEC
+    assert trajectory_meta["nesting_depth"] == dat._TRAJECTORY_META_NESTING_DEPTH
+
     thinking_level = enums["genai.ThinkingLevel"]
     for number, effort in dat._THINKING_LEVEL_EFFORTS.items():
         assert thinking_level[f"THINKING_LEVEL_{effort.upper()}"] == number
@@ -211,11 +217,14 @@ def test_decoder_field_map_matches_installed_antigravity_binary(tmp_path: Path) 
 
 @pytest.mark.release
 @pytest.mark.harness_internals(harness="antigravity")
-def test_turn_end_hook_fields_and_termination_reasons_match_installed_antigravity_binary(tmp_path: Path) -> None:
-    """Every Stop field turn_end_hook.sh reads must exist in live agy, and it must map every termination reason agy defines."""
+def test_hook_payload_fields_and_termination_reasons_match_installed_antigravity_binary(tmp_path: Path) -> None:
+    """Every hook payload field turn_end_hook.sh (Stop) and capture_conversation_id.sh (PreInvocation) read must exist
+    in live agy, and turn_end_hook.sh must map every termination reason agy defines."""
     messages, enums = _index(_load_descriptors(tmp_path))
 
-    assert {"conversation_id", "last_user_input"} <= set(messages["exa.hooks_pb.HookArgsCommon"])
+    assert {"conversation_id", "last_user_input", "parent_conversation_id", "root_conversation_id"} <= set(
+        messages["exa.hooks_pb.HookArgsCommon"]
+    )
     assert "termination_reason" in messages["exa.hooks_pb.StopHookArgs"]
     reasons = {
         name.removeprefix("EXECUTOR_TERMINATION_REASON_") for name in enums["exa.cortex_pb.ExecutorTerminationReason"]

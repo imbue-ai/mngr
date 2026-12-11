@@ -23,6 +23,7 @@ from pydantic import PrivateAttr
 
 from imbue.concurrency_group.errors import ConcurrencyGroupError
 from imbue.concurrency_group.errors import ProcessError
+from imbue.concurrency_group.errors import ProcessSetupError
 from imbue.concurrency_group.errors import SingleExceptionExpectedError
 from imbue.concurrency_group.event_utils import ShutdownEvent
 from imbue.concurrency_group.local_process import RunningProcess
@@ -209,13 +210,15 @@ class ConcurrencyGroup(MutableModel, AbstractContextManager):
     def _wait_for_all_strands_to_finish_with_timeout(self, timeout_seconds: float) -> None:
         start_time = time.monotonic()
         timeout_errors: list[StrandTimedOutError] = []
+        setup_errors: list[ProcessSetupError] = []
         terminating_processes: list[RunningProcess] = []
         for process in self._processes:
             if not process.is_finished():
                 remaining_timeout = self._get_remaining_timeout(start_time, timeout_seconds)
-                join_timeout = None if remaining_timeout == float("inf") else remaining_timeout
                 try:
-                    process.wait_until_finished(timeout=join_timeout)
+                    process.wait(timeout=remaining_timeout)
+                except ProcessSetupError as error:
+                    setup_errors.append(error)
                 except TimeoutExpired as error:
                     command = error.cmd
                     # The error already carries this process's output (or a placeholder
@@ -257,11 +260,16 @@ class ConcurrencyGroup(MutableModel, AbstractContextManager):
                 except StrandTimedOutError as e:
                     timeout_errors.append(e)
         self._wait_for_terminating_processes(terminating_processes)
-        if len(timeout_errors) > 0:
-            message = f"{self.name}: {len(timeout_errors)} strands did not finish in time and were terminated."
-            if len(timeout_errors) == 1:
-                message += f"\n{timeout_errors[0]}"
-            raise ConcurrencyExceptionGroup(message, timeout_errors)
+        if len(timeout_errors) > 0 or len(setup_errors) > 0:
+            message = f"{self.name}: "
+            if len(timeout_errors) > 0:
+                message += f"{len(timeout_errors)} strands did not finish in time and were terminated. "
+            if len(setup_errors) > 0:
+                message += f"{len(setup_errors)} strands could not be started."
+            exceptions = timeout_errors + setup_errors
+            if len(exceptions) == 1:
+                message += f"\n{exceptions[0]}"
+            raise ConcurrencyExceptionGroup(message, exceptions)
 
     def _wait_for_terminating_processes(self, processes: Sequence[RunningProcess]) -> None:
         """Block until every process we asked to stop has actually died.

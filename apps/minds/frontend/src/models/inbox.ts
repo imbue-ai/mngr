@@ -121,7 +121,6 @@ import { forgetWarmedRequestDetails, readWarmedRequestDetail } from "./requestDe
 import { UnreadableRequestError, loadRequestMaterial } from "./requestMaterial";
 import type { RequestMaterial } from "./requestMaterial";
 import { tellAgent } from "./requestNotice";
-import type { AgentTold } from "./requestNotice";
 
 export type {
   CustomServicePermissionDetail,
@@ -1263,10 +1262,8 @@ export class InboxModel {
     // The user's own browser serves the first sign-in and a stored account's
     // re-sign-in. Adding an account to a connected service (whether through
     // "Add account" or an account the agent asked for that is not connected
-    // here) needs a sign-in where the user can pick an account other than the
-    // one logged in: latchkey's ephemeral browser, unless the service asks
-    // which account to use in the user's own.
-    if (detail.is_system_browser_add_account_supported) return false;
+    // here) keeps latchkey's ephemeral browser, so the user can pick an
+    // account other than the one logged in.
     const isAnyAccountStored = detail.account_choices.some((choice) => choice.is_stored);
     return isAnyAccountStored && !(this.selectedAccountChoice()?.is_stored ?? false);
   }
@@ -1427,46 +1424,22 @@ export class InboxModel {
       this.isFailureScrollPending = this.isManualCredentialsFailureShown();
       return;
     }
-    if (outcome.kind === "SIGNED_IN_AS_ANOTHER_ACCOUNT") {
-      this.forgetAccountCheckOf(outcome.account);
-      this.redrawFromApprovalState();
-      this.showApprovalFailure({ message: outcome.message, details: "" }, null, false);
-      return;
-    }
     // The request stays pending: show the reason, scrolled into view, and let
     // the user approve again, which starts from the step that failed.
     this.unconfirmedVerdict = outcome.unconfirmed;
     this.showApprovalFailure(outcome.failure.error, outcome.failure.remedy, outcome.failure.isReportable);
   }
 
-  /** Drop what the account check said of `account`, whose credentials a
-   * sign-in has stored since. */
-  private forgetAccountCheckOf(account: string): void {
-    const checked = this.accountCheck;
-    if (checked === null) return;
-    this.accountCheck = { accounts: checked.accounts.filter((entry) => entry.account !== account) };
-  }
-
-  /** Draw the dialog again from the machine as the approval left it, keeping
-   * what the user has ticked and picked. */
-  private redrawFromApprovalState(): void {
-    const material = this.material;
-    const progress = this.approvalProgress;
-    if (material === null || material.kind !== "THIRD_PARTY" || progress === null) return;
-    this.material = { ...material, state: progress.state };
-    this.detail = this.detailFrom(this.material);
-  }
-
   /** A request got its verdict from this page: tell whoever listens and
    * close. `telling` resolves to whether the agent was told, which the page
    * does not wait for: a notice that did not reach its chat is said over
    * whatever is on screen by then. */
-  private finishWithVerdict(requestId: string, verdict: RequestVerdictWord, telling: Promise<AgentTold>): void {
+  private finishWithVerdict(requestId: string, verdict: RequestVerdictWord, telling: Promise<boolean>): void {
     const workspaceAgentId = this.workspaceAgentIdOf(requestId);
     this.announceResolved(requestId, VERDICT_BY_WORD[verdict]);
     this.close();
-    void telling.then((told) => {
-      if (told !== "TOLD") this.raiseNotice(agentNotToldNotice(verdict, told), workspaceAgentId);
+    void telling.then((isAgentTold) => {
+      if (!isAgentTold) this.raiseNotice(agentNotToldNotice(verdict), workspaceAgentId);
     });
   }
 
@@ -1595,7 +1568,7 @@ export class InboxModel {
     } else if (material.kind === "COMPUTER") {
       this.finishComputerVerdictGivenElsewhere(request, unconfirmed?.verdict ?? null, kept);
     } else {
-      const isAccountConnected = this.approvalProgress?.didConnectAccount ?? false;
+      const isAccountConnected = (this.approvalProgress?.account ?? null) !== null;
       this.finishThirdPartyVerdictGivenElsewhere(request.request_id, kept, isAccountConnected);
     }
     return true;
@@ -1637,7 +1610,7 @@ export class InboxModel {
       // CLEANUP: delete this ending, with the verdict the backend's /requests/<id>/grant route records and
       // tells the agent itself, in phase 14 of specs/web-desktop-consolidation/spec.md, once every machine keeps
       // and answers its own requests.
-      this.finishWithVerdict(resolvedId, data.outcome, Promise.resolve("TOLD"));
+      this.finishWithVerdict(resolvedId, data.outcome, Promise.resolve(true));
       return;
     }
     if (this.selectedId !== resolvedId) return;
@@ -1798,8 +1771,8 @@ export class InboxModel {
       }
     }
     const notice = resolutionNotice(message, "denied", request.request_id);
-    const told = await tellAgent(this.platform, request, notice, "denied");
-    if (told !== "TOLD") this.raiseNotice(agentNotToldNotice("DENIED", told), workspaceAgentId);
+    if (!(await tellAgent(this.platform, request, notice, "denied")))
+      this.raiseNotice(agentNotToldNotice("DENIED"), workspaceAgentId);
   }
 
   /** Take back a registration this dialog's approval made and connected

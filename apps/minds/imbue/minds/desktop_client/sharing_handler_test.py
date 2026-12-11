@@ -36,11 +36,8 @@ from imbue.minds.desktop_client.latchkey.testing import FakeAccountsLatchkey
 from imbue.minds.desktop_client.mock_machine_operator_test import RecordingMachineOperator
 from imbue.minds.desktop_client.mock_machine_operator_test import build_recording_machine_operator
 from imbue.minds.desktop_client.session_store import MultiAccountSessionStore
-from imbue.minds.desktop_client.share_materials_injection import ShareAgentProbe
 from imbue.minds.desktop_client.share_materials_injection import ShareGatewayStatusCache
-from imbue.minds.desktop_client.share_materials_injection import ShareStateReader
 from imbue.minds.desktop_client.share_materials_injection import read_share_state_from_agent
-from imbue.minds.desktop_client.share_materials_injection import render_grants_document_toml
 from imbue.minds.desktop_client.share_materials_injection import render_grants_toml
 from imbue.minds.desktop_client.share_materials_injection import render_share_identities_json
 from imbue.minds.desktop_client.share_targets import SharePushTarget
@@ -70,11 +67,7 @@ from imbue.minds.desktop_client.sharing_handler import sharing_owner_failure_rea
 from imbue.minds.desktop_client.sharing_handler import split_relay_endpoint
 from imbue.minds.desktop_client.sharing_handler import unpublish_workspace
 from imbue.minds.desktop_client.testing import ForwardHandler
-from imbue.minds.desktop_client.testing import WorkspaceDirectoryMngrCaller
-from imbue.minds.desktop_client.testing import is_share_env_written_by
-from imbue.minds.desktop_client.testing import is_share_grants_written_by
 from imbue.minds.desktop_client.testing import make_fake_workspace_routes_client
-from imbue.minds.desktop_client.testing import make_share_workspace
 from imbue.minds.desktop_client.testing import read_injected_share_env_text
 from imbue.minds.desktop_client.testing import routing_workspace_forward
 from imbue.minds.desktop_client.testing import too_new_workspace_routes_client
@@ -353,7 +346,7 @@ def test_get_sharing_reports_the_grants_of_an_unpublished_workspace(tmp_path: Pa
     caller = RecordingMngrCaller(result=make_share_probe_result(grants_toml_text=grants_toml))
     host_id, resolver, (cli, store) = _unpublished_workspace_for_test(tmp_path, caller)
 
-    document = get_sharing(host_id, resolver, cli, store, None, None, None, None, None, ShareStateReader(), None)
+    document = get_sharing(host_id, resolver, cli, store, None, None, None, None)
 
     assert document["enabled"] is False
     assert document["url"] is None
@@ -375,7 +368,7 @@ def test_get_sharing_reports_an_empty_document_for_a_workspace_that_has_never_be
     caller = RecordingMngrCaller(result=make_share_probe_result())
     host_id, resolver, (cli, store) = _unpublished_workspace_for_test(tmp_path, caller)
 
-    document = get_sharing(host_id, resolver, cli, store, None, None, None, None, None, ShareStateReader(), None)
+    document = get_sharing(host_id, resolver, cli, store, None, None, None, None)
 
     assert document["enabled"] is False
     assert document["grants"] == {"workspace": {"users": [], "emails": [], "email_domains": []}, "services": {}}
@@ -386,7 +379,7 @@ def test_get_sharing_reports_unknown_grants_when_an_unpublished_workspace_cannot
     caller = RecordingMngrCaller(result=MngrCallResult(returncode=1, stderr="agent offline"))
     host_id, resolver, (cli, store) = _unpublished_workspace_for_test(tmp_path, caller)
 
-    document = get_sharing(host_id, resolver, cli, store, None, None, None, None, None, ShareStateReader(), None)
+    document = get_sharing(host_id, resolver, cli, store, None, None, None, None)
 
     assert document["enabled"] is False
     assert document["grants"] is None
@@ -397,7 +390,7 @@ def test_get_sharing_does_not_draw_a_share_it_could_not_read_as_off(tmp_path: Pa
     host_id, resolver, (cli, store) = _unpublished_workspace_for_test(tmp_path, caller)
     cli.is_share_lookup_failing = True
 
-    document = get_sharing(host_id, resolver, cli, store, None, None, None, None, None, ShareStateReader(), None)
+    document = get_sharing(host_id, resolver, cli, store, None, None, None, None)
 
     assert document["enabled"] is False
     assert document["publication_unknown_reason"] == PublicationUnknownReason.UNREADABLE
@@ -409,7 +402,7 @@ def test_get_sharing_says_the_owner_is_signed_out_rather_than_that_the_workspace
     cli.auth_signout(account="owner@example.com")
     store.invalidate_identity_cache()
 
-    document = get_sharing(host_id, resolver, cli, store, None, None, None, None, None, ShareStateReader(), None)
+    document = get_sharing(host_id, resolver, cli, store, None, None, None, None)
 
     assert document["publication_unknown_reason"] == PublicationUnknownReason.OWNER_SIGNED_OUT
 
@@ -418,7 +411,7 @@ def test_get_sharing_reads_an_unshared_workspace_as_known(tmp_path: Path) -> Non
     caller = RecordingMngrCaller(result=make_share_probe_result())
     host_id, resolver, (cli, store) = _unpublished_workspace_for_test(tmp_path, caller)
 
-    document = get_sharing(host_id, resolver, cli, store, None, None, None, None, None, ShareStateReader(), None)
+    document = get_sharing(host_id, resolver, cli, store, None, None, None, None)
 
     assert document["enabled"] is False
     assert document["publication_unknown_reason"] is None
@@ -439,7 +432,7 @@ def test_get_sharing_of_a_published_workspace_pushes_once_and_carries_what_the_p
     cli.identities_to_return = [UserIdentityCliInfo(user_id="user-2", email="carol@example.com", display_name="Carol")]
     cache = IdentityCache(path=tmp_path / "identity_cache.json")
 
-    document = get_sharing(host_id, resolver, cli, store, cache, None, None, None, None, ShareStateReader(), None)
+    document = get_sharing(host_id, resolver, cli, store, cache, None, None, None)
 
     assert document["enabled"] is True
     assert document["grants_synced"] is True
@@ -462,7 +455,7 @@ def test_get_sharing_reads_the_status_when_the_push_fails(tmp_path: Path) -> Non
     cli.add_share("owner@example.com", host_id)
     cli.is_grants_push_failing = True
 
-    document = get_sharing(host_id, resolver, cli, store, None, None, None, None, None, ShareStateReader(), None)
+    document = get_sharing(host_id, resolver, cli, store, None, None, None, None)
 
     # The switch stays on (the status read says so); the document is marked as
     # not synced, so the panel sends it again, and reads the outcomes itself.
@@ -478,7 +471,7 @@ def test_get_sharing_reports_a_share_the_connector_no_longer_holds_as_unpublishe
     caller = RecordingMngrCaller(result=make_share_probe_result(is_share_env_present=True))
     host_id, resolver, (cli, store) = _unpublished_workspace_for_test(tmp_path, caller)
 
-    document = get_sharing(host_id, resolver, cli, store, None, None, None, None, None, ShareStateReader(), None)
+    document = get_sharing(host_id, resolver, cli, store, None, None, None, None)
 
     assert document["enabled"] is False
     assert document["grants_synced"] is None
@@ -643,7 +636,7 @@ def test_unpublish_workspace_drops_the_forward_identity_entry_and_requests_a_syn
     assert str(agent_id) in json.loads(headers_file.path.read_text())
     assert sync_requests == ["kick"]
 
-    unpublish_workspace(host_id, resolver, cli, store, forward_identity, None, None, ShareStateReader())
+    unpublish_workspace(host_id, resolver, cli, store, forward_identity, None)
 
     assert list(json.loads(headers_file.path.read_text())) == ["*"]
     # A sync is requested only once the connector agrees the share is gone, so
@@ -728,8 +721,6 @@ def _publish_for_test(
         machine_operator=machine_operator,
         grants=grants,
         push_targets=None,
-        workspace_routes=None,
-        share_state_reader=ShareStateReader(),
     )
 
 
@@ -763,7 +754,6 @@ def _migrate_for_test(
         None,
         machine_operator,
         None,
-        ShareStateReader(),
     )
 
 
@@ -947,9 +937,7 @@ def test_publish_workspace_stores_a_document_it_is_given_in_the_same_write_as_sh
     assert len(write_commands) == 1
     assert "share_grants.toml" in write_commands[0]
     assert "data/.secrets/share.env" in write_commands[0]
-    # The identities land before the grants they belong to, and share.env after both.
-    assert write_commands[0].index('mv "$tmp_identities"') < write_commands[0].index('mv "$tmp_grants"')
-    assert write_commands[0].index('mv "$tmp_grants"') < write_commands[0].index('mv "$tmp_env"')
+    assert write_commands[0].index("share_identities.json") < write_commands[0].index("share_grants.toml")
 
 
 def test_publish_workspace_refuses_a_document_it_is_given_before_creating_a_share() -> None:
@@ -1172,8 +1160,6 @@ def _save_grants_for_test(
         service_labels={},
         identity_cache=None,
         push_targets=None,
-        routes=None,
-        share_state_reader=ShareStateReader(),
     )
 
 
@@ -1233,8 +1219,6 @@ def test_save_grants_writes_what_it_knows_of_the_grantees_beside_the_document(tm
         service_labels={},
         identity_cache=IdentityCache(path=tmp_path / "identity_cache.json"),
         push_targets=None,
-        routes=None,
-        share_state_reader=ShareStateReader(),
     )
 
     write_command = [call for call in caller.calls if call and call[0] == "exec"][1][2]
@@ -1242,7 +1226,7 @@ def test_save_grants_writes_what_it_knows_of_the_grantees_beside_the_document(tm
         {"user-gleb": IdentityRecord(user_id="user-gleb", email="gleb@example.com", display_name=None)}
     )
     assert base64.b64encode(expected.encode()).decode("ascii") in write_command
-    assert write_command.index('mv "$tmp_identities"') < write_command.index('mv "$tmp_grants"')
+    assert write_command.index("share_identities.json") < write_command.index("share_grants.toml")
     assert document["identities"] == {
         "user-gleb": {
             "user_id": "user-gleb",
@@ -1352,8 +1336,6 @@ def test_save_grants_reports_the_identities_the_push_answered_and_caches_them(tm
         service_labels={},
         identity_cache=cache,
         push_targets=None,
-        routes=None,
-        share_state_reader=ShareStateReader(),
     )
     second = _save_grants_with_cli(
         host_id,
@@ -1364,8 +1346,6 @@ def test_save_grants_reports_the_identities_the_push_answered_and_caches_them(tm
         service_labels={},
         identity_cache=cache,
         push_targets=None,
-        routes=None,
-        share_state_reader=ShareStateReader(),
     )
 
     assert first["identities"]["user-gleb"]["display_name"] == "Gleb"
@@ -1376,14 +1356,15 @@ def test_save_grants_reports_the_identities_the_push_answered_and_caches_them(tm
 # The grants push behind every save while published (specs/inviting-granted-visitors/spec.md, P7)
 
 
-def test_publish_pushes_the_document_as_its_last_step(tmp_path: Path) -> None:
-    workspace = make_share_workspace(
-        tmp_path / "workspace",
+def test_publish_pushes_the_document_as_its_last_step() -> None:
+    cli = SucceedingCreateShareCli(connector_url=FAKE_CONNECTOR_URL)
+    caller = cli.mngr_caller
+    assert isinstance(caller, RecordingMngrCaller)
+    caller.result = make_share_probe_result(
         is_gateway_present=True,
+        is_share_env_present=False,
         grants_toml_text='[workspace]\nemails = ["friend@example.com"]\n',
-        share_env_text=None,
     )
-    cli = SucceedingCreateShareCli(connector_url=FAKE_CONNECTOR_URL, mngr_caller=workspace)
     host_id = "host-" + "d" * 32
 
     document = _publish_workspace_with_cli(
@@ -1401,8 +1382,6 @@ def test_publish_pushes_the_document_as_its_last_step(tmp_path: Path) -> None:
         machine_operator=None,
         grants=None,
         push_targets=None,
-        workspace_routes=None,
-        share_state_reader=ShareStateReader(),
     )
 
     assert document["grants_synced"] is True
@@ -1411,11 +1390,7 @@ def test_publish_pushes_the_document_as_its_last_step(tmp_path: Path) -> None:
     assert (account, pushed_host_id) == ("owner@example.com", host_id)
     assert pushed["workspace"]["emails"] == ["friend@example.com"]
     # The connector mirrors the grantees from the push: no launch of its own for them.
-    assert not any("set-grantees" in argv or "contacts" in argv for argv in workspace.calls)
-    # The document the workspace held is left as it was: publishing grants nobody new.
-    assert (workspace.work_dir / "data/.secrets/share_grants.toml").read_text() == (
-        '[workspace]\nemails = ["friend@example.com"]\n'
-    )
+    assert not any("set-grantees" in argv or "contacts" in argv for argv in caller.calls)
 
 
 def test_save_while_published_pushes_the_saved_document_and_reports_a_failed_push() -> None:
@@ -1480,8 +1455,6 @@ def test_pushes_carry_the_targets_and_workspace_name_a_recipients_listing_needs(
         machine_operator=None,
         grants=None,
         push_targets=push_targets,
-        workspace_routes=None,
-        share_state_reader=ShareStateReader(),
     )
     caller.result = make_share_probe_result(is_gateway_present=True, is_share_env_present=True)
     _save_grants_with_cli(
@@ -1493,8 +1466,6 @@ def test_pushes_carry_the_targets_and_workspace_name_a_recipients_listing_needs(
         service_labels={"system_interface": "shell-r4nd"},
         identity_cache=None,
         push_targets=push_targets,
-        routes=None,
-        share_state_reader=ShareStateReader(),
     )
 
     pushed_documents = [pushed for _account, _host, pushed in cli.pushed_grants_documents]
@@ -1541,8 +1512,6 @@ def test_save_grants_raises_the_connectors_refusal_as_the_desktops_own(tmp_path:
             service_labels={},
             identity_cache=IdentityCache(path=tmp_path / "identity_cache.json"),
             push_targets=None,
-            routes=None,
-            share_state_reader=ShareStateReader(),
         )
 
     assert [(entry.scope, entry.kind, entry.value) for entry in refused.value.refusals] == [
@@ -1607,7 +1576,6 @@ def test_a_save_runs_the_probe_and_the_write_commands_and_calls_no_route_of_the_
         identity_cache=None,
         push_targets=None,
         routes=bind_workspace_routes(routes, _ROUTED_AGENT_ID),
-        share_state_reader=ShareStateReader(),
     )
 
     assert workspace_route_requests(requests) == []
@@ -1628,7 +1596,7 @@ def test_get_sharing_reads_the_grants_by_the_command_and_calls_no_route_of_the_w
     host_id, resolver, (cli, store) = _unpublished_workspace_for_test(tmp_path, caller)
     requests, routes = _workspace_serving_the_sharing_routes()
 
-    document = get_sharing(host_id, resolver, cli, store, None, None, None, None, routes, ShareStateReader(), None)
+    document = get_sharing(host_id, resolver, cli, store, None, None, None, None, routes)
 
     assert document["grants"]["workspace"]["emails"] == ["friend@example.com"]
     assert workspace_route_requests(requests) == []
@@ -1642,7 +1610,7 @@ def test_get_local_sharing_reads_the_grants_by_the_command_and_calls_no_route_of
     host_id, resolver, (cli, store) = _unpublished_workspace_for_test(tmp_path, caller)
     requests, routes = _workspace_serving_the_sharing_routes()
 
-    document = get_local_sharing(host_id, resolver, cli, store, None, routes, ShareStateReader())
+    document = get_local_sharing(host_id, resolver, cli, store, None, routes)
 
     assert document["grants"]["workspace"]["emails"] == ["friend@example.com"]
     assert workspace_route_requests(requests) == []
@@ -1672,7 +1640,6 @@ def _publish_routed_workspace(cli: ImbueCloudCli, handler: ForwardHandler) -> di
         grants=None,
         push_targets=None,
         workspace_routes=make_fake_workspace_routes_client(handler),
-        share_state_reader=ShareStateReader(),
     )
 
 
@@ -1779,7 +1746,7 @@ def test_get_sharing_refuses_a_workspace_that_is_too_new_and_reads_nothing_from_
     requests, routes = too_new_workspace_routes_client()
 
     with pytest.raises(SharingError) as raised:
-        get_sharing(host_id, resolver, cli, store, None, None, None, None, routes, ShareStateReader(), None)
+        get_sharing(host_id, resolver, cli, store, None, None, None, None, routes)
 
     _assert_refused_as_too_new(raised)
     assert workspace_route_requests(requests) == []
@@ -1793,7 +1760,7 @@ def test_get_local_sharing_refuses_a_workspace_that_is_too_new_and_reads_nothing
     requests, routes = too_new_workspace_routes_client()
 
     with pytest.raises(SharingError) as raised:
-        get_local_sharing(host_id, resolver, cli, store, None, routes, ShareStateReader())
+        get_local_sharing(host_id, resolver, cli, store, None, routes)
 
     _assert_refused_as_too_new(raised)
     assert workspace_route_requests(requests) == []
@@ -1825,7 +1792,6 @@ def test_publish_workspace_refuses_a_workspace_that_is_too_new_before_creating_a
             grants=None,
             push_targets=None,
             workspace_routes=routes,
-            share_state_reader=ShareStateReader(),
         )
 
     _assert_refused_as_too_new(raised)
@@ -1853,7 +1819,6 @@ def test_save_grants_refuses_a_workspace_that_is_too_new_and_writes_nothing() ->
             identity_cache=None,
             push_targets=None,
             routes=bind_workspace_routes(routes, agent_id),
-            share_state_reader=ShareStateReader(),
         )
 
     _assert_refused_as_too_new(raised)
@@ -1871,7 +1836,7 @@ def test_unpublish_workspace_refuses_a_workspace_that_is_too_new_and_leaves_its_
     requests, routes = too_new_workspace_routes_client()
 
     with pytest.raises(SharingError) as raised:
-        unpublish_workspace(host_id, resolver, cli, store, None, None, routes, ShareStateReader())
+        unpublish_workspace(host_id, resolver, cli, store, None, None, routes)
 
     _assert_refused_as_too_new(raised)
     assert caller.calls == []
@@ -2021,7 +1986,7 @@ def test_unpublish_closes_the_signed_listener_before_it_asks_the_connector_for_a
     shares_held_by_then: list[dict[str, str]] = []
     operator.on_web_access = lambda: shares_held_by_then.append(dict(cli.shares_by_account["rec@example.com"]))
 
-    unpublish_workspace(host_id, resolver, cli, store, None, operator, None, ShareStateReader())
+    unpublish_workspace(host_id, resolver, cli, store, None, operator)
 
     assert operator.web_access_calls == [(agent_id, False)]
     assert shares_held_by_then == [{host_id: "active"}]
@@ -2034,7 +1999,7 @@ def test_an_unpublish_the_connector_fails_still_leaves_the_signed_listener_close
     operator = _recording_operator(tmp_path / "latchkey")
 
     with pytest.raises(SharingError):
-        unpublish_workspace(host_id, resolver, cli, store, None, operator, None, ShareStateReader())
+        unpublish_workspace(host_id, resolver, cli, store, None, operator)
 
     assert operator.web_access_calls == [(agent_id, False)]
     assert cli.deleted_share_host_ids == []
@@ -2045,236 +2010,7 @@ def test_an_unpublish_whose_signed_listener_cannot_be_closed_is_still_an_unpubli
     operator = _recording_operator(tmp_path / "latchkey")
     operator.web_access_refusal = "the machine could not be reached"
 
-    unpublish_workspace(host_id, resolver, cli, store, None, operator, None, ShareStateReader())
+    unpublish_workspace(host_id, resolver, cli, store, None, operator)
 
     assert operator.web_access_calls == [(agent_id, False)]
-    assert cli.deleted_share_host_ids == [host_id]
-
-
-# Saving and publishing over the share state this app last knew the workspace in
-
-_KNOWN_HOST_ID = "host-" + "e" * 32
-_KNOWN_AGENT_ADDRESS = "agent-" + "f" * 32
-_FRIEND_TOML = render_grants_toml({"users": [], "emails": ["friend-4401@example.com"], "email_domains": []}, {})
-_FRIEND_AND_GRANTEE = SharingGrantsDocument(
-    workspace=SharingGrantList(emails=("friend-4401@example.com", "grantee-5510@example.com"))
-)
-
-
-def _workspace_and_cli(
-    tmp_path: Path, *, grants_toml_text: str | None, is_share_env_present: bool
-) -> tuple[WorkspaceDirectoryMngrCaller, SucceedingCreateShareCli]:
-    workspace = make_share_workspace(
-        tmp_path / "workspace",
-        is_gateway_present=True,
-        grants_toml_text=grants_toml_text,
-        share_env_text="export SHARE_WORKSPACE_DOMAIN=x\n" if is_share_env_present else None,
-    )
-    cli = SucceedingCreateShareCli(connector_url=FAKE_CONNECTOR_URL, mngr_caller=workspace)
-    if is_share_env_present:
-        cli.add_share("owner@example.com", _KNOWN_HOST_ID)
-    return workspace, cli
-
-
-def _save_over_known_state(
-    cli: ImbueCloudCli, grants: SharingGrantsDocument, share_state_reader: ShareStateReader
-) -> dict[str, Any]:
-    return _save_grants_with_cli(
-        _KNOWN_HOST_ID,
-        _KNOWN_AGENT_ADDRESS,
-        grants,
-        cli,
-        "owner@example.com",
-        service_labels={},
-        identity_cache=None,
-        push_targets=None,
-        routes=None,
-        share_state_reader=share_state_reader,
-    )
-
-
-def _grants_file_text(workspace: WorkspaceDirectoryMngrCaller) -> str:
-    return (workspace.work_dir / "data" / ".secrets" / "share_grants.toml").read_text()
-
-
-def test_a_save_over_the_document_this_app_last_read_is_one_exec(tmp_path: Path) -> None:
-    workspace, cli = _workspace_and_cli(tmp_path, grants_toml_text=_FRIEND_TOML, is_share_env_present=True)
-    reader = ShareStateReader()
-    reader.read(_KNOWN_AGENT_ADDRESS, workspace)
-    execs_before = len(workspace.exec_commands)
-
-    document = _save_over_known_state(cli, _FRIEND_AND_GRANTEE, reader)
-
-    assert len(workspace.exec_commands) - execs_before == 1
-    assert _grants_file_text(workspace) == render_grants_document_toml(_FRIEND_AND_GRANTEE)
-    assert document["grants"]["workspace"]["emails"] == ["friend-4401@example.com", "grantee-5510@example.com"]
-    assert document["enabled"] is True
-    assert len(cli.pushed_grants_documents) == 1
-
-
-def test_a_save_after_the_workspace_changed_its_document_checks_and_writes_against_the_new_one(
-    tmp_path: Path,
-) -> None:
-    workspace, cli = _workspace_and_cli(tmp_path, grants_toml_text=_FRIEND_TOML, is_share_env_present=False)
-    reader = ShareStateReader()
-    reader.read(_KNOWN_AGENT_ADDRESS, workspace)
-    # The gateway upgrades the invite on the friend's first visit, after the page read the document.
-    upgraded_toml = render_grants_toml({"users": ["user-4401"], "emails": [], "email_domains": []}, {})
-    (workspace.work_dir / "data" / ".secrets" / "share_grants.toml").write_text(upgraded_toml)
-    execs_before = len(workspace.exec_commands)
-
-    document = _save_over_known_state(cli, _FRIEND_AND_GRANTEE, reader)
-
-    # The first exec found the document changed and wrote nothing; the second wrote what the page asked for.
-    assert len(workspace.exec_commands) - execs_before == 2
-    assert _grants_file_text(workspace) == render_grants_document_toml(_FRIEND_AND_GRANTEE)
-    assert document["grants"]["workspace"]["emails"] == ["friend-4401@example.com", "grantee-5510@example.com"]
-    known = reader.known_state(_KNOWN_AGENT_ADDRESS)
-    assert known is not None and known.state.grants_toml_text == render_grants_document_toml(_FRIEND_AND_GRANTEE)
-
-
-def test_a_save_the_rules_refuse_against_the_known_document_is_refused_against_a_fresh_read(
-    tmp_path: Path,
-) -> None:
-    workspace, cli = _workspace_and_cli(tmp_path, grants_toml_text=_FRIEND_TOML, is_share_env_present=False)
-    reader = ShareStateReader()
-    reader.read(_KNOWN_AGENT_ADDRESS, workspace)
-    execs_before = len(workspace.exec_commands)
-
-    with pytest.raises(GrantsRefusedError) as refused:
-        _save_over_known_state(
-            cli, SharingGrantsDocument(workspace=SharingGrantList(email_domains=("gmail.com",))), reader
-        )
-
-    assert [refusal.value for refusal in refused.value.refusals] == ["gmail.com"]
-    # The refusal stands on a read of the workspace as it is now.
-    assert len(workspace.exec_commands) - execs_before == 1
-    assert not any(is_share_grants_written_by(command) for command in workspace.exec_commands)
-    assert _grants_file_text(workspace) == _FRIEND_TOML
-
-
-def test_a_save_to_a_workspace_stopped_since_it_was_read_is_refused_as_unreachable_and_starts_nothing(
-    tmp_path: Path,
-) -> None:
-    workspace, cli = _workspace_and_cli(tmp_path, grants_toml_text=_FRIEND_TOML, is_share_env_present=False)
-    reader = ShareStateReader()
-    reader.read(_KNOWN_AGENT_ADDRESS, workspace)
-    workspace.is_stopped = True
-
-    with pytest.raises(SharingError) as raised:
-        _save_over_known_state(cli, _FRIEND_AND_GRANTEE, reader)
-
-    assert raised.value.reason is SharingFailureReason.WORKSPACE_UNREACHABLE
-    assert workspace.is_stopped is True
-    assert _grants_file_text(workspace) == _FRIEND_TOML
-
-
-def _publish_over_known_state(cli: ImbueCloudCli, share_state_reader: ShareStateReader) -> dict[str, Any]:
-    return _publish_workspace_with_cli(
-        _KNOWN_HOST_ID,
-        AgentId(_KNOWN_AGENT_ADDRESS),
-        _KNOWN_AGENT_ADDRESS,
-        cli,
-        "owner@example.com",
-        _client_env_config(),
-        is_cloud_row=True,
-        service_labels={},
-        identity_cache=None,
-        forward_identity=None,
-        owner_account=None,
-        machine_operator=None,
-        grants=None,
-        push_targets=None,
-        workspace_routes=None,
-        share_state_reader=share_state_reader,
-    )
-
-
-@pytest.mark.parametrize(
-    ("grants_toml_text", "expected_grants_toml"),
-    [(None, render_grants_toml({}, {})), (_FRIEND_TOML, _FRIEND_TOML)],
-    ids=["seeds-an-empty-document", "keeps-the-one-there"],
-)
-def test_a_publish_right_after_the_page_read_the_workspace_writes_it_once_and_reads_nothing_first(
-    tmp_path: Path, grants_toml_text: str | None, expected_grants_toml: str
-) -> None:
-    workspace, cli = _workspace_and_cli(tmp_path, grants_toml_text=grants_toml_text, is_share_env_present=False)
-    reader = ShareStateReader()
-    reader.read(_KNOWN_AGENT_ADDRESS, workspace)
-    execs_before = len(workspace.exec_commands)
-
-    document = _publish_over_known_state(cli, reader)
-
-    assert len(workspace.exec_commands) - execs_before == 1
-    assert is_share_env_written_by(workspace.exec_commands[-1])
-    assert (
-        "export SHARE_RELAY_TOKEN=relay-token-xyz\n"
-        in (workspace.work_dir / "data" / ".secrets" / "share.env").read_text()
-    )
-    assert _grants_file_text(workspace) == expected_grants_toml
-    assert document["enabled"] is True
-    [(_account, _host_id, pushed)] = cli.pushed_grants_documents
-    assert pushed["workspace"] == document["grants"]["workspace"]
-    known = reader.known_state(_KNOWN_AGENT_ADDRESS)
-    assert known is not None and known.state.has_share_env is True
-
-
-def test_a_publish_keeps_a_document_that_appeared_after_the_page_read_the_workspace(tmp_path: Path) -> None:
-    workspace, cli = _workspace_and_cli(tmp_path, grants_toml_text=None, is_share_env_present=False)
-    reader = ShareStateReader()
-    reader.read(_KNOWN_AGENT_ADDRESS, workspace)
-    (workspace.work_dir / "data" / ".secrets" / "share_grants.toml").write_text(_FRIEND_TOML)
-
-    document = _publish_over_known_state(cli, reader)
-
-    assert _grants_file_text(workspace) == _FRIEND_TOML
-    assert document["grants"]["workspace"]["emails"] == ["friend-4401@example.com"]
-
-
-def test_a_publish_reads_the_workspace_first_once_what_this_app_knows_of_it_is_a_minute_old(tmp_path: Path) -> None:
-    workspace, cli = _workspace_and_cli(tmp_path, grants_toml_text=None, is_share_env_present=False)
-    now = [1000.0]
-    reader = ShareStateReader(clock=lambda: now[0])
-    reader.read(_KNOWN_AGENT_ADDRESS, workspace)
-    now[0] = 1061.0
-    execs_before = len(workspace.exec_commands)
-
-    _publish_over_known_state(cli, reader)
-
-    commands = workspace.exec_commands[execs_before:]
-    assert len(commands) == 2
-    assert not is_share_env_written_by(commands[0])
-    assert is_share_env_written_by(commands[1])
-
-
-def test_an_unpublish_clears_and_reads_the_workspace_back_in_one_exec(tmp_path: Path) -> None:
-    workspace = make_share_workspace(
-        tmp_path / "workspace",
-        is_gateway_present=True,
-        grants_toml_text=_FRIEND_TOML,
-        share_env_text="export SHARE_WORKSPACE_DOMAIN=x\n",
-    )
-    host_id, resolver, (cli, store) = _unpublished_workspace_for_test(tmp_path, workspace)
-    cli.add_share("owner@example.com", host_id)
-
-    state_after_clear = unpublish_workspace(host_id, resolver, cli, store, None, None, None, ShareStateReader())
-
-    assert len(workspace.exec_commands) == 1
-    assert state_after_clear == ShareAgentProbe(has_gateway=True, has_share_env=False, grants_toml_text=_FRIEND_TOML)
-    assert not (workspace.work_dir / "data" / ".secrets" / "share.env").exists()
-    assert cli.deleted_share_host_ids == [host_id]
-
-
-def test_an_unpublish_of_a_workspace_that_cannot_be_reached_reports_nothing_read_back(tmp_path: Path) -> None:
-    workspace = make_share_workspace(
-        tmp_path / "workspace", is_gateway_present=True, grants_toml_text=_FRIEND_TOML, share_env_text="export X=1\n"
-    )
-    workspace.is_stopped = True
-    host_id, resolver, (cli, store) = _unpublished_workspace_for_test(tmp_path, workspace)
-    cli.add_share("owner@example.com", host_id)
-
-    state_after_clear = unpublish_workspace(host_id, resolver, cli, store, None, None, None, ShareStateReader())
-
-    # The share is still deleted at the connector.
-    assert state_after_clear is None
     assert cli.deleted_share_host_ids == [host_id]

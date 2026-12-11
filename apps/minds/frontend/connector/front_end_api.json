@@ -496,7 +496,7 @@
                 "type": "null"
               }
             ],
-            "description": "The release channel whose web create pin (``<channel>-web-create.json`` on the tier's update feed) selects the template tag to lease: the web user's own choice from the chrome's Settings. Unset or unknown means stable.",
+            "description": "The release channel whose web pin (``<channel>-web.json`` on the tier's update feed) selects the template tag to lease: the web user's own choice from the chrome's Settings. Unset or unknown means stable.",
             "title": "Channel"
           },
           "color": {
@@ -1469,70 +1469,6 @@
         "title": "MobileAccessLinkResponse",
         "type": "object"
       },
-      "MyReferrals": {
-        "description": "The caller's referrals, as Studio's Account settings show them.",
-        "properties": {
-          "has_unseen_referrals": {
-            "description": "Whether referrals were granted since the caller last looked, which Studio announces in its menu bar; false while they are paused",
-            "title": "Has Unseen Referrals",
-            "type": "boolean"
-          },
-          "link_url": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The caller's referral link; null when staff never granted them referrals",
-            "title": "Link Url"
-          },
-          "paused_message": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The sentence to show in place of the referrals while they are paused for the tier or for the caller (their link admits no one meanwhile); null when they are not paused",
-            "title": "Paused Message"
-          },
-          "remaining_referrals": {
-            "description": "How many more people can sign up through the link",
-            "title": "Remaining Referrals",
-            "type": "integer"
-          },
-          "requested_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "When the caller asked for referrals, until staff grant them; a declined request still reads as requested",
-            "title": "Requested At"
-          },
-          "used_referrals": {
-            "description": "How many people have signed up through it",
-            "title": "Used Referrals",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "remaining_referrals",
-          "used_referrals",
-          "has_unseen_referrals"
-        ],
-        "title": "MyReferrals",
-        "type": "object"
-      },
       "NotificationPreferences": {
         "additionalProperties": false,
         "description": "The channels one account accepts notifications on.",
@@ -2021,27 +1957,6 @@
           "created_at"
         ],
         "title": "RepositoryInfo",
-        "type": "object"
-      },
-      "RequestReferralsBody": {
-        "properties": {
-          "note": {
-            "default": "",
-            "description": "An optional note for staff, such as who the referrals are for",
-            "maxLength": 1000,
-            "title": "Note",
-            "type": "string"
-          },
-          "requested_referrals": {
-            "default": 5,
-            "description": "How many referrals the caller asks for (5 unless chosen)",
-            "maximum": 100.0,
-            "minimum": 1.0,
-            "title": "Requested Referrals",
-            "type": "integer"
-          }
-        },
-        "title": "RequestReferralsBody",
         "type": "object"
       },
       "ResizeMachineRequest": {
@@ -4332,179 +4247,6 @@
           }
         },
         "summary": "Set My Notification Preferences",
-        "tags": [
-          "client-api"
-        ]
-      }
-    },
-    "/accounts/me/referrals": {
-      "get": {
-        "description": "The caller's referral link, how many referrals are left on it, and any open request for more.",
-        "operationId": "get_my_referrals",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/MyReferrals"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
-                }
-              }
-            },
-            "description": "Unprocessable Entity"
-          },
-          "4XX": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ClientApiError"
-                }
-              }
-            },
-            "description": "Client Error"
-          },
-          "5XX": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ClientApiError"
-                }
-              }
-            },
-            "description": "Server Error"
-          }
-        },
-        "summary": "Get My Referrals",
-        "tags": [
-          "client-api"
-        ]
-      }
-    },
-    "/accounts/me/referrals/requests": {
-      "post": {
-        "description": "Ask staff for referrals, saying how many and an optional note; asking again while a request is open changes nothing.",
-        "operationId": "request_more_referrals",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/RequestReferralsBody"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "title": "Body"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/MyReferrals"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
-                }
-              }
-            },
-            "description": "Unprocessable Entity"
-          },
-          "4XX": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ClientApiError"
-                }
-              }
-            },
-            "description": "Client Error"
-          },
-          "5XX": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ClientApiError"
-                }
-              }
-            },
-            "description": "Server Error"
-          }
-        },
-        "summary": "Request More Referrals",
-        "tags": [
-          "client-api"
-        ]
-      }
-    },
-    "/accounts/me/referrals/seen": {
-      "post": {
-        "description": "Record that the caller opened their referrals, which stops Studio announcing them.",
-        "operationId": "mark_my_referrals_seen",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/MyReferrals"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ClientApiInvalidRequestError"
-                }
-              }
-            },
-            "description": "Unprocessable Entity"
-          },
-          "4XX": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ClientApiError"
-                }
-              }
-            },
-            "description": "Client Error"
-          },
-          "5XX": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ClientApiError"
-                }
-              }
-            },
-            "description": "Server Error"
-          }
-        },
-        "summary": "Mark My Referrals Seen",
         "tags": [
           "client-api"
         ]

@@ -25,7 +25,6 @@ from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCli
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCliError
 from imbue.minds.desktop_client.latchkey.machine_operations import MachineOperator
 from imbue.minds.desktop_client.session_store import MultiAccountSessionStore
-from imbue.minds.desktop_client.share_materials_injection import ShareStateReader
 from imbue.minds.desktop_client.share_materials_injection import clear_share_publication_from_agent
 from imbue.minds.desktop_client.sharing_handler import LISTED_SHARE_STATES
 from imbue.minds.desktop_client.sharing_handler import describe_connector_failure
@@ -68,8 +67,7 @@ def stop_sharing_hosted_workspace(
     backend_resolver: BackendResolverInterface,
     forward_identity: ForwardIdentityPublisher | None,
     machine_operator: MachineOperator | None,
-    workspace_routes: WorkspaceRoutesClient | None,
-    share_state_reader: ShareStateReader,
+    workspace_routes: WorkspaceRoutesClient | None = None,
 ) -> bool:
     """Unpublish the workspace this device runs on ``host_id`` for the account; False when it runs none there.
 
@@ -85,14 +83,7 @@ def stop_sharing_hosted_workspace(
     if not _is_hosted_here_by_account(host_id, account_email, session_store, backend_resolver):
         return False
     unpublish_workspace(
-        host_id,
-        backend_resolver,
-        cli,
-        session_store,
-        forward_identity,
-        machine_operator,
-        workspace_routes,
-        share_state_reader,
+        host_id, backend_resolver, cli, session_store, forward_identity, machine_operator, workspace_routes
     )
     return True
 

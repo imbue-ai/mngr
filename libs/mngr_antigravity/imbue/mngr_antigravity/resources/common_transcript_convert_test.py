@@ -26,7 +26,9 @@ from imbue.mngr_antigravity.resources.testing import generator_metadata_blob as 
 from imbue.mngr_antigravity.resources.testing import generic_tool_event as _generic_tool
 from imbue.mngr_antigravity.resources.testing import generic_tool_step as _generic_tool_step
 from imbue.mngr_antigravity.resources.testing import make_agent_conversation as _setup
+from imbue.mngr_antigravity.resources.testing import make_conversation_db as _make_db
 from imbue.mngr_antigravity.resources.testing import planner_response_event as _planner_response
+from imbue.mngr_antigravity.resources.testing import trajectory_metadata_blob as _traj_meta
 from imbue.mngr_antigravity.resources.testing import transcript_event as _make_event
 from imbue.mngr_antigravity.resources.testing import user_input_event as _user_input
 from imbue.mngr_antigravity.resources.testing import user_step as _user_step
@@ -663,3 +665,174 @@ def test_sqlite_decode_through_atif_trajectory_build_round_trips_tools_model_and
         ("call_1", False, "Command exited with code 0.\n\nCommand output:\nNONCE-7\n"),
         ("call_2", True, "file does not exist"),
     ]
+
+
+def test_sidechain_steps_and_observations_carry_is_sidechain_without_corrupting_root_pairing(tmp_path: Path) -> None:
+    in_f, out_f = tmp_path / "in.jsonl", tmp_path / "out.jsonl"
+    root = "11111111-1111-1111-1111-111111111111"
+    sub = "22222222-2222-2222-2222-222222222222"
+    _write(
+        in_f,
+        [
+            _user_input(root, 0, "make a recipe logo"),
+            _planner_response(
+                root,
+                1,
+                text="calling image generator",
+                tool_calls=[{"name": "invoke_subagent", "args": '{"TypeName":"image-generator"}'}],
+                model_name="gemini-4-neon",
+                reasoning_effort="high",
+            ),
+            # Subagent interleaves a user step, tool call, observation, and final reply before root's result arrives.
+            _user_input(sub, 0, "draw logo", is_sidechain=True, parent_conv_id=root),
+            _planner_response(
+                sub,
+                1,
+                text="drawing",
+                tool_calls=[{"id": "sub_call_1", "name": "generate_image", "args": '{"prompt":"logo"}'}],
+                model_name="gemini-3.8-flash",
+                is_sidechain=True,
+                parent_conv_id=root,
+            ),
+            _generic_tool(
+                sub,
+                2,
+                "saved /tmp/logo.png",
+                call_id="sub_call_1",
+                tool_name="generate_image",
+                is_sidechain=True,
+                parent_conv_id=root,
+            ),
+            _planner_response(
+                sub,
+                3,
+                text="I have generated the image and notified the caller agent.",
+                model_name="gemini-3.8-flash",
+                is_sidechain=True,
+                parent_conv_id=root,
+            ),
+            # Root's call-id-less CODE_ACTION must still pair with root's pending invoke_subagent call.
+            _code_action(root, 2, "subagent finished"),
+        ],
+    )
+    common_transcript_convert.convert(str(in_f), str(out_f))
+    _assert_all_conform(_records(out_f))
+
+    steps = _steps(out_f)
+    assert len(steps) == 5
+    root_user, root_agent, sub_user, sub_call_step, sub_reply_step = steps
+    assert "is_sidechain" not in root_user["extra"]
+    assert "is_sidechain" not in root_agent["extra"]
+    for step in (sub_user, sub_call_step, sub_reply_step):
+        assert step["extra"]["is_sidechain"] is True
+        assert step["extra"]["parent_conversation_id"] == root
+
+    sub_obs, root_obs = _observations(out_f)
+    assert sub_obs["results"][0]["source_call_id"] == "sub_call_1"
+    assert sub_obs["results"][0]["extra"]["is_sidechain"] is True
+    assert sub_obs["results"][0]["extra"]["parent_conversation_id"] == root
+
+    assert root_obs["results"][0]["source_call_id"] == f"{root}-1-tc0"
+    assert root_obs["results"][0]["extra"]["tool_name"] == "invoke_subagent"
+    assert "is_sidechain" not in root_obs["results"][0]["extra"]
+
+
+def test_sqlite_decode_through_atif_trajectory_marks_subagent_sidechain_and_keeps_root_clean(tmp_path: Path) -> None:
+    root_id = "11111111-2222-3333-4444-555555555555"
+    sub_id = "66666666-7777-8888-9999-aaaaaaaaaaaa"
+    state_dir, app_data_dir = _setup(
+        tmp_path,
+        root_id,
+        rows=[
+            (0, 14, 3, _user_step("draw a logo", seconds=1780000000)),
+            (
+                1,
+                15,
+                3,
+                _assistant_step(
+                    "Invoking image-generator.",
+                    tool_calls=(("call_invoke", "invoke_subagent", '{"TypeName":"image-generator"}'),),
+                    seconds=1780000001,
+                ),
+            ),
+            (
+                2,
+                132,
+                3,
+                _generic_tool_step(
+                    "Subagent completed",
+                    call_id="call_invoke",
+                    tool_name="invoke_subagent",
+                    seconds=1780000005,
+                ),
+            ),
+        ],
+        gen_metadata_rows=[
+            (
+                0,
+                _gen_meta(
+                    response_model="gemini-4-neon", model_display_name="Gemini 4 Neon (High)", step_indices=(1,)
+                ),
+            )
+        ],
+        trajectory_metadata=_traj_meta(root_conversation_id=root_id),
+    )
+    _make_db(
+        app_data_dir / "conversations" / f"{sub_id}.db",
+        rows=[
+            (
+                0,
+                15,
+                3,
+                _assistant_step(
+                    "I have generated the image and notified the caller agent.",
+                    seconds=1780000003,
+                ),
+            )
+        ],
+        gen_metadata_rows=[
+            (
+                0,
+                _gen_meta(
+                    response_model="gemini-3.8-flash",
+                    model_display_name="Gemini 3.8 Flash (Medium)",
+                    step_indices=(0,),
+                ),
+            )
+        ],
+        trajectory_metadata=_traj_meta(
+            parent_conversation_id=root_id,
+            root_conversation_id=root_id,
+            subagent_type="image-generator",
+            subagent_role="Image Generator",
+            nesting_depth=1,
+        ),
+    )
+    (state_dir / "antigravity_conversation_ids").write_text(f"{root_id}\n{sub_id}\n")
+
+    assert decode_agy_transcript.run_once(state_dir, app_data_dir) == 4
+    raw_file = state_dir / "logs" / "antigravity_transcript" / "events.jsonl"
+    common_file = tmp_path / "common.jsonl"
+    common_transcript_convert.convert(str(raw_file), str(common_file), agent_id="agent-subagent-roundtrip")
+    _assert_all_conform(_records(common_file))
+
+    parsed = parse_stream_content(common_file.read_text(), "common.jsonl")
+    built = build_trajectory_from_records(
+        parsed,
+        enrichment=TrajectoryEnrichment(
+            agent_name="antigravity",
+            agent_version="1.5.25",
+            session_id="agent-subagent-roundtrip",
+            trajectory_id="traj-subagent-roundtrip",
+        ),
+        subagent_by_call_id={},
+    )
+    assert built.warnings == ()
+    agent_steps = [step for step in built.trajectory.steps if step.source == "agent"]
+    assert len(agent_steps) == 2
+    root_step, sub_step = agent_steps
+    assert root_step.model_name == "gemini-4-neon"
+    assert (root_step.extra or {}).get("is_sidechain") is None
+    assert sub_step.model_name == "gemini-3.8-flash"
+    assert (sub_step.extra or {}).get("is_sidechain") is True
+    assert (sub_step.extra or {}).get("parent_conversation_id") == root_id

@@ -18,8 +18,6 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Changed: `enter` on a running local agent runs `tmux attach` directly, attaching in tens of milliseconds instead of one to two seconds; stopped and remote agents, and any custom connect configuration, still go through `mngr connect`.
 - Changed: The `mngr connect`, `transcript` and `message` commands the board runs address the agent as `<agent_id>@<host_id>.<provider>`, looking it up on that one host.
 - Changed: An antigravity agent held on a tool confirmation dialog shows `WAITING · PERMISSIONS` on the board.
-- Changed: The peek panel reads the agent's transcript in-process instead of running `mngr transcript`, opening in about 0.05 s instead of 1.35 s for a local agent; it ignores `[commands.transcript]` defaults.
-- Changed: A failed peek refresh keeps the last conversation shown and adds a `(refresh failed: <reason>)` line.
 
 ### Fixed
 

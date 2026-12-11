@@ -62,8 +62,7 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion",
-              "google-chat"
+              "notion"
             ]
           }
         }
@@ -5271,8 +5270,7 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion",
-              "google-chat"
+              "notion"
             ]
           }
         },

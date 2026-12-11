@@ -1,5 +1,5 @@
 // An account's settings document at the connector, read and written from the
-// tab: quiet hours, auto-update and its one-time offer's answer,
+// tab: the update window, auto-update and its one-time offer's answer,
 // whether notifications are on, and the keybindings a workspace's apps read.
 //
 // The document is the account's one document of kind `settings`, and its
@@ -321,19 +321,19 @@ export function createWebSettingsDocument(
       if ((start === undefined) !== (end === undefined))
         return refusal(
           HTTP_BAD_REQUEST,
-          "Quiet hours need both a start and an end hour",
+          "The update window needs both its start and end hours",
           "INVALID_WINDOW",
         );
       if (start !== undefined && !(isHour(start) && isHour(end)))
         return refusal(
           HTTP_BAD_REQUEST,
-          "Quiet hours start and end on whole hours from 0 to 23.",
+          "The update window's hours are whole numbers from 0 to 23.",
           "INVALID_WINDOW",
         );
       if (start !== undefined && start === end)
         return refusal(
           HTTP_BAD_REQUEST,
-          "Quiet hours need a start and end that differ.",
+          "The update window needs a start and end that differ.",
           "EMPTY_WINDOW",
         );
       const read = await stored();

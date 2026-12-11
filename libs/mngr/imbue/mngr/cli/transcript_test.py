@@ -1,5 +1,4 @@
 import json
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -14,9 +13,6 @@ from imbue.mngr.api.preservation import PreservationManifest
 from imbue.mngr.api.preservation import PreservationOutcome
 from imbue.mngr.api.preservation import PreservedAgentIdentity
 from imbue.mngr.api.preservation import PreservedItemResult
-from imbue.mngr.api.transcript import _TOOL_OUTPUT_DISPLAY_LIMIT
-from imbue.mngr.api.transcript import format_transcript_human
-from imbue.mngr.api.transcript import read_live_transcript_events
 from imbue.mngr.cli.testing import LEGACY_SAMPLE_TRANSCRIPT_EVENTS
 from imbue.mngr.cli.testing import SAMPLE_ATIF_STREAM_EVENTS
 from imbue.mngr.cli.testing import create_agent_with_events_dir
@@ -24,8 +20,15 @@ from imbue.mngr.cli.testing import create_agent_with_rotated_sample_transcript
 from imbue.mngr.cli.testing import create_agent_with_sample_transcript
 from imbue.mngr.cli.testing import write_common_transcript_events
 from imbue.mngr.cli.transcript import TranscriptCliOptions
+from imbue.mngr.cli.transcript import _REASONING_DISPLAY_LIMIT
+from imbue.mngr.cli.transcript import _TOOL_OUTPUT_DISPLAY_LIMIT
+from imbue.mngr.cli.transcript import _format_event_human
+from imbue.mngr.cli.transcript import _get_event_role
+from imbue.mngr.cli.transcript import _parse_transcript_events
+from imbue.mngr.cli.transcript import _render_content
 from imbue.mngr.cli.transcript import transcript
 from imbue.mngr.config.loader import get_or_create_profile_dir
+from imbue.mngr.errors import MngrError
 from imbue.mngr.interfaces.data_types import FileType
 from imbue.mngr.primitives import AgentAddress
 from imbue.mngr.primitives import AgentId
@@ -35,6 +38,7 @@ from imbue.mngr.primitives import AgentTypeName
 from imbue.mngr.primitives import HostId
 from imbue.mngr.primitives import HostName
 from imbue.mngr.primitives import ProviderInstanceName
+from imbue.mngr.utils.testing import capture_loguru
 from imbue.mngr.utils.toml_config import load_config_file_tomlkit
 from imbue.mngr.utils.toml_config import save_config_file
 
@@ -104,6 +108,11 @@ def _make_transcript_opts(
     )
 
 
+# =============================================================================
+# TranscriptCliOptions tests
+# =============================================================================
+
+
 def test_transcript_cli_options_can_be_constructed() -> None:
     opts = _make_transcript_opts()
     assert opts.target == AgentAddress(agent=AgentName("my-agent"))
@@ -127,6 +136,144 @@ def test_transcript_cli_options_with_head() -> None:
     assert opts.head == 5
 
 
+# =============================================================================
+# _get_event_role tests
+# =============================================================================
+
+
+def test_get_event_role_maps_atif_records() -> None:
+    assert _get_event_role({"type": "step", "source": "user"}) == "user"
+    assert _get_event_role({"type": "step", "source": "agent"}) == "agent"
+    assert _get_event_role({"type": "step", "source": "system"}) == "system"
+    assert _get_event_role({"type": "observation", "results": []}) == "tool"
+    assert _get_event_role({"type": "header", "schema_version": "ATIF-v1.7"}) is None
+
+
+def test_get_event_role_returns_none_for_unknown_type() -> None:
+    assert _get_event_role({"type": "something_else"}) is None
+
+
+def test_get_event_role_returns_none_for_empty_event() -> None:
+    assert _get_event_role({}) is None
+
+
+# =============================================================================
+# _parse_transcript_events tests
+# =============================================================================
+
+
+def _parse_events(content: str, roles: tuple[str, ...] = ()) -> list[dict[str, Any]]:
+    return _parse_transcript_events(
+        content,
+        roles=roles,
+        source_description="transcript file 'events.jsonl' for agent 'test-agent'",
+    )
+
+
+def _user_step_line(message: str) -> str:
+    return json.dumps({"type": "step", "source": "user", "message": message})
+
+
+def _agent_step_line(message: str) -> str:
+    return json.dumps({"type": "step", "source": "agent", "message": message})
+
+
+def test_parse_transcript_events_parses_jsonl_lines() -> None:
+    content = _user_step_line("hello") + "\n" + _agent_step_line("hi") + "\n"
+    events = _parse_events(content)
+    assert [event["source"] for event in events] == ["user", "agent"]
+
+
+def test_parse_transcript_events_filters_by_role() -> None:
+    content = (
+        _user_step_line("hello")
+        + "\n"
+        + _agent_step_line("hi")
+        + "\n"
+        + json.dumps({"type": "observation", "results": [{"source_call_id": "c1", "content": "ok"}]})
+        + "\n"
+    )
+    events = _parse_events(content, roles=("user",))
+    assert len(events) == 1
+    assert events[0]["message"] == "hello"
+
+
+def test_parse_transcript_events_filters_multiple_roles() -> None:
+    content = (
+        _user_step_line("hello")
+        + "\n"
+        + _agent_step_line("hi")
+        + "\n"
+        + json.dumps({"type": "observation", "results": [{"source_call_id": "c1", "content": "ok"}]})
+        + "\n"
+    )
+    events = _parse_events(content, roles=("user", "tool"))
+    assert [event["type"] for event in events] == ["step", "observation"]
+
+
+def test_parse_transcript_events_skips_blank_lines() -> None:
+    content = "\n\n" + _user_step_line("hello") + "\n\n"
+    assert len(_parse_events(content)) == 1
+
+
+def test_parse_transcript_events_skips_malformed_json() -> None:
+    content = "not json\n" + _user_step_line("hello") + "\n"
+    # Mid-file malformed lines now emit a logger.warning; absorb it so it doesn't
+    # leak to uncaptured output. The dedicated mid-file warning test asserts on it.
+    with capture_loguru(level="WARNING"):
+        events = _parse_events(content)
+    assert len(events) == 1
+
+
+def test_parse_transcript_events_warns_on_mid_file_corruption() -> None:
+    content = _user_step_line("hello") + "\n" + "this is not json {{{\n" + _agent_step_line("hi") + "\n"
+    with capture_loguru(level="WARNING") as log_output:
+        events = _parse_events(content)
+    assert len(events) == 2
+    assert "Skipped corrupt JSONL line" in log_output.getvalue()
+
+
+def test_parse_transcript_events_silent_on_partial_last_line() -> None:
+    content = _user_step_line("hello") + "\nincomplete{"
+    with capture_loguru(level="WARNING") as log_output:
+        events = _parse_events(content)
+    assert len(events) == 1
+    assert log_output.getvalue() == ""
+
+
+def test_parse_transcript_events_warns_when_a_role_filter_matches_nothing() -> None:
+    content = _user_step_line("hello") + "\n"
+    with capture_loguru(level="WARNING") as log_output:
+        events = _parse_events(content, roles=("assistant",))
+    assert events == []
+    assert "--role assistant" in log_output.getvalue()
+    assert "user, agent, system, tool" in log_output.getvalue()
+
+
+def test_parse_transcript_events_rejects_an_old_format_stream() -> None:
+    content = "\n".join(json.dumps(event) for event in LEGACY_SAMPLE_TRANSCRIPT_EVENTS) + "\n"
+
+    with pytest.raises(MngrError) as exc_info:
+        _parse_events(content)
+
+    assert "agent 'test-agent'" in str(exc_info.value)
+    assert "pre-ATIF" in str(exc_info.value)
+
+
+def test_parse_transcript_events_rejects_an_old_format_stream_even_when_filtering() -> None:
+    # The role filter must not hide the old-format error: legacy records map to no
+    # ATIF role, so filtering would otherwise silently yield an empty transcript.
+    content = json.dumps(LEGACY_SAMPLE_TRANSCRIPT_EVENTS[1]) + "\n"
+
+    with pytest.raises(MngrError):
+        _parse_events(content, roles=("agent",))
+
+
+# =============================================================================
+# CLI validation tests
+# =============================================================================
+
+
 def test_transcript_cli_rejects_head_and_tail_together(
     cli_runner: CliRunner,
     plugin_manager: pluggy.PluginManager,
@@ -138,6 +285,11 @@ def test_transcript_cli_rejects_head_and_tail_together(
     )
     assert result.exit_code != 0
     assert "Cannot specify both --head and --tail" in result.output
+
+
+# =============================================================================
+# Integration tests with real agent data
+# =============================================================================
 
 
 def test_transcript_cli_reads_and_displays_human_format(
@@ -203,36 +355,6 @@ def test_transcript_cli_reads_a_conversation_whose_stream_has_rotated(
     assert result.exit_code == 0, result.output
     emitted_event_ids = [json.loads(line)["event_id"] for line in result.stdout.splitlines() if line.strip()]
     assert emitted_event_ids == [event["event_id"] for event in SAMPLE_ATIF_STREAM_EVENTS]
-
-
-@pytest.mark.parametrize(
-    "create_agent",
-    (create_agent_with_sample_transcript, create_agent_with_rotated_sample_transcript),
-    ids=("plain", "rotated"),
-)
-def test_transcript_cli_human_output_is_the_api_rendering_of_the_live_read(
-    create_agent: Callable[[Path, str], tuple[AgentId, Path]],
-    cli_runner: CliRunner,
-    plugin_manager: pluggy.PluginManager,
-    local_provider,
-    temp_mngr_ctx,
-) -> None:
-    create_agent(local_provider.host_dir, "transcript-api-parity-test")
-
-    result = cli_runner.invoke(
-        transcript,
-        ["transcript-api-parity-test", "--role", "user", "--role", "agent"],
-        obj=plugin_manager,
-    )
-    events = read_live_transcript_events(
-        address=AgentAddress(agent=AgentName("transcript-api-parity-test")),
-        roles=("user", "agent"),
-        mngr_ctx=temp_mngr_ctx,
-    )
-
-    assert result.exit_code == 0, result.output
-    assert "World" in result.stdout
-    assert result.stdout == format_transcript_human(events, is_full=False)
 
 
 def test_transcript_cli_reads_json_format(
@@ -842,6 +964,11 @@ def test_transcript_cli_blocks_unresolvable_agent_type(
     )
     assert result.exit_code != 0
     assert "definitely-unregistered-type" in result.output
+
+
+# =============================================================================
+# --format atif (doc-builder) tests
+# =============================================================================
 
 
 def test_transcript_cli_builds_atif_document(
@@ -1541,6 +1668,93 @@ def test_transcript_cli_atif_embeds_a_grandchild_recursively(
     assert len(embedded_grandchild.steps) == 2
 
 
+# =============================================================================
+# _format_event_human tests
+# =============================================================================
+
+
+def test_format_atif_agent_step_shows_message_thinking_and_tool_calls() -> None:
+    event = {
+        "type": "step",
+        "timestamp": "2026-01-01T00:00:01Z",
+        "source": "agent",
+        "message": "running it",
+        "reasoning_content": "the user wants the thing",
+        "tool_calls": [{"tool_call_id": "c1", "function_name": "Bash", "arguments": {"command": "echo hi"}}],
+    }
+
+    result = _format_event_human(event, is_full=False)
+
+    assert result.startswith("[2026-01-01T00:00:01Z] agent:")
+    assert "(thinking) the user wants the thing" in result
+    assert "running it" in result
+    assert '-> Bash({"command":"echo hi"})' in result
+
+
+def test_format_atif_step_truncates_tool_arguments_unless_full() -> None:
+    long_command = "x" * 500
+    event = {
+        "type": "step",
+        "timestamp": "2026-01-01T00:00:01Z",
+        "source": "agent",
+        "message": "",
+        "tool_calls": [{"tool_call_id": "c1", "function_name": "Bash", "arguments": {"command": long_command}}],
+    }
+
+    truncated = _format_event_human(event, is_full=False)
+    full = _format_event_human(event, is_full=True)
+
+    assert "..." in truncated
+    assert long_command not in truncated
+    assert long_command in full
+
+
+def test_format_atif_observation_shows_tool_name_error_and_output() -> None:
+    event = {
+        "type": "observation",
+        "timestamp": "2026-01-01T00:00:02Z",
+        "results": [
+            {"source_call_id": "c1", "content": "boom", "extra": {"is_error": True, "tool_name": "Bash"}},
+        ],
+    }
+
+    result = _format_event_human(event, is_full=False)
+
+    assert "tool (Bash) [ERROR]:" in result
+    assert "boom" in result
+
+
+def test_format_atif_observation_truncates_output_unless_full() -> None:
+    long_output = "y" * 3000
+    event = {
+        "type": "observation",
+        "timestamp": "2026-01-01T00:00:02Z",
+        "results": [{"source_call_id": "c1", "content": long_output, "extra": {"tool_name": "Bash"}}],
+    }
+
+    truncated = _format_event_human(event, is_full=False)
+    full = _format_event_human(event, is_full=True)
+
+    assert truncated.endswith("y" * _TOOL_OUTPUT_DISPLAY_LIMIT + "...")
+    assert long_output in full
+
+
+def test_format_atif_system_step_renders_inline_observation() -> None:
+    event = {
+        "type": "step",
+        "timestamp": "2026-01-01T00:00:03Z",
+        "source": "system",
+        "message": "Context compaction performed",
+        "observation": {"results": [{"content": "Summary: prior context."}]},
+    }
+
+    result = _format_event_human(event, is_full=False)
+
+    assert result.startswith("[2026-01-01T00:00:03Z] system:")
+    assert "Context compaction performed" in result
+    assert "Summary: prior context." in result
+
+
 def test_transcript_cli_renders_atif_stream_human(
     cli_runner: CliRunner,
     plugin_manager: pluggy.PluginManager,
@@ -1590,6 +1804,54 @@ def test_transcript_cli_filters_atif_stream_by_role(
     parsed = json.loads(lines[0])
     assert parsed["type"] == "step"
     assert parsed["source"] == "agent"
+
+
+def test_format_atif_step_truncates_reasoning_unless_full() -> None:
+    long_reasoning = "z" * 900
+    event = {
+        "type": "step",
+        "timestamp": "2026-01-01T00:00:01Z",
+        "source": "agent",
+        "reasoning_content": long_reasoning,
+    }
+
+    truncated = _format_event_human(event, is_full=False)
+    full = _format_event_human(event, is_full=True)
+
+    assert truncated.endswith("z" * _REASONING_DISPLAY_LIMIT + "...")
+    assert long_reasoning in full
+
+
+def test_format_atif_step_without_content_is_no_content() -> None:
+    event = {"type": "step", "timestamp": "2026-01-01T00:00:01Z", "source": "agent"}
+
+    result = _format_event_human(event, is_full=False)
+
+    assert result == "[2026-01-01T00:00:01Z] agent:\n(no content)"
+
+
+def test_format_atif_observation_without_results_says_no_results() -> None:
+    event = {"type": "observation", "timestamp": "2026-01-01T00:00:02Z", "results": []}
+
+    result = _format_event_human(event, is_full=False)
+
+    assert result == "[2026-01-01T00:00:02Z] tool: (no results)"
+
+
+def test_render_content_renders_text_and_image_parts() -> None:
+    rendered = _render_content(
+        [
+            {"type": "text", "text": "before the screenshot"},
+            {"type": "image", "source": {"media_type": "image/png", "path": "images/shot.png"}},
+            {"type": "text", "text": "after the screenshot"},
+        ]
+    )
+
+    assert rendered == "before the screenshot\n[image: image/png]\nafter the screenshot"
+
+
+def test_render_content_passes_a_plain_string_through() -> None:
+    assert _render_content("just text") == "just text"
 
 
 def test_transcript_cli_head_skips_the_atif_header_in_human_output(

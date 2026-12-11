@@ -83,6 +83,10 @@ export function createWebAccess(
       return {
         kind: "DESKTOP_TOO_OLD",
         minimumDesktopVersion: gate.body.minimum_desktop_version,
+        blockingClients: gate.body.blocking_clients.map((client) => ({
+          version: client.version,
+          lastSeenAt: client.last_seen_at,
+        })),
       };
     const accountId = read.account.user_id;
     const loaded = await dataKey.loadForAccount(accountId);

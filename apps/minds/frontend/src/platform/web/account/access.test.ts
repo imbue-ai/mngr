@@ -91,7 +91,7 @@ function gateOver(
 }
 
 describe("the web's account gate and the account's desktops", () => {
-  it("keeps out an account used recently from a desktop too old for the web, and asks for no key", async () => {
+  it("keeps out an account used recently from a desktop too old for the web, naming each desktop, and asks for no key", async () => {
     const { gate, loadForAccount } = gateOver({
       ok: true,
       status: 200,
@@ -101,6 +101,10 @@ describe("the web's account gate and the account's desktops", () => {
     expect(await gate.read()).toEqual({
       kind: "DESKTOP_TOO_OLD",
       minimumDesktopVersion: "0.11.0",
+      blockingClients: [
+        { version: "0.10.8", lastSeenAt: "2026-12-03T18:02:11Z" },
+        { version: "0.10.6", lastSeenAt: "2026-11-28T09:00:00Z" },
+      ],
     });
     expect(loadForAccount).not.toHaveBeenCalled();
   });

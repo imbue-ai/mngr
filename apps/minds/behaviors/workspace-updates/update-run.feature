@@ -71,7 +71,7 @@ Feature: Running an update
 
   @scheduled-version-override
   Scenario: A named version may be scheduled as well as run now
-    Pressing the version field is the confirmation whether the run goes out now or during the next quiet hours; scheduling only changes when.
+    Pressing the version field is the confirmation whether the run goes out now or in the next update window; scheduling only changes when.
     Given a workspace that is up to date
     When the user schedules an update to a version they name themselves
     Then the schedule records that version

@@ -110,7 +110,13 @@ class RunningProcess:
         return self.read_stdout(), self.read_stderr()
 
     def wait(self, timeout: float | None = None) -> int:
-        self.wait_until_finished(timeout)
+        thread = self._thread
+        assert thread is not None, "Thread must be started before waiting"
+        if thread.is_alive():
+            thread.join(timeout)
+        if thread.is_alive():
+            stdout, stderr = self._read_output_for_error()
+            raise TimeoutExpired(self._error_display, timeout if timeout is not None else 0.0, stdout, stderr)
         result = self.poll()
         if result is None:
             raise ProcessSetupError(
@@ -123,16 +129,6 @@ class RunningProcess:
         if self._is_checked:
             self.check()
         return result
-
-    def wait_until_finished(self, timeout: float | None = None) -> None:
-        """Block until the run ends, whatever its exit code, raising ``TimeoutExpired`` if it outlasts ``timeout``."""
-        thread = self._thread
-        assert thread is not None, "Thread must be started before waiting"
-        if thread.is_alive():
-            thread.join(timeout)
-        if thread.is_alive():
-            stdout, stderr = self._read_output_for_error()
-            raise TimeoutExpired(self._error_display, timeout if timeout is not None else 0.0, stdout, stderr)
 
     def check(self) -> None:
         if self.returncode is not None and self.returncode != 0:
@@ -156,9 +152,6 @@ class RunningProcess:
         return None
 
     def is_finished(self) -> bool:
-        # A run that completed has finished even with no exit code, which a kill it could not confirm leaves.
-        if self._completed_process is not None:
-            return True
         try:
             return self.poll() is not None
         except ProcessSetupError:

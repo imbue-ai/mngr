@@ -5,7 +5,10 @@
 
 import m from "mithril";
 import type { PlatformAdapter } from "../platform/adapter";
-import type { AccountAccess } from "../platform/account/access";
+import type {
+  AccountAccess,
+  BlockingDesktop,
+} from "../platform/account/access";
 import { getPlatform } from "../platform/current";
 
 export type AccountGateState =
@@ -13,6 +16,19 @@ export type AccountGateState =
 
 /** How long the account's read is waited for with nothing drawn. */
 export const GATE_LOADING_DELAY_MS = 200;
+
+/** The day the account was last used from a desktop, as "December 3". */
+export function desktopUsedDay(desktop: BlockingDesktop): string {
+  return new Date(desktop.lastSeenAt).toLocaleDateString("en-US", {
+    month: "long",
+    day: "numeric",
+  });
+}
+
+/** "Imbue Studio 0.10.8 on December 3": the desktop and the day. */
+export function desktopUsedPhrase(desktop: BlockingDesktop): string {
+  return `Imbue Studio ${desktop.version} on ${desktopUsedDay(desktop)}`;
+}
 
 export class AccountGateModel {
   state: AccountGateState = { kind: "LOADING" };

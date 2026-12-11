@@ -179,6 +179,7 @@ from imbue.mngr_antigravity.antigravity_config import ACTIVE_MARKER_FILENAME
 from imbue.mngr_antigravity.antigravity_config import CAPTURE_CONVERSATION_ID_SCRIPT_NAME
 from imbue.mngr_antigravity.antigravity_config import CONVERSATIONS_DIR_RELATIVE_TO_HOME
 from imbue.mngr_antigravity.antigravity_config import CONVERSATION_IDS_FILENAME
+from imbue.mngr_antigravity.antigravity_config import CONVERSATION_PARENTS_FILENAME
 from imbue.mngr_antigravity.antigravity_config import PERMISSIONS_WAITING_FILENAME
 from imbue.mngr_antigravity.antigravity_config import READY_MARKER_FILENAME
 from imbue.mngr_antigravity.antigravity_config import ROOT_CONVERSATION_FILENAME
@@ -1693,8 +1694,8 @@ def _antigravity_preserved_items() -> list[PreservedItem]:
     """Return the files to preserve from an antigravity agent's state directory.
 
     The raw and common transcripts plus the conversation-id history: the root
-    conversation (for resume) and the full conversation-ids list (root plus
-    subagents).
+    conversation (for resume), the full conversation-ids list (root plus
+    subagents), and the subagent-to-parent conversation mapping.
 
     Also agy's native resumable conversation store -- the per-conversation
     SQLite ``<conv_id>.db`` files that ``agy --conversation`` resumes from. We
@@ -1713,6 +1714,7 @@ def _antigravity_preserved_items() -> list[PreservedItem]:
         *build_transcript_preserved_items("antigravity"),
         PreservedItem(rel_path=ROOT_CONVERSATION_FILENAME, kind=FileType.FILE),
         PreservedItem(rel_path=CONVERSATION_IDS_FILENAME, kind=FileType.FILE),
+        PreservedItem(rel_path=CONVERSATION_PARENTS_FILENAME, kind=FileType.FILE),
         PreservedItem(rel_path=conversations_relpath, kind=FileType.DIRECTORY),
     ]
 

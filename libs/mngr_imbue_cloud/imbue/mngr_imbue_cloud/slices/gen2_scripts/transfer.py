@@ -28,12 +28,6 @@ from imbue.mngr_imbue_cloud.slices.gen2_scripts.layout import GEN2_VM_SSH_PORT_P
 from imbue.mngr_imbue_cloud.slices.gen2_scripts.layout import Gen2Reservation
 from imbue.mngr_imbue_cloud.slices.gen2_scripts.layout import SlicePortDeclaration
 from imbue.mngr_imbue_cloud.slices.gen2_scripts.layout import parse_reservation_marker_line
-from imbue.mngr_imbue_cloud.slices.gen2_scripts.transfer_diagnostics import STATUS_KEY_TRANSFER_SECONDS
-from imbue.mngr_imbue_cloud.slices.gen2_scripts.transfer_diagnostics import TRACKED_ROLE_S5CMD
-from imbue.mngr_imbue_cloud.slices.gen2_scripts.transfer_diagnostics import TRACKED_ROLE_ZSTD
-from imbue.mngr_imbue_cloud.slices.gen2_scripts.transfer_diagnostics import TransferDiagnosticsSettings
-from imbue.mngr_imbue_cloud.slices.gen2_scripts.transfer_diagnostics import TransferKind
-from imbue.mngr_imbue_cloud.slices.gen2_scripts.transfer_diagnostics import render_transfer_diagnostics_lines
 
 # The transfer conventions every stop/start box script shares:
 # a per-instance transfer dir in the slice service user's home holding the
@@ -396,7 +390,6 @@ def render_gen2_download_script(
     # qemu-img-resized to it before the boot (the in-guest oneshot grows the
     # filesystem on boot). None restores the disk at its uploaded size.
     grow_data_disk_gib: int | None,
-    diagnostics_settings: TransferDiagnosticsSettings,
 ) -> str:
     """The detached gen-2 download script: restore both disks, enable + boot the unit, wait for sshd."""
     expected_disk = shlex.quote(expected_sha_by_name["DISK"])
@@ -408,7 +401,6 @@ def render_gen2_download_script(
     )
     return (
         script_prelude(instance_name)
-        + render_transfer_diagnostics_lines(TransferKind.DOWNLOAD, diagnostics_settings)
         + f"""\
 # One artifact download at a time per box (restores are fast; queue briefly).
 exec 8> "$HOME/{DOWNLOAD_LOCK_RELPATH}"
@@ -418,21 +410,16 @@ SLICE_DIR="{GEN2_INSTANCES_DIR}/$WS_INSTANCE"
 IDF="$TD/identity"
 umask 077
 printf '%s\\n' "$WS_AGE_IDENTITY" > "$IDF"
-trap 'exit_status=$?; rm -f "$IDF"; transfer_diagnostics_on_exit "$exit_status"' EXIT
+trap 'rm -f "$IDF"' EXIT
 
 download_one() {{
-    local object="$1" target="$2" name="$3" expected="$4" started_at=$SECONDS
+    local object="$1" target="$2" name="$3" expected="$4"
     # This run's readings only: an earlier run's tap must never be read as ours.
     rm -f "$TD/$name.sha" "$TD/$name.bytes"
-    log_line "object_start object=$name"
-    start_sampler "$name"
-    # s5cmd stays at its default log level here: it prints debug and --stat
-    # lines on stdout, which cat shares with the object's bytes.
-    exec_tracked {TRACKED_ROLE_S5CMD} s5cmd --endpoint-url "$WS_S3_ENDPOINT" cat "s3://$WS_BUCKET/$WS_KEY_PREFIX/$object" \\
+    s5cmd --endpoint-url "$WS_S3_ENDPOINT" cat "s3://$WS_BUCKET/$WS_KEY_PREFIX/$object" \\
         | tee >(sha256sum | awk '{{print $1}}' > "$TD/$name.sha") \\
         | age -d -i "$IDF" \\
-        | exec_tracked {TRACKED_ROLE_ZSTD} zstd -q -d -f -o "$target"
-    stop_sampler
+        | zstd -q -d -f -o "$target"
     for _ in $(seq 1 50); do
         [ -s "$TD/$name.sha" ] && break
         sleep 0.1
@@ -441,7 +428,6 @@ download_one() {{
     if [ "$actual" != "$expected" ]; then
         fail "sha256 mismatch for $object: got $actual, expected $expected"
     fi
-    log_line "object_done object=$name elapsed_s=$((SECONDS - started_at))"
 }}
 
 wait_ssh() {{
@@ -472,7 +458,6 @@ wait_ssh {vm_ssh_port} || fail "VM sshd did not come up on port {vm_ssh_port}"
 wait_ssh {container_ssh_port} || fail "container sshd did not come up on port {container_ssh_port}"
 status_kv STAGE started
 status_kv FINISHED 1
-status_kv {STATUS_KEY_TRANSFER_SECONDS} "$SECONDS"
 status_flush
 """
     )

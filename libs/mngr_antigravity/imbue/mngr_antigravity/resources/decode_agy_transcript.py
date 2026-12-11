@@ -28,6 +28,14 @@ JSONL's keys (``step_index``/``source``/``type``/``status``/``created_at``/``con
 step's ``tool_call``/``exit_code``/``timed_out``, and a planner step's ``model_name``/
 ``reasoning_effort``/``usage``), which ``common_transcript_convert.py`` maps into ATIF.
 
+Records from a subagent's conversation also carry ``_mngr_is_sidechain`` (and
+``_mngr_parent_conv_id`` when the parent is known), which the converter turns into ATIF
+``extra.is_sidechain`` / ``extra.parent_conversation_id``. The lineage comes from the
+conversation's own ``CortexTrajectoryMetadata`` (``trajectory_metadata_blob``); a ``.db``
+without it falls back to the subagent lineage the capture hook recorded in
+``antigravity_conversation_parents``. Conversations that neither source marks as a
+subagent stay on the main lane rather than being guessed from ``root_conversation``.
+
 ``steps.step_payload`` is a serialized ``gemini_coder.Step`` protobuf. agy publishes no
 schema; the field/enum map below was recovered from the binary's embedded descriptors (see
 ``libs/mngr_antigravity/regenerating_protobuf_schema.md`` for the recovery process and how to re-verify it
@@ -82,7 +90,9 @@ _TOOL_CALL_ID = 1
 _TOOL_CALL_NAME = 2
 _TOOL_CALL_ARGS = 3
 # CortexStepErrorMessage.error (f3) and Step.error (f31) both hold a CortexErrorDetails
-# sub-message: f1 user_error_message, with f2 short_error and f3 full_error as fallbacks.
+# sub-message: f2 short_error carries the actionable error (e.g. 429 RESOURCE_EXHAUSTED),
+# while f1 user_error_message can be a generic banner ("Agent execution terminated due to
+# error."); f3 full_error is the last-resort fallback.
 _ERROR_MESSAGE_DETAILS = 3
 _ERROR_DETAILS_USER_MESSAGE = 1
 _ERROR_DETAILS_SHORT_ERROR = 2
@@ -117,6 +127,11 @@ _CHAT_MODEL_COMPLETION_CONFIG = 15
 _CHAT_MODEL_RESPONSE_MODEL = 19
 _CHAT_MODEL_DISPLAY_NAME = 21
 _COMPLETION_CONFIG_THINKING_LEVEL = 19
+# CortexTrajectoryMetadata (stored in the sibling trajectory_metadata_blob SQLite table, id='main').
+_TRAJECTORY_META_PARENT_CONVERSATION_ID = 5
+_TRAJECTORY_META_ROOT_CONVERSATION_ID = 6
+_TRAJECTORY_META_SUBAGENT_SPEC = 8
+_TRAJECTORY_META_NESTING_DEPTH = 17
 
 # Enum value -> unprefixed CortexStepType / CortexStepSource / CortexStepStatus name.
 # Only the names ``common_transcript.sh`` keys off need to be exact; others are informational
@@ -308,8 +323,8 @@ def _error_details_text(details: bytes | None) -> str:
     if details is None:
         return ""
     return (
-        _first_str(details, _ERROR_DETAILS_USER_MESSAGE)
-        or _first_str(details, _ERROR_DETAILS_SHORT_ERROR)
+        _first_str(details, _ERROR_DETAILS_SHORT_ERROR)
+        or _first_str(details, _ERROR_DETAILS_USER_MESSAGE)
         or _first_str(details, _ERROR_DETAILS_FULL_ERROR)
     )
 
@@ -413,10 +428,50 @@ def _resolve_generator_model(
     return "", ""
 
 
+def _has_table(connection: sqlite3.Connection, table_name: str) -> bool:
+    row = connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+        (table_name,),
+    ).fetchone()
+    return row is not None
+
+
 def _has_gen_metadata_table(connection: sqlite3.Connection) -> bool:
     """Older agy dbs have no ``gen_metadata`` table; their planner steps carry no generator model."""
-    row = connection.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'gen_metadata'").fetchone()
-    return row is not None
+    return _has_table(connection, "gen_metadata")
+
+
+def _load_conversation_lineage(connection: sqlite3.Connection, conv_id: str) -> tuple[bool, str] | None:
+    """Read ``(is_sidechain, parent_conversation_id)`` from ``trajectory_metadata_blob``, or ``None`` when absent.
+
+    agy stores a serialized ``CortexTrajectoryMetadata`` under ``id = 'main'``. A subagent
+    conversation carries ``parent_conversation_id`` (f5), a ``root_conversation_id`` (f6)
+    distinct from ``conv_id``, a ``subagent_spec`` (f8), or ``nesting_depth`` (f17) > 0; a
+    root conversation carries none of them. ``parent_conversation_id`` is returned only when
+    f5 itself names a distinct conversation (``root_conversation_id`` is not substituted as
+    parent, since a nested subagent's root differs from its parent). Returning ``None`` when
+    the table or row is absent lets the caller fall back to hook-captured lineage.
+    """
+    if not _has_table(connection, "trajectory_metadata_blob"):
+        return None
+    row = connection.execute("SELECT data FROM trajectory_metadata_blob WHERE id = 'main'").fetchone()
+    if row is None or not isinstance(row[0], (bytes, bytearray, memoryview)):
+        return None
+    blob = bytes(row[0])
+    if not blob:
+        return None
+    try:
+        parent_conv_id = _first_str(blob, _TRAJECTORY_META_PARENT_CONVERSATION_ID).strip()
+        root_conv_id = _first_str(blob, _TRAJECTORY_META_ROOT_CONVERSATION_ID).strip()
+        subagent_spec = _first_message(blob, _TRAJECTORY_META_SUBAGENT_SPEC)
+        nesting_depth = _first_varint(blob, _TRAJECTORY_META_NESTING_DEPTH) or 0
+    except _TruncatedError:
+        return None
+    has_parent = bool(parent_conv_id and parent_conv_id != conv_id)
+    has_different_root = bool(root_conv_id and root_conv_id != conv_id)
+    is_sidechain = has_parent or has_different_root or subagent_spec is not None or nesting_depth > 0
+    resolved_parent = parent_conv_id if has_parent else ""
+    return is_sidechain, resolved_parent
 
 
 def _load_generator_models(connection: sqlite3.Connection) -> _GeneratorModelLookup:
@@ -496,6 +551,8 @@ def decode_step(
     *,
     model_name: str = "",
     reasoning_effort: str = "",
+    is_sidechain: bool = False,
+    parent_conv_id: str = "",
 ) -> dict[str, object]:
     """Decode one ``steps`` row into an old-JSONL-shaped record for ``common_transcript.sh``.
 
@@ -515,6 +572,10 @@ def decode_step(
         "created_at": _iso_timestamp(metadata),
         "_mngr_conv_id": conv_id,
     }
+    if is_sidechain:
+        record["_mngr_is_sidechain"] = True
+        if parent_conv_id and parent_conv_id != conv_id:
+            record["_mngr_parent_conv_id"] = parent_conv_id
     if step_type == _TYPE_USER_INPUT:
         user_input = _first_message(payload, _STEP_USER_INPUT)
         if user_input is not None:
@@ -606,6 +667,31 @@ def _conversation_ids(conversation_ids_file: Path) -> list[str]:
     return seen
 
 
+def _read_conversation_parents(state_dir: Path) -> dict[str, str]:
+    """Return ``{conv_id: parent_id}`` for subagents recorded by ``capture_conversation_id.sh``.
+
+    A two-token line (``<conv_id> <parent_id>``) records both sidechain status and parent; a
+    one-token line (``<conv_id>``) records sidechain status with an empty parent.
+    """
+    parents_file = state_dir / "antigravity_conversation_parents"
+    if not parents_file.is_file():
+        return {}
+    parent_by_conv_id: dict[str, str] = {}
+    for line in parents_file.read_text().splitlines():
+        parts = line.strip().split()
+        if len(parts) == 1:
+            conv_id = parts[0]
+            if _UUID_RE.match(conv_id):
+                parent_by_conv_id.setdefault(conv_id, "")
+        elif len(parts) == 2:
+            conv_id, parent_id = parts
+            if _UUID_RE.match(conv_id) and _UUID_RE.match(parent_id) and conv_id != parent_id:
+                parent_by_conv_id.setdefault(conv_id, parent_id)
+        else:
+            continue
+    return parent_by_conv_id
+
+
 def _read_offset(offset_dir: Path, conv_id: str) -> int:
     offset_file = offset_dir / conv_id
     if not offset_file.is_file():
@@ -624,6 +710,8 @@ def stream_conversation(
     conv_id: str,
     offset: int,
     *,
+    is_sidechain_fallback: bool = False,
+    parent_conv_id_fallback: str = "",
     metadata_settle_delays: Sequence[float] = _METADATA_SETTLE_DELAYS,
     sleep: Callable[[float], None] = time.sleep,
 ) -> tuple[list[str], int]:
@@ -647,6 +735,14 @@ def stream_conversation(
     lines: list[str] = []
     new_offset = offset
     try:
+        lineage = _load_conversation_lineage(connection, conv_id)
+        if lineage is not None:
+            is_sidechain, parent_conv_id = lineage
+            if is_sidechain and not parent_conv_id and parent_conv_id_fallback and parent_conv_id_fallback != conv_id:
+                parent_conv_id = parent_conv_id_fallback
+        else:
+            is_sidechain = is_sidechain_fallback
+            parent_conv_id = parent_conv_id_fallback if is_sidechain else ""
         rows = connection.execute(
             "SELECT idx, step_type, status, step_payload FROM steps WHERE idx > ? ORDER BY idx",
             (offset,),
@@ -683,6 +779,8 @@ def stream_conversation(
                     payload_bytes,
                     model_name=model_name,
                     reasoning_effort=reasoning_effort,
+                    is_sidechain=is_sidechain,
+                    parent_conv_id=parent_conv_id,
                 )
             except _TruncatedError:
                 # The step's protobuf is still being written (read mid-flush); stop here without
@@ -703,6 +801,8 @@ def run_once(state_dir: Path, app_data_dir: Path) -> int:
     output_file.parent.mkdir(parents=True, exist_ok=True)
     offset_dir.mkdir(parents=True, exist_ok=True)
 
+    parent_by_conv_id = _read_conversation_parents(state_dir)
+
     emitted = 0
     with output_file.open("a") as sink:
         for conv_id in _conversation_ids(conversation_ids_file):
@@ -710,8 +810,16 @@ def run_once(state_dir: Path, app_data_dir: Path) -> int:
             if not db_path.is_file():
                 continue
             offset = _read_offset(offset_dir, conv_id)
+            is_sidechain_fallback = conv_id in parent_by_conv_id
+            parent_conv_id_fallback = parent_by_conv_id.get(conv_id, "")
             try:
-                lines, new_offset = stream_conversation(db_path, conv_id, offset)
+                lines, new_offset = stream_conversation(
+                    db_path,
+                    conv_id,
+                    offset,
+                    is_sidechain_fallback=is_sidechain_fallback,
+                    parent_conv_id_fallback=parent_conv_id_fallback,
+                )
             except sqlite3.Error:
                 # A transiently locked or mid-checkpoint db: skip this conversation this pass and
                 # retry next pass rather than failing the whole cycle.

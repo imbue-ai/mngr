@@ -248,6 +248,7 @@ _SIGN_IN_WINDOW_IFRAME_SELECTOR: Final[str] = f'iframe[src*="{urlsplit(SIGN_IN_C
 _AUTO_UPDATE_OFFER_ACCEPT: Final[str] = "#ws-auto-update-pitch-accept"
 _OFFER_WINDOW_START: Final[str] = "#update-window-start-pitch"
 _OFFER_WINDOW_END: Final[str] = "#update-window-end-pitch"
+_CUSTOM_WINDOW_CHOICE: Final[str] = '[data-auto-update-choice="custom_window"] input[type=radio]'
 _WORKSPACE_WINDOW_START: Final[str] = "#update-window-start-workspace"
 _WORKSPACE_WINDOW_END: Final[str] = "#update-window-end-workspace"
 _UPDATE_WINDOW_HOURS: Final[int] = 3
@@ -425,14 +426,15 @@ def _open_the_update_window_now(page: Page) -> None:
     """Give the workspace an update window that holds the present hour, so a schedule starts at once.
 
     A fresh install is still offered automatic updates on the tab, and the offer carries the window; one that
-    has answered the offer gives the workspace quiet hours of its own in its Quiet hours section. The two selects
-    are set one after the other with a pause: each sends the other's value as last drawn.
+    has answered the offer picks a window of the workspace's own. The two selects are set one after the other
+    with a pause: each sends the other's value as last drawn.
     """
     hour = int(page.evaluate("() => new Date().getHours()"))
     start_hour, end_hour = str(hour), str((hour + _UPDATE_WINDOW_HOURS) % 24)
     if page.locator(_AUTO_UPDATE_OFFER_ACCEPT).count() > 0:
         start_select, end_select = _OFFER_WINDOW_START, _OFFER_WINDOW_END
     else:
+        page.locator(_CUSTOM_WINDOW_CHOICE).check()
         start_select, end_select = _WORKSPACE_WINDOW_START, _WORKSPACE_WINDOW_END
     page.wait_for_selector(start_select, state="visible", timeout=_SELECT_TIMEOUT_MS)
     page.select_option(start_select, start_hour)

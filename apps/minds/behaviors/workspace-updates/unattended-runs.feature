@@ -1,8 +1,8 @@
 Feature: Scheduling an update
-  A scheduled update runs during quiet hours, a configured range of local hours, usually while nobody is in the workspace: the workspace's own quiet hours when it has them, else Studio's (see Automatic workspace updates).
-  The workspace owns its schedule: scheduling writes the quiet hours into the workspace, and the workspace starts the run itself, so neither the app nor the user's computer has to be running then.
+  A scheduled update runs in a configured window of local hours, usually while nobody is in the workspace: the workspace's own window when it has one, else Studio's (see Automatic workspace updates).
+  The workspace owns its schedule: scheduling writes the window into the workspace, and the workspace starts the run itself, so neither the app nor the user's computer has to be running then.
   The update flow is unattended by design, so a scheduled run is the same run as one started by hand, only later.
-  Quiet hours can be set to any hours, so the app describes a schedule in terms of quiet hours rather than as a night.
+  The window is configurable to any hours, so the app describes it as the update window rather than as a night.
 
   @no-backup-confirmation
   Scenario: An update on a workspace without backups is confirmed at the button
@@ -25,55 +25,55 @@ Feature: Scheduling an update
     And dismissing it does not clear an unread failure of a later run
 
   @runs-without-the-app
-  Scenario: A scheduled update starts during quiet hours with the app closed
+  Scenario: A scheduled update starts inside its window with the app closed
     Given a running workspace with a scheduled update
     And the app is not running
-    When quiet hours begin in the user's time zone
+    When the update window opens in the user's time zone
     Then an update agent is started inside that workspace
-    And no second update agent is started there for the rest of those quiet hours
+    And no second update agent is started there for the rest of that window
 
   @window-in-the-users-zone
-  Scenario: Quiet hours keep to the hours of the computer that scheduled the update
+  Scenario: The window keeps to the hours of the computer that scheduled it
     The workspace may run on a machine with any clock; the hours the user chose are the user's.
-    The app hands the workspace the quiet hours in UTC and redoes them on every read, so a
+    The app hands the workspace the window in UTC and redoes it on every read, so a
     daylight-saving change reaches the workspace at the app's next read.
     Given the user's computer is in one time zone and the workspace's machine in another
     When the user schedules a workspace's update
     Then the update starts within the configured hours of the user's time zone
 
   @gone-agent-restarted-in-window
-  Scenario: A scheduled update whose agent vanished before it began is started again during the same quiet hours
-    Given a workspace whose scheduled update agent was started during these quiet hours
+  Scenario: A scheduled update whose agent vanished before it began is started again in the same window
+    Given a workspace whose scheduled update agent was started this window
     And that agent is gone without ever recording that its run began
-    When quiet hours have not yet ended
+    When the window is still open
     Then another update agent is started inside that workspace
 
   @skipped-window
-  Scenario: Quiet hours that end without the update starting say why, and the next quiet hours try again
-    The workspace keeps trying for as long as quiet hours last; only quiet hours that end with nothing started are reported.
+  Scenario: A window that closes without the update starting says why, and the next window tries again
+    The workspace keeps trying for as long as the window is open; only a window that closes with nothing started is reported.
     Given a workspace with a scheduled update
     And another update is in flight there, or another update flow holds the workspace, or no AI account is signed in
-    When quiet hours end without the update starting
+    When the update window closes without the update starting
     Then the update stays scheduled
-    And the app reports why, in terms of quiet hours rather than a night, and that it will try again during the next quiet hours
+    And the app reports why, in terms of the update window rather than a night, and that it will try again in the next window
 
   @stopped-workspace-not-updated
-  Scenario: A workspace that is stopped during its quiet hours is not updated, and says nothing about it
+  Scenario: A workspace that is stopped during its window is not updated, and says nothing about it
     The schedule lives in the workspace, so a stopped workspace has nothing running that could start it; the app no longer starts or stops workspaces for a schedule.
-    Given a workspace with a scheduled update that is stopped through the whole of its quiet hours
+    Given a workspace with a scheduled update that is stopped through the whole window
     Then no update agent is started
-    And no skip is reported
+    And no skipped window is reported
     And the app shows the workspace as scheduled again once it is running
 
   @schedule-needs-a-running-workspace
   Scenario: Scheduling needs the workspace running
     Given a stopped out-of-date workspace
     When the user schedules that workspace's update
-    Then the app says the workspace must be running, during quiet hours too
+    Then the app says the workspace must be running, during the update window too
 
   @no-schedule-during-run
   Scenario: A workspace whose update is running cannot be scheduled
-    A schedule set while a run is under way would outlive it, and start a fresh run during the next quiet hours even after the run ended waiting for the user's decision.
+    A schedule set while a run is under way would outlive it, and start a fresh run in the next window even after the run ended waiting for the user's decision.
     Given a workspace with an update in flight
     When the user schedules that workspace's update
     Then the update is not scheduled
@@ -89,14 +89,14 @@ Feature: Scheduling an update
   @schedule-follows-the-app
   Scenario: An armed schedule follows the app's settings and release
     Given a workspace with a scheduled update
-    When the user changes the quiet hours that workspace follows, or the app moves to a newer release
-    Then the workspace's schedule uses the new quiet hours and release from the app's next read of it
+    When the user changes the update window that workspace follows, or the app moves to a newer release
+    Then the workspace's schedule uses the new window and release from the app's next read of it
     And a version the user named for that schedule is kept
 
   @needs-sign-in
   Scenario: A workspace with no AI account signed in is told so, with a way to sign in
     Given an out-of-date workspace with no AI account signed in
-    When the user schedules or starts that workspace's update, or its schedule finds no account during quiet hours
+    When the user schedules or starts that workspace's update, or its scheduled window finds no account
     Then the workspace's row says it needs a sign-in
     And the app offers a button that opens a new chat in that workspace with the provider chooser up
     And the row stops saying so once an account is signed in there
@@ -114,7 +114,7 @@ Feature: Scheduling an update
     No schedule is ever armed for such a workspace except by the user's own press.
     Given a workspace with only a patch available
     And the user has scheduled that workspace's update
-    When quiet hours begin
+    When the update window opens
     Then an update agent is started in that workspace
 
   @cancel-needs-the-workspace

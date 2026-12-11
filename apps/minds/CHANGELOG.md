@@ -6,55 +6,6 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
-## [minds-v0.11.5] - 2026-12-10
-
-Imbue Studio 0.11.5 is a patch release over 0.11.4. Accounts have invites: Settings shows how many you have left and your invite link, a gift icon in the titlebar says when you are given more, and you can ask for more once they are used. The hours in which Studio updates workspaces are now called quiet hours, and each workspace can have its own. A workspace's updates run as recurrences of one Updates chat, and the Updates tab follows them. Approving a permission request no longer grants a different account from the one the agent asked for, workspace pages that open many connections at once no longer fail on macOS, a workspace's tour can point at the title bar's controls, and the "studio" wordmark is redrawn.
-Workspace changes in this release: https://github.com/imbue-ai/default-workspace-template/blob/minds-v0.11.5/CHANGELOG.md
-
-### Added
-
-- Added: Invites in Settings > Accounts: invites used and left, a copyable invite link, and a request form for more; a titlebar gift icon appears when staff grant invites.
-- Added: A per-workspace "Quiet hours" section in the Updates tab, with "Use Studio's quiet hours" to revert.
-
-### Changed
-
-- Changed: The "update window" is now "Quiet hours" throughout; automatic-update choices are "Use Studio settings", "Update this workspace automatically" and "Update this workspace manually", carry no hours, and no longer clear a workspace's own quiet hours.
-- Changed: The Updates tab follows updates run as recurrences of one "Updates" chat (matched by recurrence id), with specific messages when the chat is busy, another update is starting, or a scheduled update was skipped.
-- Changed: The "Couldn't tell the agent" dialog says why the notice failed (e.g. the chat no longer exists), and failures are written to the console log.
-- Changed: The tour's ring around a title bar control is a slowly turning band of every hue; embed contract v21 adds `minds:locate-chrome-anchor` / `minds:chrome-anchor-box` and the `locatesChromeAnchors` capability.
-- Changed: The "studio" wordmark is redrawn from the latest Studio Branding artwork.
-- Changed: The published `imbue-studio` skill is a 12 KB `SKILL.md` plus three references (was one 22 KB file).
-- Changed: `release-channels.toml` promotes doorway 0.1.2 (latchkey 3.32.0, detent 1.19.0, needed for GitHub app sign-in) on all three channels.
-
-### Fixed
-
-- Fixed: Approving a permission request for an unconnected account no longer grants a different account returned by the browser sign-in; the request stays pending and the dialog names both accounts.
-- Fixed: On macOS, a workspace page opening many connections at once (e.g. a burst of permission cards) no longer shows broken icons; a refusal at this device's end of the connection shows a loading spinner instead of advice to restart.
-
-## [minds-v0.11.4] - 2026-12-10
-
-Imbue Studio 0.11.4 is a patch release over 0.11.3. GitHub can be connected by authorizing the Imbue Studio GitHub app instead of creating a personal access token, on the desktop and on the web. A shared workspace's tunnel to its relay now checks the relay's certificate, and the Share tab asks for a bug report when sharing fails in a way only Imbue can fix. Each release channel has its own workspace update pin, the Sharing page opens and saves faster on an Imbue Cloud workspace, signing in to another account moves the window to it, and the out-of-capacity message names the region.
-Workspace changes in this release: https://github.com/imbue-ai/default-workspace-template/blob/minds-v0.11.4/CHANGELOG.md
-
-### Added
-
-- Added: GitHub can be connected by authorizing the Imbue Studio GitHub app (an "Advanced" switch in the request dialog, desktop and web) instead of creating a personal access token; the app reaches only what it is installed on. Permissions' Add connection gains an arrow for the advanced token and GitHub-app methods.
-- Added: When sharing fails in a way only Imbue can fix (sharing key mismatch or an untrusted relay certificate), the Share tab says the sharing setup has gone wrong and asks for a bug report instead of showing a raw error or a useless Try again.
-- Added: Each release channel has its own workspace update pin (`[workspace_channels.<channel>]` in `release-channels.toml`), so moving the web create pin `[web_channels.<channel>]` only changes which release new web workspaces start at.
-
-### Changed
-
-- Changed: The Sharing page usually runs one `mngr exec` inside the workspace where it ran two (MIND-876) when opening, turning sharing on or off, and adding or removing people; each exec saved is several seconds on an Imbue Cloud workspace.
-- Changed: The desktop app's `app.asar` carries only the Electron shell (`todesktop.js` `appFiles` is an allowlist), cutting the ToDesktop upload from 31.7 MB to 1.0 MB; `pnpm build` checks the upload size with `todesktop build --dry-run`.
-- Changed: Signing in to another account from a window (switcher "New account" or "Sign in", Settings "Add account") moves that window to the account that signed in.
-- Changed: The out-of-capacity message on workspace creation names the region and suggests another region or contacting support.
-- Changed: The web client's page for an account whose desktop app is too old reads "Update your Imbue Studio app to get browser access!" with the minimum version, and no longer names the account's computers.
-- Changed: The bundled latchkey moves to 3.32.0.
-
-### Fixed
-
-- Fixed: On the web client the notification feed hangs from the titlebar bell instead of appearing as a centered card; right-side titlebar flyouts narrow to fit, so Settings no longer runs off a narrow window's left edge.
-
 ## [minds-v0.11.3] - 2026-12-09
 
 Imbue Studio 0.11.3 is a patch release over 0.11.2. Imbue Studio no longer starts the update of a workspace whose machine has to be recreated, which auto-update could do on the first launch after 0.11. Imbue Studio on the web keeps an existing account out until one of its desktops has been seen on a current release, and each of its pages is served on one host. A workspace shared with you whole now holds its apps instead of listing them a second time, folder sync warns when it would leave a workspace's disk nearly full, a workspace's Permissions page gains a Cloud connectors switch, and a bug report from a slow workspace keeps what it could collect.

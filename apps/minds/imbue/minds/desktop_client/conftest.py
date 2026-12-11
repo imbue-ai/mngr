@@ -1245,9 +1245,8 @@ def make_share_probe_result(
 
     Tests hand this to a :class:`RecordingMngrCaller` so the enable flow's
     one-exec probe (``read_share_state_from_agent``) parses a realistic
-    envelope. The same result is returned for every later call too: a write
-    that reads the share state back is told it wrote what it was asked to, and
-    reads back this same state.
+    envelope. The same result is returned for every later call too, which is
+    harmless: the write exec only inspects the returncode.
     """
     grants_line = (
         "MNGR_SHARE_GRANTS_B64=" + base64.b64encode(grants_toml_text.encode()).decode("ascii")
@@ -1256,9 +1255,6 @@ def make_share_probe_result(
     )
     stdout = "\n".join(
         [
-            "MNGR_SHARE_GRANTS_WRITE=WRITTEN",
-            "MNGR_SHARE_ENV_WRITE=WRITTEN",
-            "MNGR_SHARE_CLEARED=1",
             f"MNGR_SHARE_GATEWAY={1 if is_gateway_present else 0}",
             f"MNGR_SHARE_ENV={1 if is_share_env_present else 0}",
             grants_line,

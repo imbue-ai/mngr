@@ -84,7 +84,7 @@ _LINUX_PLATFORM_NAME: Final[str] = "linux"
 _SMOKE_HTTP_TIMEOUT_SECONDS: Final[float] = 60.0
 # Where a run's artifacts land when the environment names no place for them.
 _SMOKE_OUTPUT_DIR_NAME: Final[str] = "smoke"
-# Where a test's copy of the app's own logs lands, under its output directory.
+# Where a failed test's copy of the app's own logs lands, under its output directory.
 _APP_LOGS_DIR_NAME: Final[str] = "app-logs"
 # A run minted here, with no handoff to take an id from, is named by its start time.
 _MINTED_RUN_ID_FORMAT: Final[str] = "%Y%m%dt%H%M%Sz"
@@ -350,13 +350,11 @@ def pytest_runtest_call(item: pytest.Item) -> Generator[None, None, None]:
 def pytest_runtest_makereport(
     item: pytest.Item, call: pytest.CallInfo[None]
 ) -> Generator[None, pytest.TestReport, pytest.TestReport]:
-    """Keep a test's evidence: the app's own logs whatever its outcome, and a failed test's screenshots.
+    """Keep a failed test's evidence: a screenshot of every page of the launched app, and the app's own logs.
 
     The app's data home is pytest's per-test temporary directory, which pytest
     prunes after a few runs, so its ``minds.log``, ``electron.log`` and
     ``minds-events.jsonl`` are copied beside the screenshots while they exist.
-    A passing test's are kept too: a run that passed slowly can only be traced
-    from them, and a CI run leaves nothing else of the app behind.
 
     The failure is also counted for the session's verdict here, where the
     report is still the test's own: a test whose only failures are failed
@@ -365,16 +363,14 @@ def pytest_runtest_makereport(
     label at the end of the session.
     """
     report = yield
-    if item.stash.get(_IS_BODY_RUNNING_KEY, False):
+    if item.stash.get(_IS_BODY_RUNNING_KEY, False) or not report.failed:
         return report
-    if report.failed:
-        item.config.stash.setdefault(_OWN_FAILURES_KEY, []).append(f"{report.nodeid} ({report.when})")
+    item.config.stash.setdefault(_OWN_FAILURES_KEY, []).append(f"{report.nodeid} ({report.when})")
     if report.when == "call" and isinstance(item, pytest.Function):
         session = item.funcargs.get(_STUDIO_APP_FIXTURE_NAME)
         if isinstance(session, StudioAppSession):
             output_dir = _output_dir_for(item)
-            if report.failed:
-                screenshot_every_page(session.browser, output_dir, "failure")
+            screenshot_every_page(session.browser, output_dir, "failure")
             _copy_app_logs(session.log_dir, output_dir / _APP_LOGS_DIR_NAME)
     return report
 

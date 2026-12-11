@@ -19,7 +19,7 @@ This module is the single source of truth for that contract. The contract is
 enforced at *emit* time, not read time: each plugin's conformance test asserts its
 emitter's real output validates against this schema, so the independently written
 emitters (in TypeScript and in shell+Python) cannot silently drift on the shared
-fields. The reader (:mod:`imbue.mngr.api.transcript`) deliberately stays
+fields. The reader (:mod:`imbue.mngr.cli.transcript`) deliberately stays
 tolerant -- it renders whatever an agent emitted rather than validating against
 this schema.
 
