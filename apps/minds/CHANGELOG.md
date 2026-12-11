@@ -6,11 +6,15 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+## [minds-v0.11.5] - 2026-12-10
+
+Imbue Studio 0.11.5 is a patch release over 0.11.4. Accounts have invites: Settings shows how many you have left and your invite link, a gift icon in the titlebar says when you are given more, and you can ask for more once they are used. The hours in which Studio updates workspaces are now called quiet hours, and each workspace can have its own. A workspace's updates run as recurrences of one Updates chat, and the Updates tab follows them. Approving a permission request no longer grants a different account from the one the agent asked for, workspace pages that open many connections at once no longer fail on macOS, a workspace's tour can point at the title bar's controls, and the "studio" wordmark is redrawn.
+Workspace changes in this release: https://github.com/imbue-ai/default-workspace-template/blob/minds-v0.11.5/CHANGELOG.md
+
 ### Added
 
 - Added: Invites in Settings > Accounts: invites used and left, a copyable invite link, and a request form for more; a titlebar gift icon appears when staff grant invites.
 - Added: A per-workspace "Quiet hours" section in the Updates tab, with "Use Studio's quiet hours" to revert.
-- Added: Runbook `docs/deploy/ops/frps-secret-rotation.md` rotates a tier's share-relay secret without tunnel downtime.
 
 ### Changed
 
@@ -21,7 +25,6 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Changed: The "studio" wordmark is redrawn from the latest Studio Branding artwork.
 - Changed: The published `imbue-studio` skill is a 12 KB `SKILL.md` plus three references (was one 22 KB file).
 - Changed: `release-channels.toml` promotes doorway 0.1.2 (latchkey 3.32.0, detent 1.19.0, needed for GitHub app sign-in) on all three channels.
-- Changed: The release runbook gates a cut on green default-workspace-template CI and on `just doorway-release-due-check`.
 
 ### Fixed
 
