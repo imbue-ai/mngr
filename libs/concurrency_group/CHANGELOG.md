@@ -10,15 +10,19 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 - Added: `thread_utils.get_frame_code_name` and `get_frame_stack_code_names` return a frame's (or its whole stack's) `module.qualname` with no file paths or locals, safe to log.
 - Added: `ConcurrencyGroup.wait_until_exiting(timeout)` blocks until the group begins to exit, so long-lived polling strands no longer delay the group's exit by a full sleep.
+- Added: `RunningProcess.wait_until_finished(timeout)`, which a group's exit now uses to wait for its processes without reading their exit codes.
 
 ### Changed
 
 - Changed: Stopping a process now stops everything it spawned: a new `is_own_process_group` option, on by default for `ConcurrencyGroup.run_process_in_background`, `ConcurrencyGroup.run_process_to_completion`, `run_background` and `run_local_command_modern_version`, spawns the child as its own process-group leader and signals the whole group on shutdown or timeout, and SIGKILLs whatever is left in the group once the stopped child has exited. Pass `is_own_process_group=False` for a command that must prompt on the terminal (e.g. `sudo`).
 - Changed: The default SIGTERM grace before SIGKILL (`shutdown_timeout_sec`) is 3 s (was 30 s).
+- Changed: A group-checked process that fails while the group's exit waits on it is reported inside the group's `ConcurrencyExceptionGroup` with any other failures, instead of its bare `ProcessError` escaping before the other strands are waited for.
 
 ### Fixed
 
 - Fixed: `ConcurrencyGroup` now escalates SIGTERM to SIGKILL and waits for terminated processes to die before leaving its context; previously its 10 s cleanup budget ran out before the 30 s escalation, abandoning processes that ignored SIGTERM.
+- Fixed: A process whose run ended without an exit code (killed, death unconfirmed) now counts as finished, so exiting its group no longer fails with `<group>: 1 strands could not be started` (seen as a traceback ending long-running `mngr kanpan` sessions).
+- Fixed: A group with `exit_timeout_seconds=float("inf")` waits for still-running processes on exit instead of raising `OverflowError`.
 
 ## [v0.1.22] - 2026-10-28
 

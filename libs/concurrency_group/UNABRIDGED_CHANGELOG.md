@@ -4,6 +4,14 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-10
+
+Fixed: a process whose run ended without an exit code, which happens when it is killed and its death cannot be confirmed, counted as unfinished forever. Exiting its group then failed with `<group>: 1 strands could not be started`, however long ago the process had ended and even when its caller had already handled the result, which is how a long-running `mngr kanpan` could end its session with an unexpected-error traceback and exit status 1. `RunningProcess.is_finished()` is now true once the run has ended, whatever its exit code. A group's exit now waits for a process with the new `RunningProcess.wait_until_finished(timeout)`, which does not read the exit code. So a run that ends with no exit code while the exit is waiting on it, as on a shutdown, is not reported either. It also changes how a group-checked process that fails while the exit waits on it is reported: it now appears in the group's `ConcurrencyExceptionGroup` with any other failures. Before, its bare `ProcessError` escaped the exit before the group had waited for its other strands.
+
+Tests only: the two `_shutdown_popen` process-group tests found their grandchild with `pgrep -f` on a bare number (`36311`, `36312`), which matched any other process whose command line held it, so the first failed wherever such a process ran. They now look for `sigterm-ignoring-grandchild-36311` and `sleep 36312`.
+
+Fixed: a group created with `exit_timeout_seconds=float("inf")` raised `OverflowError` on exit when one of its processes was still running, instead of waiting for it.
+
 ## 2026-12-02
 
 - `ConcurrencyGroup.wait_until_exiting(timeout)` blocks until the group has begun to exit. A strand that runs for the life of its group and sleeps between checks can sleep on it, where a sleep on anything else held the group's exit, which waits for every strand, for the rest of that sleep.

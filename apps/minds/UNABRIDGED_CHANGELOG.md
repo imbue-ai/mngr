@@ -4,6 +4,68 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-10
+
+The Updates tab follows updates that a workspace's template runs as recurrences of one "Updates" chat, where every update shows under the same chat name.
+
+- The Updates tab ties a running update to its row by the recurrence id the workspace reports for it, so a later update in the Updates chat, or that later update's run record, is never taken for the row's own. A workspace whose template reports no recurrence id, and an update in a chat of its own, are matched by the chat's name or id as before.
+
+- "Update now" refused because the Updates chat is busy with your own conversation says "The Updates chat is busy. Try again once it is idle.", one refused because another update is already being started says "An update is already starting in this workspace.", and one the Updates chat did not answer in time says "The Updates chat did not answer in time. Try again; if the update did start, it will show here."; none offers to report a bug.
+
+- A scheduled update skipped because the Updates chat was in use says "The Updates chat was in use, so the update did not start during the last quiet hours." The tab reads a skip's reason from the schedule's open `last_skip_code`, so a reason only a newer template knows shows "The last quiet hours passed without the update starting." instead of nothing; a workspace that does not send `last_skip_code` is read as before.
+
+Studio now calls the hours when it does things automatically "Quiet hours" instead of the "update window", in Settings > Updates (described as when Studio runs workspace updates and each workspace's nightly Caretaker), in the offer to turn on auto-updates, in the scheduled-update lines, and in the reasons a scheduled update didn't start.
+
+A workspace's Updates tab has a new "Quiet hours" section, apart from its automatic-update choice and shown whether or not the workspace updates itself. It shows the quiet hours in force for that workspace (its own, else Studio's), lets you give it hours of its own, and has "Use Studio's quiet hours" to go back. It explains that quiet hours are when the workspace does its own work (its automatic updates, if on, and its nightly Caretaker), so they are best set to hours you're unlikely to be using it. Workspaces on templates from before they held their own update settings don't have the section.
+
+The automatic-update choices are now "Use Studio settings", "Update this workspace automatically" and "Update this workspace manually", and none of them carries hours. Changing the choice, here or with "Use Studio settings" in Studio settings' list, no longer clears quiet hours the workspace has of its own.
+
+Approving a permission request for an account that is not connected yet no longer grants whichever account the browser sign-in returns. When the sign-in comes back as a different account from the one the agent asked for, nothing is granted and the request stays pending. The dialog then says which account was signed in and which one the request is for, and adds the signed-in account to the account picker. The user can sign in again as the requested account or pick the other one on purpose. "Add account" and stored accounts work as before.
+
+The release runbook (`apps/minds/docs/deploy/ops/app-release.md`) makes the template's own tests a gate of a cut: default-workspace-template's last `main` CI run is green before the bump, and `test` and `test-offload` are green on the template code that is tagged. A pin refresh is not held to either.
+
+The services runbook (`apps/minds/docs/deploy/ops/services.md`) has an operator confirm a redeployed share relay with `just verify-share-relays` instead of reading the relay's files and journal by hand.
+
+A new runbook, `apps/minds/docs/deploy/ops/frps-secret-rotation.md`, rotates the secret a tier's share relays present to its connector with no tunnel downtime, checked at each step with `just verify-share-relays`; it records its first run, on staging on 2026-12-10.
+
+Test-only: the two `agent_creator_test.py` tests that wait for a new workspace's readiness probe to succeed gave that wait 2 seconds, which a loaded CI sandbox can outlast, so the wait logged its timeout instead of the ready line and `test_wait_for_workspace_ready_returns_when_probe_succeeds` failed. They now give it 30 seconds; the wait returns at the first successful probe, so a passing run is no slower. That test is also marked flaky, so offload retries it. The tests that expect the wait to time out keep their short budgets.
+
+- A Studio release is no longer cut while a release of the doorway is due. `just doorway-release-due-check` refuses a cut unless the doorway at the mngr commit is a recorded release, unchanged since, that every channel's suite serves and the template names that version; the release runbook runs it before the version bump and again on the two SHAs being tagged, and says what someone without a production Vault login prepares before stopping the cut.
+
+- A doorway release is always promoted to all three channels in one pull request and one publish, and that pull request also records what the release was built from in `libs/doorway/released-inputs.json`. The comments of `release-channels.toml`, the release runbook and the doorway repository's setup page say so.
+
+- `next_deploy.md` queues the release of doorway 0.1.2 ahead of the next cut.
+
+The "Couldn't tell the agent" dialog, shown when a permission request is approved or denied and its notice does not get to the agent's chat, now says why. When the chat that filed the request no longer exists, it says so instead of claiming that Imbue Studio couldn't reach the workspace and promising a card in a chat that is gone. A workspace that was not reached keeps the old wording, and any other failure says only that the agent couldn't be told.
+
+A notice that fails is also written to the console log, with its cause, status and the workspace's answer, so a bug report filed afterwards holds what happened.
+
+Requests from a workspace page that opens many connections at once no longer fail on macOS. The workspace connection (`mngr forward`) queued only 8 waiting connections per remote workspace and refused the rest, so a burst of permission cards in a chat could show broken icons and raw scope names until the page was reloaded.
+
+When this device's end of that connection does turn a request away, Imbue Studio now treats it as a short wait: the workspace frame keeps its loading spinner, with no advice to restart Imbue Studio.
+
+Fixed six inbox approval tests that expected the sign-in request without its `method` field, so the minds JS suite passes on `main` again.
+
+When a workspace's tour talks about one of the title bar's controls (the workspace switcher, Report a bug, Settings, Share), the ring Imbue Studio draws around that control is now the tour's own: a band of every hue that turns slowly, as it draws around the controls inside the workspace, in place of a pulsing outline in the accent colour. Reduced motion holds it still.
+
+Embed contract v21 adds `minds:locate-chrome-anchor`, its answer `minds:chrome-anchor-box`, and the `locatesChromeAnchors` capability that says Studio answers it, so the tour's card can point at a title bar control where Studio actually draws it. A workspace cannot work that place out for itself: the workspace switcher follows the account's name, and the other controls move with the window's width and with what else the bar shows.
+
+The published `imbue-studio` skill is a 12 KB `SKILL.md` plus three references, down from one 22 KB file: an agent now reads creating a workspace, SSH and backup export, and finding and starting the app on the user's own machine only when it does one of them. What an agent must never do moved to the top. A template pin move stages the whole vendored `.agents/skills/imbue-studio/` directory, so merge the default-workspace-template change that vendors the directory first.
+
+Doorway 0.1.2 is promoted to the `stable`, `beta` and `alpha` channels in `apps/minds/release-channels.toml`, with the digests of its packages. It loads latchkey 3.32.0 with detent 1.19.0, which the GitHub app sign-in needs. A machine takes it when its workspace is updated to a template release that names it.
+
+The deploy docs record what was done on 2026-12-10 after the 0.11.4 rehearsal: staging's connector deployed from `main`, its four share relays redeployed with the plugin secret as the password of their plugin address, and its secret rotated a second time (`ops/frps-secret-rotation.md`); and doorway 0.1.2 released and published on all three channels. The running checklist drops the items that discharges, and has the next template release name doorway 0.1.2.
+
+The deploy docs follow the share relays' plugin secret into the password of the plugin address: the running checklist has each tier's connector deployed, and checked for accepting a password, before the tier's relays are redeployed onto that form and queues a rotation of the tier's secret after it, and the rotation runbook says that a relay's journal is shipped to the tier's log store.
+
+Records the 0.11.4 cut and its staging rehearsal in `apps/minds/docs/deploy/history/minds-v0.11.4.md`, updates the running checklist's staging facts and queues what the cut left open (production's relay redeploy, a doorway release, the unexplained checklist window fault), and has the services runbook say where the relay deploy takes its content domain, its secrets and its SSH identity from.
+
+- `docs/deploy/reference/workspace-stop-start.md` now describes what a workspace stop and restore record about their transfer and how to read it: the stop metrics the connector emits, the `mngr-transfer` lines in `box_logs` (progress and TCP-state samples, stall events, the path trace), and how those samples tell a stalled network path from a starved pipeline from a silent storage service.
+
+The "studio" wordmark is redrawn from the latest Studio Branding artwork. The new letterforms appear everywhere the mark does: the launch intro's letter-by-letter arrival, the mark parked in the titlebar at the end of the intro, and the app's titlebar.
+
+Added invites. Settings > Accounts has an Invites section at the top of each account card: how many invites you have used and have left, and your invite link with a Copy button (or a note that you have none, or that all are used), and, once you have no invites left, a "Request Studio invites to share with others" button whose hover text explains what it asks for. It opens a short form asking how many invites you want, with an optional note for the Imbue team; once sent, the section says "You've requested Studio invites." The Sharing page points to your invites in Account settings. When staff grant you invites, a gift icon appears in the titlebar within about a minute; clicking it opens your invite link in Settings and the icon goes away. While staff have invites paused, the section shows the server's paused sentence instead, and the gift stays hidden until they resume. The section only ever counts invites used and left, so invites staff took back or a revoked link read as if they were never granted.
+
 ## 2026-12-09
 
 The Sharing page waits on fewer runs of `mngr exec` inside the workspace (MIND-876). Each run is a fresh `mngr` process, and against an Imbue Cloud workspace it costs several seconds (7 to 9 s measured on staging). Every workspace on a released template (`minds-v0.10.8` and older) has its share state read and written this way.

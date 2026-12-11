@@ -1,1 +1,0 @@
-The `wait-for-agent` skill in the published mngr skills plugin now has valid YAML frontmatter (a quoted `argument-hint`), so harnesses with a strict YAML loader, such as Antigravity, load it instead of skipping it.

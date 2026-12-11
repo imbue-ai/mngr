@@ -4,6 +4,14 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-10
+
+Changed: the peek panel (`space`) of a local agent opens in about 0.05 s instead of about 1.35 s, and a remote agent's skips the same ~1.2 s process start. The board reads the agent's transcript in its own process instead of running `mngr transcript` for every refresh, and shows the same text, so an open peek also stops costing a process start every two seconds. A peek of a remote agent and a board refresh take turns, so a refresh never resets the provider connection a peek is reading through; a peek of a local agent does not wait for a refresh. The peek ignores `[commands.transcript]` defaults, so it always shows the human format with long tool calls and thinking shortened.
+
+Changed: when a peek refresh fails after the panel has shown the conversation, the panel keeps that conversation and adds a `(refresh failed: <reason>)` line under it, cleared by the next refresh that succeeds. Before any read succeeds it says `(no transcript: <reason>)`.
+
+Changed: quitting the board while a peek read is running waits for that read to finish, as it already did for a board refresh.
+
 ## 2026-12-07
 
 An antigravity agent held on a tool confirmation dialog now shows `WAITING · PERMISSIONS` on the board, since antigravity publishes `plugin.antigravity.waiting_reason`.

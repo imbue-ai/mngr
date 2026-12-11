@@ -4,6 +4,18 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-10
+
+The acceptance test `test_remote_lock_cooperatively_retains_lock_on_error_when_env_var_set` now kills the detached lock holder it causes. The holder is the `sleep infinity` process that `MNGR_DEBUG_RETAIN_LOCK_FOR_FAILED_HOSTS_DURING_CREATE=1` leaves on a remote host to keep its lock held, and it is built to outlive the SSH session. The test's "remote host" is an sshd on the machine running the tests, so every run left one such process, and the shell waiting on it, running on that machine for good. The test finds the holder by the lock file it has open or names in its command line, on a pass and on a failure alike.
+
+The environment-variables doc now describes what the flag does today (it still described a lock file left in place) and says that mngr never stops the holder: commands that take the host's lock wait for it until the host is destroyed or shut down, or the process is killed.
+
+New `imbue.mngr.api.transcript` module, for reading an agent's common transcript in the caller's own process. `read_live_transcript_events(address, roles, mngr_ctx)` reads and parses a live agent's whole stream, rotated segments included, and `format_transcript_human(events, is_full)` renders events in `mngr transcript`'s human format. `parse_transcript_events`, `assert_agent_type_is_resolvable` and `OldFormatTranscriptError` moved there from `imbue.mngr.cli.transcript`. `mngr transcript` calls the same functions, and its output is unchanged.
+
+The tests that hold the published skills to the live CLI read a skill's references as well as its `SKILL.md` (`skill_markdown` in `imbue.mngr.utils.agent_skills`).
+
+The `wait-for-agent` skill in the published mngr skills plugin now has valid YAML frontmatter (a quoted `argument-hint`), so harnesses with a strict YAML loader, such as Antigravity, load it instead of skipping it.
+
 ## 2026-12-08
 
 Added `install_background_task_library` and `write_stale_agent_activity` test helpers to `imbue.mngr.utils.testing`: the first installs the shared background task record library into a test agent's `commands/`, the second writes a backdated `activity/agent` (used by the codex and antigravity background-supervisor tests).

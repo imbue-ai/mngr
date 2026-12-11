@@ -4,6 +4,10 @@ Full, unedited changelog entries for the `mngr_pair` project, consolidated night
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-10
+
+The test of a pairing that loses its connection and reconnects (`test_a_pairing_that_loses_its_connection_reconnects_and_keeps_syncing`) waits for unison's first pass to settle before it kills the server end. It cut the connection as soon as the first file had landed, which could be while unison was still saving its archive: the killed server left its archive lock behind, the restarted unison synced nothing, and the test timed out once in CI. No change to `mngr pair` itself.
+
 ## 2026-12-04
 
 `mngr pair` now survives losing its connection to a remote host. unison exits when the ssh under it dies (a laptop that slept, a network that went away; from 2.54 on its own restart in repeat mode is disabled upstream), and the pairing used to end there with `Unison exited with code 3. ssh reported: Read from remote host ...: Operation timed out`. The command now starts unison again, as long as the host had answered at least once in this pairing. While the host is away it only probes the host's ssh port for a TCP connection every 2 seconds, and starts unison once the port answers, so the sync is back within seconds of the network and nothing heavy runs in the meantime; between runs that reach the port but still end without connecting it waits 1, 2, 5 and then 10 seconds. A connection that never came up at all (a refused key, a host that is not there) is still reported at once.

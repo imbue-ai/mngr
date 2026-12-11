@@ -6,6 +6,28 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+### Added
+
+- Added: Invites in Settings > Accounts: invites used and left, a copyable invite link, and a request form for more; a titlebar gift icon appears when staff grant invites.
+- Added: A per-workspace "Quiet hours" section in the Updates tab, with "Use Studio's quiet hours" to revert.
+- Added: Runbook `docs/deploy/ops/frps-secret-rotation.md` rotates a tier's share-relay secret without tunnel downtime.
+
+### Changed
+
+- Changed: The "update window" is now "Quiet hours" throughout; automatic-update choices are "Use Studio settings", "Update this workspace automatically" and "Update this workspace manually", carry no hours, and no longer clear a workspace's own quiet hours.
+- Changed: The Updates tab follows updates run as recurrences of one "Updates" chat (matched by recurrence id), with specific messages when the chat is busy, another update is starting, or a scheduled update was skipped.
+- Changed: The "Couldn't tell the agent" dialog says why the notice failed (e.g. the chat no longer exists), and failures are written to the console log.
+- Changed: The tour's ring around a title bar control is a slowly turning band of every hue; embed contract v21 adds `minds:locate-chrome-anchor` / `minds:chrome-anchor-box` and the `locatesChromeAnchors` capability.
+- Changed: The "studio" wordmark is redrawn from the latest Studio Branding artwork.
+- Changed: The published `imbue-studio` skill is a 12 KB `SKILL.md` plus three references (was one 22 KB file).
+- Changed: `release-channels.toml` promotes doorway 0.1.2 (latchkey 3.32.0, detent 1.19.0, needed for GitHub app sign-in) on all three channels.
+- Changed: The release runbook gates a cut on green default-workspace-template CI and on `just doorway-release-due-check`.
+
+### Fixed
+
+- Fixed: Approving a permission request for an unconnected account no longer grants a different account returned by the browser sign-in; the request stays pending and the dialog names both accounts.
+- Fixed: On macOS, a workspace page opening many connections at once (e.g. a burst of permission cards) no longer shows broken icons; a refusal at this device's end of the connection shows a loading spinner instead of advice to restart.
+
 ## [minds-v0.11.4] - 2026-12-10
 
 Imbue Studio 0.11.4 is a patch release over 0.11.3. GitHub can be connected by authorizing the Imbue Studio GitHub app instead of creating a personal access token, on the desktop and on the web. A shared workspace's tunnel to its relay now checks the relay's certificate, and the Share tab asks for a bug report when sharing fails in a way only Imbue can fix. Each release channel has its own workspace update pin, the Sharing page opens and saves faster on an Imbue Cloud workspace, signing in to another account moves the window to it, and the out-of-capacity message names the region.

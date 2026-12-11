@@ -4,6 +4,14 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-10
+
+- The download (restore) script now carries transfer diagnostics (`slices/gen2_scripts/transfer_diagnostics.py`): its log is shipped to journald as `mngr-transfer`, and a sampler logs s5cmd's progress and TCP state every 10 seconds and reports a stall after 60 seconds without progress. `render_gen2_download_script` takes a new `diagnostics_settings` argument. The download itself is unchanged.
+
+The Imbue Studio wordmark on the browser sign-in confirmation page is redrawn from the new Studio Branding artwork, matching the desktop app.
+
+Added connector client methods and wire types for the Studio invites admin API: candidates, grants, links, revocation, signups, requests and declining a request. The links, signups and requests methods return one page (`ReferralLinkPage`, `ReferralSignupPage`, `ReferralRequestPage`), and request, candidate and grant answers carry the account's invite totals (`ReferralSummaryInfo`). Added `admin_referrals_post` (pause, resume, take-backs, flags) and `admin_get_referrals_status`. Added `admin_ignore_referral_request` and a `status` filter on the requests listing. `admin_list_referral_candidates` returns a page (`ReferralCandidatePage`) of the accounts staff could grant invites to, with their referral facts.
+
 ## 2026-12-09
 
 - `minds-admin relays list` shows each relay's `tls_cert_sha256`: the fingerprint of the certificate workspaces pin for it, or null while the relay still needs a deploy to publish one.

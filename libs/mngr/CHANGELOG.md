@@ -29,6 +29,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Added: `imbue.mngr.api.find.start_agent_for_delivery`, which relaunches a DONE agent or starts any other one so a message can be delivered; `mngr message` uses it.
 - Added: `--format jsonl` error events carry `cause_error_classes`, the class names along the error's cause chain (outermost first).
 - Added: `verify_pinned_cli_version` takes an optional `own_version_pattern` for `--version` lines that name several versions.
+- Added: `imbue.mngr.api.transcript` for reading an agent's transcript in-process: `read_live_transcript_events` and `format_transcript_human`; `parse_transcript_events`, `assert_agent_type_is_resolvable` and `OldFormatTranscriptError` moved there from `imbue.mngr.cli.transcript`.
 
 ### Changed
 
@@ -70,6 +71,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Fixed: Long-running processes (e.g. the latchkey forward service) no longer fail with `KeyError: 'ssh'` after their venv is rewritten (#2310).
 - Fixed: An agent whose process `ps` lists by path (common on macOS, e.g. `/Users/me/.local/bin/claude`) reads RUNNING or WAITING with its main process id instead of REPLACED or DONE.
 - Fixed: Two callers reviving the same DONE agent at once no longer restart it twice; the revive re-reads the agent's state under the host lock.
+- Fixed: The published `wait-for-agent` skill has valid YAML frontmatter, so strict loaders such as Antigravity's no longer skip it.
 
 ### Security
 

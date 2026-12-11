@@ -27,6 +27,8 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Added: `mngr imbue_cloud auth refresh-identity` updates a saved session's display name and profile picture from the connector, reporting `is_changed`.
 - Added: `ImbueCloudSessionExpiredError` (a subclass of `ImbueCloudAuthError`, `code: session_expired`) for a session the connector will no longer refresh.
 - Added: `minds-admin relays list` shows each relay's `tls_cert_sha256`, or null until a deploy publishes its certificate.
+- Added: The download (restore) script ships transfer diagnostics to journald as `mngr-transfer` (progress and TCP samples, stall reports); `render_gen2_download_script` takes a new `diagnostics_settings` argument.
+- Added: Connector client methods and wire types for the Studio invites admin API (candidates, grants, links, signups, requests, pause/resume, take-backs, flags, status), with paged results.
 
 ### Changed
 
