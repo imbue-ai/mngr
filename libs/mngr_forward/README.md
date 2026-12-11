@@ -173,7 +173,9 @@ unchanged; only the proxy's own answers carry these two headers:
   running), `LOCAL_CONNECTION_FAILED` (this device could not build its end of
   the connection), `UNREACHABLE`, `NOT_LISTENING` (the agent's host refused the
   backend's port), `NOT_ANSWERING`, `CONNECTION_LOST`, `TIMED_OUT`,
-  `POOL_EXHAUSTED`.
+  `POOL_EXHAUSTED`, `LOCAL_TUNNEL_REFUSED` (this device's end of the connection
+  refused the request, as macOS does when too many connections wait at once;
+  retrying shortly works).
 - `X-Mngr-Forward-Request-Sent`: `no` when the request never reached the
   backend (no route, no connection, a refused or timed-out dial, no pool slot,
   a refused channel to the backend's port), so the backend cannot have acted on

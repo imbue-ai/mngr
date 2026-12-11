@@ -26,6 +26,7 @@ const FORWARD_PAGE_REASONS = [
   "CONNECTION_LOST",
   "TIMED_OUT",
   "POOL_EXHAUSTED",
+  "LOCAL_TUNNEL_REFUSED",
 ] as const;
 export type ForwardPageReason = (typeof FORWARD_PAGE_REASONS)[number];
 

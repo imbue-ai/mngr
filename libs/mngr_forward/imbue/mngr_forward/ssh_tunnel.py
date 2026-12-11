@@ -41,10 +41,11 @@ _SHUTDOWN_POLL_SECONDS: Final[float] = 0.2
 # ``_SHUTDOWN_POLL_SECONDS``, so this is many times what it can need.
 _TUNNEL_RETIREMENT_TIMEOUT_SECONDS: Final[float] = 5.0
 
-# Pending-connection backlog on each tunnel's Unix socket. Connections beyond
-# this are refused, which a caller reads as an unreachable backend, so it needs
-# headroom over the parallel requests a single page load makes.
-_TUNNEL_LISTEN_BACKLOG: Final[int] = 8
+# Pending-connection backlog on each tunnel's Unix socket. A page that draws
+# many items at once opens dozens of connections before the accept loop takes
+# the first, and macOS refuses every one that finds the queue full. The kernel
+# clamps this to its own ceiling (128 on macOS).
+_TUNNEL_LISTEN_BACKLOG: Final[int] = socket.SOMAXCONN
 
 _REVERSE_TUNNEL_HEALTH_CHECK_SECONDS: Final[float] = 30.0
 
@@ -544,7 +545,7 @@ class SSHTunnelManager(MutableModel):
             # Bound and listening before the path is handed back, so a caller
             # that connects immediately cannot land in the window between the
             # socket file appearing (at bind) and the listen that makes it
-            # connectable -- which shows up as a spurious unreachable backend.
+            # connectable -- where the dial is refused.
             server = _create_tunnel_listener(socket_path)
             thread = threading.Thread(
                 target=_tunnel_accept_loop,
@@ -1565,11 +1566,14 @@ def _tunnel_accept_loop(
                 name=f"ssh-relay-{remote_host}:{remote_port}",
             ).start()
     finally:
-        server.close()
+        # Unlinked before closing, so a late dial finds no socket file rather
+        # than a refusing one: the server reads a refused dial as this device
+        # turning the connection away, and a retired tunnel is not that.
         try:
             os.unlink(str(sock_path))
         except OSError as e:
             logger.trace("Error unlinking tunnel socket: {}", e)
+        server.close()
 
 
 def _cancel_reverse_forward(transport: paramiko.Transport, remote_port: int) -> None:

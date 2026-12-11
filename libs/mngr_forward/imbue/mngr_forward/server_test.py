@@ -110,6 +110,7 @@ from imbue.mngr_forward.server import _TUNNEL_POOL_LIMITS
 from imbue.mngr_forward.server import _WS_CLOSE_REASON_LOOPBACK_REFUSED
 from imbue.mngr_forward.server import _forward_workspace_http
 from imbue.mngr_forward.server import _get_tunnel_http_client
+from imbue.mngr_forward.server import _is_local_dial_refusal
 from imbue.mngr_forward.server import _is_loopback_url
 from imbue.mngr_forward.server import _never_refused
 from imbue.mngr_forward.server import _sanitize_next_url
@@ -3173,6 +3174,118 @@ def test_http_forward_reports_a_refused_channel_as_the_backend_not_listening(
     assert payload["reason"] == expected_reason
 
 
+@contextmanager
+def _refusing_tunnel_socket() -> Generator[Path, None, None]:
+    """A tunnel socket path that refuses every connection before it is accepted.
+
+    The socket file stays in place after its listener closes, so a dial gets
+    ``ECONNREFUSED`` on both macOS and Linux -- the same refusal macOS gives a
+    connection that finds a live listener's queue full.
+    """
+    with _create_short_path_tmpdir("mngr-fwd-refuse-test-") as tmpdir:
+        socket_path = Path(tmpdir) / "refusing.sock"
+        _create_tunnel_listener(socket_path).close()
+        yield socket_path
+
+
+def _make_refusing_tunnel_app(
+    tmp_path: Path, socket_path: Path, preauth: str, listen_port: int
+) -> tuple[FastAPI, io.StringIO]:
+    envelope_output = io.StringIO()
+    app, _auth_store, resolver = _make_forward_app(
+        tmp_path,
+        tunnel_manager=_FixedSocketTunnelManager(reported_socket_path=socket_path),
+        envelope_output=envelope_output,
+        listen_port=listen_port,
+        preauth_cookie_value=preauth,
+    )
+    instance_key = _register_default_service(resolver, "http://stub-backend:8000")
+    resolver.update_ssh_info(
+        instance_key,
+        RemoteSSHInfo(user="root", host="stub-host", port=22, key_path=tmp_path / "fake_key"),
+    )
+    return app, envelope_output
+
+
+@pytest.mark.parametrize(
+    "is_socket_file_present, expected_answer_reason, expected_failure_reason",
+    [
+        # Refused outright: this device turned the connection away.
+        (True, ProxyAnswerReason.LOCAL_TUNNEL_REFUSED, "LOCAL_TUNNEL_REFUSED"),
+        # No socket file: the tunnel retired under the dial, which happens when
+        # its SSH transport failed, so the host stays implicated.
+        (False, ProxyAnswerReason.NOT_ANSWERING, "CONNECT_ERROR"),
+    ],
+)
+def test_http_forward_classifies_a_failed_local_tunnel_dial_by_whether_the_socket_refused(
+    tmp_path: Path,
+    is_socket_file_present: bool,
+    expected_answer_reason: ProxyAnswerReason,
+    expected_failure_reason: str,
+) -> None:
+    """A dial this device's own tunnel socket refused says nothing about the agent's host.
+
+    The host's refusal of the inner port reaches the proxy as the socket
+    accepting and then closing, so a tunneled dial refused before it was
+    accepted is this device's: macOS refuses one that finds the queue full.
+    """
+    preauth = "preauth-cookie-http-local-refusal"
+    with _refusing_tunnel_socket() as socket_path:
+        if not is_socket_file_present:
+            socket_path.unlink()
+        app, envelope_output = _make_refusing_tunnel_app(tmp_path, socket_path, preauth, listen_port=18425)
+        with TestClient(app, base_url=_agent_origin(port=18425), follow_redirects=False) as client:
+            response = client.get(
+                "/api/state",
+                headers={"cookie": f"{MNGR_FORWARD_SESSION_COOKIE_NAME}={preauth}", "accept": "application/json"},
+            )
+
+    assert response.status_code == 503
+    assert response.headers[PROXY_REASON_HEADER] == expected_answer_reason.value
+    assert response.headers[REQUEST_SENT_HEADER] == "no"
+    lines = _envelope_lines(envelope_output)
+    assert len(lines) == 1
+    payload = json.loads(lines[0])["payload"]
+    assert payload["type"] == "system_interface_backend_failure"
+    assert payload["reason"] == expected_failure_reason
+
+
+def test_websocket_reports_a_refused_local_tunnel_dial_as_this_devices_failure(tmp_path: Path) -> None:
+    """The WebSocket path reads a refused local tunnel dial the same way the HTTP path does."""
+    preauth = "preauth-cookie-ws-local-refusal"
+    with _refusing_tunnel_socket() as socket_path:
+        app, envelope_output = _make_refusing_tunnel_app(tmp_path, socket_path, preauth, listen_port=18426)
+        with TestClient(app, base_url=_agent_origin(port=18426)) as client:
+            with pytest.raises(WebSocketDisconnect):
+                with client.websocket_connect(
+                    f"ws://{_TEST_AGENT_ID}.localhost:18426/api/ws",
+                    headers={"cookie": f"{MNGR_FORWARD_SESSION_COOKIE_NAME}={preauth}"},
+                ):
+                    pass
+
+    lines = _envelope_lines(envelope_output)
+    assert len(lines) == 1
+    payload = json.loads(lines[0])["payload"]
+    assert payload["type"] == "system_interface_backend_failure"
+    assert payload["reason"] == "LOCAL_TUNNEL_REFUSED"
+
+
+def test_local_dial_refusal_check_terminates_on_a_chain_that_loops_through_a_cause() -> None:
+    """Re-raising an exception while handling one raised from it links the two both ways."""
+    with pytest.raises(ConnectionResetError) as exc_info:
+        try:
+            raise ConnectionResetError("reset")
+        except ConnectionResetError as reset:
+            try:
+                raise httpx2.ConnectError("dial failed") from reset
+            except httpx2.ConnectError:
+                raise reset from None
+    reset_error = exc_info.value
+    assert reset_error.__context__ is not None and reset_error.__context__.__cause__ is reset_error
+
+    assert _is_local_dial_refusal(reset_error) is False
+
+
 # How long the failing backend below waits for the proxy to connect, and the
 # ceiling on how long it holds a stalled body open. Generous for the accept,
 # which only ever elapses when the request never arrives -- i.e. the test is
@@ -5079,6 +5192,7 @@ async def _run_sse_write_failure_through_the_forward_handler(
                 agent_id=AgentId(),
                 envelope_writer=EnvelopeWriter(output=envelope_output),
                 stall_notice_seconds=_STALL_NOTICE_SECONDS,
+                is_tunneled=False,
                 was_backend_refused=_never_refused,
                 is_shell_target=False,
                 answered_envelope_limiter=ForwardRepeatRateLimiter(),
@@ -5174,6 +5288,7 @@ async def _forward_for_a_client_that_already_left(accept_header: bytes) -> tuple
                 agent_id=AgentId(),
                 envelope_writer=EnvelopeWriter(output=io.StringIO()),
                 stall_notice_seconds=_STALL_NOTICE_SECONDS,
+                is_tunneled=False,
                 was_backend_refused=_never_refused,
                 is_shell_target=False,
                 answered_envelope_limiter=ForwardRepeatRateLimiter(),
@@ -5235,6 +5350,7 @@ async def _collect_incremental_sse_deliveries() -> list[dict[str, Any]]:
                 agent_id=AgentId(),
                 envelope_writer=EnvelopeWriter(output=io.StringIO()),
                 stall_notice_seconds=_STALL_NOTICE_SECONDS,
+                is_tunneled=False,
                 was_backend_refused=_never_refused,
                 is_shell_target=False,
                 answered_envelope_limiter=ForwardRepeatRateLimiter(),
@@ -5370,6 +5486,70 @@ def test_both_proxying_http_clients_are_built_with_explicit_pool_ceilings(tmp_pa
         asyncio.run(tunnel_client.aclose())
 
 
+def _serve_one_ok_response(listener: socket_module.socket, is_listening: threading.Event) -> None:
+    """Once ``is_listening`` is set, accept one connection and answer it with a 200."""
+    if not is_listening.wait(timeout=_STUB_BACKEND_ACCEPT_TIMEOUT_SECONDS):
+        return
+    listener.settimeout(_STUB_BACKEND_ACCEPT_TIMEOUT_SECONDS)
+    conn, _ = listener.accept()
+    with conn:
+        _drain_request(conn)
+        conn.sendall(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok")
+
+
+class _ListenOnFirstRetryHandler(logging.Handler):
+    """Starts a bound listener listening the moment httpcore2 logs that it is re-dialing a failed connection."""
+
+    def __init__(self, listener: socket_module.socket, is_listening: threading.Event) -> None:
+        super().__init__(level=logging.DEBUG)
+        self._listener = listener
+        self._is_listening = is_listening
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if record.getMessage().startswith("retry.started") and not self._is_listening.is_set():
+            self._listener.listen()
+            self._is_listening.set()
+
+
+def test_http_forward_redials_a_connection_its_local_tunnel_socket_refused(tmp_path: Path) -> None:
+    """A tunnel socket that refuses a dial (a full queue on macOS) costs the request nothing once it accepts again.
+
+    The socket is bound but not yet listening, so the first dial is refused.
+    It starts listening when the tunnel's HTTP client logs its re-dial, so the
+    test needs no timing: without the re-dial the proxy answers 503.
+    """
+    preauth = "preauth-cookie-http-redial"
+    httpcore_connection_logger = logging.getLogger("httpcore2.connection")
+    original_level = httpcore_connection_logger.level
+    with _create_short_path_tmpdir("mngr-fwd-redial-test-") as tmpdir:
+        socket_path = Path(tmpdir) / "redial.sock"
+        listener = socket_module.socket(socket_module.AF_UNIX, socket_module.SOCK_STREAM)
+        listener.bind(str(socket_path))
+        is_listening = threading.Event()
+        server_thread = threading.Thread(target=_serve_one_ok_response, args=(listener, is_listening), daemon=True)
+        server_thread.start()
+        retry_handler = _ListenOnFirstRetryHandler(listener, is_listening)
+        httpcore_connection_logger.addHandler(retry_handler)
+        httpcore_connection_logger.setLevel(logging.DEBUG)
+        try:
+            app, _envelope_output = _make_refusing_tunnel_app(tmp_path, socket_path, preauth, listen_port=18427)
+            with TestClient(app, base_url=_agent_origin(port=18427), follow_redirects=False) as client:
+                response = client.get(
+                    "/assets/icon.svg",
+                    headers={"cookie": f"{MNGR_FORWARD_SESSION_COOKIE_NAME}={preauth}", "accept": "image/svg+xml"},
+                )
+        finally:
+            httpcore_connection_logger.removeHandler(retry_handler)
+            httpcore_connection_logger.setLevel(original_level)
+            # A server that never started listening is left waiting out its own timeout as a daemon.
+            if is_listening.is_set():
+                server_thread.join(timeout=_STUB_BACKEND_ACCEPT_TIMEOUT_SECONDS)
+            listener.close()
+
+    assert response.status_code == 200
+    assert response.text == "ok"
+
+
 # Fragments of the debug lines the handler logs when a disconnect ties with the
 # handoff of an event stream or of a relay. Each is the one observable that
 # separates that branch from the one for a disconnect that arrives *before* the
@@ -5441,6 +5621,7 @@ async def _run_simultaneous_disconnect_and_handoff(
             agent_id=AgentId(),
             envelope_writer=EnvelopeWriter(output=envelope_output),
             stall_notice_seconds=_STALL_NOTICE_SECONDS,
+            is_tunneled=False,
             was_backend_refused=_never_refused,
             is_shell_target=False,
             answered_envelope_limiter=ForwardRepeatRateLimiter(),

@@ -159,14 +159,16 @@ def should_enroll_suspect_for_backend_failure(
     answered within the plugin's stall window. Imbue Studio acts only on the ones that
     suggest the backend is unreachable: anything without a status code
     (``CONNECT_ERROR`` / ``TUNNEL_SETUP_FAILED`` / ``POOL_EXHAUSTED`` /
-    ``BACKEND_NOT_LISTENING`` / ``SSE_EOF`` / ``STALLED``) or an infrastructure
-    5xx (502/503/504). Application errors (app 500s, ordinary 4xx) mean the
-    backend is alive and responding, so they are left alone; the background probe
-    still catches a genuinely-wrong or wedged backend.
+    ``LOCAL_TUNNEL_REFUSED`` / ``BACKEND_NOT_LISTENING`` / ``SSE_EOF`` /
+    ``STALLED``) or an infrastructure 5xx (502/503/504). Application errors
+    (app 500s, ordinary 4xx) mean the backend is alive and responding, so they
+    are left alone; the background probe still catches a genuinely-wrong or
+    wedged backend.
 
-    The three causes split out of ``CONNECT_ERROR`` enroll exactly as it does,
+    The causes split out of ``CONNECT_ERROR`` enroll exactly as it does,
     deliberately. What they change is what the surfaces *claim* while the probe
-    runs, not whether the probe runs: even a failure that is provably this
+    runs (``LOCAL_TUNNEL_REFUSED`` not even that, since it is never recorded as a
+    cause), not whether the probe runs: even a failure that is provably this
     device's fault leaves the workspace's own reachability unestablished, and a
     probe is what establishes it. Declining to enroll on them would trade a
     wrong label for a blind spot.
@@ -197,8 +199,10 @@ def should_enroll_suspect_for_backend_failure(
 # backend was not reached at all. Each names a different cause, and which one it
 # was decides whether the workspace is implicated -- so these are the reasons
 # whose cause is worth recording. ``SSE_EOF`` is excluded because the connection
-# demonstrably worked (the response had started), and ``STALLED`` because the
-# request has not failed at all.
+# demonstrably worked (the response had started), ``STALLED`` because the
+# request has not failed at all, and ``LOCAL_TUNNEL_REFUSED`` because it passes on
+# its own and implicates neither side: recording it would only displace a cause
+# that does, such as one that tells the user to restart Imbue Studio.
 _CONNECTION_CLASS_REASONS: Final[frozenset[SystemInterfaceBackendFailureReason]] = frozenset(
     {
         SystemInterfaceBackendFailureReason.CONNECT_ERROR,

@@ -90,6 +90,14 @@ describe("ForwardPageOverlay", () => {
     expect(buttonLabelled(notice, "Report a bug")).toBeDefined();
   });
 
+  it("waits out a refusal by this device's end of the connection with the spinner alone, offering no restart", () => {
+    const { root } = mountForMessage({ reason: "LOCAL_TUNNEL_REFUSED", status: 503 }, DESKTOP, LATER_MS);
+
+    expect(root.querySelector(".spinner")).not.toBeNull();
+    expect(root.textContent?.trim()).toBe("Loading workspace");
+    expect(() => buttonLabelled(root, "Restart Imbue Studio")).toThrow();
+  });
+
   it("offers no restart in a browser, and says where the app to restart runs", () => {
     const { root } = mountForMessage({ reason: "LOCAL_CONNECTION_FAILED", status: 503 }, BROWSER, EARLY_MS);
 
