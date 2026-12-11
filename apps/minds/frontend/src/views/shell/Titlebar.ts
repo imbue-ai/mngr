@@ -18,10 +18,12 @@ import { TitlebarButton } from "../components/TitlebarButton";
 import { TrafficLights } from "./TrafficLights";
 import { electronBridge } from "../../electron-bridge";
 import { isSharedEntry } from "../../models/sharedWithMe";
-import type { ChromeAnchor, ShellState } from "./shell-state";
+import type { ShellState } from "./shell-state";
+import { chromeAnchorRingClass } from "./chrome-anchors";
 import { classifyRoute } from "./classify";
 import { DeviceResourceWarning, DeviceResourceWarningSlot } from "./ResourceWarning";
 import {
+  HELP_BUTTON_ID,
   SETTINGS_BUTTON_ID,
   SHARE_BUTTON_CLASS,
   SHARE_BUTTON_ID,
@@ -54,16 +56,6 @@ export interface TitlebarAttrs {
 export const CHROME_BAR_STYLE = "background-color: var(--titlebar-bg, var(--c-surface-app));";
 export const CHROME_BAR_CLASS =
   "fixed top-0 left-0 right-0 h-(--titlebar-height) flex items-center select-none z-[100] px-1";
-
-/** The ring a workspace's tour asks for around one chrome control (minds:highlight-chrome), as extra classes. */
-export function chromeAnchorRingClass(
-  shell: ShellState,
-  anchor: ChromeAnchor,
-): string {
-  return shell.highlightedChromeAnchor === anchor
-    ? " ring-2 ring-accent ring-offset-2 animate-pulse"
-    : "";
-}
 
 /** The room a bar leaves under the native traffic lights on macOS (main.js
  * places them at the bar's left edge). The page under the native lights sets
@@ -235,7 +227,7 @@ export function Titlebar(): m.Component<TitlebarAttrs> {
                       variant: "trail",
                       extra: trailButtonExtra(
                         isWorkspaceMenuOpen,
-                        popupHiddenClass + chromeAnchorRingClass(shell, "workspace-switcher"),
+                        popupHiddenClass + chromeAnchorRingClass(shell, WORKSPACE_BUTTON_ID),
                       ),
                       onclick: () =>
                         isWorkspaceMenuOpen ? shell.closeWorkspaceSwitcher() : shell.openWorkspaceSwitcher(),
@@ -280,11 +272,11 @@ export function Titlebar(): m.Component<TitlebarAttrs> {
             ? m(
                 TitlebarButton,
                 {
-                  id: "help-toggle",
+                  id: HELP_BUTTON_ID,
                   "aria-label": "Report a bug",
                   "data-tooltip": "Report a bug",
                   tone: "muted",
-                  extra: popupHiddenClass + chromeAnchorRingClass(shell, "help"),
+                  extra: popupHiddenClass + chromeAnchorRingClass(shell, HELP_BUTTON_ID),
                   onclick: () => shell.openHelp(),
                 },
                 m(Icon16, { name: "bug" }),
@@ -299,11 +291,7 @@ export function Titlebar(): m.Component<TitlebarAttrs> {
               "aria-label": "Settings",
               "data-tooltip": "Settings",
               tone: "muted",
-              extra:
-                "relative " +
-                popupHiddenClass +
-                chromeAnchorRingClass(shell, "settings") +
-                chromeAnchorRingClass(shell, "permissions"),
+              extra: "relative " + popupHiddenClass + chromeAnchorRingClass(shell, SETTINGS_BUTTON_ID),
               // Pointing at the gear starts the read the Permissions pane makes on its first mount, so opening
               // it on a waiting request usually lands on an answer instead of on "Loading permissions...".
               onpointerenter: () => {
@@ -333,7 +321,7 @@ export function Titlebar(): m.Component<TitlebarAttrs> {
                   type: "button",
                   id: SHARE_BUTTON_ID,
                   "aria-label": "Share",
-                  class: `ml-1 ${SHARE_BUTTON_CLASS} ${popupHiddenClass}${chromeAnchorRingClass(shell, "share")}`,
+                  class: `ml-1 ${SHARE_BUTTON_CLASS} ${popupHiddenClass}${chromeAnchorRingClass(shell, SHARE_BUTTON_ID)}`,
                   onclick: () => shell.pressShare(),
                 },
                 shareButtonContent(),

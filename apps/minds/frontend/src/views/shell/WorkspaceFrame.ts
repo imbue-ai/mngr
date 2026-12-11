@@ -46,6 +46,7 @@ import type {
   WorkspaceMessageSender,
 } from "./shell-state";
 import { SETTINGS_PATH, isAppOverlayPath } from "./classify";
+import { type ChromeAnchorBox, chromeAnchorBox } from "./chrome-anchors";
 import { isHostOfShare, isSharedEntry } from "../../models/sharedWithMe";
 import type { SharedEntry } from "../../models/sharedWithMe";
 import { requestWallpaperRefresh } from "../../models/workspaceAssets";
@@ -136,6 +137,9 @@ export interface EmbedHandlerDeps {
   openExternalLink: ((url: string) => void) | null;
   /** Ring one of the chrome's own controls while the workspace's tour talks about it, or clear the ring (null). */
   highlightChrome: (anchor: ChromeAnchor | null) => void;
+  /** Where the chrome control an anchor names is drawn, in the workspace frame's own viewport; null when the chrome
+   * does not show it. */
+  locateChromeAnchor: (anchor: ChromeAnchor) => ChromeAnchorBox | null;
   /** The workspace asked to pull one of its windows out (the pull-out-window
    * spec); null in a chrome that cannot, which then never answers with the
    * capability either. */
@@ -158,6 +162,11 @@ export interface EmbedHandlerDeps {
    * then never answers with the capability either. Called synchronously from
    * the handler, so the fullscreen request keeps the click's activation. */
   immersive: { request: (on: boolean) => void } | null;
+}
+
+/** The chrome anchor a message names, or null when the contract's list does not have it. */
+function knownChromeAnchor(contract: EmbedContractModule, value: unknown): ChromeAnchor | null {
+  return typeof value === "string" && contract.CHROME_ANCHORS.includes(value) ? (value as ChromeAnchor) : null;
 }
 
 /** The message-type -> handler map the embedder endpoint dispatches through.
@@ -298,6 +307,7 @@ export function buildEmbedHandlers(
       // A sign-in's callback goes to a port on the user's computer, which only
       // a chrome with a computer behind it can listen on.
       declinesProviderRelay: !capabilities.hasComputer,
+      locatesChromeAnchors: true,
     });
   };
   handlers[contract.CHAT_ON_SCREEN] = (message) =>
@@ -316,12 +326,13 @@ export function buildEmbedHandlers(
     handlers[contract.OPEN_EXTERNAL] = (message) =>
       openExternalLink(String(message.url));
   }
-  handlers[contract.HIGHLIGHT_CHROME] = (message) => {
-    // The contract's list is the one source of anchor names; anything else clears the ring.
-    const anchor = message.anchor;
-    const isKnown =
-      typeof anchor === "string" && contract.CHROME_ANCHORS.includes(anchor);
-    deps.highlightChrome(isKnown ? (anchor as ChromeAnchor) : null);
+  // The contract's list is the one source of anchor names: anything else clears the ring, and is not located.
+  handlers[contract.HIGHLIGHT_CHROME] = (message) =>
+    deps.highlightChrome(knownChromeAnchor(contract, message.anchor));
+  handlers[contract.LOCATE_CHROME_ANCHOR] = (message) => {
+    const anchor = knownChromeAnchor(contract, message.anchor);
+    if (anchor === null) return;
+    sendAck(contract.CHROME_ANCHOR_BOX, { anchor, box: deps.locateChromeAnchor(anchor) });
   };
   const popout = deps.popout;
   if (popout !== null) {
@@ -976,6 +987,8 @@ export function WorkspaceFrame(): m.Component<WorkspaceFrameAttrs> {
           shell.highlightedChromeAnchor = anchor;
           m.redraw();
         },
+        locateChromeAnchor: (anchor) =>
+          frameElement === null ? null : chromeAnchorBox(anchor, frameElement),
         popout: electronBridge.canPopOut
           ? {
               open: (request) => electronBridge.openPopoutWindow(request),

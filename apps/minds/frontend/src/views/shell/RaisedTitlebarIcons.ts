@@ -40,6 +40,7 @@ export type TitlebarPopupId = "account" | "workspace" | "notifications" | "help"
 
 export const SETTINGS_BUTTON_ID = "settings-btn";
 export const SHARE_BUTTON_ID = "share-btn";
+export const HELP_BUTTON_ID = "help-toggle";
 
 export interface TitlebarPopupIcon {
   id: TitlebarPopupId;
@@ -57,7 +58,7 @@ export const TITLEBAR_POPUP_ICONS: readonly TitlebarPopupIcon[] = [
   { id: "account", buttonId: ACCOUNT_BUTTON_ID, icon: null, label: "Switch account" },
   { id: "workspace", buttonId: WORKSPACE_BUTTON_ID, icon: null, label: "Switch workspace" },
   { id: "notifications", buttonId: "notifications-toggle", icon: "bell", label: "Notifications" },
-  { id: "help", buttonId: "help-toggle", icon: "bug", label: "Report a bug" },
+  { id: "help", buttonId: HELP_BUTTON_ID, icon: "bug", label: "Report a bug" },
   { id: "settings", buttonId: SETTINGS_BUTTON_ID, icon: "settings", label: "Settings" },
 ];
 

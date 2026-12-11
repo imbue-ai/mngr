@@ -621,8 +621,8 @@ test('embedder endpoint never honours an open-link, which only travels to the wo
   assert.deepStrictEqual(seen, []);
 });
 
-test('the contract is at version 20', () => {
-  assert.strictEqual(contract.CONTRACT_VERSION, '20');
+test('the contract is at version 21', () => {
+  assert.strictEqual(contract.CONTRACT_VERSION, '21');
 });
 
 test('embedder endpoint takes an immersive request only with a window id and a boolean on', () => {
@@ -847,6 +847,25 @@ test('workspace endpoint reads the declined-provider-relay capability only as a 
   assert.deepStrictEqual(seen, [undefined, true, false]);
 });
 
+test('workspace endpoint reads the locates-chrome-anchors capability only as a boolean or absent', () => {
+  const seen = [];
+  contract.createWorkspaceEndpoint({
+    handlers: { [contract.EMBEDDER_CAPABILITIES]: (msg) => seen.push(msg.locatesChromeAnchors) },
+  });
+  const deliver = (payload) =>
+    win.deliver({
+      source: parentWin,
+      origin: 'http://chrome',
+      data: { type: contract.EMBEDDER_CAPABILITIES, canPopOut: true, ...payload },
+    });
+  deliver({});
+  deliver({ locatesChromeAnchors: true });
+  deliver({ locatesChromeAnchors: false });
+  deliver({ locatesChromeAnchors: 'yes' });
+  deliver({ locatesChromeAnchors: 1 });
+  assert.deepStrictEqual(seen, [undefined, true, false]);
+});
+
 test('embedder endpoint takes a highlight-chrome only for a known anchor or null', () => {
   const frameWin = makeWindowDouble();
   const seen = [];
@@ -870,5 +889,56 @@ test('workspace endpoint never honours a highlight-chrome, which only travels to
   const seen = [];
   contract.createWorkspaceEndpoint({ handlers: { [contract.HIGHLIGHT_CHROME]: (msg) => seen.push(msg) } });
   win.deliver({ source: parentWin, origin: 'o', data: { type: contract.HIGHLIGHT_CHROME, anchor: 'share' } });
+  assert.deepStrictEqual(seen, []);
+});
+
+test('embedder endpoint takes a locate-chrome-anchor only for a known anchor', () => {
+  const frameWin = makeWindowDouble();
+  const seen = [];
+  contract.createEmbedderEndpoint({
+    getFrameWindow: () => frameWin,
+    isExpectedOrigin: () => true,
+    handlers: { [contract.LOCATE_CHROME_ANCHOR]: (msg) => seen.push(msg.anchor) },
+  });
+  const from = (data) => win.deliver({ source: frameWin, origin: 'o', data });
+  from({ type: contract.LOCATE_CHROME_ANCHOR });
+  from({ type: contract.LOCATE_CHROME_ANCHOR, anchor: null });
+  from({ type: contract.LOCATE_CHROME_ANCHOR, anchor: 'sidebar' });
+  assert.deepStrictEqual(seen, []);
+  for (const anchor of contract.CHROME_ANCHORS) from({ type: contract.LOCATE_CHROME_ANCHOR, anchor });
+  assert.deepStrictEqual(seen, contract.CHROME_ANCHORS);
+});
+
+test('workspace endpoint takes a chrome-anchor-box only for a known anchor with a box of finite numbers or null', () => {
+  const seen = [];
+  contract.createWorkspaceEndpoint({
+    handlers: { [contract.CHROME_ANCHOR_BOX]: (msg) => seen.push([msg.anchor, msg.box]) },
+  });
+  const deliver = (payload) =>
+    win.deliver({ source: parentWin, origin: 'http://chrome', data: { type: contract.CHROME_ANCHOR_BOX, ...payload } });
+  const box = { left: 1180, top: -36, width: 28, height: 28 };
+  deliver({ anchor: 'sidebar', box });
+  deliver({ anchor: 'share' });
+  deliver({ anchor: 'share', box: 'here' });
+  deliver({ anchor: 'share', box: { left: 1180, top: -36, width: 28 } });
+  deliver({ anchor: 'share', box: { ...box, left: Infinity } });
+  deliver({ anchor: 'share', box: { ...box, height: -1 } });
+  assert.deepStrictEqual(seen, []);
+  deliver({ anchor: 'share', box });
+  deliver({ anchor: 'help', box: null });
+  assert.deepStrictEqual(seen, [['share', box], ['help', null]]);
+});
+
+test('each side never honours the other side\'s half of locating a chrome control', () => {
+  const seen = [];
+  contract.createWorkspaceEndpoint({ handlers: { [contract.LOCATE_CHROME_ANCHOR]: (msg) => seen.push(msg) } });
+  win.deliver({ source: parentWin, origin: 'o', data: { type: contract.LOCATE_CHROME_ANCHOR, anchor: 'share' } });
+  const frameWin = makeWindowDouble();
+  contract.createEmbedderEndpoint({
+    getFrameWindow: () => frameWin,
+    isExpectedOrigin: () => true,
+    handlers: { [contract.CHROME_ANCHOR_BOX]: (msg) => seen.push(msg) },
+  });
+  win.deliver({ source: frameWin, origin: 'o', data: { type: contract.CHROME_ANCHOR_BOX, anchor: 'share', box: null } });
   assert.deepStrictEqual(seen, []);
 });

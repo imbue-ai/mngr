@@ -497,6 +497,7 @@ describe("what a workspace's own page may ask the chrome for", () => {
       onFirstRunProviderStep: () => undefined,
       openExternalLink: null,
       highlightChrome: () => undefined,
+      locateChromeAnchor: () => null,
       popout: null,
       immersive: null,
     });

@@ -609,7 +609,7 @@ describe("Titlebar chrome ring", () => {
 
   function ringedIds(shell: ShellState): string[] {
     const nodes = renderBar(shell, WORKSPACE_PATH);
-    return BUTTON_IDS.filter((id) => paintedTokens(barButton(nodes, id)).includes("animate-pulse"));
+    return BUTTON_IDS.filter((id) => paintedTokens(barButton(nodes, id)).includes("chrome-anchor-ring"));
   }
 
   it("rings exactly the control a workspace's tour named, and none otherwise", () => {
@@ -618,9 +618,6 @@ describe("Titlebar chrome ring", () => {
       shell.highlightedChromeAnchor = anchor as ChromeAnchor;
 
       expect(ringedIds(shell), anchor).toEqual([buttonId]);
-      expect(paintedTokens(barButton(renderBar(shell, WORKSPACE_PATH), buttonId)), anchor).toEqual(
-        expect.arrayContaining(["ring-2", "ring-accent"]),
-      );
     }
 
     expect(ringedIds(makeShell())).toEqual([]);
