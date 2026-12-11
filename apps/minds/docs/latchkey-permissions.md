@@ -1094,7 +1094,12 @@ Details worth knowing:
   so a review that named none would leave which one unsaid. Approve reads
   "Sign in & approve" whenever the selected choice has no usable
   credentials: "Add account", an account the agent asked for that is not
-  connected here, or a stored one marked "(needs sign-in)". Choosing
+  connected here, or a stored one marked "(needs sign-in)". A sign-in that
+  names no account stores whichever one the user signs in as, so the sign-in
+  for an account the agent asked for can come back as another one: nothing
+  is granted then, the account it stored stays and joins the dropdown, and
+  the dialog names both, so the user signs in again or chooses the other
+  account. Choosing
   "Add account" leaves the dropdown in place, so the choice can be taken
   back; nothing is signed in until Approve. A service with no accounts yet resolves to latchkey's
   unnamed default account; "Add account" on a service that already has

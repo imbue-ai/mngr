@@ -60,6 +60,7 @@ import {
   predefinedGrantedMessage,
   removeRegistrationAction,
   resolutionNotice,
+  signedInAsAnotherAccountSentence,
   typedCredentialsRejectedSentence,
 } from "../machine/wording";
 import type { FailedAction, MachineFailure, ResolutionWord } from "../machine/wording";
@@ -96,6 +97,9 @@ export type ApprovalOutcome =
   | { kind: "CANCELLED" }
   /** The credential form has to be filled in, or filled in again. */
   | { kind: "NEEDS_CREDENTIALS"; prompt: ManualCredentialsPrompt; isRejection: boolean; details: string }
+  /** The sign-in for the account the agent asked for stored `account`
+   * instead, which stays stored but is not granted. */
+  | { kind: "SIGNED_IN_AS_ANOTHER_ACCOUNT"; account: string; message: string }
   /** A step failed. `isRequestGone` says the request has a verdict all the
    * same. `unconfirmed` is the verdict the failed step sent the machine that
    * keeps the request, or null when it sent none. */
@@ -130,6 +134,9 @@ export interface ApprovalProgress {
   isProxyOnWhenDecided: boolean;
   /** Whether this approval registered the service, as opposed to finding it registered. */
   didRegisterService: boolean;
+  /** Whether a step of this approval stored an account's credentials, which
+   * stay whatever becomes of the request. */
+  didConnectAccount: boolean;
 }
 
 export function newApprovalProgress(state: MachineState): ApprovalProgress {
@@ -141,6 +148,7 @@ export function newApprovalProgress(state: MachineState): ApprovalProgress {
     proxy: null,
     isProxyOnWhenDecided: false,
     didRegisterService: false,
+    didConnectAccount: false,
   };
 }
 
@@ -319,7 +327,7 @@ function verdictRefused(
 ): ApprovalOutcome {
   const given = verdictAlreadyGiven(result);
   if (given !== null)
-    return { kind: "ALREADY_RESOLVED", verdict: given, isAccountConnected: context.progress.account !== null };
+    return { kind: "ALREADY_RESOLVED", verdict: given, isAccountConnected: context.progress.didConnectAccount };
   const code = refusalCodeOf(result);
   const isRequestGone = code === UNKNOWN_REQUEST_CODE || code === REQUEST_RESOLVED_CODE;
   return failed(context, action, result, isRequestGone, isRequestGone ? null : sent);
@@ -487,6 +495,7 @@ async function establishPredefinedAccount(
         : credentialsRejected(prompt, rejection, added);
     }
     progress.state = { ...progress.state, snapshot: added.body.snapshot };
+    progress.didConnectAccount = true;
     return { account, isCredentialStepRun: true };
   }
 
@@ -506,6 +515,16 @@ async function establishPredefinedAccount(
     return failed(context, approvalSignInAction(detail.display_name, latchkeyDetailOf(signedIn)), signedIn);
   }
   adoptSignInSnapshot(progress, signedIn.body.snapshot);
+  progress.didConnectAccount = true;
+  // A sign-in that names no account stores whichever one the user signs in
+  // as, which can be another than the one the agent asked for and will go on using.
+  const isRequestedAccount = chosen === null && selectedAccount !== detail.new_account_value;
+  if (isRequestedAccount && signedIn.body.account !== selectedAccount)
+    return {
+      kind: "SIGNED_IN_AS_ANOTHER_ACCOUNT",
+      account: signedIn.body.account,
+      message: signedInAsAnotherAccountSentence(detail.display_name, signedIn.body.account, selectedAccount),
+    };
   return { account: signedIn.body.account, isCredentialStepRun: true };
 }
 
@@ -685,6 +704,7 @@ export async function approveCustomServiceRequest(
       }
       adoptSignInSnapshot(progress, signedIn.body.snapshot);
       progress.account = signedIn.body.account;
+      progress.didConnectAccount = true;
     } else {
       // No browser sign-in this client can run, so the credentials are
       // typed. They can only be asked for once the service is registered,
@@ -708,6 +728,7 @@ export async function approveCustomServiceRequest(
       }
       progress.state = { ...progress.state, snapshot: added.body.snapshot };
       progress.account = DEFAULT_ACCOUNT;
+      progress.didConnectAccount = true;
     }
   }
   const account = progress.account;

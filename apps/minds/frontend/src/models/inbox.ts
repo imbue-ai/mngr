@@ -1425,10 +1425,34 @@ export class InboxModel {
       this.isFailureScrollPending = this.isManualCredentialsFailureShown();
       return;
     }
+    if (outcome.kind === "SIGNED_IN_AS_ANOTHER_ACCOUNT") {
+      this.forgetAccountCheckOf(outcome.account);
+      this.redrawFromApprovalState();
+      this.showApprovalFailure({ message: outcome.message, details: "" }, null, false);
+      return;
+    }
     // The request stays pending: show the reason, scrolled into view, and let
     // the user approve again, which starts from the step that failed.
     this.unconfirmedVerdict = outcome.unconfirmed;
     this.showApprovalFailure(outcome.failure.error, outcome.failure.remedy, outcome.failure.isReportable);
+  }
+
+  /** Drop what the account check said of `account`, whose credentials a
+   * sign-in has stored since. */
+  private forgetAccountCheckOf(account: string): void {
+    const checked = this.accountCheck;
+    if (checked === null) return;
+    this.accountCheck = { accounts: checked.accounts.filter((entry) => entry.account !== account) };
+  }
+
+  /** Draw the dialog again from the machine as the approval left it, keeping
+   * what the user has ticked and picked. */
+  private redrawFromApprovalState(): void {
+    const material = this.material;
+    const progress = this.approvalProgress;
+    if (material === null || material.kind !== "THIRD_PARTY" || progress === null) return;
+    this.material = { ...material, state: progress.state };
+    this.detail = this.detailFrom(this.material);
   }
 
   /** A request got its verdict from this page: tell whoever listens and
@@ -1569,7 +1593,7 @@ export class InboxModel {
     } else if (material.kind === "COMPUTER") {
       this.finishComputerVerdictGivenElsewhere(request, unconfirmed?.verdict ?? null, kept);
     } else {
-      const isAccountConnected = (this.approvalProgress?.account ?? null) !== null;
+      const isAccountConnected = this.approvalProgress?.didConnectAccount ?? false;
       this.finishThirdPartyVerdictGivenElsewhere(request.request_id, kept, isAccountConnected);
     }
     return true;

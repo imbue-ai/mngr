@@ -334,6 +334,33 @@ describe("approving a request for a third-party service on a machine that keeps 
     expect(paneReloads).toBe(1);
   });
 
+  it("says the account a sign-in for another account stored stays when another client denied the request first", async () => {
+    let paneReloads = 0;
+    const workStored = machineSnapshot({
+      accounts: [{ service: "slack", account: "work@x", credential_type: "browser" }],
+    });
+    const { model, raised, isClosed } = await openRequest(
+      keptWorld({
+        requests: [slackRequest({ payload: { ...REQUEST.payload, account: "gn@x" } })],
+        snapshot: machineSnapshot(),
+      }),
+      answering({
+        [machineRoute(WORKSPACE, "credentials/sign-in")]: () => jsonResponse({ snapshot: workStored, account: "work@x" }),
+        [RESOLVE]: () => refusal("REQUEST_RESOLVED", 409, { verdict: "DENIED" }),
+      }),
+      { onPermissionsChangedWithoutVerdict: () => paneReloads++ },
+    );
+    await model.approve();
+    expect(isClosed()).toBe(false);
+
+    model.selectedAccount = "work@x";
+    await model.approve();
+
+    expect(isClosed()).toBe(true);
+    expect(raised).toEqual([noticeOf(DENIED_ELSEWHERE_ACCOUNT_CONNECTED_NOTICE)]);
+    expect(paneReloads).toBe(1);
+  });
+
   it("ends a request whose verdict the machine no longer names, with only Close to press", async () => {
     const gone: string[] = [];
     const { model, resolved, isClosed } = await openRequest(

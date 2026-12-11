@@ -22,7 +22,7 @@ import type { RequestOutcome, UserFacingError } from "../models/errors";
 import type { PublishedAuthorizationServer, RequestVerdictWord } from "../platform/machine/operations";
 import type { ChatMessageFailureKind } from "../platform/workspace/chatMessages";
 import type { GettingCurrent } from "../platform/workspace/routes";
-import { DEFAULT_ACCOUNT } from "./accounts";
+import { DEFAULT_ACCOUNT, accountLabel } from "./accounts";
 import { ownValue } from "./ownValue";
 
 /** A failure of one of a machine's operations, as a page shows it. */
@@ -705,6 +705,20 @@ export function approvalSignInAction(serviceLabel: string, detail: string): Fail
       UPSTREAM_TIMEOUT: machineGrantFailedSentence(serviceLabel),
     },
   };
+}
+
+/** An approval's sign-in stored another account than the one the request is for. */
+export function signedInAsAnotherAccountSentence(
+  serviceLabel: string,
+  signedInAccount: string,
+  requestedAccount: string,
+): string {
+  const signedIn = accountLabel(signedInAccount);
+  const requested = accountLabel(requestedAccount);
+  return (
+    `You signed in to ${serviceLabel} as ${signedIn}, but this request is for ${requested}. ` +
+    `*Approve again and sign in as ${requested}*, or choose ${signedIn} to grant that instead.`
+  );
 }
 
 function machineGrantFailedSentence(serviceLabel: string): string {
