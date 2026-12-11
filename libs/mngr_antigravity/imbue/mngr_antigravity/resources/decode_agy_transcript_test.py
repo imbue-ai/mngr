@@ -24,6 +24,7 @@ from imbue.mngr_antigravity.resources.testing import make_agent_conversation as 
 from imbue.mngr_antigravity.resources.testing import make_conversation_db as _make_db
 from imbue.mngr_antigravity.resources.testing import step_blob as _step
 from imbue.mngr_antigravity.resources.testing import tool_call_step as _tool_call_step
+from imbue.mngr_antigravity.resources.testing import trajectory_metadata_blob as _traj_meta
 from imbue.mngr_antigravity.resources.testing import user_step as _user_step
 
 
@@ -410,6 +411,153 @@ def test_decode_error_message_extracts_text() -> None:
     record = dat.decode_step(_CONV, 3, 17, 3, _error_step("server is busy"))
     assert record["type"] == "ERROR_MESSAGE"
     assert record["content"] == "server is busy"
+
+
+def test_decode_error_message_prefers_short_error_over_generic_user_error_message() -> None:
+    blob = _error_step(
+        "Agent execution terminated due to error.",
+        short_error="RESOURCE_EXHAUSTED (code 429): spend cap reached",
+        full_error="HTTP 429 full trace",
+    )
+    record = dat.decode_step(_CONV, 3, 17, 7, blob)
+    assert record["content"] == "RESOURCE_EXHAUSTED (code 429): spend cap reached"
+
+    full_only = _error_step("", full_error="HTTP 500 internal error")
+    assert dat.decode_step(_CONV, 4, 17, 7, full_only)["content"] == "HTTP 500 internal error"
+
+
+def test_run_once_marks_subagents_from_trajectory_metadata_blob_before_statusline_and_across_new_roots(
+    tmp_path: Path,
+) -> None:
+    root_a = "11111111-1111-1111-1111-111111111111"
+    root_b = "22222222-2222-2222-2222-222222222222"
+    subagent = "33333333-3333-3333-3333-333333333333"
+    nested_subagent = "44444444-4444-4444-4444-444444444444"
+
+    state_dir, app_data_dir = _setup(
+        tmp_path,
+        root_a,
+        [(0, 14, 3, _user_step("first root"))],
+        trajectory_metadata=_traj_meta(root_conversation_id=root_a),
+    )
+    _make_db(
+        app_data_dir / "conversations" / f"{subagent}.db",
+        [(0, 15, 3, _assistant_step("generated image"))],
+        trajectory_metadata=_traj_meta(
+            parent_conversation_id=root_a,
+            root_conversation_id=root_a,
+            subagent_type="image-generator",
+            subagent_role="Image Generator",
+            nesting_depth=1,
+        ),
+    )
+    _make_db(
+        app_data_dir / "conversations" / f"{nested_subagent}.db",
+        [(0, 15, 3, _assistant_step("nested reply"))],
+        trajectory_metadata=_traj_meta(
+            parent_conversation_id=subagent,
+            root_conversation_id=root_a,
+            nesting_depth=2,
+        ),
+    )
+    # Even when root_conversation has moved on to a newer root (e.g. after /new), root_a's
+    # trajectory_metadata_blob identifies it as a root conversation rather than a sidechain.
+    (state_dir / "root_conversation").write_text(root_b)
+    (state_dir / "antigravity_conversation_ids").write_text(f"{root_a}\n{subagent}\n{nested_subagent}\n")
+
+    assert dat.run_once(state_dir, app_data_dir) == 3
+    events_by_conv = {event["_mngr_conv_id"]: event for event in _read_events(state_dir)}
+
+    assert "_mngr_is_sidechain" not in events_by_conv[root_a]
+    assert "_mngr_parent_conv_id" not in events_by_conv[root_a]
+
+    assert events_by_conv[subagent]["_mngr_is_sidechain"] is True
+    assert events_by_conv[subagent]["_mngr_parent_conv_id"] == root_a
+
+    assert events_by_conv[nested_subagent]["_mngr_is_sidechain"] is True
+    assert events_by_conv[nested_subagent]["_mngr_parent_conv_id"] == subagent
+
+
+def test_run_once_falls_back_to_hook_lineage_without_guessing_from_root_conversation(
+    tmp_path: Path,
+) -> None:
+    root = "11111111-1111-1111-1111-111111111111"
+    hook_sub = "22222222-2222-2222-2222-222222222222"
+    hook_root_only_sub = "33333333-3333-3333-3333-333333333333"
+    other_main = "44444444-4444-4444-4444-444444444444"
+
+    state_dir, app_data_dir = _setup(tmp_path, root, [(0, 14, 3, _user_step("main"))])
+    _make_db(app_data_dir / "conversations" / f"{hook_sub}.db", [(0, 15, 3, _assistant_step("via hook parent"))])
+    _make_db(
+        app_data_dir / "conversations" / f"{hook_root_only_sub}.db",
+        [(0, 15, 3, _assistant_step("via hook root only"))],
+    )
+    _make_db(app_data_dir / "conversations" / f"{other_main}.db", [(0, 14, 3, _user_step("after /clear"))])
+    (state_dir / "antigravity_conversation_ids").write_text(
+        f"{root}\n{hook_sub}\n{hook_root_only_sub}\n{other_main}\n"
+    )
+    (state_dir / "antigravity_conversation_parents").write_text(
+        f"{hook_sub} {root}\n{hook_root_only_sub}\nmalformed line here\n"
+    )
+    (state_dir / "root_conversation").write_text(root)
+
+    assert dat.run_once(state_dir, app_data_dir) == 4
+    events_by_conv = {event["_mngr_conv_id"]: event for event in _read_events(state_dir)}
+
+    assert "_mngr_is_sidechain" not in events_by_conv[root]
+    assert events_by_conv[hook_sub]["_mngr_is_sidechain"] is True
+    assert events_by_conv[hook_sub]["_mngr_parent_conv_id"] == root
+    assert events_by_conv[hook_root_only_sub]["_mngr_is_sidechain"] is True
+    assert "_mngr_parent_conv_id" not in events_by_conv[hook_root_only_sub]
+    # A conversation with no db metadata and no hook lineage stays on the main lane even when
+    # root_conversation names a different id (e.g. before statusline updates after /clear).
+    assert "_mngr_is_sidechain" not in events_by_conv[other_main]
+    assert "_mngr_parent_conv_id" not in events_by_conv[other_main]
+
+
+def test_stream_conversation_does_not_emit_root_id_as_parent_when_only_root_is_known(tmp_path: Path) -> None:
+    root_id = "11111111-0000-0000-0000-000000000000"
+    db_path = tmp_path / f"{_LINEAGE_SUB_ID}.db"
+    _make_db(
+        db_path,
+        [(0, 15, 3, _assistant_step("nested without f5"))],
+        trajectory_metadata=_traj_meta(root_conversation_id=root_id),
+    )
+    lines, _ = dat.stream_conversation(db_path, _LINEAGE_SUB_ID, -1)
+    record = json.loads(lines[0])
+    assert record["_mngr_is_sidechain"] is True
+    assert "_mngr_parent_conv_id" not in record
+
+
+_LINEAGE_SUB_ID = "aaaaaaaa-0000-0000-0000-000000000001"
+_LINEAGE_PARENT_ID = "bbbbbbbb-0000-0000-0000-000000000002"
+
+
+@pytest.mark.parametrize(
+    "trajectory_metadata",
+    [_traj_meta(subagent_type="research"), _traj_meta(nesting_depth=1)],
+    ids=["subagent_spec_only", "nesting_depth_only"],
+)
+def test_stream_conversation_marks_subagent_with_only_subagent_spec_or_nesting_depth(
+    tmp_path: Path, trajectory_metadata: bytes
+) -> None:
+    db_path = tmp_path / f"{_LINEAGE_SUB_ID}.db"
+    _make_db(db_path, [(0, 15, 3, _assistant_step("subagent reply"))], trajectory_metadata=trajectory_metadata)
+    lines, _ = dat.stream_conversation(db_path, _LINEAGE_SUB_ID, -1, parent_conv_id_fallback=_LINEAGE_PARENT_ID)
+    record = json.loads(lines[0])
+    assert record["_mngr_is_sidechain"] is True
+    assert record["_mngr_parent_conv_id"] == _LINEAGE_PARENT_ID
+
+
+def test_stream_conversation_falls_back_to_caller_lineage_on_a_truncated_metadata_blob(tmp_path: Path) -> None:
+    corrupt_db = tmp_path / "corrupt_meta.db"
+    _make_db(corrupt_db, [(0, 15, 3, _assistant_step("fallback"))], trajectory_metadata=b"\x0a\x99truncated")
+    lines, _ = dat.stream_conversation(
+        corrupt_db, _LINEAGE_SUB_ID, -1, is_sidechain_fallback=True, parent_conv_id_fallback=_LINEAGE_PARENT_ID
+    )
+    record = json.loads(lines[0])
+    assert record["_mngr_is_sidechain"] is True
+    assert record["_mngr_parent_conv_id"] == _LINEAGE_PARENT_ID
 
 
 def test_iso_timestamp_handles_missing_and_partial_metadata() -> None:

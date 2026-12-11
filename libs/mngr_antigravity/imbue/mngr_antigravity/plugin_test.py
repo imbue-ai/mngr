@@ -47,6 +47,7 @@ from imbue.mngr.providers.local.instance import LocalProviderInstance
 from imbue.mngr.utils.testing import make_command_agent
 from imbue.mngr_antigravity.antigravity_config import CAPTURE_CONVERSATION_ID_SCRIPT_NAME
 from imbue.mngr_antigravity.antigravity_config import CONVERSATION_IDS_FILENAME
+from imbue.mngr_antigravity.antigravity_config import CONVERSATION_PARENTS_FILENAME
 from imbue.mngr_antigravity.antigravity_config import ROOT_CONVERSATION_FILENAME
 from imbue.mngr_antigravity.antigravity_config import STATUSLINE_SCRIPT_NAME
 from imbue.mngr_antigravity.antigravity_config import TURN_END_HOOK_SCRIPT_NAME
@@ -1597,6 +1598,7 @@ def _populate_antigravity_transcripts(agent: AntigravityAgent) -> None:
     (agent_dir / "events" / "antigravity" / "common_transcript" / "events.jsonl").write_text('{"type":"common"}\n')
     (agent_dir / ROOT_CONVERSATION_FILENAME).write_text("conv-root\n")
     (agent_dir / CONVERSATION_IDS_FILENAME).write_text("conv-root\nconv-sub\n")
+    (agent_dir / CONVERSATION_PARENTS_FILENAME).write_text("conv-sub conv-root\n")
 
 
 @pytest.mark.rsync
@@ -1614,6 +1616,7 @@ def test_on_destroy_preserves_transcripts(local_provider: LocalProviderInstance,
     ).read_text() == '{"type":"common"}\n'
     assert (dest_dir / ROOT_CONVERSATION_FILENAME).read_text() == "conv-root\n"
     assert (dest_dir / CONVERSATION_IDS_FILENAME).read_text() == "conv-root\nconv-sub\n"
+    assert (dest_dir / CONVERSATION_PARENTS_FILENAME).read_text() == "conv-sub conv-root\n"
 
 
 def test_on_destroy_skips_preservation_when_disabled(local_provider: LocalProviderInstance, tmp_path: Path) -> None:

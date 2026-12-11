@@ -103,6 +103,39 @@ def test_garbage_stdin_is_tolerated(tmp_path: Path) -> None:
     assert result.stdout == ""
 
 
+def _recorded_parents(state_dir: Path) -> list[str]:
+    path = state_dir / "antigravity_conversation_parents"
+    if not path.exists():
+        return []
+    return [line for line in path.read_text().splitlines() if line]
+
+
+def test_records_parent_linkage_for_subagent_payloads(tmp_path: Path) -> None:
+    subagent_payload = (
+        f'{{"conversationId":"{_CONV_B}","parentConversationId":"{_CONV_A}",'
+        f'"rootConversationId":"{_CONV_A}","invocationNum":0}}'
+    )
+    root_payload = f'{{"conversationId":"{_CONV_A}","rootConversationId":"{_CONV_A}","invocationNum":0}}'
+
+    result_root = _run(tmp_path, root_payload)
+    result_sub = _run(tmp_path, subagent_payload)
+    _run(tmp_path, subagent_payload)
+
+    assert result_root.stdout == ""
+    assert result_sub.stdout == ""
+    assert _recorded(tmp_path) == [_CONV_A, _CONV_B]
+    assert _recorded_parents(tmp_path) == [f"{_CONV_B} {_CONV_A}"]
+
+
+def test_records_bare_sidechain_entry_when_only_distinct_root_conversation_id_is_present(tmp_path: Path) -> None:
+    payload = f'{{"conversationId":"{_CONV_B}","rootConversationId":"{_CONV_A}"}}'
+    result = _run(tmp_path, payload)
+    _run(tmp_path, payload)
+    assert result.stdout == ""
+    assert _recorded(tmp_path) == [_CONV_B]
+    assert _recorded_parents(tmp_path) == [_CONV_B]
+
+
 def test_missing_state_dir_fails_loudly(tmp_path: Path) -> None:
     """An unset MNGR_AGENT_STATE_DIR is a wiring error: fail loudly, not silently.
 

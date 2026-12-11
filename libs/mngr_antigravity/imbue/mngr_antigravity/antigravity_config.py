@@ -340,6 +340,13 @@ PERMISSIONS_WAITING_FILENAME: Final[str] = "permissions_waiting"
 # hardcodes this same literal; keep them in sync.
 CONVERSATION_IDS_FILENAME: str = "antigravity_conversation_ids"
 
+# Per-agent file (in ``$MNGR_AGENT_STATE_DIR``) recording ``<conv_id> <parent_conv_id>``
+# for subagent conversations reported by agy's ``PreInvocation`` hook payload (see
+# ``capture_conversation_id.sh``). Used by ``decode_agy_transcript.py`` as a fallback
+# when a conversation ``.db`` lacks ``trajectory_metadata_blob``. Keep in sync with
+# ``capture_conversation_id.sh`` and ``decode_agy_transcript.py``.
+CONVERSATION_PARENTS_FILENAME: Final[str] = "antigravity_conversation_parents"
+
 # Script (provisioned into ``$MNGR_AGENT_STATE_DIR/commands/``) that the
 # ``PreInvocation`` capture hook runs to extract ``conversationId`` from agy's
 # hook payload and append it to ``CONVERSATION_IDS_FILENAME``. Name kept in

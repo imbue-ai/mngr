@@ -40,8 +40,10 @@ included).
 Nothing is truncated: ``arguments`` is the complete decoded args object (agy
 serializes them as a JSON string; anything that does not parse to an object rides
 whole under ``_raw``) and observation ``content`` is the full output text. agy's
-own per-conversation annotations (``conversation_id``, ``step_index``) live under
-the ATIF ``extra`` objects, since every other field on a record is an ATIF field.
+own per-conversation annotations (``conversation_id``, ``step_index``, and for
+directly invoked subagents ``is_sidechain: true`` plus ``parent_conversation_id``
+when known) live under the ATIF ``extra`` objects, since every other field on a
+record is an ATIF field.
 
 Invoked as ``python3 common_transcript_convert.py`` with the input/output paths
 passed via the ``_INPUT_FILE`` / ``_OUTPUT_FILE`` environment variables that
@@ -133,9 +135,20 @@ def _header_record(agent_id: str) -> dict[str, Any]:
     }
 
 
-def _annotations(conv_id: str, step_index: JsonValue) -> dict[str, Any]:
+def _annotations(
+    conv_id: str,
+    step_index: JsonValue,
+    *,
+    is_sidechain: bool = False,
+    parent_conv_id: str = "",
+) -> dict[str, Any]:
     """agy's per-conversation annotations, as they ride under an ATIF ``extra`` object."""
-    return {"conversation_id": conv_id, "step_index": step_index}
+    extra: dict[str, Any] = {"conversation_id": conv_id, "step_index": step_index}
+    if is_sidechain:
+        extra["is_sidechain"] = True
+        if parent_conv_id and parent_conv_id != conv_id:
+            extra["parent_conversation_id"] = parent_conv_id
+    return extra
 
 
 def _step_record(event_id: str, timestamp: str, source: str, message: str, extra: dict[str, Any]) -> dict[str, Any]:
@@ -207,9 +220,12 @@ def _agent_step_record(
     tool_calls: list[dict[str, Any]],
     conv_id: str,
     step_index: JsonValue,
+    *,
+    is_sidechain: bool = False,
+    parent_conv_id: str = "",
 ) -> dict[str, Any]:
     """Build the ATIF agent step for a PLANNER_RESPONSE record, with its model, reasoning, calls, and metrics."""
-    step_extra = _annotations(conv_id, step_index)
+    step_extra = _annotations(conv_id, step_index, is_sidechain=is_sidechain, parent_conv_id=parent_conv_id)
     raw_usage = raw.get("usage")
     if isinstance(raw_usage, dict):
         message_id = raw_usage.get("message_id")
@@ -242,6 +258,9 @@ def _tool_result_record(
     tool_name: str,
     conv_id: str,
     step_index: JsonValue,
+    *,
+    is_sidechain: bool = False,
+    parent_conv_id: str = "",
 ) -> dict[str, Any]:
     """Build the ATIF observation answering ``call_id``, flagging non-DONE, non-zero-exit, and timed-out results."""
     exit_code = raw.get("exit_code")
@@ -252,7 +271,7 @@ def _tool_result_record(
     result_extra: dict[str, Any] = {
         "is_error": is_error,
         "tool_name": tool_name,
-        **_annotations(conv_id, step_index),
+        **_annotations(conv_id, step_index, is_sidechain=is_sidechain, parent_conv_id=parent_conv_id),
     }
     if has_exit_code:
         result_extra["exit_code"] = exit_code
@@ -355,6 +374,9 @@ def convert(input_file: str, output_file: str, agent_id: str = "") -> int:
             timestamp = _iso_timestamp(raw.get("created_at"))
             source = raw.get("source", "")
             type_ = raw.get("type", "")
+            is_sidechain = raw.get("_mngr_is_sidechain") is True
+            raw_parent_conv_id = raw.get("_mngr_parent_conv_id")
+            parent_conv_id = raw_parent_conv_id if isinstance(raw_parent_conv_id, str) else ""
 
             if source == "USER_EXPLICIT" and type_ == "USER_INPUT":
                 event_id = f"{conv_id}-{step_index}-user"
@@ -368,7 +390,15 @@ def convert(input_file: str, output_file: str, agent_id: str = "") -> int:
                 text = content.strip() if isinstance(content, str) else ""
                 if not text:
                     continue
-                records.append(_step_record(event_id, timestamp, "user", text, _annotations(conv_id, step_index)))
+                records.append(
+                    _step_record(
+                        event_id,
+                        timestamp,
+                        "user",
+                        text,
+                        _annotations(conv_id, step_index, is_sidechain=is_sidechain, parent_conv_id=parent_conv_id),
+                    )
+                )
 
             elif source == "MODEL" and type_ == "PLANNER_RESPONSE":
                 text = raw.get("content", "")
@@ -403,6 +433,8 @@ def convert(input_file: str, output_file: str, agent_id: str = "") -> int:
                             tool_calls,
                             conv_id,
                             step_index,
+                            is_sidechain=is_sidechain,
+                            parent_conv_id=parent_conv_id,
                         )
                     )
                 if last_call is not None:
@@ -424,7 +456,18 @@ def convert(input_file: str, output_file: str, agent_id: str = "") -> int:
                     continue
                 call_id, tool_name = paired
                 records.append(
-                    _tool_result_record(event_id, timestamp, raw, content, call_id, tool_name, conv_id, step_index)
+                    _tool_result_record(
+                        event_id,
+                        timestamp,
+                        raw,
+                        content,
+                        call_id,
+                        tool_name,
+                        conv_id,
+                        step_index,
+                        is_sidechain=is_sidechain,
+                        parent_conv_id=parent_conv_id,
+                    )
                 )
 
             else:

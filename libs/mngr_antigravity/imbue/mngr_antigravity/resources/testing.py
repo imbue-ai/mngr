@@ -295,15 +295,50 @@ def generator_metadata_blob(
     return blob
 
 
-def error_step(text: str, *, status: int = STATUS_DONE, seconds: int = 0) -> bytes:
-    """An ERROR_MESSAGE step (type 17) carrying ``text`` as the user-facing error.
-
-    The text lands in ``CortexStepErrorMessage.error`` (f24.f3, a CortexErrorDetails) ->
-    ``user_error_message`` (f1).
-    """
-    details = _len_field(1, text.encode())
+def error_step(
+    text: str = "",
+    *,
+    short_error: str = "",
+    full_error: str = "",
+    status: int = STATUS_DONE,
+    seconds: int = 0,
+) -> bytes:
+    """An ERROR_MESSAGE step (type 17) carrying a ``CortexErrorDetails`` sub-message (f24.f3)."""
+    details = b""
+    if text:
+        details += _len_field(1, text.encode())
+    if short_error:
+        details += _len_field(2, short_error.encode())
+    if full_error:
+        details += _len_field(3, full_error.encode())
     inner = _len_field(3, details)
     return step_blob(17, status, source=SOURCE_SYSTEM, seconds=seconds, content_field=24, content=inner)
+
+
+def trajectory_metadata_blob(
+    *,
+    parent_conversation_id: str = "",
+    root_conversation_id: str = "",
+    subagent_type: str = "",
+    subagent_role: str = "",
+    nesting_depth: int = 0,
+) -> bytes:
+    """A ``CortexTrajectoryMetadata`` blob stored in ``trajectory_metadata_blob.data`` (id='main')."""
+    blob = b""
+    if parent_conversation_id:
+        blob += _len_field(5, parent_conversation_id.encode())
+    if root_conversation_id:
+        blob += _len_field(6, root_conversation_id.encode())
+    if subagent_type or subagent_role:
+        spec = b""
+        if subagent_type:
+            spec += _len_field(1, subagent_type.encode())
+        if subagent_role:
+            spec += _len_field(2, subagent_role.encode())
+        blob += _len_field(8, spec)
+    if nesting_depth:
+        blob += _varint_field(17, nesting_depth)
+    return blob
 
 
 def make_conversation_db(
@@ -311,8 +346,9 @@ def make_conversation_db(
     rows: list[tuple[int, int, int, bytes]],
     *,
     gen_metadata_rows: list[tuple[int, bytes]] | None = None,
+    trajectory_metadata: bytes | None = None,
 ) -> None:
-    """Create a minimal agy ``steps`` (and optional ``gen_metadata``) SQLite db at ``path``."""
+    """Create a minimal agy ``steps`` (and optional ``gen_metadata`` / ``trajectory_metadata_blob``) SQLite db at ``path``."""
     connection = sqlite3.connect(path)
     try:
         connection.execute(
@@ -325,6 +361,13 @@ def make_conversation_db(
                 "INSERT INTO gen_metadata (idx, data, size) VALUES (?, ?, ?)",
                 [(idx, blob, len(blob)) for idx, blob in gen_metadata_rows],
             )
+        if trajectory_metadata is not None:
+            connection.execute(
+                "CREATE TABLE trajectory_metadata_blob (id text DEFAULT 'main', data blob, PRIMARY KEY (id))"
+            )
+            connection.execute(
+                "INSERT INTO trajectory_metadata_blob (id, data) VALUES ('main', ?)", (trajectory_metadata,)
+            )
         connection.commit()
     finally:
         connection.close()
@@ -336,6 +379,7 @@ def make_agent_conversation(
     rows: list[tuple[int, int, int, bytes]],
     *,
     gen_metadata_rows: list[tuple[int, bytes]] | None = None,
+    trajectory_metadata: bytes | None = None,
 ) -> tuple[Path, Path]:
     """Create an agent state dir and agy app-data dir holding one conversation db and its ids file.
 
@@ -345,7 +389,12 @@ def make_agent_conversation(
     app_data_dir = tmp_path / "appdata"
     (app_data_dir / "conversations").mkdir(parents=True)
     state_dir.mkdir(parents=True)
-    make_conversation_db(app_data_dir / "conversations" / f"{conv_id}.db", rows, gen_metadata_rows=gen_metadata_rows)
+    make_conversation_db(
+        app_data_dir / "conversations" / f"{conv_id}.db",
+        rows,
+        gen_metadata_rows=gen_metadata_rows,
+        trajectory_metadata=trajectory_metadata,
+    )
     (state_dir / "antigravity_conversation_ids").write_text(conv_id + "\n")
     return state_dir, app_data_dir
 
@@ -368,6 +417,8 @@ def transcript_event(
     exit_code: Any = None,
     timed_out: Any = None,
     status: str = "DONE",
+    is_sidechain: bool = False,
+    parent_conv_id: str = "",
 ) -> dict[str, Any]:
     """One raw-transcript event, including the ``_mngr_conv_id`` the streamer adds."""
     body: dict[str, Any] = {
@@ -378,6 +429,10 @@ def transcript_event(
         "created_at": timestamp,
         "_mngr_conv_id": conv_id,
     }
+    if is_sidechain:
+        body["_mngr_is_sidechain"] = True
+        if parent_conv_id:
+            body["_mngr_parent_conv_id"] = parent_conv_id
     if content is not None:
         body["content"] = content
     if tool_calls is not None:
@@ -431,7 +486,13 @@ def planner_response_event(
     )
 
 
-def code_action_event(conv_id: str, step_index: int, content: Any, status: str = "DONE") -> dict[str, Any]:
+def code_action_event(
+    conv_id: str,
+    step_index: int,
+    content: Any,
+    status: str = "DONE",
+    **kwargs: Any,
+) -> dict[str, Any]:
     return transcript_event(
         conv_id=conv_id,
         step_index=step_index,
@@ -439,6 +500,7 @@ def code_action_event(conv_id: str, step_index: int, content: Any, status: str =
         type_="CODE_ACTION",
         content=content,
         status=status,
+        **kwargs,
     )
 
 
