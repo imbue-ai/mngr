@@ -76,7 +76,10 @@ mac_minimum_system_version = "22.0.0"
 # workspaces follow the desktop's channel.
 #
 # Each pin is gated the same way. The publish refuses a tag that is not on the
-# template remote, and one that pins mngr from the private repo. A release of
+# template remote, one that pins mngr from the private repo, and one newer than
+# a desktop release an entry above names that keeps no frozen copy of the
+# workspace routes that desktop calls
+# (apps/minds/docs/deploy/ops/app-release.md, step 9b). A release of
 # the template names the doorway it was released with, in its
 # `system/config/doorway.toml`, and a workspace's update asks its machine for
 # exactly that version before it changes anything, so the publish refuses a
