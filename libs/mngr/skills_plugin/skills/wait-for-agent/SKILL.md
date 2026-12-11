@@ -1,6 +1,6 @@
 ---
 name: wait-for-agent
-argument-hint: [agent_name] [instructions...]
+argument-hint: "[agent_name] [instructions...]"
 description: Wait for another agent to enter WAITING state, then execute follow-up instructions
 allowed-tools: Bash(mngr list *), Bash(uv run mngr list *), Bash(while true; do*), Skill(imbue-mngr-skills:find-agent)
 ---

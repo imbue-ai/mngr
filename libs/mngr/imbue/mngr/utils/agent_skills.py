@@ -57,8 +57,8 @@ def split_skill_frontmatter(markdown: str) -> SkillDocument:
     """Split a skill into its frontmatter fields and its body.
 
     The frontmatter is read line by line as ``key: value`` pairs rather than as
-    YAML: Claude Code's loader is that lenient (an ``argument-hint`` of
-    ``[agent] [instructions...]`` is not valid YAML but is a published skill), and
+    YAML: Claude Code's loader is that lenient (it accepts an unquoted
+    ``argument-hint`` of ``[agent] [instructions...]``, which is not valid YAML), and
     a strict parser would reject skills the loader accepts. A document with no
     frontmatter block is reported as having no fields and its whole text as body.
     """
