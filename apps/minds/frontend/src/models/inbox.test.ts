@@ -2405,7 +2405,7 @@ describe("the steps of an approval", () => {
       await model.approve();
 
       expect(writesOf(sent)).toEqual([
-        operation("credentials/sign-in", { service: "slack", account: null, is_new_account: false }),
+        operation("credentials/sign-in", { service: "slack", account: null, is_new_account: false, method: null }),
       ]);
       expect(resolved).toEqual([]);
       expect(model.approvalError?.message).toBe(
@@ -2441,9 +2441,9 @@ describe("the steps of an approval", () => {
       await model.approve();
 
       expect(writesOf(sent)).toEqual([
-        operation("credentials/sign-in", { service: "slack", account: null, is_new_account: false }),
-        operation("credentials/sign-in", { service: "slack", account: null, is_new_account: true }),
-        operation("credentials/sign-in", { service: "slack", account: null, is_new_account: true }),
+        operation("credentials/sign-in", { service: "slack", account: null, is_new_account: false, method: null }),
+        operation("credentials/sign-in", { service: "slack", account: null, is_new_account: true, method: null }),
+        operation("credentials/sign-in", { service: "slack", account: null, is_new_account: true, method: null }),
         operation("policy/grant", { scope: "slack-api", account: "gn@x", permissions: ["slack-read-all"] }),
         verdict("GRANTED", grantedFor("gn@x")),
       ]);
@@ -2460,7 +2460,7 @@ describe("the steps of an approval", () => {
       await model.approve();
 
       expect(writesOf(sent)).toEqual([
-        operation("credentials/sign-in", { service: "slack", account: null, is_new_account: false }),
+        operation("credentials/sign-in", { service: "slack", account: null, is_new_account: false, method: null }),
         operation("policy/grant", { scope: "slack-api", account: "work@x", permissions: ["slack-read-all"] }),
         verdict("GRANTED", grantedFor("work@x")),
       ]);
@@ -2485,7 +2485,7 @@ describe("the steps of an approval", () => {
       await model.approve();
 
       expect(writesOf(sent)).toEqual([
-        operation("credentials/sign-in", { service: "slack", account: null, is_new_account: true }),
+        operation("credentials/sign-in", { service: "slack", account: null, is_new_account: true, method: null }),
         operation("policy/grant", { scope: "slack-api", account: "work@x", permissions: ["slack-read-all"] }),
         verdict("GRANTED", grantedFor("work@x")),
       ]);
@@ -2500,7 +2500,7 @@ describe("the steps of an approval", () => {
       await model.approve();
 
       expect(writesOf(sent)).toEqual([
-        operation("credentials/sign-in", { service: "slack", account: null, is_new_account: false }),
+        operation("credentials/sign-in", { service: "slack", account: null, is_new_account: false, method: null }),
         operation("policy/grant", { scope: "slack-api", account: "gn@x", permissions: ["slack-read-all"] }),
         verdict("GRANTED", grantedFor("gn@x")),
       ]);
@@ -2516,7 +2516,7 @@ describe("the steps of an approval", () => {
       await model.approve();
 
       expect(writesOf(sent)).toEqual([
-        operation("credentials/sign-in", { service: "slack", account: null, is_new_account: false }),
+        operation("credentials/sign-in", { service: "slack", account: null, is_new_account: false, method: null }),
         operation("policy/grant", { scope: "slack-api", account: "work@x", permissions: ["slack-read-all"] }),
         verdict("GRANTED", grantedFor("work@x")),
       ]);

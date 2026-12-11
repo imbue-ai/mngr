@@ -22,7 +22,9 @@ const OK: RequestResult = { ok: true, status: 200, body: { ok: true } };
  * only for a run it knows of. A run's own record is written some time after
  * its chat is created, so the backend is told of the run by its chat, and of
  * the start the workspace names for it: the run may have begun long before,
- * and the backend tells its record from an earlier run's by that. */
+ * and the backend tells its record from an earlier run's by that. Every
+ * update in the Updates chat has that chat's name, so it is told of the
+ * run's recurrence too. */
 export function createRunWatch(
   transport: DesktopTransport,
 ): (workspaceId: string, run: UpdateRun) => void {
@@ -41,6 +43,7 @@ export function createRunWatch(
             run.started_at === null
               ? null
               : new Date(run.started_at * 1000).toISOString(),
+          recurrence_id: run.recurrence_id,
         }),
       })
       .then((result) => {

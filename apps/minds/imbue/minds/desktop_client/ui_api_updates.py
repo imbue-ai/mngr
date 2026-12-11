@@ -125,6 +125,11 @@ class UiWatchRunRequest(FrozenModel):
             "a chat that has recorded no run yet; None for a run whose start the workspace did not name"
         )
     )
+    recurrence_id: str = Field(
+        default="",
+        description="The recurrence of the Updates chat the run is, as the workspace reported it; '' for a run outside "
+        "a recurring chat, or one whose workspace does not say",
+    )
 
 
 class UiBulkUpdateRequest(FrozenModel):
@@ -602,6 +607,7 @@ def _handle_watch_run(agent_id: str) -> Response:
         chat_agent_name=watch.chat_agent_name,
         chat_agent_id=watch.chat_agent_id,
         run_started_at=watch.run_started_at,
+        recurrence_id=watch.recurrence_id,
     )
     return _json_response({"ok": True})
 

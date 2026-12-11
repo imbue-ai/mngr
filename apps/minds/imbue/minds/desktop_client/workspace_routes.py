@@ -298,6 +298,13 @@ class WorkspaceUpdateRun(WireModel):
     verdict_detail: str = Field(description="One line about the verdict; '' when there is none")
     in_place_compatible_ref: str = Field(description="The newest version that could still be applied in place")
     updated_to: str = Field(description="The version a run that landed left the workspace on, until dismissed")
+    # CLEANUP: drop the default once ``OLDEST_IN_PLACE_UPDATABLE_VERSION`` is a template whose update read reports
+    # the run's recurrence id.
+    recurrence_id: str = Field(
+        default="",
+        description="The recurrence of the Updates chat the run is; '' for a run outside a recurring chat, and from a "
+        "template that does not say",
+    )
 
 
 class WorkspaceUpdateStartFailure(WireModel):
@@ -319,7 +326,12 @@ class WorkspaceUpdateSchedule(WireModel):
     )
     window_closes_at: float | None = Field(description="When that window closes")
     last_skip_reason: UpdateSkipReason | None = Field(
-        description="Why the last window closed without the update starting"
+        description="Why the last window closed without the update starting, when it is one of a closed list"
+    )
+    last_skip_code: str = Field(
+        default="",
+        description="Why the last window closed without the update starting, as recorded, whether or not this build "
+        "knows it; '' for none, and from a template that does not say",
     )
 
 

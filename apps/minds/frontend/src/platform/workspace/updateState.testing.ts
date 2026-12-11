@@ -46,6 +46,7 @@ export function updateRunDocument(overrides: JsonObject = {}): JsonObject {
     verdict_detail: "",
     in_place_compatible_ref: "",
     updated_to: "",
+    recurrence_id: "",
     ...overrides,
   };
 }
@@ -59,6 +60,7 @@ export function updateScheduleDocument(overrides: JsonObject = {}): JsonObject {
     window_opens_at: null,
     window_closes_at: null,
     last_skip_reason: null,
+    last_skip_code: "",
     ...overrides,
   };
 }

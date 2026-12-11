@@ -1172,7 +1172,7 @@ def _lead_run(**fields: object) -> dict[str, object]:
 def test_a_workspaces_own_update_state_says_what_the_rows_run_is_doing(
     state: dict[str, object], expected_activity: UpdateActivity, expected_chat_id: str
 ) -> None:
-    probe = update_run_probe_from_state(WorkspaceUpdateState.model_validate(state), _LEAD)
+    probe = update_run_probe_from_state(WorkspaceUpdateState.model_validate(state), _LEAD, recurrence_id="")
 
     assert probe.is_probe_answered is True
     assert (probe.activity, probe.chat_agent_id) == (expected_activity, expected_chat_id)
@@ -1187,8 +1187,8 @@ def test_a_chat_the_workspace_says_was_deleted_is_gone_and_another_chats_is_not_
         _update_state("STALLED", {**workspace_update_run_body("Update-to-v0120"), "is_chat_gone": True})
     )
 
-    assert update_run_probe_from_state(deleted, _LEAD).is_chat_gone is True
-    assert update_run_probe_from_state(another, _LEAD).is_chat_gone is False
+    assert update_run_probe_from_state(deleted, _LEAD, recurrence_id="").is_chat_gone is True
+    assert update_run_probe_from_state(another, _LEAD, recurrence_id="").is_chat_gone is False
 
 
 def test_a_run_whose_chat_was_renamed_is_found_by_the_chats_id() -> None:
@@ -1196,14 +1196,65 @@ def test_a_run_whose_chat_was_renamed_is_found_by_the_chats_id() -> None:
         _update_state("RUNNING", {**_lead_run(), "chat_agent_name": "Update-renamed"})
     )
 
-    assert update_run_probe_from_state(renamed, _LEAD).activity is UpdateActivity.STALLED
-    assert update_run_probe_from_state(renamed, _LEAD, _LEAD_CHAT_ID).activity is UpdateActivity.RUNNING
+    assert update_run_probe_from_state(renamed, _LEAD, recurrence_id="").activity is UpdateActivity.STALLED
+    assert (
+        update_run_probe_from_state(renamed, _LEAD, _LEAD_CHAT_ID, recurrence_id="").activity is UpdateActivity.RUNNING
+    )
+
+
+@pytest.mark.parametrize(
+    ("shown_run", "row_recurrence_id", "expected_activity", "expected_chat_id"),
+    [
+        (_lead_run(), "recurrence-row", UpdateActivity.RUNNING, _LEAD_CHAT_ID),
+        (_lead_run(chat_agent_name="Update-renamed"), "recurrence-row", UpdateActivity.RUNNING, _LEAD_CHAT_ID),
+        (
+            _lead_run(chat_agent_name="Update-other", chat_id="agent-other"),
+            "recurrence-row",
+            UpdateActivity.STALLED,
+            "",
+        ),
+    ],
+    ids=("by_name", "by_chat_id", "another_chat"),
+)
+def test_a_workspace_whose_report_has_no_recurrence_field_is_matched_by_its_chats_name_or_id(
+    shown_run: dict[str, object], row_recurrence_id: str, expected_activity: UpdateActivity, expected_chat_id: str
+) -> None:
+    """A template that reports no recurrence for the run it shows writes none into its record either, so whatever
+    the record says, the run on show is the row's by its chat's name or id."""
+    state = WorkspaceUpdateState.model_validate(_update_state("RUNNING", shown_run, recurrence_id="recurrence-later"))
+
+    probe = update_run_probe_from_state(state, _LEAD, _LEAD_CHAT_ID, recurrence_id=row_recurrence_id)
+
+    assert (probe.activity, probe.chat_agent_id) == (expected_activity, expected_chat_id)
+
+
+def test_a_shown_run_of_another_recurrence_is_not_the_rows_even_before_its_record_is_written() -> None:
+    """A later update in the same Updates chat shows under the row's chat name and chat id while the record is
+    still the row's run's."""
+    state = WorkspaceUpdateState.model_validate(
+        _update_state("RUNNING", _lead_run(recurrence_id="recurrence-later"), recurrence_id="recurrence-row")
+    )
+
+    probe = update_run_probe_from_state(state, _LEAD, _LEAD_CHAT_ID, recurrence_id="recurrence-row")
+
+    assert (probe.activity, probe.chat_agent_id) == (UpdateActivity.STALLED, "")
+
+
+def test_a_shown_run_of_the_rows_recurrence_is_the_rows() -> None:
+    """The row's run shows before its lead writes its record, under the earlier recurrence's."""
+    state = WorkspaceUpdateState.model_validate(
+        _update_state("RUNNING", _lead_run(recurrence_id="recurrence-row"), recurrence_id="recurrence-earlier")
+    )
+
+    probe = update_run_probe_from_state(state, _LEAD, _LEAD_CHAT_ID, recurrence_id="recurrence-row")
+
+    assert (probe.activity, probe.chat_agent_id) == (UpdateActivity.RUNNING, _LEAD_CHAT_ID)
 
 
 def test_an_apply_the_record_says_is_landing_is_under_way_whichever_run_the_workspace_shows() -> None:
     state = WorkspaceUpdateState.model_validate(_update_state("IDLE", None, apply_phase="merged"))
 
-    probe = update_run_probe_from_state(state, _LEAD)
+    probe = update_run_probe_from_state(state, _LEAD, recurrence_id="")
 
     assert probe.is_apply_in_progress is True
     assert probe.is_run_alive is True
@@ -1212,7 +1263,7 @@ def test_an_apply_the_record_says_is_landing_is_under_way_whichever_run_the_work
 def test_a_row_with_no_chat_name_is_told_nothing_of_a_run_but_the_record() -> None:
     state = WorkspaceUpdateState.model_validate(_update_state("IDLE", None))
 
-    probe = update_run_probe_from_state(state, "")
+    probe = update_run_probe_from_state(state, "", recurrence_id="")
 
     assert (probe.is_probe_answered, probe.activity, probe.agent_liveness) == (True, None, UpdateAgentLiveness.UNKNOWN)
     assert probe.is_run_alive is True

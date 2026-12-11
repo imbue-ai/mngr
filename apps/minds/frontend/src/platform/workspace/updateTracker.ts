@@ -947,7 +947,12 @@ export class WorkspaceUpdateTracker
     const isRunHeld =
       isRunInFlight(state) && run !== null && run.chat_agent_name !== "";
     if (!isRunHeld) return;
-    const told = `${run.chat_agent_name}@${run.started_at ?? ""}`;
+    // A recurrence is one run whatever start it shows: none until its lead
+    // writes its record.
+    const told =
+      run.recurrence_id !== ""
+        ? run.recurrence_id
+        : `${run.chat_agent_name}@${run.started_at ?? ""}`;
     if (told === entry.toldRun) return;
     entry.toldRun = told;
     this.deps.onRunUnderWay?.(workspaceId, run);

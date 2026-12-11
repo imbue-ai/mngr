@@ -594,6 +594,7 @@ def test_a_watched_run_that_began_long_before_the_backend_was_told_of_it_is_clos
         chat_agent_name=UPDATE_CHAT_NAME,
         chat_agent_id=UPDATE_CHAT_ID,
         run_started_at=datetime.fromtimestamp(started_at, tz=timezone.utc),
+        recurrence_id="",
     )
 
     service.poll_in_flight_runs()
@@ -617,6 +618,7 @@ def test_a_watched_run_is_not_closed_out_by_an_earlier_runs_record_under_its_cha
         chat_agent_name=UPDATE_CHAT_NAME,
         chat_agent_id=UPDATE_CHAT_ID,
         run_started_at=datetime.now(timezone.utc),
+        recurrence_id="",
     )
 
     service.poll_in_flight_runs()
@@ -1814,3 +1816,100 @@ def test_a_stalled_run_resumes_once_its_workspace_says_it_is_under_way_again(
     assert len(workspace_route_requests(requests)) == 2
     assert service.state_store.get(agent_id).activity is expected_activity
     assert caller.calls == []
+
+
+def _update_chat_state(
+    activity: str, *, run_started_at: float, recurrence_id: str, **record_fields: object
+) -> httpx2.Response:
+    """The workspace's updates while the one Updates chat shows the recurrence ``recurrence_id``, started at
+    ``run_started_at``."""
+    run = {
+        **workspace_update_run_body(UPDATE_CHAT_NAME, chat_id=UPDATE_CHAT_ID, started_at=run_started_at),
+        "recurrence_id": recurrence_id,
+    }
+    record = {
+        "chat_agent_name": UPDATE_CHAT_NAME,
+        "started_at": run_started_at,
+        "recurrence_id": recurrence_id,
+        **record_fields,
+    }
+    return httpx2.Response(200, json=workspace_update_state_body(activity, run=run, run_record=record))
+
+
+def _watch_a_run_of_the_updates_chat(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup, answers: list[httpx2.Response], run_started_at: float
+) -> tuple[WorkspaceUpdateService, AgentId, list[httpx2.Request]]:
+    requests, handler = routing_workspace_forward({_READ_ROUTE: answers})
+    service = _build_service(
+        tmp_path,
+        root_concurrency_group,
+        caller=RecordingMngrCaller(),
+        workspace_routes=make_fake_workspace_routes_client(handler),
+    )
+    agent_id = AgentId.generate()
+    assert service.watch_run(
+        agent_id,
+        chat_agent_name=UPDATE_CHAT_NAME,
+        chat_agent_id=UPDATE_CHAT_ID,
+        run_started_at=datetime.fromtimestamp(run_started_at, tz=timezone.utc),
+        recurrence_id="recurrence-watched",
+    )
+    return service, agent_id, requests
+
+
+def test_a_watched_run_takes_its_recurrence_from_the_watch_and_never_adopts_a_later_updates_record(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup
+) -> None:
+    """The first record the poll reads under the Updates chat's name, begun after the watched run, can be a later
+    update's."""
+    started_at = time.time() - 600.0
+    later_landed = _update_chat_state(
+        "IDLE",
+        run_started_at=started_at + 300.0,
+        recurrence_id="recurrence-later",
+        verdict="UPDATED",
+        resulting_ref="minds-v0.9.0",
+        verdict_at=time.time(),
+    )
+    service, agent_id, _ = _watch_a_run_of_the_updates_chat(
+        tmp_path, root_concurrency_group, [later_landed], started_at
+    )
+
+    service.poll_in_flight_runs()
+
+    state = service.state_store.get(agent_id)
+    assert (state.activity, state.verdict) == (UpdateActivity.STALLED, None)
+    assert service.state_store.run_recurrence_id(agent_id) == "recurrence-watched"
+
+
+def test_a_stalled_watched_run_is_not_resumed_by_a_later_update_in_its_chat(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup
+) -> None:
+    started_at = time.time() - 600.0
+    watched = _update_chat_state("RUNNING", run_started_at=started_at, recurrence_id="recurrence-watched")
+    gone = httpx2.Response(
+        200,
+        json=workspace_update_state_body(
+            "IDLE",
+            run_record={
+                "chat_agent_name": UPDATE_CHAT_NAME,
+                "started_at": started_at,
+                "recurrence_id": "recurrence-watched",
+            },
+        ),
+    )
+    later = _update_chat_state("RUNNING", run_started_at=started_at + 300.0, recurrence_id="recurrence-later")
+    service, agent_id, requests = _watch_a_run_of_the_updates_chat(
+        tmp_path, root_concurrency_group, [watched, gone, later], started_at
+    )
+    service.poll_in_flight_runs()
+    service.poll_in_flight_runs()
+    assert service.state_store.get(agent_id).activity is UpdateActivity.STALLED
+
+    for _ in range(_MAX_POLLS_BEFORE_A_STALLED_RUN_IS_PROBED):
+        if len(workspace_route_requests(requests)) == 3:
+            break
+        service.poll_in_flight_runs()
+
+    assert len(workspace_route_requests(requests)) == 3
+    assert service.state_store.get(agent_id).activity is UpdateActivity.STALLED

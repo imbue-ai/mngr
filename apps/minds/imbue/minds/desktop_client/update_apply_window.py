@@ -46,6 +46,7 @@ from imbue.minds.desktop_client.workspace_program_command import extract_marker_
 from imbue.minds.desktop_client.workspace_routes import READ_UPDATE
 from imbue.minds.desktop_client.workspace_routes import WorkspaceRouteReach
 from imbue.minds.desktop_client.workspace_routes import WorkspaceRoutesClient
+from imbue.minds.desktop_client.workspace_routes import WorkspaceUpdateRun
 from imbue.minds.desktop_client.workspace_routes import WorkspaceUpdateState
 from imbue.minds.desktop_client.workspace_routes import call_workspace_route
 from imbue.minds.desktop_client.workspace_update_state import WorkspaceUpdateStateStore
@@ -450,8 +451,21 @@ def parse_update_run_probe(stdout: str, chat_agent_name: str, chat_agent_id: str
     )
 
 
+def _is_shown_run_the_rows(
+    shown: WorkspaceUpdateRun, chat_agent_name: str, chat_agent_id: str, recurrence_id: str
+) -> bool:
+    """Whether the run the workspace shows is the row's: by the recurrence ids when both carry one, else by the
+    chat's name or id, which are a run's own outside a recurring chat and on a template that reports no id."""
+    if shown.recurrence_id and recurrence_id:
+        return shown.recurrence_id == recurrence_id
+    # CLEANUP: once ``OLDEST_IN_PLACE_UPDATABLE_VERSION`` is a template whose update read reports the run's recurrence
+    # id, a shown run and a row of which only one carries a recurrence id are two runs: match by name or chat id only
+    # where neither does.
+    return shown.chat_agent_name == chat_agent_name or (bool(chat_agent_id) and shown.chat_id == chat_agent_id)
+
+
 def update_run_probe_from_state(
-    state: WorkspaceUpdateState, chat_agent_name: str, chat_agent_id: str = ""
+    state: WorkspaceUpdateState, chat_agent_name: str, chat_agent_id: str = "", *, recurrence_id: str
 ) -> UpdateRunProbe:
     """What a workspace's own answer about its updates says of the run under ``chat_agent_name``.
 
@@ -460,16 +474,16 @@ def update_run_probe_from_state(
     for nothing in the answer can be attributed to the run, so only the record is read.
 
     ``chat_agent_id`` is the run's chat's id as the row knows it ('' for none): renaming a chat renames its
-    agent, so the row's name can go stale under a live run, and its chat id does not.
+    agent, so the row's name can go stale under a live run, and its chat id does not. ``recurrence_id`` is the
+    row's run's recurrence ('' for none): every update in the Updates chat shows under the same name and chat
+    id, so the run on show is a later update's when it names another recurrence.
     """
     record = state.run_record
     run_status = parse_update_run_record(record) if record is not None else None
     if not chat_agent_name:
         return UpdateRunProbe(is_probe_answered=True, run_status=run_status)
     shown = state.run
-    is_rows_run = shown is not None and (
-        shown.chat_agent_name == chat_agent_name or (bool(chat_agent_id) and shown.chat_id == chat_agent_id)
-    )
+    is_rows_run = shown is not None and _is_shown_run_the_rows(shown, chat_agent_name, chat_agent_id, recurrence_id)
     run = shown if is_rows_run else None
     is_run_under_way = run is not None and state.activity in _WORKSPACE_DECIDED_ACTIVITIES
     return UpdateRunProbe(
@@ -703,7 +717,12 @@ class UpdateApplyWindowManager(MutableModel):
                 if call.answer is None:
                     return UpdateRunProbe(is_probe_answered=False)
                 state = self.store.get(agent_id)
-                return update_run_probe_from_state(call.answer, state.chat_agent_name, state.chat_agent_id)
+                return update_run_probe_from_state(
+                    call.answer,
+                    state.chat_agent_name,
+                    state.chat_agent_id,
+                    recurrence_id=self.store.run_recurrence_id(agent_id),
+                )
             case _ as unreachable:
                 assert_never(unreachable)
 

@@ -297,6 +297,11 @@ class UpdateRunStatus(FrozenModel):
     started_by: UpdateStartedBy | None = Field(
         default=None, description="How the run was started; None when the record does not say (an older template)"
     )
+    recurrence_id: str = Field(
+        default="",
+        description="The recurrence of the Updates chat the run is, which tells it from every other run under that "
+        "name; '' when the record does not say (an older template, or an update in a chat of its own)",
+    )
 
     @property
     def is_apply_in_progress(self) -> bool:
@@ -371,6 +376,7 @@ def parse_update_run_record(raw: object) -> UpdateRunStatus | None:
         in_place_compatible_ref=str(record.get("in_place_compatible_ref") or ""),
         verdict_at=parse_update_epoch(record.get("verdict_at")),
         started_by=_parse_started_by(record.get("started_by")),
+        recurrence_id=str(record.get("recurrence_id") or ""),
     )
 
 

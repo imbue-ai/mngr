@@ -1616,6 +1616,22 @@ def test_a_watch_of_a_run_whose_start_the_workspace_did_not_name_is_taken_with_n
     assert (state.activity, state.run_started_at) == (UpdateActivity.RUNNING, None)
 
 
+@pytest.mark.parametrize("recurrence_id", ("recurrence-agent-run", ""), ids=("a_recurrence", "a_chat_of_its_own"))
+def test_a_watch_carries_the_runs_recurrence_id_to_the_row(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup, agent_id: AgentId, recurrence_id: str
+) -> None:
+    client, app = _build_client(tmp_path, root_concurrency_group, mngr_result=CREATED_UPDATE_COMMAND_RESULT)
+
+    response = _post(
+        client,
+        f"/ui/api/updates/{agent_id}/watch",
+        {"chat_agent_name": "Updates", "run_started_at": None, "recurrence_id": recurrence_id},
+    )
+
+    assert response.status_code == 200
+    assert _service(app).state_store.run_recurrence_id(agent_id) == recurrence_id
+
+
 def test_a_watch_that_names_no_start_is_refused(
     tmp_path: Path, root_concurrency_group: ConcurrencyGroup, agent_id: AgentId
 ) -> None:

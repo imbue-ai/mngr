@@ -1445,6 +1445,23 @@ def test_a_scheduled_runs_start_kind_and_chat_come_from_its_dispatch_when_its_re
     assert state.chat_agent_id == "agent-" + "a" * 32
 
 
+def test_a_run_keeps_its_watched_recurrence_when_its_record_carries_none(tmp_path: Path) -> None:
+    """A record an older writer rewrote mid-run drops the id; the run is still the recurrence it was watched as."""
+    store, agent_id = _out_of_date_store(tmp_path)
+    assert store.try_begin_run(agent_id, target_override="")
+    store.adopt_run_under_way(
+        agent_id,
+        chat_agent_name="Updates",
+        chat_agent_id="agent-chat",
+        run_started_at=None,
+        recurrence_id="recurrence-agent-run",
+    )
+
+    store.adopt_run_record(agent_id, _run_record(chat="Updates"))
+
+    assert store.run_recurrence_id(agent_id) == "recurrence-agent-run"
+
+
 # The second is a chat name the earlier run's chat had, taken again once that chat was deleted.
 @pytest.mark.parametrize("swept_chat", ("update-to-minds-v0-4-1", "update-to-minds-v0-4-0"))
 def test_a_run_swept_in_after_a_dispatched_one_opens_its_own_chat(tmp_path: Path, swept_chat: str) -> None:
@@ -1633,6 +1650,7 @@ def test_a_waiting_run_is_handed_over_with_its_chat_its_start_its_aim_and_its_re
         "verdict_detail": "",
         "in_place_compatible_ref": "",
         "updated_to": "",
+        "recurrence_id": "",
     }
     assert state.allowed_actions == (WorkspaceUpdateAction.SKIP,)
 
@@ -1772,6 +1790,7 @@ def test_an_armed_schedule_is_handed_over_with_its_target_and_the_window_it_may_
         "window_opens_at": _NOON + 21 * 3600,
         "window_closes_at": _NOON + 24 * 3600,
         "last_skip_reason": expected_reason,
+        "last_skip_code": recorded_reason,
     }
     assert WorkspaceUpdateAction.CANCEL_SCHEDULE in state.allowed_actions
 

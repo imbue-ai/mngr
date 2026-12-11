@@ -387,6 +387,32 @@ describe("the desktop's update actions", () => {
     });
   });
 
+  it("the watch sends the run's recurrence id", async () => {
+    const recording = backendAnsweringStart(() =>
+      forwardedResponse({
+        ...REFUSED_FOR_A_RUN,
+        state: updateStateDocument({
+          as_of: 1_900_000_000,
+          ...RUNNING,
+          run: updateRunDocument({
+            chat_agent_name: "Updates",
+            chat_id: "chat-0",
+            recurrence_id: "recurrence-chat-0",
+          }),
+        }),
+      }),
+    );
+    const platform = await adapterWithBothWorkspaces(recording);
+
+    await platform.workspace.updates.now(HOLDING, "minds-v0.4.1");
+
+    // Every update in the Updates chat shows under that one name.
+    expect(recording.sent.at(-1)).toMatchObject({
+      path: `/ui/api/updates/${HOLDING}/watch`,
+      body: { chat_agent_name: "Updates", recurrence_id: "recurrence-chat-0" },
+    });
+  });
+
   it("tells the backend nothing of a start that left no run on the row", async () => {
     // The start route answers that the workspace needs a sign-in.
     const recording = backend();

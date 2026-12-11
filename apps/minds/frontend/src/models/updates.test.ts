@@ -344,6 +344,16 @@ describe("a stopped machine's update state", () => {
   });
 });
 
+describe("a dispatch failure's bug report", () => {
+  it("offers none for a busy Updates chat, whose sentence says to try again once it is idle", () => {
+    expect(isDispatchFailureReportable("CHAT_BUSY")).toBe(false);
+  });
+
+  it("offers none for a start the Updates chat did not answer, which may have started and is repeated by trying again", () => {
+    expect(isDispatchFailureReportable("NO_ANSWER")).toBe(false);
+  });
+});
+
 describe("update state predicates", () => {
   it("counts every live phase of a run as in flight, waiting included", () => {
     for (const activity of ["STARTING", "RUNNING", "WAITING", "APPLYING", "FINISHING"] as const) {

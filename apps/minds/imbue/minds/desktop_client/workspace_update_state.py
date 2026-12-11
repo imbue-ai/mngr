@@ -474,6 +474,7 @@ def build_update_row_state(
                 window_opens_at=window_opens_at,
                 window_closes_at=window_closes_at,
                 last_skip_reason=parse_update_skip_reason(schedule.last_skip_reason),
+                last_skip_code=schedule.last_skip_reason,
             )
             if schedule is not None
             else None,
@@ -851,10 +852,16 @@ class WorkspaceUpdateStateStore(MutableModel):
         Taken from STARTING only; the row goes RUNNING under the chat's name, so the poll
         matches the run's own record to it. Returns whether it was taken.
         """
-        return self._adopt_chat(agent_id, chat_agent_name, chat_agent_id, is_claimed_run=True, started_at=None)
+        return self._adopt_chat(agent_id, chat_agent_name, chat_agent_id, "", is_claimed_run=True, started_at=None)
 
     def adopt_run_under_way(
-        self, agent_id: AgentId, *, chat_agent_name: str, chat_agent_id: str, run_started_at: datetime | None
+        self,
+        agent_id: AgentId,
+        *,
+        chat_agent_name: str,
+        chat_agent_id: str,
+        run_started_at: datetime | None,
+        recurrence_id: str,
     ) -> bool:
         """The run already under way in the workspace is this row's now, as :meth:`adopt_dispatched_chat` takes it.
 
@@ -863,7 +870,7 @@ class WorkspaceUpdateStateStore(MutableModel):
         chat name from before it is an earlier run's.
         """
         return self._adopt_chat(
-            agent_id, chat_agent_name, chat_agent_id, is_claimed_run=False, started_at=run_started_at
+            agent_id, chat_agent_name, chat_agent_id, recurrence_id, is_claimed_run=False, started_at=run_started_at
         )
 
     def _adopt_chat(
@@ -871,6 +878,7 @@ class WorkspaceUpdateStateStore(MutableModel):
         agent_id: AgentId,
         chat_agent_name: str,
         chat_agent_id: str,
+        recurrence_id: str,
         *,
         is_claimed_run: bool,
         started_at: datetime | None,
@@ -887,6 +895,7 @@ class WorkspaceUpdateStateStore(MutableModel):
                     facts.field_ref().record,
                     facts.record.model_copy_update(
                         to_update(facts.record.field_ref().chat_agent_name, chat_agent_name),
+                        to_update(facts.record.field_ref().recurrence_id, recurrence_id),
                         to_update(
                             facts.record.field_ref().started_at,
                             facts.record.started_at if is_claimed_run else started_at,
@@ -900,6 +909,15 @@ class WorkspaceUpdateStateStore(MutableModel):
             )
         self._fire_on_change()
         return True
+
+    def run_recurrence_id(self, agent_id: AgentId) -> str:
+        """The recurrence of the Updates chat the row's run is, as its watch or its record named it; '' for none.
+
+        Kept off the composed row, which the app's pages read: only the app matches runs by it.
+        """
+        with self._lock:
+            facts = self._run_by_agent.get(str(agent_id))
+        return facts.record.recurrence_id if facts is not None else ""
 
     def note_chat_agent_id(self, agent_id: AgentId, chat_agent_id: str) -> None:
         """Remember the in-flight run's chat id, as the poll's listing names it, so its chat can be opened."""
@@ -986,13 +1004,18 @@ class WorkspaceUpdateStateStore(MutableModel):
     def adopt_run_record(self, agent_id: AgentId, status: UpdateRunStatus) -> None:
         """The poll read the in-flight run's own record: it becomes the row's, and its verdict ends the run.
 
-        Nothing for a row that is not in flight; a verdict landing there is the sweep's to observe.
+        Nothing for a row that is not in flight; a verdict landing there is the sweep's to observe. A record
+        with no recurrence id keeps the one the run's watch named: an older writer drops it mid-run.
         """
         aid_str = str(agent_id)
         with self._lock:
             facts = self._run_by_agent.get(aid_str)
             if facts is None or facts.activity not in IN_FLIGHT_ACTIVITIES:
                 return
+            if not status.recurrence_id:
+                status = status.model_copy_update(
+                    to_update(status.field_ref().recurrence_id, facts.record.recurrence_id)
+                )
             new_facts = facts.with_record(status)
             if new_facts == facts:
                 return

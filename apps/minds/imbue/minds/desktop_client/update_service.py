@@ -286,11 +286,22 @@ def _is_earlier_runs_record(status: UpdateRunStatus, run_started_at: datetime | 
     return status.started_at < run_started_at - _EARLIER_RUN_RECORD_MARGIN
 
 
-def _is_records_run(status: UpdateRunStatus | None, state: UiWorkspaceUpdate) -> bool:
-    """Whether the workspace's run record is the row's own run, not an earlier one under the same chat name."""
+def _is_records_run(status: UpdateRunStatus | None, state: UiWorkspaceUpdate, recurrence_id: str) -> bool:
+    """Whether the workspace's run record is the row's own run, not an earlier one under the same chat name.
+
+    ``recurrence_id`` is the row's run's recurrence ('' for none), which every update in the Updates chat
+    has its own of, though not its own name. A run outside a recurring chat has none on either side, and its
+    chat's name is its own.
+    """
+    if status is None:
+        return False
+    if status.recurrence_id and recurrence_id:
+        return status.recurrence_id == recurrence_id
+    # CLEANUP: once ``OLDEST_IN_PLACE_UPDATABLE_VERSION`` ships the template's update client and the update skill
+    # that stamps the id, a record and a row of which only one carries a recurrence id are two runs: match by name
+    # and time only where neither does.
     return (
-        status is not None
-        and bool(state.chat_agent_name)
+        bool(state.chat_agent_name)
         and status.chat_agent_name == state.chat_agent_name
         and not _is_earlier_runs_record(status, state.run_started_at)
     )
@@ -492,6 +503,7 @@ class WorkspaceUpdateService(MutableModel):
                         chat_agent_name=result.chat_agent_name,
                         chat_agent_id=result.chat_id,
                         run_started_at=result.run_started_at,
+                        recurrence_id="",
                     )
                 return UpdateDispatch(outcome=UpdateDispatchOutcome.ALREADY_RUNNING, failure_detail=result.detail)
             case UpdateArmOutcome.NEEDS_SIGN_IN:
@@ -511,7 +523,13 @@ class WorkspaceUpdateService(MutableModel):
                 assert_never(unreachable)
 
     def watch_run(
-        self, agent_id: AgentId, *, chat_agent_name: str, chat_agent_id: str, run_started_at: datetime | None
+        self,
+        agent_id: AgentId,
+        *,
+        chat_agent_name: str,
+        chat_agent_id: str,
+        run_started_at: datetime | None,
+        recurrence_id: str,
     ) -> bool:
         """Take the run on the front end's row of a workspace it reads for itself as this row's, and say whether
         it was taken.
@@ -524,11 +542,17 @@ class WorkspaceUpdateService(MutableModel):
         ``run_started_at`` is the run's start as the front end's row holds it, None where the workspace named
         none. The run may be one the front end found already under way, begun long before this call, so the
         moment the backend is told says nothing of which record under the chat's name is the run's own.
+        ``recurrence_id`` is the run's recurrence as the workspace reported it ('' for none): every update in the
+        Updates chat has its own, though not its own name.
         """
         if not self.state_store.try_begin_run(agent_id, target_override=""):
             return False
         return self.state_store.adopt_run_under_way(
-            agent_id, chat_agent_name=chat_agent_name, chat_agent_id=chat_agent_id, run_started_at=run_started_at
+            agent_id,
+            chat_agent_name=chat_agent_name,
+            chat_agent_id=chat_agent_id,
+            run_started_at=run_started_at,
+            recurrence_id=recurrence_id,
         )
 
     def schedule_update(self, agent_id: AgentId, *, override_ref: str, is_auto_armed: bool) -> UpdateSchedule:
@@ -783,7 +807,11 @@ class WorkspaceUpdateService(MutableModel):
             is_lead_back = probe.activity is not UpdateActivity.STALLED
             # A run seen applying goes on as preparing: the next pass opens its apply window.
             resumed_activity = UpdateActivity.RUNNING if probe.activity is UpdateActivity.APPLYING else probe.activity
-        elif status is None or not _is_records_run(status, state) or status.verdict is not None:
+        elif (
+            status is None
+            or not _is_records_run(status, state, self.state_store.run_recurrence_id(agent_id))
+            or status.verdict is not None
+        ):
             return
         else:
             is_lead_back = probe.agent_liveness is UpdateAgentLiveness.ALIVE or (
@@ -803,7 +831,7 @@ class WorkspaceUpdateService(MutableModel):
         aid_str = str(agent_id)
         probe = self.apply_window.probe_run(agent_id)
         status = probe.run_status
-        is_records_run = _is_records_run(status, state)
+        is_records_run = _is_records_run(status, state, self.state_store.run_recurrence_id(agent_id))
         self.state_store.note_chat_agent_id(agent_id, probe.chat_agent_id)
         # In a listing, unlisted means deleted only for a chat the create named: one it did not may still be
         # landing.

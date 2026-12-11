@@ -33,6 +33,7 @@ import type {
   UpdateActivity,
   UpdateAvailability,
   UpdateDispatchFailure,
+  UpdateStartFailure,
   UpdateState,
   UpdateUnknownReason,
 } from "./updateRecords";
@@ -183,6 +184,35 @@ export const START_FAILED_SENTENCE =
   "Couldn't start the update agent in this workspace. Try again. If this persists, report a bug.";
 export const START_FAILED_CODE = "SPAWN_FAILED";
 
+/** What a start the workspace accepted and then refused, or got no answer
+ * for, tells the user, by its code, which the row keeps: each names its own
+ * next step. Any other code is a start that failed. */
+const START_REFUSAL_SENTENCES: ReadonlyMap<string, string> = new Map([
+  ["CHAT_BUSY", "The Updates chat is busy. Try again once it is idle."],
+  ["ALREADY_RUNNING", "An update is already starting in this workspace."],
+  [
+    "NO_ANSWER",
+    "The Updates chat did not answer in time. Try again; if the update did start, it will show here.",
+  ],
+]);
+
+function startFailureOf(
+  startFailure: UpdateStartFailure,
+): UpdateDispatchFailure {
+  const refusal = START_REFUSAL_SENTENCES.get(startFailure.code);
+  return refusal === undefined
+    ? {
+        message: START_FAILED_SENTENCE,
+        detail: startFailure.detail,
+        code: START_FAILED_CODE,
+      }
+    : {
+        message: refusal,
+        detail: startFailure.detail,
+        code: startFailure.code,
+      };
+}
+
 /** What the row's run is doing: the workspace's word, under what this
  * client knows that the workspace has not said yet. A start on its way reads
  * as starting, and an apply the workspace cannot report as applying. */
@@ -221,13 +251,7 @@ export function composeUpdateRow(
   const failure: UpdateDispatchFailure | null = isRunUnseen
     ? null
     : (parts.failure ??
-      (startFailure === null
-        ? null
-        : {
-            message: START_FAILED_SENTENCE,
-            detail: startFailure.detail,
-            code: START_FAILED_CODE,
-          }));
+      (startFailure === null ? null : startFailureOf(startFailure)));
   const isHolding = activity === "WAITING" && (run?.is_holding ?? false);
   return {
     availability: detection.availability,
@@ -248,7 +272,7 @@ export function composeUpdateRow(
     is_schedule_auto_armed: schedule?.is_auto_armed ?? false,
     schedule_window_opens_at: schedule?.window_opens_at ?? null,
     schedule_window_closes_at: schedule?.window_closes_at ?? null,
-    last_skip_reason: describeSkipReason(schedule?.last_skip_reason ?? null),
+    last_skip_reason: describeSkipReason(schedule?.last_skip_code ?? ""),
     needs_sign_in: state?.needs_sign_in ?? false,
     is_update_skipped: state?.is_update_skipped ?? false,
     is_decision_pending: run?.verdict === "NEEDS_DECISION",

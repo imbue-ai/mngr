@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import versionCases from "../../../update-version-cases.json";
 import type * as Backend from "../../generated/ui";
+import type { JsonObject } from "../result";
 import {
   describeSkipReason,
   formatUpdateWindow,
@@ -113,7 +114,7 @@ describe("the update window", () => {
 
 describe("a recorded skip", () => {
   it("has no line when none was recorded", () => {
-    expect(describeSkipReason(null)).toBe("");
+    expect(describeSkipReason("")).toBe("");
   });
 
   it("has a line of its own for every reason a dispatcher records", () => {
@@ -124,6 +125,40 @@ describe("a recorded skip", () => {
 
     expect(lines).not.toContain("");
     expect(new Set(lines).size).toBe(UPDATE_SKIP_REASONS.length);
+  });
+
+  it("has one general line for a code this build does not know", () => {
+    expect(describeSkipReason("A_CODE_FROM_A_NEWER_WORKSPACE")).toBe(
+      "The last update window passed without the update starting.",
+    );
+  });
+
+  it("reads the closed reason of a workspace that sends no code, as before", () => {
+    const { last_skip_code: _, ...withoutTheCode } = updateScheduleDocument({
+      last_skip_reason: "LEASE_HELD",
+    });
+
+    const schedule = read(
+      updateStateDocument({ schedule: withoutTheCode }),
+    ).schedule;
+
+    expect(schedule?.last_skip_code).toBe("LEASE_HELD");
+  });
+
+  it("reads a window skipped for a busy Updates chat from its code, and says so", () => {
+    // The closed list has no such reason, so a workspace sends it null there.
+    const schedule = read(
+      updateStateDocument({
+        schedule: updateScheduleDocument({
+          last_skip_reason: null,
+          last_skip_code: "CHAT_BUSY",
+        }),
+      }),
+    ).schedule;
+
+    expect(describeSkipReason(schedule?.last_skip_code ?? "")).toBe(
+      "The Updates chat was in use, so this window's update did not start.",
+    );
   });
 });
 
@@ -144,14 +179,17 @@ type HoldsTheSameWords<Ours, Theirs> = [Ours] extends [Theirs]
   : false;
 
 describe("a workspace's account of its updates", () => {
-  it("names the members the backend's models of it name, apart from the two no client reads", () => {
+  it("names the members the backend's models of it name, apart from those no client of this build reads", () => {
     const isNamingTheSameMembers: [
       NamesTheSameMembers<
         UpdateState,
         Omit<Backend.WorkspaceUpdateState, "run_record" | "last_start">
       >,
       NamesTheSameMembers<UpdateRun, Backend.WorkspaceUpdateRun>,
-      NamesTheSameMembers<UpdateSchedule, Backend.WorkspaceUpdateSchedule>,
+      NamesTheSameMembers<
+        UpdateSchedule,
+        Omit<Backend.WorkspaceUpdateSchedule, "last_skip_reason">
+      >,
       NamesTheSameMembers<
         UpdateStartFailure,
         Backend.WorkspaceUpdateStartFailure
@@ -322,6 +360,7 @@ describe("a workspace's account of its updates", () => {
         window_opens_at: 1_800_003_600,
         window_closes_at: 1_800_014_400,
         last_skip_reason: "WINDOW_CLOSED",
+        last_skip_code: "WINDOW_CLOSED",
       }),
       needs_sign_in: true,
       is_update_skipped: true,
@@ -339,13 +378,19 @@ describe("a workspace's account of its updates", () => {
       last_start: { attempt_id: "try-1" },
     });
     const { run_record, last_start, ...kept } = document;
+    // Read only from a workspace that sends no last_skip_code.
+    const { last_skip_reason, ...keptSchedule } = updateScheduleDocument(
+      kept.schedule as JsonObject,
+    );
 
     const state = read(JSON.parse(JSON.stringify(document)));
 
     expect(run_record).toBeDefined();
     expect(last_start).toBeDefined();
+    expect(last_skip_reason).toBeDefined();
     expect(state).toEqual({
       ...kept,
+      schedule: keptSchedule,
       channel_version: { channel: "stable", template_ref: "minds-v0.4.1" },
     });
   });
@@ -434,6 +479,16 @@ describe("the run in a workspace's account", () => {
     ).toBeNull();
   });
 
+  it("reads the run's recurrence id, '' when absent", () => {
+    const { recurrence_id: _, ...withoutTheId } = updateRunDocument();
+
+    expect(
+      runOf(updateRunDocument({ recurrence_id: "recurrence-agent-1" }))
+        ?.recurrence_id,
+    ).toBe("recurrence-agent-1");
+    expect(runOf(withoutTheId)?.recurrence_id).toBe("");
+  });
+
   it("keeps the run's start exactly as the workspace gave it", () => {
     const startedAt = 1_764_451_277.7648332;
 
@@ -474,6 +529,9 @@ describe("the schedule in a workspace's account", () => {
       }),
     ).schedule;
 
-    expect(schedule).toEqual(updateScheduleDocument({ target_ref: "" }));
+    const { last_skip_reason: _, ...emptySchedule } = updateScheduleDocument({
+      target_ref: "",
+    });
+    expect(schedule).toEqual(emptySchedule);
   });
 });
