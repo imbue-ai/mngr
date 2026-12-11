@@ -16,9 +16,10 @@ import { readDataFile, ServiceCatalogError } from './servicesCatalog.js';
 
 /**
  * Built-in services latchkey is told to treat as if they did not exist.
- * Its own `notion` is hidden because agents confuse it with `notion-mcp`.
+ * Its own `notion` is hidden because agents confuse it with `notion-mcp`,
+ * and `google-chat` until it is offered.
  */
-const HIDDEN_BUILTIN_SERVICES = ['notion'] as const;
+const HIDDEN_BUILTIN_SERVICES = ['notion', 'google-chat'] as const;
 const ADDITIONAL_SERVICES_FILENAME = 'additional_services.json';
 
 /** A machine's `config.json` cannot be read as the object it should be. */

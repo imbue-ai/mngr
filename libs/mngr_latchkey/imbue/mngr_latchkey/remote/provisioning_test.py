@@ -238,7 +238,7 @@ def test_provision_remote_gateway_installs_the_package_and_wires_a_fresh_machine
     # The gateway's config hides the confusing built-in services and registers
     # minds' custom ones; the policy is the restrictive default.
     config = json.loads(vps.machine_config() or "{}")
-    assert config["settings"]["hideBuiltinServices"] == ["notion"]
+    assert config["settings"]["hideBuiltinServices"] == ["notion", "google-chat"]
     assert set(config["registeredServices"]) == set(additional_service_registration_entries())
     assert vps.machine_permissions() == '{"rules":[]}'
     assert vps.machine_permissions_format_version() == CURRENT_PERMISSIONS_FORMAT_VERSION
@@ -861,7 +861,7 @@ def test_provisioning_preserves_the_machines_existing_config(tmp_path: Path) -> 
 
     config = json.loads(as_vps(outer).machine_config() or "{}")
     assert config["settings"]["theme"] == "dark"
-    assert config["settings"]["hideBuiltinServices"] == ["notion"]
+    assert config["settings"]["hideBuiltinServices"] == ["notion", "google-chat"]
     assert config["registeredServices"]["acme"] == {"baseApiUrl": "x"}
     assert set(additional_service_registration_entries()) <= set(config["registeredServices"])
 

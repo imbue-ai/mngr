@@ -665,7 +665,7 @@ def test_merge_minds_latchkey_config_preserves_other_settings_and_keys() -> None
     assert merged["version"] == 3
     assert merged["settings"]["someOtherSetting"] is True
     # Existing hidden entries are kept (in order) and the new ones appended.
-    assert merged["settings"]["hideBuiltinServices"] == ["already-hidden", "notion"]
+    assert merged["settings"]["hideBuiltinServices"] == ["already-hidden", "notion", "google-chat"]
     # A service the user registered themselves survives alongside minds' own.
     assert merged["registeredServices"]["my-gitlab"] == {"baseApiUrl": "https://gitlab.example.com/api/v4/"}
     assert "claude-ai" in merged["registeredServices"]

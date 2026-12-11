@@ -166,12 +166,12 @@ describe('a machine that is new', () => {
 
     const freshConfig = JSON.parse(readMachineFile(fresh, 'config.json')) as Record<string, unknown>;
     expect(freshConfig).toEqual({
-      settings: { hideBuiltinServices: ['notion'] },
+      settings: { hideBuiltinServices: ['notion', 'google-chat'] },
       registeredServices: { 'claude-ai': expect.objectContaining({ baseApiUrl: 'https://claude.ai/' }) as unknown },
     });
     expect(JSON.parse(readMachineFile(kept, 'config.json'))).toEqual({
       browser: { kept: true },
-      settings: { hideBuiltinServices: ['linear', 'notion'] },
+      settings: { hideBuiltinServices: ['linear', 'notion', 'google-chat'] },
       registeredServices: {
         'my-gitlab': { baseApiUrl: 'https://gitlab.internal/' },
         ...(freshConfig['registeredServices'] as Record<string, unknown>),

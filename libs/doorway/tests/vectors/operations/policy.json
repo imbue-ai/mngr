@@ -48,7 +48,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         }
@@ -156,7 +157,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         },
@@ -243,7 +245,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         }
@@ -399,7 +402,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         },
@@ -486,7 +490,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         }
@@ -594,7 +599,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         },
@@ -649,7 +655,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         }
@@ -759,7 +766,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         },
@@ -814,7 +822,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         }
@@ -922,7 +931,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         },
@@ -980,7 +990,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         }
@@ -1105,7 +1116,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         },
@@ -1191,7 +1203,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         }
@@ -1299,7 +1312,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         },
@@ -1354,7 +1368,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         }
@@ -1409,7 +1424,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         },
@@ -1464,7 +1480,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         }
@@ -1519,7 +1536,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         },
@@ -1572,7 +1590,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         }
@@ -1627,7 +1646,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         },
@@ -1682,7 +1702,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         }
@@ -1737,7 +1758,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         },
@@ -1793,7 +1815,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         }
@@ -1848,7 +1871,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         },
@@ -1903,7 +1927,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         }
@@ -1958,7 +1983,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         },
@@ -2013,7 +2039,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         }
@@ -2068,7 +2095,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         },
@@ -2153,7 +2181,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         }
@@ -2263,7 +2292,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         },
@@ -2317,7 +2347,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         }
@@ -2425,7 +2456,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         },
@@ -2511,7 +2543,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         }
@@ -2619,7 +2652,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         },
@@ -2704,7 +2738,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         }
@@ -2799,7 +2834,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         },
@@ -2885,7 +2921,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         }
@@ -2980,7 +3017,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         },
@@ -3065,7 +3103,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         }
@@ -3173,7 +3212,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         },
@@ -3227,7 +3267,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         }
@@ -3282,7 +3323,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         },
@@ -3411,7 +3453,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         }
@@ -3558,7 +3601,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         },
@@ -3674,7 +3718,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         }
@@ -3819,7 +3864,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         },
@@ -3873,7 +3919,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         }
@@ -3928,7 +3975,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         },
@@ -4101,7 +4149,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         }
@@ -4314,7 +4363,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         },
@@ -4366,7 +4416,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         }
@@ -4435,7 +4486,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         },
@@ -4487,7 +4539,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         }
@@ -4545,7 +4598,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         },
@@ -4672,7 +4726,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         }
@@ -4819,7 +4874,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         },
@@ -5244,7 +5300,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         }
@@ -5299,7 +5356,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         },
@@ -5353,7 +5411,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         }
@@ -5408,7 +5467,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         },
@@ -5460,7 +5520,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         }
@@ -5515,7 +5576,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         },
@@ -5564,7 +5626,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         }
@@ -5619,7 +5682,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         },
@@ -5793,7 +5857,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         },
@@ -6095,7 +6160,8 @@
           },
           "settings": {
             "hideBuiltinServices": [
-              "notion"
+              "notion",
+              "google-chat"
             ]
           }
         },

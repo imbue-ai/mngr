@@ -198,10 +198,10 @@ PERMISSIONS_CONFIG_FILENAME: Final[str] = "permissions.json"
 # is how a sign-in to GitHub through the app is run
 # (:meth:`Latchkey.auth_browser_github_app`); an older CLI refuses the option,
 # and with it the sign-in. Nothing this package runs as a command needs
-# 3.32.0: the floor is there because the doorway (``libs/doorway``) loads that
+# 3.33.1: the floor is there because the doorway (``libs/doorway``) loads that
 # release as a library, and one computer is not left running two releases of
 # latchkey.
-LATCHKEY_MIN_VERSION: Final[str] = "3.32.0"
+LATCHKEY_MIN_VERSION: Final[str] = "3.33.1"
 
 # Fixed port at which every containerized/VM/VPS agent reaches the Latchkey
 # gateway. A desktop-gateway agent sees it on its own 127.0.0.1 (a per-agent
@@ -279,8 +279,9 @@ REMOTE_GATEWAY_EXTENSION_FILENAME: Final[str] = "desktop_gateway_proxy.mjs"
 # Built-in latchkey services hidden from agents via
 # ``settings.hideBuiltinServices``. ``notion`` is hidden because agents get
 # confused when latchkey's built-in ``notion`` service appears alongside the
-# separate ``notion-mcp`` integration.
-HIDDEN_BUILTIN_SERVICES: Final[tuple[str, ...]] = ("notion",)
+# separate ``notion-mcp`` integration. ``google-chat`` is hidden until it is
+# offered.
+HIDDEN_BUILTIN_SERVICES: Final[tuple[str, ...]] = ("notion", "google-chat")
 
 
 class LatchkeyError(Exception):

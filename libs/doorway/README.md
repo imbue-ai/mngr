@@ -325,7 +325,7 @@ It also answers none that holds the permission for every forwarded route under a
 Such a build keeps the policy it has, and the policy it then sends the machine is refused by `apply-state`.
 A desktop of this build does not need the policy from that answer: it reads and changes such a machine's policy through its operations.
 
-No desktop sends a machine latchkey's `config.json` either, so a machine's doorway also writes what this package keeps there when it starts: the built-in service it hides from agents, and the registrations of the additional services its catalog offers.
+No desktop sends a machine latchkey's `config.json` either, so a machine's doorway also writes what this package keeps there when it starts: the built-in services it hides from agents, and the registrations of the additional services its catalog offers.
 Everything else the file holds is kept.
 The user's own computer migrates nothing: the policy it keeps for a workspace on it holds both kinds of grant, in the format Imbue Studio writes, and its `grants_before_split` is always null.
 
