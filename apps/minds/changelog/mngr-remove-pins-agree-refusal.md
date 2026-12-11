@@ -1,0 +1,1 @@
+A channel's web create pin and workspace update pin in `release-channels.toml` now move independently: the release runbook and the file's comments no longer say the publish refuses a channel whose two pins differ.

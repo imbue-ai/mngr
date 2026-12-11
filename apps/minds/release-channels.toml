@@ -112,10 +112,6 @@ template_ref = "minds-v0.11.3"
 # existed, as `<channel>-web.json`); each workspace reads it itself at most
 # once an hour and, with auto-update on, arms an update to it in its window.
 # Moving it reaches every such workspace on the channel, with no app release.
-# Until production's connector is deployed from a main that reads
-# `<channel>-web-create.json`, the publish refuses a channel whose two pins
-# differ or that declares only one, before it publishes anything, desktop
-# entries included (apps/minds/docs/deploy/next_deploy.md).
 #
 # The publish warns, without refusing, when this names a release newer than
 # the channel's desktop build: those workspaces would run a template no
