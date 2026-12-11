@@ -49,6 +49,7 @@ describe("warmRequestDetail", () => {
         homeDirectory: "/home/me",
         isCommandExecutionAllowed: false,
         isFolderSyncSupported: true,
+        accountChoosingSignInServices: [],
       },
       isLimitedGrantServed: false,
       isKeptOnMachine: false,

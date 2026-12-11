@@ -1263,8 +1263,10 @@ export class InboxModel {
     // The user's own browser serves the first sign-in and a stored account's
     // re-sign-in. Adding an account to a connected service (whether through
     // "Add account" or an account the agent asked for that is not connected
-    // here) keeps latchkey's ephemeral browser, so the user can pick an
-    // account other than the one logged in.
+    // here) needs a sign-in where the user can pick an account other than the
+    // one logged in: latchkey's ephemeral browser, unless the service asks
+    // which account to use in the user's own.
+    if (detail.is_system_browser_add_account_supported) return false;
     const isAnyAccountStored = detail.account_choices.some((choice) => choice.is_stored);
     return isAnyAccountStored && !(this.selectedAccountChoice()?.is_stored ?? false);
   }

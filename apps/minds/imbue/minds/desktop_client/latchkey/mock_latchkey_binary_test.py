@@ -9,8 +9,9 @@ writes is read by the other.
 
 It describes services as latchkey 3.27 does: a built-in service signs in
 through a browser and takes a bearer token, ``aws`` takes two typed values and
-has no browser sign-in, and a registered service follows its registration. An
-account is reported as latchkey reports a typed bearer token (``rawCurl``).
+has no browser sign-in, and a registered service follows its registration. A
+Google service's sign-in can run in the user's own browser. An account is
+reported as latchkey reports a typed bearer token (``rawCurl``).
 
 GitHub is the one service it authorizes an app for, as latchkey 3.31 does:
 ``auth browser github`` stores an account of the app (``oauth``) when it is
@@ -122,7 +123,8 @@ def describe(service):
     if service == 'aws':
         return {'authOptions': ['set'], 'capabilities': {'systemBrowserLogin': False},
                 'setCredentialsExample': 'latchkey auth set-nocurl aws <access-key-id> <secret-access-key>'}
-    return {'authOptions': ['browser', 'set'], 'capabilities': {'systemBrowserLogin': False}, 'setCredentialsExample': bearer}
+    is_google = service.startswith('google-')
+    return {'authOptions': ['browser', 'set'], 'capabilities': {'systemBrowserLogin': is_google}, 'setCredentialsExample': bearer}
 
 def github_app():
     # Whether a GitHub app is prepared in this directory, and the accounts an app was authorized as.

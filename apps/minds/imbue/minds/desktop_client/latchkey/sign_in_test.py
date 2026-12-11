@@ -24,6 +24,7 @@ from imbue.minds.desktop_client.latchkey.owner_operations import OperationRefuse
 from imbue.minds.desktop_client.latchkey.sign_in import SignInAnswer
 from imbue.minds.desktop_client.latchkey.sign_in import SignIns
 from imbue.minds.desktop_client.latchkey.sign_in import run_sign_in
+from imbue.minds.desktop_client.latchkey.testing import FakeAccountsLatchkey
 from imbue.minds.desktop_client.latchkey.testing import FakeLatchkeyGatewayClient
 from imbue.minds.desktop_client.latchkey.testing import FixedHostBackendResolver
 from imbue.minds.desktop_client.latchkey.testing import build_latchkey_access
@@ -379,6 +380,52 @@ def test_adding_an_account_to_a_service_signs_in_from_an_empty_browser(tmp_path:
         if call.startswith("auth browser slack")
     ]
     assert sign_ins_run == ["auth browser slack", "auth browser slack ephemeral"]
+
+
+def test_adding_a_google_account_signs_in_in_the_users_own_browser(tmp_path: Path) -> None:
+    """Google asks which account to use, so an empty browser is not what lets the user pick another one."""
+    agent_id, host_id = AgentId(), HostId.generate()
+    latchkey = build_stand_in_desktop_latchkey(tmp_path, None)
+    context = _context(latchkey, tmp_path, agent_id, host_id, None)
+    run_sign_in(context, SignIns(), str(agent_id), "google-gmail", None, is_new_account=False, method=None)
+    steer_stand_in_latchkey(
+        Path(latchkey.latchkey_binary), StandInLatchkeySteering(sign_in_account="second@example.com")
+    )
+
+    answer = run_sign_in(context, SignIns(), str(agent_id), "google-gmail", None, is_new_account=True, method=None)
+
+    assert answer.body["account"] == "second@example.com"
+    assert _desktop_accounts(latchkey) == {"google-gmail": [_SIGNED_IN_ACCOUNT, "second@example.com"]}
+    sign_in_commands = [
+        call
+        for call in stand_in_latchkey_calls(Path(latchkey.latchkey_binary))
+        if call.startswith(("auth prepare google-gmail", "auth browser google-gmail"))
+    ]
+    # The second account is signed in against a client registered anew, never the one the first left behind.
+    assert sign_in_commands == [
+        "auth browser google-gmail --system",
+        "auth prepare google-gmail",
+        "auth browser google-gmail --system",
+    ]
+
+
+def test_adding_a_google_account_keeps_the_empty_browser_when_latchkey_reports_no_system_browser_login(
+    tmp_path: Path,
+) -> None:
+    """Latchkey refuses the user's own browser for a service it does not report the capability for."""
+    agent_id, host_id = AgentId(), HostId.generate()
+    latchkey = FakeAccountsLatchkey(
+        latchkey_directory=tmp_path / "latchkey",
+        latchkey_binary="/nonexistent",
+        accounts_by_service={"google-gmail": [_SIGNED_IN_ACCOUNT]},
+        added_account_name="second@example.com",
+    )
+    context = _context(latchkey, tmp_path, agent_id, host_id, None)
+
+    answer = run_sign_in(context, SignIns(), str(agent_id), "google-gmail", None, is_new_account=True, method=None)
+
+    assert answer.body["account"] == "second@example.com"
+    assert latchkey.added_account_calls == [("google-gmail", False)]
 
 
 def test_starting_a_second_sign_in_for_a_workspace_ends_the_first() -> None:

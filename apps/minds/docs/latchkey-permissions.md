@@ -415,8 +415,11 @@ again.
 
 `GET /ui/api/this-computer` answers what a page joins with a snapshot to read
 the grants for this computer: its device id, its hostname, the home directory,
-whether agents may be allowed to run commands here, and whether this build can
-keep a folder in sync.
+whether agents may be allowed to run commands here, whether this build can
+keep a folder in sync, and the services whose sign-in in the user's own
+browser asks which account to use (`account_choosing_sign_in_services`:
+Google's), which is how a permission dialog knows that adding an account of
+one does not open the browser the Chrome import fills.
 
 ### The signed listener and web access
 
@@ -534,7 +537,7 @@ a sandbox: see [Signing in from the web](#signing-in-from-the-web)). `credential
 `{"service", "account", "is_new_account", "method"}` and answers
 `{"snapshot", "account"}` when the sign-in has ended; `account` names the
 account to sign in again, or is null for one the browser names,
-`is_new_account` opens an empty browser for another account of a service that
+`is_new_account` says the sign-in is for another account of a service that
 has one, and `method` names a way to sign in that the service has beside its
 own, or is null for its own (400 `BAD_REQUEST` for a method the service does
 not have). The methods are `libs/mngr_latchkey`'s
@@ -566,14 +569,18 @@ directory the sign-in runs against (`latchkey/sign_in.py`, and
   capability is signed in to with `--system`, in the user's own browser, where
   they are usually logged in already. Any other service, and one whose
   capability could not be read, opens the browser latchkey controls.
-- Another account of a service that already has one (`is_new_account`) always
-  opens the browser latchkey controls, with an empty session, so the sign-in
-  does not land on the account that is logged in already.
+- Another account of a service that already has one (`is_new_account`) needs
+  a sign-in where the user can pick an account other than the one logged in.
+  A Google sign-in asks which account to use (latchkey >= 3.26 requests
+  Google's account chooser), so it opens in the user's own browser like the
+  first one. Any other service opens the browser latchkey controls, with an
+  empty session, so the sign-in does not land on the account that is logged
+  in already.
 - A Google service (`google-gmail`, `google-calendar` and the like) with no
   OAuth client registered yet, and every new account of one, is signed in to
   with the OAuth client the app provides.
-- A sign-in that names a `method` is the exception to the first two: it is
-  an authorization in the user's own browser, another account's included
+- A sign-in that names a `method` is decided by neither of the first two: it
+  is an authorization in the user's own browser, another account's included
   (GitHub's `APP`: see [The GitHub app](#the-github-app)).
 - An MCP server's sign-in first has its redirect URI pinned to the page the
   app hosts, unless it signs a stored account in again, whose own client
@@ -734,10 +741,11 @@ up.
 
 Imbue Studio offers it **once**, at the moment it is worth the most: the
 first Approve that is about to open latchkey's browser for a sign-in (nothing
-signed in to the service yet, the account picker on "Add account", or a
-custom service with a login URL). A sign-in that opens the user's own browser
-instead (see [Signing in](#signing-in)) is skipped over: the import fills only the
-browser latchkey controls, and the user is already logged in to their own.
+signed in to the service yet, the account picker on "Add account" for a
+service other than Google, or a custom service with a login URL). A sign-in
+that opens the user's own browser instead (see [Signing in](#signing-in)) is
+skipped over: the import fills only the browser latchkey controls, and the
+user is already logged in to their own.
 Before submitting the approval, the dialog asks
 "Import your Chrome cookies?", says the import is optional, and gives two
 answers, of which going on without the import is the prominent one -- the
@@ -1737,9 +1745,9 @@ Two consequences the UI makes visible:
   [Signing in](#signing-in): the user's own browser when the service supports
   it, otherwise the browser latchkey controls), so it is usually a consent
   click rather than a full login; a further account to a service the machine
-  already has one for
-  starts from latchkey's ephemeral browser, so a different account can be
-  picked.
+  already has one for is signed in where a different account can be picked:
+  the user's own browser for Google, which asks which account to use, and
+  latchkey's ephemeral browser for everything else.
 * **Sign out reaches as far as the credential is shared.** Disconnecting an
   account from a workspace's Permissions tab clears the credential of the store
   *that machine* reads and strips *that machine's* now-inert grants. A remote

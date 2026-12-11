@@ -117,6 +117,7 @@ const DETAIL: PredefinedPermissionDetail = {
   proxy: null,
   is_browser_auth_supported: true,
   is_system_browser_login_supported: false,
+  is_system_browser_add_account_supported: false,
   manual_credentials: null,
 };
 
@@ -575,6 +576,7 @@ describe("PredefinedPermissionDetailView account states", () => {
       service_name: "aws",
       is_browser_auth_supported: false,
       is_system_browser_login_supported: false,
+      is_system_browser_add_account_supported: false,
       manual_credentials: { parameters: [{ name: "access-key-id", label: "Access key id" }], message: "" },
       account_choices: [
         ALICE,

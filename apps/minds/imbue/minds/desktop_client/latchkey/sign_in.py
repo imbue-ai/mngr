@@ -56,6 +56,7 @@ from imbue.mngr_latchkey.core import Latchkey
 from imbue.mngr_latchkey.core import LatchkeyError
 from imbue.mngr_latchkey.core import SIGN_IN_METHODS_BY_SERVICE
 from imbue.mngr_latchkey.core import SignInMethod
+from imbue.mngr_latchkey.core import is_account_chosen_in_system_browser_login
 from imbue.mngr_latchkey.custom_services import CustomServiceError
 from imbue.mngr_latchkey.custom_services import is_custom_service_name
 from imbue.mngr_latchkey.custom_services import is_mcp_login_registration
@@ -170,7 +171,13 @@ def _run_browser_sign_in(
                 service_name, method, is_ephemeral=False, is_system_browser=True
             )
         elif is_new_account:
-            is_success, detail = store.add_account(service_name)
+            # Another account needs a sign-in that lets the user pick one other than the one logged in: the user's
+            # own browser where the service asks there which account to use, an empty browser otherwise.
+            is_success, detail = store.add_account(
+                service_name,
+                is_system_browser=is_account_chosen_in_system_browser_login(service_name)
+                and probe_system_browser_login_support(store, service_name),
+            )
         else:
             is_success, detail = store.auth_browser(
                 service_name,

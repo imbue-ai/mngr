@@ -501,8 +501,8 @@ async function establishPredefinedAccount(
 
   // The first sign-in to a service, and a stored account's sign-in again, run
   // where the user is already logged in. Another account of a connected
-  // service is signed in to in an empty browser, so it is not bound to the
-  // session the first one left behind.
+  // service is signed in to where a different one can be picked: an empty
+  // browser, or the user's own where the service asks which account to use.
   const signedIn = await signIn(
     context,
     detail.service_name,

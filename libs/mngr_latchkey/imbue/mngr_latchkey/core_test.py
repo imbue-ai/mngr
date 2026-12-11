@@ -96,6 +96,7 @@ from imbue.mngr_latchkey.core import _foreign_store_directory
 from imbue.mngr_latchkey.core import _log_gateway_output_line
 from imbue.mngr_latchkey.core import _terminate_and_diagnose_unbound_gateway
 from imbue.mngr_latchkey.core import allocate_free_port
+from imbue.mngr_latchkey.core import is_account_chosen_in_system_browser_login
 from imbue.mngr_latchkey.core import is_mcp_oauth_service
 from imbue.mngr_latchkey.core import merge_minds_latchkey_config
 from imbue.mngr_latchkey.core import parse_coded_latchkey_failure
@@ -5031,7 +5032,7 @@ def _make_env_recording_binary(tmp_path: Path, *, exit_code: int = 0, stderr: st
 
 
 def test_add_account_runs_ephemeral_auth_browser(tmp_path: Path) -> None:
-    """Adding an account needs the fresh session only latchkey's own browser provides: ephemeral, never ``--system``."""
+    """Where the sign-in takes the account logged in, adding one needs latchkey's own browser, started fresh."""
     binary = _make_env_recording_binary(tmp_path, exit_code=0)
     latchkey = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(binary))
 
@@ -5049,6 +5050,47 @@ def test_add_account_runs_ephemeral_auth_browser(tmp_path: Path) -> None:
     # The ephemeral-browser env var is set on every call so the sign-in starts
     # from a fresh session.
     assert all(record["env_ephemeral"] == "1" for record in records)
+
+
+def test_add_account_in_the_system_browser_signs_in_to_google_against_a_renewed_minds_client(tmp_path: Path) -> None:
+    """Google asks which account to use, so its new account is signed in where the user's accounts already are."""
+    binary = _make_env_recording_binary(tmp_path, exit_code=0)
+    latchkey = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(binary))
+
+    is_success, detail = latchkey.add_account("google-gmail", is_system_browser=True)
+
+    assert is_success is True
+    assert detail == ""
+    records = _read_recording_report(tmp_path)
+    assert [record["argv"] for record in records] == [
+        _MINDS_PREPARE_ARGV,
+        ["auth", "browser", "google-gmail", "--strict", "--system"],
+    ]
+    # Latchkey refuses the system browser together with the ephemeral mode.
+    assert all(record["env_ephemeral"] == "" for record in records)
+
+
+def test_add_account_in_the_system_browser_surfaces_a_failed_google_sign_in(tmp_path: Path) -> None:
+    binary = _make_google_oauth_binary(tmp_path, does_minds_login_succeed=False)
+    latchkey = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(binary))
+
+    is_success, detail = latchkey.add_account("google-gmail", is_system_browser=True)
+
+    assert is_success is False
+    assert detail == "minds consent declined"
+    assert _read_argv_calls(tmp_path) == [
+        _MINDS_PREPARE_ARGV,
+        ["auth", "browser", "google-gmail", "--strict", "--system"],
+    ]
+
+
+def test_add_account_refuses_the_system_browser_where_the_sign_in_takes_the_account_logged_in(tmp_path: Path) -> None:
+    binary = _make_env_recording_binary(tmp_path, exit_code=0)
+    latchkey = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(binary))
+
+    with pytest.raises(LatchkeyError, match="cannot be added to 'notion-mcp' in the system browser"):
+        latchkey.add_account("notion-mcp", is_system_browser=True)
+    assert not (tmp_path / "latchkey_report.jsonl").exists()
 
 
 _GITHUB_SIGN_IN_ARGV = ["auth", "browser", "github", "--strict"]
@@ -5144,6 +5186,24 @@ def test_a_method_the_service_does_not_have_is_refused_before_anything_runs(tmp_
         latchkey.auth_browser_by_method("slack", SignInMethod.APP, is_ephemeral=False, is_system_browser=False)
 
     assert not (tmp_path / "latchkey_report.jsonl").exists()
+
+
+@pytest.mark.parametrize(
+    ("service_name", "is_account_chosen"),
+    [
+        ("google-gmail", True),
+        ("google-calendar", True),
+        # An API-key service: it has no browser sign-in at all.
+        ("google-directions", False),
+        ("notion-mcp", False),
+        ("ramp", False),
+        ("slack", False),
+    ],
+)
+def test_is_account_chosen_in_system_browser_login_holds_for_google_oauth_services_only(
+    service_name: str, is_account_chosen: bool
+) -> None:
+    assert is_account_chosen_in_system_browser_login(service_name) is is_account_chosen
 
 
 @pytest.mark.parametrize(

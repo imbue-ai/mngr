@@ -3859,7 +3859,7 @@ describe("the Chrome sign-in import offer", () => {
     // The first sign-in to a service that can use the user's own browser does.
     const first = await openSignIn({}, signInWorld({ catalog: USERS_OWN_BROWSER }));
     expect(first.model.isLatchkeyBrowserSignInPending()).toBe(false);
-    // Adding an account keeps latchkey's browser, whatever the service can do.
+    // Adding an account keeps latchkey's browser where the sign-in takes the account logged in.
     const adding = await openRequest(slackWorld({ catalog: USERS_OWN_BROWSER }));
     adding.model.selectedAccount = NEW_ACCOUNT;
     expect(adding.model.isBrowserSignInPending()).toBe(true);
@@ -3914,6 +3914,25 @@ describe("the Chrome sign-in import offer", () => {
 
     model.chooseGithubApp(false);
     expect(model.isLatchkeyBrowserSignInPending()).toBe(true);
+  });
+
+  it("knows that adding an account opens the user's own browser where the service asks there which account to use", async () => {
+    // Said of this suite's Slack, as a computer says it of Google's services.
+    const accountChoosing: Partial<InboxWorld> = {
+      catalog: USERS_OWN_BROWSER,
+      thisComputer: { device_id: "", account_choosing_sign_in_services: ["slack"] },
+    };
+    const adding = await openRequest(slackWorld(accountChoosing));
+    adding.model.selectedAccount = NEW_ACCOUNT;
+    expect(adding.model.isBrowserSignInPending()).toBe(true);
+    expect(adding.model.isLatchkeyBrowserSignInPending()).toBe(false);
+    const addingRequested = await openRequest(slackWorld({ ...accountChoosing, requests: [requestFor("personal")] }));
+    expect(addingRequested.model.isBrowserSignInPending()).toBe(true);
+    expect(addingRequested.model.isLatchkeyBrowserSignInPending()).toBe(false);
+    // The capability is latchkey's to report: without it the sign-in stays in latchkey's browser.
+    const withoutCapability = await openRequest(slackWorld({ thisComputer: accountChoosing.thisComputer }));
+    withoutCapability.model.selectedAccount = NEW_ACCOUNT;
+    expect(withoutCapability.model.isLatchkeyBrowserSignInPending()).toBe(true);
   });
 
   it("goes straight to the approval when the sign-in opens the user's own browser", async () => {

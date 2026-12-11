@@ -1084,9 +1084,8 @@ export class PermissionsModel {
     this.setWriteError(null);
     this.redrawImpl();
     const sectionIdsBefore = this.connectionSectionIds();
-    // A service the machine already has an account for is signed in to in an
-    // empty browser, so the user can pick an account that is not the one
-    // already logged in.
+    // A service the machine already has an account for is signed in to where
+    // the user can pick an account that is not the one already logged in.
     const isNewAccount = (this.machineState?.snapshot.accounts ?? []).some(
       (account) => account.service === serviceName,
     );

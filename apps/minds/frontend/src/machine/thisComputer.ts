@@ -13,6 +13,9 @@ export interface ThisComputer {
   homeDirectory: string;
   isCommandExecutionAllowed: boolean;
   isFolderSyncSupported: boolean;
+  /** The services whose sign-in in the user's own browser asks which account
+   * to use, so another account of one is signed in to there. */
+  accountChoosingSignInServices: string[];
 }
 
 /** A platform with no computer of the user's behind it. */
@@ -21,6 +24,7 @@ export const NO_COMPUTER: ThisComputer = {
   homeDirectory: "",
   isCommandExecutionAllowed: false,
   isFolderSyncSupported: false,
+  accountChoosingSignInServices: [],
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -49,5 +53,8 @@ export function thisComputerFrom(answer: unknown): ThisComputer {
     homeDirectory: textOf(answer.home_dir),
     isCommandExecutionAllowed: answer.is_command_execution_enabled === true,
     isFolderSyncSupported: answer.is_folder_sync_supported === true,
+    accountChoosingSignInServices: Array.isArray(answer.account_choosing_sign_in_services)
+      ? answer.account_choosing_sign_in_services.filter((name): name is string => typeof name === "string")
+      : [],
   };
 }
