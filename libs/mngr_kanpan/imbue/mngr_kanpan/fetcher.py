@@ -4,6 +4,8 @@ import time
 from collections.abc import Sequence
 from concurrent.futures import Future
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import AbstractContextManager
+from contextlib import nullcontext
 from pathlib import Path
 from threading import Event
 from threading import Lock
@@ -19,6 +21,9 @@ from imbue.imbue_common.pure import pure
 from imbue.mngr.api.find import find_one_agent
 from imbue.mngr.api.find import resolve_to_started_host_and_agent
 from imbue.mngr.api.list import list_agents
+from imbue.mngr.api.transcript import assert_agent_type_is_resolvable
+from imbue.mngr.api.transcript import format_transcript_human
+from imbue.mngr.api.transcript import read_live_transcript_events
 from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.interfaces.data_types import AgentDetails
 from imbue.mngr.primitives import AgentAddress
@@ -29,6 +34,7 @@ from imbue.mngr.primitives import HostId
 from imbue.mngr.primitives import LOCAL_PROVIDER_NAME
 from imbue.mngr.primitives import ProviderInstanceName
 from imbue.mngr.primitives import WaitingReason
+from imbue.mngr.utils.read_deadline import reads_bounded_for
 from imbue.mngr_kanpan.data_source import BoolField
 from imbue.mngr_kanpan.data_source import FIELD_MUTED
 from imbue.mngr_kanpan.data_source import FieldValue
@@ -46,8 +52,15 @@ from imbue.mngr_kanpan.sections import arrange_board_entries
 # Field an agent plugin publishes a WaitingReason under, in its own `plugin.<harness>` namespace.
 _WAITING_REASON_FIELD: Final[str] = "waiting_reason"
 
-# Serializes agent listings, each of which resets the provider caches a concurrent one reads through.
-_AGENT_LISTING_LOCK: Final[Lock] = Lock()
+# Serializes the board's reads through the provider caches: each listing resets them, evicting and
+# disconnecting the cached hosts a concurrent listing or peek read is using.
+_PROVIDER_CACHE_LOCK: Final[Lock] = Lock()
+
+# The transcript roles the peek shows: the conversation without tool and system turns.
+_PEEK_TRANSCRIPT_ROLES: Final[tuple[str, ...]] = ("user", "agent")
+
+# Wall-clock budget shared by one peek read's host reads.
+_PEEK_READ_BUDGET_SECONDS: Final[float] = 30.0
 
 
 class FetchResult(FrozenModel):
@@ -81,7 +94,7 @@ def fetch_board_snapshot(
     errors: list[str] = []
 
     # Provider instances are cached per context for the life of the process, so the board re-reads every refresh.
-    with _AGENT_LISTING_LOCK:
+    with _PROVIDER_CACHE_LOCK:
         _raise_if_board_quit(quit_event)
         result = list_agents(
             mngr_ctx,
@@ -173,6 +186,27 @@ def fetch_local_snapshot(
         exclude_filters=exclude_filters,
         quit_event=quit_event,
     )
+
+
+def read_peek_transcript(mngr_ctx: MngrContext, address: AgentAddress, quit_event: Event) -> str:
+    """The agent's user and agent messages, as `mngr transcript --role user --role agent` prints them by default.
+
+    Rendered without `--full` or `[commands.transcript]` defaults, with every line break as ``\\n``.
+    Host reads issued on this thread share the `_PEEK_READ_BUDGET_SECONDS` budget.
+    Raises BoardQuitError, before the agent lookup or before the transcript read, once `quit_event` is set.
+    """
+    with _provider_cache_lock_for(address), reads_bounded_for(_PEEK_READ_BUDGET_SECONDS):
+        _raise_if_board_quit(quit_event)
+        assert_agent_type_is_resolvable(address=address, mngr_ctx=mngr_ctx)
+        _raise_if_board_quit(quit_event)
+        events = read_live_transcript_events(address=address, roles=_PEEK_TRANSCRIPT_ROLES, mngr_ctx=mngr_ctx)
+    return format_transcript_human(events, is_full=False).replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _provider_cache_lock_for(address: AgentAddress) -> AbstractContextManager[bool | None]:
+    """The provider cache lock, unless the address pins the local provider, whose caches a listing never resets."""
+    is_local = address.host is not None and address.host.provider == LOCAL_PROVIDER_NAME
+    return nullcontext() if is_local else _PROVIDER_CACHE_LOCK
 
 
 def _raise_if_board_quit(quit_event: Event | None) -> None:

@@ -19,19 +19,31 @@ from pydantic import TypeAdapter
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
 from imbue.imbue_common.model_update import to_update
 from imbue.mngr.api.providers import _instance_cache
+from imbue.mngr.cli.testing import SAMPLE_ATIF_STREAM_EVENTS
+from imbue.mngr.cli.testing import create_agent_with_sample_transcript
 from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.config.data_types import ProviderInstanceConfig
+from imbue.mngr.errors import AgentNameNotFoundError
+from imbue.mngr.errors import HostNotFoundError
+from imbue.mngr.errors import MngrError
+from imbue.mngr.errors import NoMatchingHostsError
 from imbue.mngr.interfaces.data_types import CertifiedHostData
+from imbue.mngr.interfaces.host import HostInterface
+from imbue.mngr.primitives import AgentAddress
 from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import AgentName
 from imbue.mngr.primitives import DiscoveredAgent
 from imbue.mngr.primitives import DiscoveredHost
+from imbue.mngr.primitives import HostAddress
 from imbue.mngr.primitives import HostId
+from imbue.mngr.primitives import HostName
 from imbue.mngr.primitives import ProviderBackendName
 from imbue.mngr.primitives import ProviderInstanceName
 from imbue.mngr.primitives import WaitingReason
+from imbue.mngr.providers.local.instance import LocalProviderInstance
 from imbue.mngr.providers.mock_provider_test import MockProviderInstance
 from imbue.mngr.providers.mock_provider_test import make_offline_host
+from imbue.mngr.utils.read_deadline import remaining_read_timeout
 from imbue.mngr_kanpan.data_source import FIELD_PR
 from imbue.mngr_kanpan.data_source import FieldValue
 from imbue.mngr_kanpan.data_source import KanpanDataSource
@@ -46,12 +58,15 @@ from imbue.mngr_kanpan.data_sources.repo_paths import parse_github_repo_path
 from imbue.mngr_kanpan.data_sources.repo_paths import repo_path_from_labels
 from imbue.mngr_kanpan.data_types import KanpanPluginConfig
 from imbue.mngr_kanpan.errors import BoardQuitError
+from imbue.mngr_kanpan.fetcher import _PEEK_READ_BUDGET_SECONDS
+from imbue.mngr_kanpan.fetcher import _PROVIDER_CACHE_LOCK
 from imbue.mngr_kanpan.fetcher import _get_local_work_dir
 from imbue.mngr_kanpan.fetcher import _run_data_sources_parallel
 from imbue.mngr_kanpan.fetcher import _waiting_reason
 from imbue.mngr_kanpan.fetcher import collect_data_sources
 from imbue.mngr_kanpan.fetcher import fetch_board_snapshot
 from imbue.mngr_kanpan.fetcher import load_field_cache
+from imbue.mngr_kanpan.fetcher import read_peek_transcript
 from imbue.mngr_kanpan.fetcher import save_field_cache
 from imbue.mngr_kanpan.plugin import _is_source_enabled
 from imbue.mngr_kanpan.plugin import kanpan_data_sources
@@ -251,6 +266,8 @@ def test_waiting_reason_reads_whichever_plugin_namespace_publishes_one(
 # How long one discovery stays open for a second to join it.
 _OVERLAP_WAIT_SECONDS: Final[float] = 0.5
 
+_OVERLAP_RECORDING_PROVIDER_NAME: Final[ProviderInstanceName] = ProviderInstanceName("overlap-recording")
+
 
 def _context_listing_only(mngr_ctx: MngrContext, provider_name: ProviderInstanceName) -> MngrContext:
     """A copy of the context whose listings read the named provider alone."""
@@ -332,20 +349,29 @@ class _OverlapRecordingProvider(MockProviderInstance):
         cg: ConcurrencyGroup,
         include_destroyed: bool = False,
     ) -> dict[DiscoveredHost, list[DiscoveredAgent]]:
+        self._hold_open_for_a_second_discovery()
+        return {}
+
+    def discover_host_and_agents(
+        self,
+        cg: ConcurrencyGroup,
+        host_id: HostId,
+    ) -> tuple[DiscoveredHost, list[DiscoveredAgent]]:
+        self._hold_open_for_a_second_discovery()
+        raise HostNotFoundError(self.name, host_id)
+
+    def _hold_open_for_a_second_discovery(self) -> None:
         self.discovery_count += 1
         try:
             self.second_discovery.wait()
         except BrokenBarrierError:
-            return {}
+            return
         self.is_discovery_overlapped = True
-        return {}
 
 
-def test_fetch_board_snapshot_runs_two_listings_started_together_on_one_context_one_at_a_time(
-    temp_mngr_ctx: MngrContext,
-) -> None:
-    provider_name = ProviderInstanceName("overlap-recording")
-    board_ctx = _context_listing_only(temp_mngr_ctx, provider_name)
+def _register_overlap_recording_provider(mngr_ctx: MngrContext) -> tuple[MngrContext, _OverlapRecordingProvider]:
+    provider_name = _OVERLAP_RECORDING_PROVIDER_NAME
+    board_ctx = _context_listing_only(mngr_ctx, provider_name)
     provider = _OverlapRecordingProvider(
         name=provider_name,
         host_dir=board_ctx.config.default_host_dir,
@@ -353,6 +379,13 @@ def test_fetch_board_snapshot_runs_two_listings_started_together_on_one_context_
         second_discovery=Barrier(2, timeout=_OVERLAP_WAIT_SECONDS),
     )
     _instance_cache[(provider_name, id(board_ctx))] = provider
+    return board_ctx, provider
+
+
+def test_fetch_board_snapshot_runs_two_listings_started_together_on_one_context_one_at_a_time(
+    temp_mngr_ctx: MngrContext,
+) -> None:
+    board_ctx, provider = _register_overlap_recording_provider(temp_mngr_ctx)
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         futures = [
@@ -435,6 +468,139 @@ def test_fetch_board_snapshot_runs_no_data_source_when_the_board_quits_during_it
 
     assert provider.discovery_count == 1
     assert data_source.compute_count == 0
+
+
+def _pinned_local_address(local_provider: LocalProviderInstance, agent_id: AgentId) -> AgentAddress:
+    return AgentAddress(agent=agent_id, host=HostAddress(host=local_provider.host_id, provider=local_provider.name))
+
+
+def test_read_peek_transcript_reads_the_user_and_agent_messages_as_mngr_transcript_prints_them(
+    temp_mngr_ctx: MngrContext,
+    local_provider: LocalProviderInstance,
+) -> None:
+    agent_id, _events_dir = create_agent_with_sample_transcript(local_provider.host_dir, agent_name="peek-read-test")
+
+    transcript = read_peek_transcript(temp_mngr_ctx, _pinned_local_address(local_provider, agent_id), Event())
+
+    assert transcript == (
+        "[2026-01-01T00:00:00Z] user:\nHello\n"
+        "\n"
+        '[2026-01-01T00:00:01Z] agent:\nWorld\n  -> Bash({"command":"echo ok"})\n'
+    )
+
+
+def test_read_peek_transcript_breaks_lines_only_with_newlines(
+    temp_mngr_ctx: MngrContext,
+    local_provider: LocalProviderInstance,
+) -> None:
+    events = [SAMPLE_ATIF_STREAM_EVENTS[0], {**SAMPLE_ATIF_STREAM_EVENTS[1], "message": "a\r\nb\rc"}]
+    agent_id, _events_dir = create_agent_with_sample_transcript(
+        local_provider.host_dir, agent_name="peek-carriage-return-test", events=events
+    )
+
+    transcript = read_peek_transcript(temp_mngr_ctx, _pinned_local_address(local_provider, agent_id), Event())
+
+    assert transcript == "[2026-01-01T00:00:00Z] user:\na\nb\nc\n"
+
+
+def test_read_peek_transcript_looks_up_nothing_once_the_board_has_quit(temp_mngr_ctx: MngrContext) -> None:
+    quit_event = Event()
+    quit_event.set()
+    board_ctx, provider = _register_quit_while_listing_provider(temp_mngr_ctx, quit_event)
+
+    with pytest.raises(BoardQuitError):
+        read_peek_transcript(board_ctx, AgentAddress(agent=AgentName("peek-after-quit")), quit_event)
+
+    assert provider.discovery_count == 0
+
+
+@pytest.mark.parametrize(
+    ("peek_address", "expected_error"),
+    (
+        (AgentAddress(agent=AgentName("peeked")), AgentNameNotFoundError),
+        (
+            AgentAddress(
+                agent=AgentId.generate(),
+                host=HostAddress(host=HostId.generate(), provider=_OVERLAP_RECORDING_PROVIDER_NAME),
+            ),
+            NoMatchingHostsError,
+        ),
+    ),
+    ids=("by-name", "pinned"),
+)
+def test_read_peek_transcript_and_a_listing_started_together_on_one_context_run_one_at_a_time(
+    peek_address: AgentAddress,
+    expected_error: type[MngrError],
+    temp_mngr_ctx: MngrContext,
+) -> None:
+    board_ctx, provider = _register_overlap_recording_provider(temp_mngr_ctx)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        listing = executor.submit(fetch_board_snapshot, board_ctx, [], {}, default_board_sections())
+        peek_read = executor.submit(read_peek_transcript, board_ctx, peek_address, Event())
+
+    assert not provider.is_discovery_overlapped
+    assert provider.discovery_count == 2
+    assert listing.result().snapshot.errors == ()
+    assert isinstance(peek_read.exception(), expected_error)
+
+
+def test_read_peek_transcript_of_a_local_agent_does_not_wait_for_a_listing_in_progress(
+    temp_mngr_ctx: MngrContext,
+    local_provider: LocalProviderInstance,
+) -> None:
+    agent_id, _events_dir = create_agent_with_sample_transcript(local_provider.host_dir, agent_name="peek-mid-listing")
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        with _PROVIDER_CACHE_LOCK:
+            peek_read = executor.submit(
+                read_peek_transcript, temp_mngr_ctx, _pinned_local_address(local_provider, agent_id), Event()
+            )
+            transcript = peek_read.result(timeout=5.0)
+
+    assert transcript.startswith("[2026-01-01T00:00:00Z] user:\nHello\n")
+
+
+class _ReadBudgetRecordingProvider(MockProviderInstance):
+    """Lists one agent and records the host read budget left each time its host is looked up."""
+
+    listed_host_id: HostId = Field(default_factory=HostId.generate)
+    read_budgets_seen: list[float | None] = Field(default_factory=list)
+
+    def discover_hosts_and_agents(
+        self,
+        cg: ConcurrencyGroup,
+        include_destroyed: bool = False,
+    ) -> dict[DiscoveredHost, list[DiscoveredAgent]]:
+        host_ref = DiscoveredHost(
+            host_id=self.listed_host_id, host_name=HostName("budget-host"), provider_name=self.name
+        )
+        agent_ref = DiscoveredAgent(
+            host_id=self.listed_host_id,
+            agent_id=AgentId.generate(),
+            agent_name=AgentName("peeked"),
+            provider_name=self.name,
+        )
+        return {host_ref: [agent_ref]}
+
+    def get_host(self, host: HostId | HostName) -> HostInterface:
+        self.read_budgets_seen.append(remaining_read_timeout(None))
+        return super().get_host(host)
+
+
+def test_read_peek_transcript_bounds_the_host_reads_on_its_thread(temp_mngr_ctx: MngrContext) -> None:
+    provider_name = ProviderInstanceName("read-budget-recording")
+    board_ctx = _context_listing_only(temp_mngr_ctx, provider_name)
+    provider = _ReadBudgetRecordingProvider(
+        name=provider_name, host_dir=board_ctx.config.default_host_dir, mngr_ctx=board_ctx
+    )
+    _instance_cache[(provider_name, id(board_ctx))] = provider
+
+    with pytest.raises(MngrError, match="Cannot read events for this agent"):
+        read_peek_transcript(board_ctx, AgentAddress(agent=AgentName("peeked")), Event())
+
+    assert provider.read_budgets_seen
+    assert all(budget is not None and budget <= _PEEK_READ_BUDGET_SECONDS for budget in provider.read_budgets_seen)
 
 
 # collect_data_sources

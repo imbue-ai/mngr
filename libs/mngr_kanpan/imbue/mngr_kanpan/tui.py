@@ -97,6 +97,7 @@ from imbue.mngr_kanpan.fetcher import collect_data_sources
 from imbue.mngr_kanpan.fetcher import fetch_board_snapshot
 from imbue.mngr_kanpan.fetcher import fetch_local_snapshot
 from imbue.mngr_kanpan.fetcher import load_field_cache
+from imbue.mngr_kanpan.fetcher import read_peek_transcript
 from imbue.mngr_kanpan.fetcher import save_field_cache
 from imbue.mngr_kanpan.fetcher import set_agent_mute
 from imbue.mngr_kanpan.header_status import HeaderStatus
@@ -143,9 +144,10 @@ SPINNER_FRAMES: tuple[str, ...] = ("|", "/", "-", "\\")
 SPINNER_INTERVAL_SECONDS: float = 0.15
 TRANSIENT_MESSAGE_SECONDS: float = 3.0
 
-# Peek panel: how many trailing transcript lines to show, and how often to refresh
-# while the panel is open.
+# Peek panel: how many trailing transcript lines to show, how soon after opening to look
+# for the first read, and how often to refresh while the panel is open.
 PEEK_BODY_HEIGHT: int = 14
+PEEK_FIRST_POLL_SECONDS: Final[float] = 0.05
 PEEK_REFRESH_SECONDS: float = 2.0
 PEEK_REPLY_PROMPT: str = "› "
 
@@ -600,21 +602,25 @@ class _KanpanState(MutableModel):
     peek_box: Any = None
     peek_body_text: Any = None
     peek_input: Any = None
-    # Last clean `mngr transcript` stdout (see _run_transcript) shown in the panel.
-    peek_transcript: str = ""
+    # Last transcript read for the peeked agent, as `mngr transcript --role user --role agent`
+    # prints it (None until a read succeeds).
+    peek_transcript: str | None = None
+    # Failure detail of the latest read after a good one, rendered under the body ("" if none).
+    peek_read_error: str = ""
     # Replies sent but not yet echoed back by the transcript, shown optimistically.
     peek_pending_replies: list[str] = []
     # In-flight transcript read for the peeked agent, polled by the peek alarm.
-    peek_capture_future: Future[subprocess.CompletedProcess[str]] | None = None
+    peek_capture_future: Future[str] | None = None
     # Handle for the pending live-refresh alarm (None if none scheduled).
     peek_alarm: Any = None
     # Most recent `mngr message` reply send; each send is watched by its own poll alarm.
     peek_reply_future: Future[subprocess.CompletedProcess[str]] | None = None
     # Failure detail of the most recent reply send, rendered in the panel body ("" if none).
     peek_reply_error: str = ""
-    # Executor for peek transcript reads. Kept separate from the shared `executor`
-    # so a read cannot freeze a board refresh, and from the reply executor so a slow
-    # reply does not stall the live body refresh.
+    # Executor for peek transcript reads, which are board reads on the command's concurrency
+    # group. Kept separate from the shared `executor` so a read and a refresh never queue behind
+    # each other (they still take turns over a remote agent's provider caches), and from the
+    # reply executor so a slow reply does not stall the live body refresh.
     peek_executor: ThreadPoolExecutor | None = None
     # Single-worker executor for replies, so several queued replies reach the agent
     # in submission order and their `mngr message` pastes cannot interleave.
@@ -1334,9 +1340,9 @@ def _on_mute_persist_poll(
 
 
 @pure
-def _pinned_agent_address(entry: AgentBoardEntry) -> str:
+def _pinned_agent_address(entry: AgentBoardEntry) -> AgentAddress:
     """The entry's agent as ``<agent_id>@<host_id>.<provider>``, which mngr looks up on that one host."""
-    return str(AgentAddress(agent=entry.agent_id, host=HostAddress(host=entry.host_id, provider=entry.provider_name)))
+    return AgentAddress(agent=entry.agent_id, host=HostAddress(host=entry.host_id, provider=entry.provider_name))
 
 
 @pure
@@ -1364,7 +1370,7 @@ def _build_attach_command(
         )
         if session_name is not None:
             return build_attach_argv(TmuxSessionTarget(session_name=session_name), mngr_config.tmux.attach_args)
-    return ["mngr", "connect", _pinned_agent_address(entry)]
+    return ["mngr", "connect", str(_pinned_agent_address(entry))]
 
 
 def _is_connect_customized(mngr_ctx: MngrContext) -> bool:
@@ -1502,21 +1508,6 @@ def _focus_row_by_instance_key(state: _KanpanState, instance_key: AgentInstanceK
             state.list_walker.set_focus(idx)
             return idx
     return None
-
-
-def _run_transcript(agent: str) -> subprocess.CompletedProcess[str]:  # pragma: no cover
-    """Read the agent's user/agent messages. Called from a background thread.
-
-    The role filter excludes tool and system turns, keeping the readable
-    conversation. No ``--tail`` window -- the whole thing is fetched and the panel
-    keeps the tail.
-    """
-    return subprocess.run(
-        ["mngr", "transcript", agent, "--role", "user", "--role", "agent"],
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
 
 
 @pure
@@ -1911,10 +1902,12 @@ def _update_peek_header(state: _KanpanState) -> None:
 
 
 def _set_peek_body(state: _KanpanState) -> None:
-    """Render the peek body from the cached transcript, pending replies, and any reply failure."""
+    """Render the peek body from the cached transcript, pending replies, and any read or reply failure."""
     if state.peek_body_text is None:
         return
-    markup = _peek_body_markup(state.peek_transcript, state.peek_pending_replies)
+    markup = _peek_body_markup(state.peek_transcript or "", state.peek_pending_replies)
+    if state.peek_read_error:
+        markup = [*markup, "\n", ("peek_hint", f"(refresh failed: {state.peek_read_error})")]
     if state.peek_reply_error:
         markup = [*markup, "\n", ("peek_hint", f"(reply failed: {state.peek_reply_error})")]
     state.peek_body_text.set_text(markup)
@@ -1927,19 +1920,23 @@ def _cancel_peek_alarm(state: _KanpanState) -> None:
     state.peek_alarm = None
 
 
-def _peek_agent_address(state: _KanpanState) -> str:
+def _peek_address(state: _KanpanState, peek_instance_key: AgentInstanceKey) -> AgentAddress:
     """The peeked agent pinned to its host and provider, or its instance key once its row is gone."""
-    entry = _find_entry_by_instance_key(state, state.peek_instance_key)
-    return _pinned_agent_address(entry) if entry is not None else str(state.peek_instance_key)
+    entry = _find_entry_by_instance_key(state, peek_instance_key)
+    if entry is not None:
+        return _pinned_agent_address(entry)
+    return AgentAddress(agent=peek_instance_key.agent_id, host=HostAddress(host=peek_instance_key.host_id))
 
 
-def _start_peek_capture(state: _KanpanState) -> None:
+def _start_peek_capture(state: _KanpanState, first_poll_seconds: float) -> None:
     """Kick off a background transcript read for the peeked agent and poll for it."""
     if state.peek_instance_key is None or state.loop is None:
         return
     executor = _ensure_peek_executor(state)
-    state.peek_capture_future = executor.submit(_run_transcript, _peek_agent_address(state))
-    state.peek_alarm = state.loop.set_alarm_in(SPINNER_INTERVAL_SECONDS, _on_peek_capture_poll, state)
+    state.peek_capture_future = executor.submit(
+        read_peek_transcript, state.mngr_ctx, _peek_address(state, state.peek_instance_key), state.quit_event
+    )
+    state.peek_alarm = state.loop.set_alarm_in(first_poll_seconds, _on_peek_capture_poll, state)
 
 
 def _on_peek_capture_poll(loop: MainLoop, state: _KanpanState | None) -> None:
@@ -1955,22 +1952,25 @@ def _on_peek_capture_poll(loop: MainLoop, state: _KanpanState | None) -> None:
 
     state.peek_capture_future = None
     try:
-        result = future.result()
-    except (subprocess.SubprocessError, OSError) as e:
-        if state.peek_body_text is not None:
-            state.peek_body_text.set_text(("peek_hint", f"(transcript failed: {e})"))
-    else:
-        if result.returncode != 0:
-            detail = _last_nonempty_line(result.stderr) or f"exited with code {result.returncode}"
+        transcript = future.result()
+    except (MngrError, OSError) as e:
+        # A failed lookup or host read only fails the peek; anything else reaches the loop as the bug it is.
+        logger.debug("Peek transcript read failed: {}", e)
+        detail = e.format_message() if isinstance(e, MngrError) else str(e)
+        if state.peek_transcript is None:
             if state.peek_body_text is not None:
                 state.peek_body_text.set_text(("peek_hint", f"(no transcript: {detail})"))
         else:
-            state.peek_transcript = result.stdout
-            # A reply the agent has since accepted now appears in the transcript, so drop
-            # its optimistic echo to avoid showing it twice.
-            delivered = set(result.stdout.splitlines())
-            state.peek_pending_replies = [r for r in state.peek_pending_replies if r not in delivered]
+            state.peek_read_error = detail
             _set_peek_body(state)
+    else:
+        state.peek_transcript = transcript
+        state.peek_read_error = ""
+        # A reply the agent has since accepted now appears in the transcript, so drop
+        # its optimistic echo to avoid showing it twice.
+        delivered = set(transcript.splitlines())
+        state.peek_pending_replies = [r for r in state.peek_pending_replies if r not in delivered]
+        _set_peek_body(state)
     if state.peek_agent_name is not None:
         state.peek_alarm = loop.set_alarm_in(PEEK_REFRESH_SECONDS, _on_peek_capture_tick, state)
 
@@ -1980,7 +1980,7 @@ def _on_peek_capture_tick(loop: MainLoop, state: _KanpanState | None) -> None:
     assert state is not None
     state.peek_alarm = None
     if state.peek_agent_name is not None:
-        _start_peek_capture(state)
+        _start_peek_capture(state, SPINNER_INTERVAL_SECONDS)
 
 
 def _open_peek(state: _KanpanState) -> None:
@@ -1991,14 +1991,15 @@ def _open_peek(state: _KanpanState) -> None:
     state.peek_agent_name = entry.name
     state.peek_instance_key = entry.instance_key
     state.focused_instance_key = entry.instance_key
-    state.peek_transcript = ""
+    state.peek_transcript = None
+    state.peek_read_error = ""
     state.peek_pending_replies = []
     state.peek_reply_error = ""
     _install_footer_panel(state, _build_peek_panel(state))
     _update_peek_header(state)
     if state.peek_body_text is not None:
         state.peek_body_text.set_text(("peek_hint", "(loading...)"))
-    _start_peek_capture(state)
+    _start_peek_capture(state, PEEK_FIRST_POLL_SECONDS)
 
 
 def _close_peek(state: _KanpanState) -> None:
@@ -2017,7 +2018,8 @@ def _close_peek(state: _KanpanState) -> None:
     state.peek_box = None
     state.peek_body_text = None
     state.peek_input = None
-    state.peek_transcript = ""
+    state.peek_transcript = None
+    state.peek_read_error = ""
     state.peek_pending_replies = []
     state.peek_reply_error = ""
 
@@ -2047,7 +2049,7 @@ def _submit_peek_reply(state: _KanpanState) -> None:
     state.peek_pending_replies = [*state.peek_pending_replies, text]
     state.peek_reply_error = ""
     executor = _ensure_peek_reply_executor(state)
-    state.peek_reply_future = executor.submit(_run_message, _peek_agent_address(state), text)
+    state.peek_reply_future = executor.submit(_run_message, str(_peek_address(state, state.peek_instance_key)), text)
     state.peek_input.set_edit_text("")
     _set_peek_body(state)
     if state.loop is not None:
@@ -3856,8 +3858,6 @@ def _shutdown_executors(state: _KanpanState) -> None:
     that wait: the interpreter joins thread-pool workers at exit, so anything left queued would
     hold the process open until each abandoned operation had run.
     """
-    if state.peek_executor is not None:
-        state.peek_executor.shutdown(wait=False)
     if state.peek_reply_executor is not None:
         state.peek_reply_executor.shutdown(wait=False)
     if state.prompt_executor is not None:
@@ -3865,6 +3865,8 @@ def _shutdown_executors(state: _KanpanState) -> None:
     if state.batch_executor is not None:
         state.batch_executor.shutdown(wait=False, cancel_futures=True)
     state.quit_event.set()
+    if state.peek_executor is not None:
+        state.peek_executor.shutdown(wait=True, cancel_futures=True)
     if state.executor is not None:
         state.executor.shutdown(wait=True)
     if state.local_refresh_executor is not None:
