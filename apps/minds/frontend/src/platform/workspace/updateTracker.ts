@@ -212,7 +212,7 @@ const SCHEDULE_REFUSAL_SENTENCES: Record<
   NO_CHANNEL_VERSION: DISPATCH_REFUSAL_SENTENCES.NO_CHANNEL_VERSION,
   NO_UPDATE_SETTINGS: DISPATCH_REFUSAL_SENTENCES.NO_UPDATE_SETTINGS,
   NOT_RUNNING:
-    "Couldn't reach this workspace to schedule its update. Make sure it's running, then try again. It has to be running during the update window too.",
+    "Couldn't reach this workspace to schedule its update. Make sure it's running, then try again. It has to be running during quiet hours too.",
   FAILED:
     "Couldn't schedule the update in this workspace. Try again. If this persists, report a bug.",
 };
@@ -685,6 +685,7 @@ export class WorkspaceUpdateTracker
           updateWindow: [0, 0],
           autoUpdateOverride: null,
           releaseChannel: null,
+          quietHours: null,
           machine: null,
         },
       );
@@ -755,17 +756,15 @@ export class WorkspaceUpdateTracker
     const endHere = settings?.window_end_hour_here ?? null;
     // The workspace's own hours win over the account's, and are both set or
     // both left to the account.
-    const window: readonly [number, number] =
-      startHere !== null && endHere !== null
-        ? [startHere, endHere]
-        : [
-            settings?.window_start_hour ??
-              this.message.update_window_start_hour ??
-              0,
-            settings?.window_end_hour ??
-              this.message.update_window_end_hour ??
-              0,
-          ];
+    const isOwnWindow = startHere !== null && endHere !== null;
+    const window: readonly [number, number] = isOwnWindow
+      ? [startHere, endHere]
+      : [
+          settings?.window_start_hour ??
+            this.message.update_window_start_hour ??
+            0,
+          settings?.window_end_hour ?? this.message.update_window_end_hour ?? 0,
+        ];
     return {
       kernel: facts.kernel,
       // Whether a workspace has backups is the workspace's own to say, once
@@ -790,6 +789,14 @@ export class WorkspaceUpdateTracker
             ? { mode: "custom_window", window }
             : { mode: "manual", window: null },
       releaseChannel: settings?.channel ?? null,
+      quietHours:
+        settings === null
+          ? null
+          : {
+              start_hour: window[0],
+              end_hour: window[1],
+              is_own: isOwnWindow,
+            },
       machine: entry.machine,
     };
   }
@@ -1447,10 +1454,10 @@ export class WorkspaceUpdateTracker
     }
   }
 
-  /** Arm an update for the next update window; `targetRef` as for `start`.
+  /** Arm an update for the next quiet hours; `targetRef` as for `start`.
    * A stopped workspace is never started for it: the dispatcher that starts
-   * the run lives in the workspace, which has to be running through the
-   * window anyway. */
+   * the run lives in the workspace, which has to be running through quiet
+   * hours anyway. */
   async scheduleUpdate(
     workspaceId: string,
     targetRef: string,

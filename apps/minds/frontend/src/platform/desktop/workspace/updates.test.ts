@@ -518,34 +518,29 @@ describe("the desktop's update actions", () => {
     )?.body;
   }
 
-  it("writes a window of the workspace's own into the workspace that holds its settings", async () => {
+  it("writes a workspace updated automatically as its own answer of on, leaving its quiet hours out", async () => {
     expect(
       await ownSettingsWritten({
         mode: "custom_window",
         window_start_hour: 21,
         window_end_hour: 23,
       }),
-    ).toEqual({
-      ...SETTINGS,
-      is_auto_update_enabled_here: true,
-      window_start_hour_here: 21,
-      window_end_hour_here: 23,
-    });
+    ).toEqual({ ...SETTINGS, is_auto_update_enabled_here: true });
   });
 
-  it("writes a workspace updated by hand as its own answer of off, with no window of its own", async () => {
+  it("writes a workspace updated by hand as its own answer of off, leaving its quiet hours out", async () => {
     expect(await ownSettingsWritten({ mode: "manual" })).toEqual({
       ...SETTINGS,
       is_auto_update_enabled_here: false,
-      window_start_hour_here: null,
-      window_end_hour_here: null,
     });
   });
 
-  it("clears everything that is the workspace's own for one put back on Studio's settings", async () => {
-    const recording = backend();
+  /** The workspace that holds its settings, holding an answer and quiet
+   * hours of its own. */
+  async function adapterWithOwnSettings(
+    recording: ReturnType<typeof backend>,
+  ): Promise<Awaited<ReturnType<typeof adapterWithBothWorkspaces>>> {
     const answer = recording.answer;
-    // The workspace holds an answer and hours of its own to clear.
     recording.answer = (request) =>
       request.path === `${SHELL}/api/workspace/update` &&
       request.method === "GET"
@@ -561,7 +556,18 @@ describe("the desktop's update actions", () => {
             }),
           )
         : answer(request);
-    const platform = await adapterWithBothWorkspaces(recording);
+    return adapterWithBothWorkspaces(recording);
+  }
+
+  function settingsSent(recording: ReturnType<typeof backend>): unknown {
+    return recording.sent.find(
+      (request) => request.path === `${SHELL}/api/workspace/update/settings`,
+    )?.body;
+  }
+
+  it("clears only the workspace's own auto-update answer for one put back on Studio's settings", async () => {
+    const recording = backend();
+    const platform = await adapterWithOwnSettings(recording);
 
     const written = await platform.workspace.updates.setAutoUpdate(
       HOLDING,
@@ -569,17 +575,76 @@ describe("the desktop's update actions", () => {
     );
 
     expect(written.ok).toBe(true);
-    expect(
-      recording.sent.find(
-        (request) =>
-          request.path === `${SHELL}/api/workspace/update/settings`,
-      )?.body,
-    ).toEqual({
+    expect(settingsSent(recording)).toEqual({
       ...SETTINGS,
       is_auto_update_enabled_here: null,
-      window_start_hour_here: null,
-      window_end_hour_here: null,
     });
+  });
+
+  it.each([
+    [
+      "gives the workspace quiet hours of its own",
+      [9, 11] as const,
+      { window_start_hour_here: 9, window_end_hour_here: 11 },
+    ],
+    [
+      "puts the workspace back on Studio's quiet hours",
+      null,
+      { window_start_hour_here: null, window_end_hour_here: null },
+    ],
+  ])(
+    "%s, leaving its own auto-update answer out",
+    async (_name, hours, sent) => {
+      const recording = backend();
+      const platform = await adapterWithOwnSettings(recording);
+
+      const written = await platform.workspace.updates.setQuietHours(
+        HOLDING,
+        hours,
+      );
+
+      const { is_auto_update_enabled_here: _answer, ...account } = SETTINGS;
+      expect(written.ok).toBe(true);
+      expect(settingsSent(recording)).toEqual({ ...account, ...sent });
+    },
+  );
+
+  it("refuses quiet hours of the workspace's own whose two hours are equal, in the backend's words, and sends nothing", async () => {
+    const recording = backend();
+    const platform = await adapterWithBothWorkspaces(recording);
+    const sentBefore = recording.sent.length;
+
+    const result = await platform.workspace.updates.setQuietHours(
+      HOLDING,
+      [5, 5],
+    );
+
+    expect(result).toMatchObject({
+      ok: false,
+      status: 409,
+      body: {
+        error: "Quiet hours need a start and end that differ.",
+        code: "EMPTY_WINDOW",
+      },
+    });
+    expect(recording.sent).toHaveLength(sentBefore);
+  });
+
+  it("gives a workspace on an older template no quiet hours of its own, and sends nothing for them", async () => {
+    const recording = backend();
+    const platform = await adapterWithBothWorkspaces(recording);
+    const sentBefore = recording.sent.length;
+
+    const result = await platform.workspace.updates.setQuietHours(
+      OLDER,
+      [9, 11],
+    );
+
+    expect(result).toMatchObject({
+      ok: false,
+      body: { code: "OWN_QUIET_HOURS_UNWRITTEN" },
+    });
+    expect(recording.sent).toHaveLength(sentBefore);
   });
 
   it("keeps the backend's own handler for the setting of a workspace on an older template", async () => {
@@ -600,28 +665,6 @@ describe("the desktop's update actions", () => {
         window_end_hour: 23,
       },
     });
-  });
-
-  it("refuses a window of the workspace's own whose two hours are equal, in the backend's words, and sends nothing", async () => {
-    const recording = backend();
-    const platform = await adapterWithBothWorkspaces(recording);
-    const sentBefore = recording.sent.length;
-
-    const result = await platform.workspace.updates.setAutoUpdate(HOLDING, {
-      mode: "custom_window",
-      window_start_hour: 5,
-      window_end_hour: 5,
-    });
-
-    expect(result).toMatchObject({
-      ok: false,
-      status: 409,
-      body: {
-        error: "The update window needs a start and end that differ.",
-        code: "EMPTY_WINDOW",
-      },
-    });
-    expect(recording.sent).toHaveLength(sentBefore);
   });
 
   it("says a workspace refused its own auto-update answer in the workspace's words, and not that it could not be reached", async () => {

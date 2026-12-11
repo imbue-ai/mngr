@@ -184,11 +184,11 @@ describe("answering the auto-update prompt", () => {
 
   it("says the route's own sentence for an empty window, which needs no bug report", async () => {
     const { model } = backend(null, true, () =>
-      jsonResponse({ error: "The update window needs a start and end that differ.", reason: "EMPTY_WINDOW" }, 400),
+      jsonResponse({ error: "Quiet hours need a start and end that differ.", reason: "EMPTY_WINDOW" }, 400),
     );
     await model.load();
     await model.choose("accepted", "user-7");
-    expect(model.failure?.error.message).toBe("The update window needs a start and end that differ.");
+    expect(model.failure?.error.message).toBe("Quiet hours need a start and end that differ.");
     expect(model.failure?.isExplained).toBe(true);
   });
 

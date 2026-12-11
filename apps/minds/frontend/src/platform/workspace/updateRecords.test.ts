@@ -119,7 +119,7 @@ describe("a recorded skip", () => {
 
   it("has a line of its own for every reason a dispatcher records", () => {
     expect(describeSkipReason("LEASE_HELD")).toBe(
-      "An agent was already updating this workspace during the last update window.",
+      "An agent was already updating this workspace during the last quiet hours.",
     );
     const lines = UPDATE_SKIP_REASONS.map(describeSkipReason);
 
@@ -129,7 +129,7 @@ describe("a recorded skip", () => {
 
   it("has one general line for a code this build does not know", () => {
     expect(describeSkipReason("A_CODE_FROM_A_NEWER_WORKSPACE")).toBe(
-      "The last update window passed without the update starting.",
+      "The last quiet hours passed without the update starting.",
     );
   });
 
@@ -157,7 +157,7 @@ describe("a recorded skip", () => {
     ).schedule;
 
     expect(describeSkipReason(schedule?.last_skip_code ?? "")).toBe(
-      "The Updates chat was in use, so this window's update did not start.",
+      "The Updates chat was in use, so the update did not start during the last quiet hours.",
     );
   });
 });

@@ -659,14 +659,16 @@ A last update the machine ended because it already ran a later version than it w
 A machine names no outcome while an update of it is under way, so the second line goes when a later update begins, and stays gone when it applies.
 An update that stopped part-way has no outcome either, and the machine says `STALLED` of it (the row's `activity`): the second line is drawn for it as for one that ended, and no other word beside a missing outcome draws it.
 
-Three of a workspace's update settings are its own, which its owner sets on the Updates page: its own answer on auto-update, and its own hours (`workspace/heldSettings.ts`).
-`heldSettings.setOwnUpdateSettings` names all three, and a write of the account's settings (`heldSettings.write`) leaves all three out: the workspace's route keeps the stored value of one a request leaves out, so no client wipes an answer the owner gave in another.
+Three of a workspace's update settings are its own, which its owner sets on the Updates page: its own answer on auto-update, and its own quiet hours, which are set apart from that answer (`workspace/heldSettings.ts`).
+`heldSettings.setOwnUpdateSettings` names only what it is given: the answer (`workspace/ownAutoUpdate.ts`), or both hours, null for both to go back to the account's (`workspace/ownQuietHours.ts`).
+A write of the account's settings (`heldSettings.write`) leaves all three out: the workspace's route keeps the stored value of one a request leaves out, so no client wipes an answer the owner gave in another, and neither of the owner's two writes undoes the other.
+The row names the quiet hours in force for the workspace, its own or else the account's, and whether they are its own (`quiet_hours`, null for a workspace that holds no update settings).
 The one exception is a workspace that holds no update settings yet: its first write carries what its client kept for it before workspaces held these (`own_auto_update`, `own_window_start_hour` and `own_window_end_hour` of the source, all null on a platform that kept none).
 The update settings are sent with every write, also to a workspace that holds them as they are, which the write then reports as unchanged: the workspace's route puts its own update dispatcher back on the cron line with each write, which a desktop from before the routes points at the dispatcher it ships (`CLEANUP:` in `heldSettings.ts`).
 The release channel is the workspace's own too, once it holds one.
 A write of the account's settings sends back the channel the workspace holds, and gives a workspace that holds no settings the channel the client is on.
 The owner moves a workspace to another channel on its Updates page (`heldSettings.setChannel`, through `workspace/releaseChannel.ts`, which both adapters call), and the row names the channel the workspace follows (`release_channel`, null for a workspace that holds no update settings).
-What a page is told of either write, of the channel or of the workspace's own auto-update setting (`workspace/ownAutoUpdate.ts`), is one rule, `resultOfUpdateSettingsWrite` in `workspace/updateSettingsWrite.ts`.
+What a page is told of any of these writes, of the channel, the workspace's own auto-update setting or its own quiet hours, is one rule, `resultOfUpdateSettingsWrite` in `workspace/updateSettingsWrite.ts`.
 Before it answers the page, that rule hands the tracker the account the workspace answered the write with (`takeWritten`), so the row names what the write left by the time the page hears that it ended.
 A workspace moved to a channel whose version is older than its own stays where it is: it arms an update only to a version it is behind.
 A write that changed the update settings a workspace held is followed by a read of its row, whoever asked for the write: the tracker reads after the write it makes when the account's settings move, and a platform hands its pages `tracker.readingAfterWrites(heldSettings)`.

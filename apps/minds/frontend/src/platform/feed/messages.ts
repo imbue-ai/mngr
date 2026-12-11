@@ -4,10 +4,11 @@
 // where a model is referenced from several parents; this module re-exports
 // the canonical names once and defines the discriminated server-message
 // union the channel dispatches on and the frame it sends. The generated file
-// remains the source of truth for shapes. Two things are added here that no
-// backend composes: what a workspace's machine says of its own software in
+// remains the source of truth for shapes. Three things are added here that
+// no backend composes: what a workspace's machine says of its own software in
 // the workspace's update row, which this front end reads from the machine,
-// and a workspace row's word that its card offers no restart.
+// the quiet hours in force for a workspace in that row, which it reads from
+// the workspace, and a workspace row's word that its card offers no restart.
 
 import type {
   NotificationDestination,
@@ -47,6 +48,7 @@ import type {
   WorkspaceAutoUpdateMode,
 } from "../../generated/ui";
 import type { MachineUpdateRow } from "../workspace/machineUpdateRow";
+import type { QuietHoursRow } from "../workspace/ownQuietHours";
 
 /** One row of the workspace list. `supports_restart` is false on the row of
  * a workspace whose machine this client cannot restart, so that its card
@@ -61,9 +63,12 @@ type UiWorkspacesMessage = Omit<BackendWorkspacesMessage, "workspaces"> & {
 
 /** One workspace's update row. `machine` is what the workspace's machine
  * said of its own software, beside `kernel`: null or absent for a machine
- * that was not read. */
+ * that was not read. `quiet_hours` are the hours in force for the
+ * workspace, as its own update settings hold them: null or absent for a
+ * workspace that holds none. */
 type UiWorkspaceUpdate = BackendWorkspaceUpdate & {
   machine?: MachineUpdateRow | null;
+  quiet_hours?: QuietHoursRow | null;
 };
 
 type UiWorkspaceUpdatesMessage = Omit<

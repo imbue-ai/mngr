@@ -599,19 +599,21 @@ def _change_the_workspaces_own_update_choice(client: _Client, reads: _WorkspaceR
         lambda is_enabled_here: is_enabled_here is False,
     )
 
-    client.page.click('#ws-auto-update-choices [data-auto-update-choice="custom_window"]')
-    client.page.wait_for_selector("#update-window-start-workspace", state="visible", timeout=_UI_TIMEOUT_MS)
+    client.page.click('#ws-auto-update-choices [data-auto-update-choice="automatic"]')
     _wait_for_value(
-        f"is_auto_update_enabled_here after 'Custom window' on the {client.name}",
+        f"is_auto_update_enabled_here after 'Update this workspace automatically' on the {client.name}",
         own_setting("is_auto_update_enabled_here"),
         lambda is_enabled_here: is_enabled_here is True,
     )
+
+    client.page.wait_for_selector("#update-window-start-workspace", state="visible", timeout=_UI_TIMEOUT_MS)
     client.page.select_option("#update-window-start-workspace", "22")
     _wait_for_value(
-        "The workspace's own window's first hour",
+        "The first hour of the workspace's own quiet hours",
         own_setting("window_start_hour_here"),
         lambda start_hour: start_hour == 22,
     )
+    assert own_setting("is_auto_update_enabled_here")() is True
 
     client.page.click('#ws-auto-update-choices [data-auto-update-choice="studio"]')
     _wait_for_value(
@@ -619,8 +621,11 @@ def _change_the_workspaces_own_update_choice(client: _Client, reads: _WorkspaceR
         own_setting("is_auto_update_enabled_here"),
         lambda is_enabled_here: is_enabled_here is None,
     )
+    assert own_setting("window_start_hour_here")() == 22
+
+    client.page.click("#ws-quiet-hours-use-studio")
     _wait_for_value(
-        "The workspace's own window after 'Use Studio settings'",
+        "The workspace's own quiet hours after 'Use Studio's quiet hours'",
         own_setting("window_start_hour_here"),
         lambda start_hour: start_hour is None,
     )

@@ -259,6 +259,38 @@ function choose(node: unknown, choice: string): void {
   (attrsOf(radio).onchange as () => void)();
 }
 
+/** The automatic-update choice drawn as chosen. */
+function chosen(node: unknown): unknown {
+  const option = collectVnodes(byId(node, "ws-auto-update-choices")).find(
+    (vnode) =>
+      attrsOf(vnode)["data-auto-update-choice"] !== undefined &&
+      collectVnodes(vnode).some(
+        (inner) =>
+          attrsOf(inner).type === "radio" && attrsOf(inner).checked === true,
+      ),
+  );
+  return option === undefined
+    ? undefined
+    : attrsOf(option)["data-auto-update-choice"];
+}
+
+/** The quiet hours the workspace's picker shows, as [start, end]. */
+function quietHoursShown(node: unknown): unknown[] {
+  return ["start", "end"].map(
+    (side) =>
+      attrsOf(byId(node, `update-window-${side}-workspace`) as AnyVnode).value,
+  );
+}
+
+/** Pick an hour in one of the workspace's quiet-hours selects. */
+function pickQuietHour(node: unknown, side: "start" | "end", hour: number): void {
+  const select = byId(node, `update-window-${side}-workspace`);
+  if (select === undefined) throw new Error("no quiet hours picker");
+  (attrsOf(select).onchange as (event: Event) => void)({
+    target: { value: String(hour) },
+  } as unknown as Event);
+}
+
 function statusOf(node: unknown): Record<string, unknown> {
   return attrsOf(byId(node, "update-status") as AnyVnode);
 }
@@ -906,7 +938,7 @@ describe("the Updates tab's presses", () => {
 
     const tab = draw(BACKED);
     expect(allText(tab)).toContain(
-      "Scheduled to update in the next update window (2:00 AM-5:00 AM)",
+      "Scheduled to update during the next quiet hours (2:00 AM-5:00 AM)",
     );
     expect(pressableWithLabel(tab, "Schedule update")).toBeUndefined();
     press(tab, "Cancel schedule");
@@ -1323,7 +1355,7 @@ describe("the Updates tab under auto-update", () => {
 
     const armed = draw(BACKED);
     expect(allText(armed)).toContain(
-      "Studio will update this workspace in the next update window",
+      "Studio will update this workspace during the next quiet hours",
     );
     expect(allText(armed)).toContain("No action is needed.");
     expect(byId(armed, "ws-update-schedule")).toBeUndefined();
@@ -1356,7 +1388,7 @@ describe("the Updates tab under auto-update", () => {
 
     const tab = draw(BACKED);
     expect(allText(tab)).toContain(
-      "Scheduled to update in the next update window",
+      "Scheduled to update during the next quiet hours",
     );
     expect(pressableWithLabel(tab, "Cancel schedule")).toBeDefined();
     expect(pressableWithLabel(tab, "Skip v0.4.1")).toBeUndefined();
@@ -1402,7 +1434,7 @@ describe("the Updates tab under auto-update", () => {
 
     const tab = draw(BACKED);
     expect(allText(byId(tab, "update-status-line"))).toBe(
-      "v0.4.1 is ready for this workspace. Studio will schedule it for the next window, or schedule or update it yourself.",
+      "v0.4.1 is ready for this workspace. Studio will schedule it for the next quiet hours, or schedule or update it yourself.",
     );
     expect(pressableWithLabel(tab, "Schedule update")).toBeDefined();
   });
@@ -1422,7 +1454,7 @@ describe("the Updates tab under auto-update", () => {
     );
 
     expect(allText(byId(draw(BACKED), "update-status-line"))).toBe(
-      "v0.4.1 is ready for this workspace. Schedule it for the update window, or update now.",
+      "v0.4.1 is ready for this workspace. Schedule it for quiet hours, or update now.",
     );
   });
 
@@ -1488,7 +1520,7 @@ describe("the Updates tab under auto-update", () => {
 
     const tab = draw(BACKED);
     expect(allText(tab)).toContain(
-      "Scheduled to update to upstream/some-branch in the next update window",
+      "Scheduled to update to upstream/some-branch during the next quiet hours",
     );
     expect(allText(tab)).not.toContain("No action is needed.");
     expect(byId(tab, "ws-update-skip")).toBeUndefined();
@@ -1662,7 +1694,7 @@ describe("the Updates tab's status block", () => {
     expect(allText(byId(tab, "update-status-title"))).toBe("Update available");
     expect(allText(byId(tab, "ws-update-versions"))).toBe("v0.3.9 → v0.4.1");
     expect(allText(byId(tab, "update-status-line"))).toBe(
-      "v0.4.1 is ready for this workspace. Schedule it for the update window, or update now.",
+      "v0.4.1 is ready for this workspace. Schedule it for quiet hours, or update now.",
     );
     expect(allText(byId(tab, "ws-update-costs"))).toContain(
       "which uses tokens",
@@ -1819,9 +1851,7 @@ describe("the Updates tab's automatic updates", () => {
 
     const tab = draw(BACKED);
     expect(byId(tab, "ws-auto-update-pitch")).toBeUndefined();
-    expect(
-      attrsOf(byId(tab, "update-window-start-workspace") as AnyVnode).value,
-    ).toBe("1");
+    expect(chosen(tab)).toBe("automatic");
     expect(byId(draw(UNBACKED), "ws-auto-update-pitch")).toBeDefined();
   });
 
@@ -1843,22 +1873,12 @@ describe("the Updates tab's automatic updates", () => {
     expect(allText(byId(tab, "ws-auto-update-choices"))).toContain(
       "Use Studio settings Off No automatic updates; you'll be asked when one is available.",
     );
-    const checked = collectVnodes(byId(tab, "ws-auto-update-choices")).find(
-      (vnode) =>
-        attrsOf(vnode)["data-auto-update-choice"] !== undefined &&
-        collectVnodes(vnode).some(
-          (inner) =>
-            attrsOf(inner).type === "radio" && attrsOf(inner).checked === true,
-        ),
-    );
-    expect(attrsOf(checked as AnyVnode)["data-auto-update-choice"]).toBe(
-      "studio",
-    );
+    expect(chosen(tab)).toBe("studio");
   });
 
   it.each([
     [
-      "custom_window",
+      "automatic",
       { mode: "custom_window", window_start_hour: 2, window_end_hour: 5 },
     ],
     [
@@ -1866,7 +1886,7 @@ describe("the Updates tab's automatic updates", () => {
       { mode: "manual", window_start_hour: null, window_end_hour: null },
     ],
   ] as const)(
-    "writes the workspace's own %s setting, starting a custom window from Studio's",
+    "writes the %s setting of a workspace on an older template, whose hours beside it start from Studio's quiet hours",
     async (choice, body) => {
       const { draw, bodies } = await harness({ promptDecision: "declined" });
 
@@ -1893,9 +1913,7 @@ describe("the Updates tab's automatic updates", () => {
     });
 
     const tab = draw(BACKED);
-    expect(
-      attrsOf(byId(tab, "update-window-start-workspace") as AnyVnode).value,
-    ).toBe("1");
+    expect(chosen(tab)).toBe("automatic");
     choose(tab, "studio");
     await settleAll();
 
@@ -2047,54 +2065,144 @@ describe("the Updates tab's automatic updates", () => {
       };
     }
 
-    it("offers the custom window, and writes the workspace's own answer and hours for it", async () => {
-      const { draw, written, letGo } = await holding();
+    it("writes updating automatically as only the workspace's own answer, leaving its quiet hours as they are", async () => {
+      const { draw, written, letGo } = await holding({
+        window_start_hour_here: 21,
+        window_end_hour_here: 23,
+      });
       try {
         expect(allText(byId(draw(HOLDING), "ws-auto-update-choices"))).toContain(
-          "Custom window",
+          "Update this workspace automatically",
         );
 
-        choose(draw(HOLDING), "custom_window");
+        choose(draw(HOLDING), "automatic");
         await settleAll();
 
-        // A custom window starts from Studio's.
         expect(written()).toEqual({
           ...ACCOUNT_SETTINGS,
           is_auto_update_enabled_here: true,
-          window_start_hour_here: 2,
-          window_end_hour_here: 5,
         });
-        // The row is read again, and the picker shows what the workspace holds.
-        expect(
-          attrsOf(byId(draw(HOLDING), "update-window-start-workspace") as AnyVnode)
-            .value,
-        ).toBe("2");
+        expect(chosen(draw(HOLDING))).toBe("automatic");
+        expect(quietHoursShown(draw(HOLDING))).toEqual(["21", "23"]);
       } finally {
         letGo();
       }
     });
 
-    it("writes a workspace updated by hand as its own answer of off, with no hours of its own", async () => {
+    it("writes a workspace updated by hand as its own answer of off, leaving its quiet hours as they are", async () => {
       const { draw, written, letGo } = await holding({
         is_auto_update_enabled_here: true,
         window_start_hour_here: 21,
         window_end_hour_here: 23,
       });
       try {
-        expect(
-          attrsOf(byId(draw(HOLDING), "update-window-start-workspace") as AnyVnode)
-            .value,
-        ).toBe("21");
-
         choose(draw(HOLDING), "manual");
         await settleAll();
 
         expect(written()).toEqual({
           ...ACCOUNT_SETTINGS,
           is_auto_update_enabled_here: false,
+        });
+        expect(quietHoursShown(draw(HOLDING))).toEqual(["21", "23"]);
+      } finally {
+        letGo();
+      }
+    });
+
+    it("shows Studio's quiet hours for a workspace with none of its own, though it is updated by hand", async () => {
+      const { draw, letGo } = await holding({
+        is_auto_update_enabled_here: false,
+      });
+      try {
+        const tab = draw(HOLDING);
+
+        expect(chosen(tab)).toBe("manual");
+        expect(allText(byId(tab, "ws-quiet-hours-note"))).toContain(
+          "its nightly Caretaker",
+        );
+        expect(quietHoursShown(tab)).toEqual(["2", "5"]);
+        expect(allText(byId(tab, "ws-quiet-hours-source"))).toContain(
+          "Studio's quiet hours.",
+        );
+        expect(byId(tab, "ws-quiet-hours-use-studio")).toBeUndefined();
+      } finally {
+        letGo();
+      }
+    });
+
+    it("gives the workspace quiet hours of its own from the picker, writing only its own hours", async () => {
+      const { draw, written, letGo } = await holding({
+        is_auto_update_enabled_here: false,
+      });
+      try {
+        pickQuietHour(draw(HOLDING), "start", 22);
+        await settleAll();
+
+        expect(written()).toEqual({
+          ...ACCOUNT_SETTINGS,
+          window_start_hour_here: 22,
+          window_end_hour_here: 5,
+        });
+        const tab = draw(HOLDING);
+        expect(quietHoursShown(tab)).toEqual(["22", "5"]);
+        expect(allText(byId(tab, "ws-quiet-hours-source"))).toBe(
+          "This workspace's own quiet hours.",
+        );
+        // Its auto-update setting is left as it was.
+        expect(chosen(tab)).toBe("manual");
+      } finally {
+        letGo();
+      }
+    });
+
+    it("puts the workspace back on Studio's quiet hours, clearing only its own hours", async () => {
+      const { draw, written, letGo } = await holding({
+        is_auto_update_enabled_here: true,
+        window_start_hour_here: 21,
+        window_end_hour_here: 23,
+      });
+      try {
+        expect(quietHoursShown(draw(HOLDING))).toEqual(["21", "23"]);
+
+        press(draw(HOLDING), "Use Studio's quiet hours");
+        await settleAll();
+
+        expect(written()).toEqual({
+          ...ACCOUNT_SETTINGS,
           window_start_hour_here: null,
           window_end_hour_here: null,
         });
+        const tab = draw(HOLDING);
+        expect(quietHoursShown(tab)).toEqual(["2", "5"]);
+        expect(byId(tab, "ws-quiet-hours-use-studio")).toBeUndefined();
+        expect(chosen(tab)).toBe("automatic");
+      } finally {
+        letGo();
+      }
+    });
+
+    it("says that quiet hours could not be saved, shows the hours still in force, and sends them when picked again", async () => {
+      const { draw, written, failNextWrite, letGo } = await holding();
+      try {
+        failNextWrite();
+        pickQuietHour(draw(HOLDING), "end", 7);
+        await settleAll();
+
+        expect(allText(byId(draw(HOLDING), "ws-quiet-hours-error"))).toContain(
+          "Couldn't reach this workspace to change its quiet hours",
+        );
+        expect(quietHoursShown(draw(HOLDING))).toEqual(["2", "5"]);
+
+        pickQuietHour(draw(HOLDING), "end", 7);
+        await settleAll();
+
+        expect(written()).toEqual({
+          ...ACCOUNT_SETTINGS,
+          window_start_hour_here: 2,
+          window_end_hour_here: 7,
+        });
+        expect(byId(draw(HOLDING), "ws-quiet-hours-error")).toBeUndefined();
+        expect(quietHoursShown(draw(HOLDING))).toEqual(["2", "7"]);
       } finally {
         letGo();
       }
@@ -2107,7 +2215,7 @@ describe("the Updates tab's automatic updates", () => {
       );
       try {
         expect(allText(byId(draw(HOLDING), "update-status-line"))).toBe(
-          "v0.4.1 is ready for this workspace. Studio will schedule it for the next window, or schedule or update it yourself.",
+          "v0.4.1 is ready for this workspace. Studio will schedule it for the next quiet hours, or schedule or update it yourself.",
         );
       } finally {
         letGo();
@@ -2278,7 +2386,7 @@ describe("the Updates tab's automatic updates", () => {
       }
     });
 
-    it("clears all that is the workspace's own for Use Studio settings", async () => {
+    it("clears only the workspace's own auto-update answer for Use Studio settings", async () => {
       const { draw, written, letGo } = await holding({
         is_auto_update_enabled_here: true,
         window_start_hour_here: 21,
@@ -2291,22 +2399,22 @@ describe("the Updates tab's automatic updates", () => {
         expect(written()).toEqual({
           ...ACCOUNT_SETTINGS,
           is_auto_update_enabled_here: null,
-          window_start_hour_here: null,
-          window_end_hour_here: null,
         });
+        expect(quietHoursShown(draw(HOLDING))).toEqual(["21", "23"]);
       } finally {
         letGo();
       }
     });
   });
 
-  it("offers no release channel for a workspace that holds no update settings, which follows none", async () => {
+  it("offers no release channel or quiet hours for a workspace that holds no update settings", async () => {
     const { draw } = await harness({ promptDecision: "declined" });
 
     const tab = draw(BACKED);
 
     expect(byId(tab, "ws-auto-update-choices")).toBeDefined();
     expect(byId(tab, "ws-release-channel-section")).toBeUndefined();
+    expect(byId(tab, "ws-quiet-hours-section")).toBeUndefined();
   });
 
   it("leaves a press that is still out pending when the setting is changed meanwhile", async () => {

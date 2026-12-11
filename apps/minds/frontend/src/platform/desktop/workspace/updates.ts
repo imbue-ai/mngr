@@ -5,6 +5,10 @@ import {
   writeOwnAutoUpdate,
 } from "../../workspace/ownAutoUpdate";
 import {
+  ownQuietHoursUnwritten,
+  writeOwnQuietHours,
+} from "../../workspace/ownQuietHours";
+import {
   releaseChannelUnwritten,
   writeReleaseChannel,
 } from "../../workspace/releaseChannel";
@@ -144,6 +148,18 @@ export function createDesktopUpdates(
       // A workspace the tracker tracks holds its own update settings, so one
       // that says it serves no route for them did not take the write.
       return written === "OLDER_TEMPLATE" ? ownAutoUpdateUnwritten() : written;
+    },
+    setQuietHours: async (workspaceId, hours) => {
+      // A workspace the tracker does not track holds no update settings:
+      // its page offers no quiet hours apart from its auto-update setting.
+      if (!tracker.tracks(workspaceId)) return ownQuietHoursUnwritten();
+      const written = await writeOwnQuietHours(
+        heldSettings,
+        tracker,
+        workspaceId,
+        hours,
+      );
+      return written === "OLDER_TEMPLATE" ? ownQuietHoursUnwritten() : written;
     },
     setReleaseChannel: async (workspaceId, channel) => {
       // A workspace the tracker does not track holds no update settings: it

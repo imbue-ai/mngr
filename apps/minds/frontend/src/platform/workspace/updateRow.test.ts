@@ -325,6 +325,7 @@ describe("the composed row", () => {
       update_window: "",
       auto_update_override: null,
       release_channel: null,
+      quiet_hours: null,
       kernel: undefined,
       machine: null,
     });
@@ -378,7 +379,7 @@ describe("the composed row", () => {
       schedule_window_opens_at: 1_800_003_600,
       schedule_window_closes_at: 1_800_014_400,
       last_skip_reason:
-        "The last update window closed before the update could start.",
+        "Quiet hours ended before the update could start.",
       needs_sign_in: true,
       is_update_skipped: true,
       is_decision_pending: false,
@@ -396,6 +397,7 @@ describe("the composed row", () => {
       update_window: "",
       auto_update_override: null,
       release_channel: null,
+      quiet_hours: null,
       kernel: undefined,
       machine: null,
     });
@@ -782,6 +784,7 @@ describe("the row with what the workspace's account does not hold", () => {
     updateWindow: [2, 5],
     autoUpdateOverride: null,
     releaseChannel: null,
+    quietHours: null,
     machine: null,
   };
 

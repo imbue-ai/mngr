@@ -1,6 +1,7 @@
 // Studio settings' workspace-update settings: the app-wide auto-update switch,
-// the workspaces that use their own setting instead, and the window scheduled
-// updates start in. Each workspace's own choice is made on its Updates tab.
+// the workspaces that use their own setting instead, and quiet hours, when
+// scheduled updates and each workspace's nightly Caretaker start. Each
+// workspace's own choice, and its own quiet hours, are set on its Updates tab.
 
 import m from "mithril";
 import { getAppContext } from "../../../app-context";
@@ -35,7 +36,7 @@ export function workspaceUpdateSettings(model: SettingsModel): m.Children {
               id: "auto-update-note-app",
               class: "block type-helper text-tertiary",
             },
-            "When a workspace falls behind, Studio schedules its update for the window below. Updating uses " +
+            "When a workspace falls behind, Studio schedules its update for quiet hours, set below. Updating uses " +
               "tokens and counts against your subscription or API usage.",
           ),
         ]),
@@ -56,19 +57,37 @@ export function workspaceUpdateSettings(model: SettingsModel): m.Children {
     ),
     settingsFailureLine("auto-update-error-app", model.autoUpdateFailure),
     customSettingsRow(model),
-    renderUpdateWindowPicker({
-      idSuffix: "app",
-      startHour: overview.update_window_start_hour,
-      endHour: overview.update_window_end_hour,
-      onChange: (start, end) =>
-        void model.setUpdateWindow(getAppContext().shell.accountId, start, end),
-      class: "py-3 border-b border-subtle",
-    }),
+    m("div", { class: "flex flex-col gap-2 py-3 border-b border-subtle" }, [
+      m("span", [
+        m(
+          "span",
+          { class: "type-body text-primary font-semibold" },
+          "Quiet hours",
+        ),
+        m(
+          "span",
+          { class: "block type-helper text-tertiary" },
+          "When Studio does things automatically: workspace updates and each workspace's nightly Caretaker. " +
+            "A workspace can have quiet hours of its own, set on its Updates tab.",
+        ),
+      ]),
+      renderUpdateWindowPicker({
+        idSuffix: "app",
+        startHour: overview.update_window_start_hour,
+        endHour: overview.update_window_end_hour,
+        onChange: (start, end) =>
+          void model.setUpdateWindow(
+            getAppContext().shell.accountId,
+            start,
+            end,
+          ),
+      }),
+    ]),
     m(
       "p",
       { class: "type-helper text-tertiary mt-3" },
-      "Scheduled updates start inside this window. A workspace must be running during the window for its " +
-        "scheduled update to start; one that isn't is tried again in the next window.",
+      "A workspace must be running during quiet hours for its scheduled update to start; one that isn't is " +
+        "tried again during the next quiet hours.",
     ),
     settingsFailureLine("update-window-error-app", model.updateWindowFailure),
   ]);

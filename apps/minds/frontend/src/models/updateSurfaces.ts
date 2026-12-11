@@ -323,8 +323,8 @@ function needsSignInLine(isAutoUpdateEnabled: boolean): string {
 function offeredLine(update: UiWorkspaceUpdate, isAutoUpdateEnabled: boolean): string {
   const version = displayVersion(update.supported_version) || "An update";
   return isHandledByAutoUpdate(update, isAutoUpdateEnabled)
-    ? `${version} is ready for this workspace. Studio will schedule it for the next window, or schedule or update it yourself.`
-    : `${version} is ready for this workspace. Schedule it for the update window, or update now.`;
+    ? `${version} is ready for this workspace. Studio will schedule it for the next quiet hours, or schedule or update it yourself.`
+    : `${version} is ready for this workspace. Schedule it for quiet hours, or update now.`;
 }
 
 const UNREADABLE_MACHINE_LINE =

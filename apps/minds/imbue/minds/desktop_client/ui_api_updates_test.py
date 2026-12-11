@@ -2148,7 +2148,7 @@ def test_an_empty_custom_window_is_refused_with_what_to_change(
 
     assert (response.status_code, response.get_json()["error"], response.get_json()["code"]) == (
         400,
-        "The update window needs a start and end that differ.",
+        "Quiet hours need a start and end that differ.",
         "EMPTY_WINDOW",
     )
     assert minds_config.get_workspace_auto_update_overrides() == {}

@@ -46,7 +46,7 @@ const STATES: Record<
       ...BEHIND,
       is_scheduled: true,
       last_skip_reason:
-        "The last update window closed before the update could start.",
+        "Quiet hours ended before the update could start.",
     },
   },
   starting: { update: { ...BEHIND, activity: "STARTING" }, isUpdating: true },
@@ -442,7 +442,7 @@ describe("the Updates tab, for every update state", () => {
       "1:00 AM-4:00 AM",
     );
     expect(status.line).toBe(
-      "Studio will update this workspace in the next update window (1:00 AM-4:00 AM). No action is needed.",
+      "Studio will update this workspace during the next quiet hours (1:00 AM-4:00 AM). No action is needed.",
     );
     expect(
       updateTabActionsFor(armed, status, true, "").map(
@@ -630,7 +630,7 @@ describe("the Updates tab, in the states the mockup does not draw", () => {
       updateTabStatusFor(missed, false, false, false, "2:00 AM-5:00 AM")
         .secondaryLine,
     ).toBe(
-      "An update was already running in this workspace. Studio will try again in the next window.",
+      "An update was already running in this workspace. Studio will try again during the next quiet hours.",
     );
   });
 
@@ -642,7 +642,7 @@ describe("the Updates tab, in the states the mockup does not draw", () => {
         override_ref: "upstream/some-branch",
       }),
     ).toBe(
-      "Scheduled to update to upstream/some-branch in the next update window (2:00 AM-5:00 AM).",
+      "Scheduled to update to upstream/some-branch during the next quiet hours (2:00 AM-5:00 AM).",
     );
     expect(
       lineOf(
@@ -685,9 +685,9 @@ describe("the Updates tab, in the states the mockup does not draw", () => {
 
 describe("the Updates tab under auto-update, by how far behind the workspace is", () => {
   const PATCH: UiWorkspaceUpdate = { ...BEHIND, availability: "PATCH_AVAILABLE", current_version: "minds-v0.4.0" };
-  const OFFERED = "v0.4.1 is ready for this workspace. Schedule it for the update window, or update now.";
+  const OFFERED = "v0.4.1 is ready for this workspace. Schedule it for quiet hours, or update now.";
   const HANDLED =
-    "v0.4.1 is ready for this workspace. Studio will schedule it for the next window, or schedule or update it yourself.";
+    "v0.4.1 is ready for this workspace. Studio will schedule it for the next quiet hours, or schedule or update it yourself.";
   const SKIPPED =
     "You skipped v0.4.1 for this workspace. Imbue Studio won't update it automatically until a newer version is available.";
 
@@ -705,7 +705,7 @@ describe("the Updates tab under auto-update, by how far behind the workspace is"
       { ...PATCH, is_update_skipped: true, is_scheduled: true },
       "scheduled",
       "Update scheduled",
-      "Scheduled to update in the next update window (2:00 AM-5:00 AM).",
+      "Scheduled to update during the next quiet hours (2:00 AM-5:00 AM).",
     ],
   ])("says of a workspace %s what will be done about it", (_case, update, situation, title, line) => {
     const status = updateTabStatusFor(update, false, false, true, "2:00 AM-5:00 AM");

@@ -45,7 +45,7 @@ export function AutoUpdatePromptModal(): m.Component<AutoUpdatePromptModalAttrs>
             m(
               "p",
               { class: "type-body text-secondary" },
-              "Auto-updates keep them current, overnight:",
+              "Auto-updates keep them current during quiet hours:",
             ),
             m("div", { class: "flex flex-col gap-2" }, [
               renderUpdateWindowPicker({
@@ -56,7 +56,7 @@ export function AutoUpdatePromptModal(): m.Component<AutoUpdatePromptModalAttrs>
                 onChange: (start, end) => model.setWindow(start, end),
               }),
               m("ul", { class: "type-helper text-tertiary list-disc pl-4" }, [
-                m("li", "Workspaces need to be running during this window"),
+                m("li", "Workspaces need to be running during quiet hours"),
                 m("li", "You can change this anytime in Studio settings"),
               ]),
             ]),

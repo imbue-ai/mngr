@@ -434,8 +434,8 @@ function errorReportingPanel(model: SettingsModel): m.Children {
   ]);
 }
 
-/** The workspace-updates half of the Updates panel: auto-update and the window
- * scheduled updates start in. Drawn whatever build this is -- the app-updates
+/** The workspace-updates half of the Updates panel: auto-update and the quiet
+ * hours scheduled updates start in. Drawn whatever build this is -- the app-updates
  * half above it is for installed desktop builds, but workspaces update the
  * same way everywhere. */
 function machineUpdatesSection(model: SettingsModel): m.Children {

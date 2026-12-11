@@ -5,6 +5,7 @@
 import type { RequestResult } from "../../result";
 import type { WorkspaceHeldSettings } from "../../workspace/heldSettings";
 import { writeOwnAutoUpdate } from "../../workspace/ownAutoUpdate";
+import { writeOwnQuietHours } from "../../workspace/ownQuietHours";
 import { writeReleaseChannel } from "../../workspace/releaseChannel";
 import type { WorkspaceUpdateTracker } from "../../workspace/updateTracker";
 import type { WorkspaceUpdates } from "../../workspace/updates";
@@ -60,6 +61,17 @@ export function createWebUpdates(
         tracker,
         workspaceId,
         override,
+      );
+      if (written === "OLDER_TEMPLATE") return needsDesktopUpdate();
+      if (written.ok) onActed();
+      return written;
+    },
+    setQuietHours: async (workspaceId, hours) => {
+      const written = await writeOwnQuietHours(
+        heldSettings,
+        tracker,
+        workspaceId,
+        hours,
       );
       if (written === "OLDER_TEMPLATE") return needsDesktopUpdate();
       if (written.ok) onActed();

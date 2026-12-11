@@ -191,7 +191,7 @@ class UpdateScheduleOutcome(UpperCaseStrEnum):
     UNSUPPORTED = auto()
     NOT_RUNNING = auto()
     """The command could not reach the workspace (stopped, or unreachable): a schedule needs it running, through
-    the window too."""
+    quiet hours too."""
     UNREACHABLE = auto()
     """The command gave no answer: cut off in the workspace, or mngr said nothing, so whether it ran is unknown."""
     FAILED = auto()
@@ -203,7 +203,7 @@ SCHEDULE_REFUSAL_MESSAGE_BY_OUTCOME: Final[dict[UpdateScheduleOutcome, str]] = {
     UpdateScheduleOutcome.UNSUPPORTED: DISPATCH_REFUSAL_MESSAGE_BY_OUTCOME[UpdateDispatchOutcome.UNSUPPORTED],
     UpdateScheduleOutcome.NOT_RUNNING: (
         "Couldn't reach this workspace to schedule its update. Make sure it's running, then try again. It has to "
-        "be running during the update window too."
+        "be running during quiet hours too."
     ),
     UpdateScheduleOutcome.UNREACHABLE: (
         "Couldn't confirm the update was scheduled in this workspace. Try again in a moment."

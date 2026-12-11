@@ -2047,7 +2047,7 @@ describe("scheduling, skipping and dismissing", () => {
       status: 409,
       body: {
         error:
-          "Couldn't reach this workspace to schedule its update. Make sure it's running, then try again. It has to be running during the update window too.",
+          "Couldn't reach this workspace to schedule its update. Make sure it's running, then try again. It has to be running during quiet hours too.",
         detail: "connection refused",
         code: "NOT_RUNNING",
       },
@@ -2610,7 +2610,7 @@ describe("an action on every listed workspace", () => {
       "schedules",
       "scheduleEvery",
       SCHEDULE,
-      "Couldn't reach this workspace to schedule its update. Make sure it's running, then try again. It has to be running during the update window too.",
+      "Couldn't reach this workspace to schedule its update. Make sure it's running, then try again. It has to be running during quiet hours too.",
       "NOT_RUNNING",
     ],
   ] as const)(

@@ -16,6 +16,7 @@ import { askComputer } from "../platform/adapter";
 import type { PlatformAdapter } from "../platform/adapter";
 import { getPlatform } from "../platform/current";
 import { NEWER_WORKSPACE_CODE } from "../platform/workspace/refusals";
+import type { QuietHoursRow } from "../platform/workspace/ownQuietHours";
 import type { ReleaseChannelName } from "../platform/workspace/releaseChannel";
 import type { GettingCurrent } from "../platform/workspace/routes";
 import {
@@ -728,8 +729,8 @@ function scheduleWindowText(update: UiWorkspaceUpdate, workspaceWindow: string, 
   return `${formatClockMinute(start)}-${formatClockMinute((start + length) % MINUTES_PER_DAY)}`;
 }
 
-/** What an armed schedule says, for the machine's Updates tab. Window-relative rather than "tonight": the window is
- * configurable to any hours. One auto-update armed is the app's own doing, so
+/** What an armed schedule says, for the machine's Updates tab. Relative to quiet hours rather than "tonight": quiet
+ * hours can be set to any hours. One auto-update armed is the app's own doing, so
  * it also says nothing is asked of the reader, unless a sign-in is. */
 export function scheduledLine(
   update: UiWorkspaceUpdate,
@@ -741,16 +742,16 @@ export function scheduledLine(
   const target = override ? ` to ${displayVersion(override)}` : "";
   const windowText = scheduleWindowText(update, workspaceWindow, clock);
   if (!isArmedByAutoUpdate(update, isAutoUpdateEnabled))
-    return `Scheduled to update${target} in the next update window (${windowText}).`;
-  const line = `Studio will update this workspace${target} in the next update window (${windowText}).`;
+    return `Scheduled to update${target} during the next quiet hours (${windowText}).`;
+  const line = `Studio will update this workspace${target} during the next quiet hours (${windowText}).`;
   return (update.needs_sign_in ?? false) ? line : `${line} No action is needed.`;
 }
 
-/** Why the last window passed without a start, and that the schedule stands;
- * "" when no window was skipped. */
+/** Why the last quiet hours passed without a start, and that the schedule
+ * stands; "" when none were skipped. */
 export function scheduleSkipLine(update: UiWorkspaceUpdate): string {
   const reason = update.last_skip_reason ?? "";
-  return reason ? `${reason} Studio will try again in the next window.` : "";
+  return reason ? `${reason} Studio will try again during the next quiet hours.` : "";
 }
 
 /** Whether a machine's lifecycle reading says it is stopped or stopping, so
@@ -949,7 +950,7 @@ export class UpdatesStore {
     return result;
   }
 
-  /** Arm a run for the next update window; `targetRef` as for `updateNow`. */
+  /** Arm a run for the next quiet hours; `targetRef` as for `updateNow`. */
   async scheduleUpdate(agentId: string, targetRef = ""): Promise<UpdateActionResult> {
     return updateActionResultOf(await this.platform.workspace.updates.schedule(agentId, targetRef));
   }
@@ -1003,6 +1004,20 @@ export class UpdatesStore {
    * Read past the stopped filter, as its auto-update setting is. */
   releaseChannelFor(agentId: string): string | null {
     return this.updateByAgentId.get(agentId)?.release_channel ?? null;
+  }
+
+  /** The quiet hours in force for this machine, as its own update settings
+   * hold them; null for a machine that holds none, which keeps no hours
+   * apart from its auto-update setting. Read past the stopped filter, as its
+   * auto-update setting is. */
+  quietHoursFor(agentId: string): QuietHoursRow | null {
+    return this.updateByAgentId.get(agentId)?.quiet_hours ?? null;
+  }
+
+  /** Give this machine quiet hours [start, end) of its own, or put it back on
+   * its account's with null. The frame that follows carries the result. */
+  async setQuietHours(agentId: string, hours: readonly [number, number] | null): Promise<UpdateActionResult> {
+    return updateActionResultOf(await this.platform.workspace.updates.setQuietHours(agentId, hours));
   }
 
   /** Move this machine to another release channel. The frame that follows carries the result. */

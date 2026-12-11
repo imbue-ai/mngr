@@ -1,5 +1,5 @@
-// The "Between <hour> and <hour> your local time" row that picks the window
-// scheduled workspace updates start in. A plain renderer, like the switch: the
+// The "Between <hour> and <hour> your local time" row that picks quiet hours,
+// when scheduled workspace updates start. A plain renderer, like the switch: the
 // callers' tests read the selects straight off the vnode.
 
 import m from "mithril";

@@ -797,7 +797,7 @@ describe("the schedule's lines", () => {
 
   it("names the window written into the workspace in the reader's own local time", () => {
     expect(scheduledLine(ARMED, "2:00 AM-5:00 AM", false, PACIFIC_DAYLIGHT)).toBe(
-      "Scheduled to update in the next update window (1:00 AM-4:00 AM).",
+      "Scheduled to update during the next quiet hours (1:00 AM-4:00 AM).",
     );
     // A half-hour zone east of UTC reads the same window in the afternoon.
     expect(scheduledLine(ARMED, "2:00 AM-5:00 AM", false, readerAt(5 * 60 + 30))).toContain("(1:30 PM-4:30 PM)");
@@ -831,7 +831,7 @@ describe("the schedule's lines", () => {
     );
     // One the user armed is theirs, under auto-update too.
     expect(scheduledLine(ARMED, "", true, PACIFIC_DAYLIGHT)).toBe(
-      "Scheduled to update in the next update window (1:00 AM-4:00 AM).",
+      "Scheduled to update during the next quiet hours (1:00 AM-4:00 AM).",
     );
   });
 
@@ -868,10 +868,10 @@ describe("the schedule's lines", () => {
     expect(scheduleSkipLine(ARMED)).toBe("");
     const skipped = scheduleSkipLine({
       ...ARMED,
-      last_skip_reason: "No AI account was signed in to this workspace during the last update window.",
+      last_skip_reason: "No AI account was signed in to this workspace during the last quiet hours.",
     });
     expect(skipped.startsWith("No AI account was signed in")).toBe(true);
-    expect(skipped).toContain("try again in the next window");
+    expect(skipped).toContain("try again during the next quiet hours");
   });
 });
 

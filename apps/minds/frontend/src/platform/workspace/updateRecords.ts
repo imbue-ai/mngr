@@ -121,35 +121,35 @@ export const UPDATE_SKIP_REASONS = [
   "DISPATCH_FAILED",
   "WINDOW_CLOSED",
 ] as const;
-/** Why an update window closed without its scheduled run starting, as the
+/** Why quiet hours ended without the scheduled run starting, as the
  * workspace's dispatcher recorded it. Every one leaves the schedule armed for
- * the next window. */
+ * the next quiet hours. */
 export type UpdateSkipReason = (typeof UPDATE_SKIP_REASONS)[number];
 /** Every skip code this build words: the closed list, and those a workspace
  * carries in last_skip_code alone. */
 const SKIP_CODES = [...UPDATE_SKIP_REASONS, "CHAT_BUSY"] as const;
 
-// Each names the condition, not the code path. Window-relative rather than
-// "last night": the window is configurable to any hours.
+// Each names the condition, not the code path. Relative to quiet hours rather
+// than "last night": quiet hours can be set to any hours.
 const SKIP_REASON_MESSAGES: Readonly<
   Record<(typeof SKIP_CODES)[number], string>
 > = {
   UPDATE_IN_FLIGHT:
-    "An update was already running in this workspace during the last update window.",
+    "An update was already running in this workspace during the last quiet hours.",
   LEASE_HELD:
-    "An agent was already updating this workspace during the last update window.",
+    "An agent was already updating this workspace during the last quiet hours.",
   NEEDS_SIGN_IN:
-    "No AI account was signed in to this workspace during the last update window.",
+    "No AI account was signed in to this workspace during the last quiet hours.",
   DISPATCH_FAILED:
-    "The update couldn't be started during the last update window.",
-  WINDOW_CLOSED: "The last update window closed before the update could start.",
+    "The update couldn't be started during the last quiet hours.",
+  WINDOW_CLOSED: "Quiet hours ended before the update could start.",
   CHAT_BUSY:
-    "The Updates chat was in use, so this window's update did not start.",
+    "The Updates chat was in use, so the update did not start during the last quiet hours.",
 };
 
 /** The line for a skip whose code only a newer workspace knows. */
 const UNKNOWN_SKIP_SENTENCE =
-  "The last update window passed without the update starting.";
+  "The last quiet hours passed without the update starting.";
 
 /** The line for a skip, by the code the workspace's dispatcher recorded; ""
  * for none. */
@@ -171,7 +171,7 @@ export function formatUpdateWindow(window: readonly [number, number]): string {
 }
 
 export const UPDATE_STARTED_BYS = [
-  // The workspace's own cron tick dispatched it inside the update window.
+  // The workspace's own cron tick dispatched it inside quiet hours.
   "SCHEDULED",
   // The user pressed "Update now" (or "Update all").
   "IMMEDIATE",

@@ -1336,7 +1336,7 @@ def test_the_row_is_scheduled_exactly_as_the_workspaces_file_says(tmp_path: Path
     assert state.schedule_window_opens_at is not None and state.schedule_window_closes_at is not None
     assert state.schedule_window_opens_at % _SECONDS_PER_DAY == 9 * 60 * 60
     assert state.schedule_window_closes_at - state.schedule_window_opens_at == 3 * 60 * 60
-    assert state.last_skip_reason == "An agent was already updating this workspace during the last update window."
+    assert state.last_skip_reason == "An agent was already updating this workspace during the last quiet hours."
 
     store.record_schedule(agent_id, schedule=None, last_dispatch=None, is_signed_in=None)
 

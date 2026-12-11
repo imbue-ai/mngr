@@ -19,6 +19,7 @@ import type {
   WorkspaceAutoUpdateMode,
 } from "../feed/messages";
 import type { MachineUpdateRow } from "./machineUpdateRow";
+import type { QuietHoursRow } from "./ownQuietHours";
 import {
   describeSkipReason,
   formatUpdateWindow,
@@ -290,6 +291,7 @@ export function composeUpdateRow(
     update_window: "",
     auto_update_override: null,
     release_channel: null,
+    quiet_hours: null,
     kernel,
     machine: null,
   };
@@ -327,6 +329,9 @@ export interface UpdateRowExtras {
   /** The release channel the workspace's own update settings name; null for
    * a workspace that holds none, which follows no channel. */
   readonly releaseChannel: string | null;
+  /** The quiet hours in force for the workspace, as its own update settings
+   * hold them; null for a workspace that holds none. */
+  readonly quietHours: QuietHoursRow | null;
   /** What the workspace's machine said of its own software
    * (`machineUpdateRow.ts`); null for a machine that was not read. */
   readonly machine: MachineUpdateRow | null;
@@ -344,6 +349,7 @@ export function updateRowOf(
     update_window: formatUpdateWindow(extras.updateWindow),
     auto_update_override: uiAutoUpdateOverride(extras.autoUpdateOverride),
     release_channel: extras.releaseChannel,
+    quiet_hours: extras.quietHours,
     machine: extras.machine,
   };
 }
