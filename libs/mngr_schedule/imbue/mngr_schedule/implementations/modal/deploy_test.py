@@ -37,6 +37,7 @@ from imbue.mngr_schedule.implementations.modal.deploy import _stage_consolidated
 from imbue.mngr_schedule.implementations.modal.deploy import build_deploy_config
 from imbue.mngr_schedule.implementations.modal.deploy import detect_local_timezone
 from imbue.mngr_schedule.implementations.modal.deploy import detect_mngr_install_mode
+from imbue.mngr_schedule.implementations.modal.deploy import export_repo_tree_at_commit
 from imbue.mngr_schedule.implementations.modal.deploy import get_mngr_dockerfile_path
 from imbue.mngr_schedule.implementations.modal.deploy import get_modal_app_name
 from imbue.mngr_schedule.implementations.modal.deploy import get_repo_root
@@ -1223,6 +1224,44 @@ def test_package_directory_as_tarball_creates_dest_dir(tmp_path: Path) -> None:
 
     assert dest_dir.exists()
     assert (dest_dir / "current.tar.gz").exists()
+
+
+def test_export_repo_tree_at_commit_writes_the_files_tracked_at_that_commit_without_git_history(
+    tmp_path: Path,
+) -> None:
+    repo_dir = tmp_path / "repo"
+    init_git_repo(repo_dir)
+    (repo_dir / "sub").mkdir()
+    (repo_dir / "sub" / "tracked.txt").write_text("tracked at the exported commit")
+    (repo_dir / "run.sh").write_text("#!/bin/sh\necho 51873\n")
+    (repo_dir / "run.sh").chmod(0o755)
+    (repo_dir / "link.md").symlink_to("README.md")
+    run_git_command(repo_dir, "add", ".")
+    run_git_command(repo_dir, "commit", "-m", "Add a nested file, a script and a symlink")
+    exported_commit = run_git_command(repo_dir, "rev-parse", "HEAD").stdout.strip()
+    (repo_dir / "sub" / "tracked.txt").write_text("changed after the exported commit")
+    run_git_command(repo_dir, "commit", "-am", "Change the tracked file")
+    (repo_dir / "untracked.txt").write_text("never committed")
+
+    dest_dir = tmp_path / "dest"
+    dest_dir.mkdir()
+    (dest_dir / "left_by_an_earlier_export.txt").write_text("stale")
+
+    export_repo_tree_at_commit(exported_commit, dest_dir, repo_dir)
+
+    exported_paths = sorted(str(path.relative_to(dest_dir)) for path in dest_dir.rglob("*"))
+    assert exported_paths == ["README.md", "link.md", "run.sh", "sub", "sub/tracked.txt"]
+    assert (dest_dir / "sub" / "tracked.txt").read_text() == "tracked at the exported commit"
+    assert os.access(dest_dir / "run.sh", os.X_OK)
+    assert os.readlink(dest_dir / "link.md") == "README.md"
+
+
+def test_export_repo_tree_at_commit_raises_for_an_unknown_commit(tmp_path: Path) -> None:
+    repo_dir = tmp_path / "repo"
+    init_git_repo(repo_dir)
+
+    with pytest.raises(ScheduleDeployError, match="Failed to export repo at commit"):
+        export_repo_tree_at_commit("0" * 40, tmp_path / "dest", repo_dir)
 
 
 def test_unpack_current_tarball_in_place_extracts_and_cleans_up(tmp_path: Path) -> None:

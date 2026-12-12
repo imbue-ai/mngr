@@ -9,6 +9,7 @@ import shlex
 import shutil
 import sys
 import tarfile
+import tempfile
 import time
 from collections.abc import Mapping
 from collections.abc import Sequence
@@ -266,6 +267,31 @@ def package_repo_at_commit(commit_hash: str, dest_dir: Path, repo_root: Path) ->
         raise ScheduleDeployError(
             f"Failed to package repo at commit {commit_hash}: {(result.stdout + result.stderr).strip()}"
         ) from None
+
+
+def export_repo_tree_at_commit(commit_hash: str, dest_dir: Path, repo_root: Path) -> None:
+    """Replace dest_dir with the files tracked at a commit, without the repo's git history.
+
+    Raises ScheduleDeployError if the export fails.
+    """
+    if dest_dir.exists():
+        shutil.rmtree(dest_dir)
+    dest_dir.mkdir(parents=True)
+
+    with tempfile.TemporaryDirectory(prefix="mngr-schedule-export-") as archive_dir:
+        archive_path = Path(archive_dir) / "tree.tar"
+        with ConcurrencyGroup(name="export-repo-tree") as cg:
+            result = cg.run_process_to_completion(
+                ["git", "archive", "--format=tar", "-o", str(archive_path), commit_hash],
+                is_checked_after=False,
+                cwd=repo_root,
+            )
+        if result.returncode != 0:
+            raise ScheduleDeployError(
+                f"Failed to export repo at commit {commit_hash}: {(result.stdout + result.stderr).strip()}"
+            )
+        with tarfile.open(archive_path, "r:") as tf:
+            tf.extractall(dest_dir, filter="data")
 
 
 def package_directory_as_tarball(source_dir: Path, dest_dir: Path) -> None:
@@ -905,7 +931,8 @@ def deploy_schedule(
     The image is built in two stages:
     1. Base image: built from the mngr Dockerfile, which provides a complete
        environment with system deps, Python, uv, Claude Code, and mngr installed.
-       For EDITABLE mode, the mngr monorepo tarball is used as the build context.
+       For EDITABLE mode, the mngr monorepo's files at HEAD, without git history,
+       are the build context.
        For PACKAGE mode, a modified Dockerfile installs mngr from PyPI instead.
     2. Target repo layer: the user's project is packaged as a tarball and
        extracted to target_repo_path (default /code/project), with WORKDIR set
@@ -923,7 +950,7 @@ def deploy_schedule(
     1. Find project root (git root, or cwd for full-copy outside a git repo)
     2. Resolve mngr install mode (auto-detect if needed)
     3. Package target repo (incremental: via git commit, full-copy: entire directory)
-    4. Build the mngr base image (EDITABLE: package monorepo, PACKAGE: modified Dockerfile)
+    4. Build the mngr base image (EDITABLE: export the monorepo's files, PACKAGE: modified Dockerfile)
     5. Stage deploy files (collected from plugins via hook) and env vars
     6. Write deploy config as a single JSON file
     7. Run modal deploy cron_runner.py with --env for the correct Modal environment
@@ -1005,7 +1032,7 @@ def deploy_schedule(
     )
 
     # Build the mngr base image context
-    # For EDITABLE: package the mngr monorepo as the build context for the mngr Dockerfile.
+    # For EDITABLE: export the mngr monorepo's files at HEAD as the build context for the mngr Dockerfile.
     # For PACKAGE: use a modified Dockerfile that installs mngr from PyPI (no monorepo needed).
     mngr_dockerfile_path = get_mngr_dockerfile_path(resolved_install_mode)
 
@@ -1041,9 +1068,8 @@ def deploy_schedule(
         case MngrInstallMode.EDITABLE:
             mngr_repo_root = _get_mngr_repo_root()
             mngr_head_commit = resolve_git_ref("HEAD", cwd=mngr_repo_root)
-            with info_span("Packaging mngr monorepo at commit {}", mngr_head_commit):
-                package_repo_at_commit(mngr_head_commit, mngr_build_dir, mngr_repo_root)
-            unpack_current_tarball_in_place(mngr_build_dir)
+            with info_span("Exporting mngr monorepo files at commit {}", mngr_head_commit):
+                export_repo_tree_at_commit(mngr_head_commit, mngr_build_dir, mngr_repo_root)
             effective_dockerfile_path = mngr_dockerfile_path
         case MngrInstallMode.PACKAGE:
             # Generate a modified Dockerfile that installs mngr from PyPI

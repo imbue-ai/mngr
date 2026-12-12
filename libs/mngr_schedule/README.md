@@ -67,7 +67,7 @@ The `mngr schedule` plugin handles all of these automatically. The sections belo
 
 ### 1. `mngr` CLI availability
 
-The function's base image is built from the `mngr` Dockerfile, which already includes `mngr` and all its dependencies. Your project is then layered on top: it is packaged and extracted into the container at a configurable path (default `/code/project`, set by `--target-dir`), which becomes the working directory.
+The function's base image is built from the `mngr` Dockerfile, which already includes `mngr` and all its dependencies. When `mngr` is installed from a source checkout, the image gets that checkout's committed files at `HEAD`, without its git history. Your project is then layered on top: it is packaged and extracted into the container at a configurable path (default `/code/project`, set by `--target-dir`), which becomes the working directory.
 
 ### 2. Code availability for `create` commands
 

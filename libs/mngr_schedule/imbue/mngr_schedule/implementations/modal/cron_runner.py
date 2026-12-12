@@ -17,7 +17,8 @@
 # Image building strategy:
 # 1. Base image: built from the mngr Dockerfile, which provides a complete
 #    environment with system deps, Python, uv, Claude Code, and mngr installed.
-#    For EDITABLE mode, the mngr monorepo tarball is in the build context.
+#    For EDITABLE mode, the mngr monorepo's files at HEAD, without git history,
+#    are the build context.
 #    For PACKAGE mode, a modified Dockerfile installs mngr from PyPI instead.
 # 2. Target repo layer: the user's project tarball is extracted to the
 #    configured target_repo_path (default /code/project).
@@ -26,7 +27,7 @@
 #
 # Required environment variables at deploy time:
 # - SCHEDULE_DEPLOY_CONFIG: JSON string with all deploy configuration
-# - SCHEDULE_BUILD_CONTEXT_DIR: Local path to mngr build context (monorepo tarball for editable, empty for package)
+# - SCHEDULE_BUILD_CONTEXT_DIR: Local path to mngr build context (monorepo files for editable, empty for package)
 # - SCHEDULE_STAGING_DIR: Local path to staging directory (deploy files + secrets)
 # - SCHEDULE_DOCKERFILE: Local path to mngr Dockerfile (or modified version for package mode)
 # - SCHEDULE_TARGET_REPO_DIR: Local path to directory containing the target repo tarball
