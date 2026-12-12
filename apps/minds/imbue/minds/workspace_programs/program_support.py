@@ -8,10 +8,12 @@ from collections.abc import Sequence
 from typing import Final
 from typing import TypeVar
 
+from imbue.minds.workspace_programs.workspace_command_contract import BACKGROUND_TASKS
+
 _SampleT = TypeVar("_SampleT")
 
 # Relative to the workspace root, where ``mngr exec`` lands and cron's tick runs.
-BACKGROUND_TASKS_CLI_PATH: Final[str] = "system/scripts/background_tasks.py"
+BACKGROUND_TASKS_CLI_PATH: Final[str] = BACKGROUND_TASKS["target"]
 
 
 def run_command(

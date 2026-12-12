@@ -30,6 +30,7 @@ it held for the next command.
 import json
 import shlex
 import time
+from collections.abc import Sequence
 from enum import auto
 from typing import Final
 
@@ -44,12 +45,14 @@ from imbue.minds.desktop_client.backup_provisioning import run_mngr_exec_on_agen
 from imbue.minds.desktop_client.workspace_operations import OperationFailureReason
 from imbue.minds.desktop_client.workspace_operations import WorkspaceOperationRegistryInterface
 from imbue.minds.errors import BackupProvisioningError
+from imbue.minds.workspace_programs.workspace_command_contract import BACKUP_LEASE
+from imbue.minds.workspace_programs.workspace_command_contract import BACKUP_LEASE_EXIT_NOT_HELD
+from imbue.minds.workspace_programs.workspace_command_contract import backup_lease_hold_head
+from imbue.minds.workspace_programs.workspace_command_contract import backup_lease_read_arguments
+from imbue.minds.workspace_programs.workspace_command_contract import backup_lease_release_arguments
+from imbue.minds.workspace_programs.workspace_command_contract import backup_lease_take_arguments
+from imbue.minds.workspace_programs.workspace_command_contract import command_argv
 from imbue.mngr.primitives import AgentId
-
-# Where the template keeps its lease program, relative to the workspace's checkout (the cwd of ``mngr exec``).
-LEASE_PROGRAM_PATH: Final[str] = "system/scripts/backup_lease.py"
-# The lease program's exit code for a caller that does not hold the lease afterwards.
-LEASE_NOT_HELD_EXIT_CODE: Final[int] = 75
 
 # Printed after the lease program's own answer, with its exit code: ``mngr exec`` is not relied on to carry it.
 _EXIT_MARKER: Final[str] = "MINDS_BACKUP_LEASE_EXIT="
@@ -174,11 +177,11 @@ def _parse_json_object(text: str) -> dict[str, object] | None:
 
 
 @pure
-def _lease_program_command(arguments: str) -> str:
+def _lease_program_command(arguments: Sequence[str]) -> str:
     """Run the lease program with ``arguments`` where the checkout has one, and say so where it has none."""
-    program = shlex.quote(LEASE_PROGRAM_PATH)
+    program = shlex.quote(BACKUP_LEASE["target"])
     return (
-        f"if [ -f {program} ]; then python3 {program} {arguments}; echo {_EXIT_MARKER}$?; "
+        f"if [ -f {program} ]; then {shlex.join(command_argv(BACKUP_LEASE, arguments))}; echo {_EXIT_MARKER}$?; "
         f"else echo {_ABSENT_MARKER}; fi"
     )
 
@@ -205,12 +208,12 @@ class HeldBackupLease(FrozenModel):
         """
         if not self.is_leased:
             return command_str
-        program = shlex.quote(LEASE_PROGRAM_PATH)
-        holder_name = shlex.quote(backup_lease_holder_name(self.holder))
+        program = shlex.quote(BACKUP_LEASE["target"])
+        hold = shlex.join(command_argv(BACKUP_LEASE, backup_lease_hold_head(backup_lease_holder_name(self.holder))))
         return (
             f"{_HELD_COMMAND_VARIABLE}={shlex.quote(command_str)}; "
             f"if [ -f {program} ]; then "
-            f'python3 {program} hold --holder {holder_name} --keep -- sh -c "${_HELD_COMMAND_VARIABLE}"; '
+            f'{hold} sh -c "${_HELD_COMMAND_VARIABLE}"; '
             f'else sh -c "${_HELD_COMMAND_VARIABLE}"; fi'
         )
 
@@ -222,27 +225,33 @@ class HeldBackupLease(FrozenModel):
         """
         if not self.is_leased:
             return
-        holder_name = shlex.quote(backup_lease_holder_name(self.holder))
         answer = _run_lease_command(
-            self.agent_address, f"hold --holder {holder_name} --keep -- true", parent_cg=parent_cg
+            self.agent_address,
+            [*backup_lease_hold_head(backup_lease_holder_name(self.holder)), "true"],
+            parent_cg=parent_cg,
         )
-        if answer.exit_code == LEASE_NOT_HELD_EXIT_CODE:
+        if answer.exit_code == BACKUP_LEASE_EXIT_NOT_HELD:
             raise BackupLeaseHeldError(answer.holder_name)
 
     def release(self, parent_cg: ConcurrencyGroup | None) -> None:
         """Give the lease back. Never raises: a lease that could not be given back runs out by itself."""
         if not self.is_leased:
             return
-        holder_name = shlex.quote(backup_lease_holder_name(self.holder))
         try:
-            _run_lease_command(self.agent_address, f"release --holder {holder_name}", parent_cg=parent_cg)
+            _run_lease_command(
+                self.agent_address,
+                backup_lease_release_arguments(backup_lease_holder_name(self.holder)),
+                parent_cg=parent_cg,
+            )
         except BackupLeaseUnreadableError as e:
             logger.warning(
                 "Could not give back the backup lease of {} (it runs out by itself): {}", self.agent_address, e
             )
 
 
-def _run_lease_command(agent_address: str, arguments: str, *, parent_cg: ConcurrencyGroup | None) -> BackupLeaseAnswer:
+def _run_lease_command(
+    agent_address: str, arguments: Sequence[str], *, parent_cg: ConcurrencyGroup | None
+) -> BackupLeaseAnswer:
     result = run_mngr_exec_on_agent(
         agent_address,
         _lease_program_command(arguments),
@@ -255,7 +264,7 @@ def _run_lease_command(agent_address: str, arguments: str, *, parent_cg: Concurr
     if answer.exit_code is None:
         detail = (result.stderr or result.stdout).strip()[-500:]
         raise BackupLeaseUnreadableError(f"Could not reach the workspace's backup lease: {detail}")
-    if answer.exit_code not in (0, LEASE_NOT_HELD_EXIT_CODE):
+    if answer.exit_code not in (0, BACKUP_LEASE_EXIT_NOT_HELD):
         raise BackupLeaseProgramFailedError(
             f"The workspace's backup lease program exited {answer.exit_code}: {result.stderr.strip()[-500:]}"
         )
@@ -276,7 +285,7 @@ def take_workspace_backup_lease(
     holder_name = backup_lease_holder_name(holder)
     take_started_at = time.monotonic()
     try:
-        answer = _run_lease_command(agent_address, f"take --holder {shlex.quote(holder_name)}", parent_cg=parent_cg)
+        answer = _run_lease_command(agent_address, backup_lease_take_arguments(holder_name), parent_cg=parent_cg)
     except BackupLeaseProgramFailedError as e:
         if holder is not BackupLeaseHolder.RESTORE:
             raise
@@ -285,7 +294,7 @@ def take_workspace_backup_lease(
     except BackupLeaseUnreadableError:
         _give_back_what_a_lost_take_took(agent_address, holder, take_started_at, parent_cg=parent_cg)
         raise
-    if answer.exit_code == LEASE_NOT_HELD_EXIT_CODE:
+    if answer.exit_code == BACKUP_LEASE_EXIT_NOT_HELD:
         raise BackupLeaseHeldError(answer.holder_name)
     return HeldBackupLease(agent_address=agent_address, holder=holder, is_leased=answer.is_program_present)
 
@@ -301,7 +310,7 @@ def _give_back_what_a_lost_take_took(
     """
     result = run_mngr_exec_on_agent(
         agent_address,
-        f"{_lease_program_command('read')}; echo {_CLOCK_MARKER}$(date +%s)",
+        f"{_lease_program_command(backup_lease_read_arguments())}; echo {_CLOCK_MARKER}$(date +%s)",
         parent_cg=parent_cg,
         timeout_seconds=_LEASE_EXEC_TIMEOUT_SECONDS,
     )

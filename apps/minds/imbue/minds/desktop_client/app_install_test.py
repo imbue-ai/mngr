@@ -6,7 +6,6 @@ from pathlib import Path
 
 import pytest
 
-from imbue.minds.desktop_client.app_install import APP_INSTALLER_DIR
 from imbue.minds.desktop_client.app_install import APP_INSTALL_TIMEOUT_SECONDS
 from imbue.minds.desktop_client.app_install import AppInstallOutcome
 from imbue.minds.desktop_client.app_install import AppInstallResult
@@ -32,6 +31,7 @@ from imbue.minds.utils.mngr_caller import MngrCallResult
 from imbue.minds.utils.mngr_caller import MngrCaller
 from imbue.minds.utils.testing import RecordingMngrCaller
 from imbue.minds.utils.testing import ScriptedMngrCaller
+from imbue.minds.workspace_programs.workspace_command_contract import APP_INSTALLER_DIRECTORY
 from imbue.mngr.api.exec import COMMAND_EXECUTION_FAILURE_PREFIX
 
 _APP_URL = "https://github.com/example/todo-app-58213"
@@ -113,7 +113,7 @@ def test_the_install_command_runs_the_installer_with_the_url_and_the_ref_only_wh
     command = build_app_install_command(_APP, is_handed_over_to_first_chat=False)
 
     assert command == (
-        f"if [ -d {APP_INSTALLER_DIR} ]; then echo {INSTALLER_PRESENT_SENTINEL}; "
+        f"if [ -d {APP_INSTALLER_DIRECTORY} ]; then echo {INSTALLER_PRESENT_SENTINEL}; "
         f"uv run --no-sync app-install install {_APP_URL} --branch v1.4.0; "
         f"else echo {INSTALLER_ABSENT_SENTINEL}; fi"
     )
