@@ -297,7 +297,7 @@ describe('the package of a machine', () => {
     // The doorway is started again after the kernel kills it at the limit.
     expect(unit).toContain('\nRestart=always\n');
     // A request body the gateway reads whole is far under the limit, so it is refused and does not have the doorway killed.
-    expect(machineConfigurationOf().maxBodySizeBytes).toBe(16 * 1024 * 1024);
+    expect(machineConfigurationOf().maxBodySizeBytes).toBe(32 * 1024 * 1024);
   });
 
   it('tells the doorway where the updater reads what to do and writes what came of it', () => {

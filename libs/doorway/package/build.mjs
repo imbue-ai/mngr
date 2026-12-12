@@ -61,12 +61,14 @@ const DEV_REPOSITORY_URL = 'https://doorway-dev-repository.imbue-backups-dev.wor
 const MEMORY_MAX_MEBIBYTES = 384;
 // The largest request body the doorway's gateway reads: a larger one is
 // answered a 413 where it would otherwise have the doorway killed at the limit
-// above, since a request costs the doorway 10 to 12 times its body while it is
-// handled (the README has the measurements). A git push through the gateway
+// above. The gateway reads a request's body whole and hands it to a curl that
+// reads it whole again, so a request costs the doorway several times its body
+// while it is handled (the README has the measurements), and this is what two
+// requests at once stay under the limit with. A git push through the gateway
 // carries its packfile as one such body.
-// https://github.com/imbue-ai/latchkey/issues/222 asks for fewer copies, with
-// which this can be raised.
-const MAX_BODY_SIZE_MEBIBYTES = 16;
+// https://github.com/imbue-ai/latchkey/issues/241 asks for the body to be
+// streamed into curl, with which this can be raised.
+const MAX_BODY_SIZE_MEBIBYTES = 32;
 
 // What the package depends on: only what the doorway needs to run and Debian's stable release offers. The
 // installer and the updater have apt resolve these relations from the machine's own sources before the

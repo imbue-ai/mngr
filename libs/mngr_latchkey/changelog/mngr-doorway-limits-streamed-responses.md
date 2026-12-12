@@ -1,0 +1,1 @@
+The comment above `GATEWAY_MAX_BODY_SIZE_BYTES` no longer puts a push at about 30 MiB (the first push of a repository carries its whole history, which was about 70 MiB for the one measured in December 2026), and says that the doorway of a remote host's machine is given a lower limit of its own. Nothing this package does changes.

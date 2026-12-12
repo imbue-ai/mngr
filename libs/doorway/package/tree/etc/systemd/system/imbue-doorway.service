@@ -55,9 +55,10 @@ Restart=always
 RestartSec=5
 # The doorway runs outside the workspace's container, in the memory the
 # machine keeps back from it for everything else that runs here. Its gateway
-# holds a request's body and a response's body whole, so one large transfer
-# can use all of that. Past this limit the kernel kills the doorway in its own
-# group, before the machine as a whole runs short, and systemd starts it again.
+# holds a request's body whole, and so does the curl it sends the request
+# with, so large uploads can use all of that. Past this limit the kernel kills
+# the doorway in its own group, before the machine as a whole runs short, and
+# systemd starts it again.
 MemoryMax={{ memory_max_mebibytes }}M
 MemorySwapMax=0
 # Should the machine run out of memory all the same, the doorway is what the

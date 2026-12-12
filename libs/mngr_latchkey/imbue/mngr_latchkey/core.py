@@ -116,9 +116,12 @@ _GATEWAY_OUTPUT_TAIL_MAX_LINE_CHARS: Final[int] = 300
 # The upstream default is 10 MiB, which is fine for API calls but not for git:
 # the gateway natively proxies GitHub's git smart-HTTP endpoints
 # (``/gateway/https://github.com/...``, ``github-git`` scope), and a push's
-# packfile scales with repo history (a minds template push is ~30 MiB today).
+# packfile scales with repo history (the first push of a repository carries
+# the whole of it).
 # The gateway buffers each request body in memory, so this caps transient
 # per-request memory; it costs nothing until a request is actually that large.
+# The doorway of a remote host's machine is given a lower limit of its own
+# (``libs/doorway/package/build.mjs``).
 GATEWAY_MAX_BODY_SIZE_BYTES: Final[int] = 512 * 1024 * 1024
 
 # Services-info / create-jwt are normally instant but can stall on slow keychains.

@@ -547,25 +547,59 @@ export function writeStandInCurl(statusCode: number, delaySeconds = 0): string {
 }
 
 /**
+ * How a stand-in for curl, as the gateway runs it to send an agent's request
+ * to a service, begins: it reads the request's body, and sets `headers` to
+ * the file the response's head goes to. Latchkey hands curl its arguments in
+ * a config file, so that file is read from the `-D` line of it.
+ */
+const STAND_IN_SERVICE_CURL_OPENING =
+  '#!/bin/sh\n' +
+  // The gateway hands a request's body over on the standard input.
+  'cat > /dev/null\n' +
+  'while [ "$#" -gt 1 ]; do\n' +
+  '  if [ "$1" = "--config" ]; then config="$2"; fi\n' +
+  '  shift\n' +
+  'done\n' +
+  `headers=$(sed -n 's/^-D "\\(.*\\)"$/\\1/p' "$config")\n`;
+
+/**
  * A program that stands in for curl as the gateway runs it to send an
  * agent's request to a service: it answers every request with a 200 and a
- * JSON body. Latchkey hands curl its arguments in a config file, so the file
- * the response's headers go to is read from the `-D` line of that file.
+ * JSON body.
  */
 export function writeStandInServiceCurl(): string {
   const path = join(makeTemporaryDirectory(), 'curl');
   writeFileSync(
     path,
-    '#!/bin/sh\n' +
-      // The gateway hands a request's body over on the standard input.
-      'cat > /dev/null\n' +
-      'while [ "$#" -gt 1 ]; do\n' +
-      '  if [ "$1" = "--config" ]; then config="$2"; fi\n' +
-      '  shift\n' +
-      'done\n' +
-      `headers=$(sed -n 's/^-D "\\(.*\\)"$/\\1/p' "$config")\n` +
+    STAND_IN_SERVICE_CURL_OPENING +
       `printf 'HTTP/1.1 200 OK\\r\\ncontent-type: application/json\\r\\n\\r\\n' > "$headers"\n` +
       `printf '{"ok":true}'\n`
+  );
+  chmodSync(path, 0o755);
+  return path;
+}
+
+/**
+ * A stand-in for curl, as the gateway runs it to send an agent's request to a
+ * service, whose response arrives in two parts: it writes the response's
+ * head and `firstPart`, waits for the file at `gatePath`, and then writes
+ * `secondPart` and exits with `exitCode`.
+ */
+export function writeTwoPartStandInServiceCurl(
+  gatePath: string,
+  firstPart: string,
+  secondPart: string,
+  exitCode = 0
+): string {
+  const path = join(makeTemporaryDirectory(), 'curl');
+  writeFileSync(
+    path,
+    STAND_IN_SERVICE_CURL_OPENING +
+      `printf 'HTTP/1.1 200 OK\\r\\ncontent-type: text/plain\\r\\n\\r\\n' > "$headers"\n` +
+      `printf '%s' '${firstPart}'\n` +
+      `${shellWaitFor(gatePath)}\n` +
+      `printf '%s' '${secondPart}'\n` +
+      `exit ${String(exitCode)}\n`
   );
   chmodSync(path, 0o755);
   return path;
@@ -810,14 +844,28 @@ export interface OpenedStream {
   readonly ended: Promise<boolean>;
 }
 
-/** Open a response that stays open: resolves once its headers arrived, with a promise of how it ended. */
-export function openStreamOverTcp(host: string, port: number, options: RequestOptions): Promise<OpenedStream> {
+/**
+ * Open a response that stays open: resolves once its headers arrived, with a
+ * promise of how it ended. `onData` is handed each piece of the body as it
+ * arrives, and without it the body is read and dropped.
+ */
+export function openStreamOverTcp(
+  host: string,
+  port: number,
+  options: RequestOptions,
+  onData?: (chunk: string) => void
+): Promise<OpenedStream> {
   return new Promise((resolve, reject) => {
     const request = http.request(
       { host, port, method: options.method, path: options.path, headers: options.headers },
       (response) => {
         const ended = new Promise<boolean>((resolveEnded) => {
-          response.resume();
+          if (onData === undefined) {
+            response.resume();
+          } else {
+            response.setEncoding('utf-8');
+            response.on('data', onData);
+          }
           response.once('close', () => {
             resolveEnded(response.complete);
           });
