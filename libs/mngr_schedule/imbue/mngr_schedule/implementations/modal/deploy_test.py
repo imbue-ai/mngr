@@ -1,6 +1,8 @@
 """Unit tests for deploy.py and verification.py pure functions."""
 
 import json
+import os
+import re
 import subprocess
 import tarfile
 from collections.abc import Callable
@@ -10,11 +12,13 @@ from typing import Any
 import pluggy
 import pytest
 from dotenv import dotenv_values
+from inline_snapshot import snapshot
 from loguru import logger
 
 from imbue.mngr import hookimpl
 from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.providers.deploy_utils import MngrInstallMode
+from imbue.mngr.utils.testing import capture_loguru
 from imbue.mngr.utils.testing import init_git_repo
 from imbue.mngr.utils.testing import run_git_command
 from imbue.mngr_schedule.data_types import ScheduleTriggerDefinition
@@ -23,10 +27,12 @@ from imbue.mngr_schedule.errors import ScheduleDeployError
 from imbue.mngr_schedule.implementations.modal.deploy import _build_full_commandline
 from imbue.mngr_schedule.implementations.modal.deploy import _build_package_mode_dockerfile
 from imbue.mngr_schedule.implementations.modal.deploy import _collect_deploy_files
+from imbue.mngr_schedule.implementations.modal.deploy import _describe_directory_size
 from imbue.mngr_schedule.implementations.modal.deploy import _forward_output
 from imbue.mngr_schedule.implementations.modal.deploy import _get_mngr_repo_root
 from imbue.mngr_schedule.implementations.modal.deploy import _get_mngr_schedule_source_dir
 from imbue.mngr_schedule.implementations.modal.deploy import _resolve_timezone_from_paths
+from imbue.mngr_schedule.implementations.modal.deploy import _run_modal_deploy
 from imbue.mngr_schedule.implementations.modal.deploy import _stage_consolidated_env
 from imbue.mngr_schedule.implementations.modal.deploy import build_deploy_config
 from imbue.mngr_schedule.implementations.modal.deploy import detect_local_timezone
@@ -71,6 +77,42 @@ def test_forward_output_logs_stdout_via_loguru() -> None:
     finally:
         logger.remove(handler_id)
     assert any("build output line" in msg for msg in captured)
+
+
+def test_run_modal_deploy_logs_how_long_the_deploy_took() -> None:
+    with capture_loguru(level="INFO") as log_output:
+        _run_modal_deploy(["bash", "-c", "echo deployed-61842"], dict(os.environ), "nightly", 30.0)
+
+    assert re.search(r"Finished `modal deploy` in \d+\.\ds", log_output.getvalue())
+
+
+@pytest.mark.parametrize("redirect", ["", ">&2"], ids=["stdout", "stderr"])
+def test_run_modal_deploy_logs_when_each_image_build_starts(redirect: str) -> None:
+    with capture_loguru(level="INFO") as log_output:
+        _run_modal_deploy(
+            ["bash", "-c", f"echo 'Building image im-Build61842' {redirect}"], dict(os.environ), "nightly", 30.0
+        )
+
+    assert re.search(r"Started building image im-Build61842 \d+\.\ds into `modal deploy`", log_output.getvalue())
+
+
+def test_run_modal_deploy_reports_exit_code_and_elapsed_time_on_failure() -> None:
+    with pytest.raises(ScheduleDeployError, match=r"exit code 37 after \d+\.\ds"):
+        _run_modal_deploy(["bash", "-c", "exit 37"], dict(os.environ), "nightly", 30.0)
+
+
+def test_run_modal_deploy_reports_when_it_times_out() -> None:
+    with pytest.raises(ScheduleDeployError, match="did not finish within 1s"):
+        _run_modal_deploy(["sleep", "61842"], dict(os.environ), "nightly", 1.0)
+
+
+def test_describe_directory_size_counts_files_in_nested_directories(tmp_path: Path) -> None:
+    context_dir = tmp_path / "context"
+    (context_dir / "nested").mkdir(parents=True)
+    (context_dir / "nested" / "large.bin").write_bytes(b"x" * 1000)
+    (context_dir / "small.txt").write_bytes(b"y" * 24)
+
+    assert _describe_directory_size(context_dir) == snapshot("1.0 KB in 2 files")
 
 
 def test_detect_local_timezone_returns_string() -> None:
@@ -255,16 +297,6 @@ def test_build_full_commandline_shell_escapes_spaces_in_arguments() -> None:
     assert result == "mngr schedule add --args 'hello world'"
 
 
-# =============================================================================
-# Shared test helpers
-# =============================================================================
-
-
-# =============================================================================
-# stage_deploy_files Tests
-# =============================================================================
-
-
 @pytest.fixture()
 def run_staging(
     tmp_path: Path,
@@ -394,11 +426,6 @@ def test_stage_deploy_files_stages_project_files(
     assert staged_file.read_text() == "[settings]\nkey = 1\n"
 
 
-# =============================================================================
-# _collect_deploy_files validation Tests
-# =============================================================================
-
-
 def _make_mngr_ctx_with_hook_returning(
     plugin_manager: pluggy.PluginManager,
     tmp_path: Path,
@@ -480,11 +507,6 @@ def test_collect_deploy_files_resolves_collision(
     assert Path("~/.config/test.toml") in result
 
 
-# =============================================================================
-# parse_upload_spec Tests
-# =============================================================================
-
-
 def test_parse_upload_spec_valid_file(tmp_path: Path) -> None:
     """parse_upload_spec should parse a valid SOURCE:DEST spec with an existing file."""
     source = tmp_path / "myfile.txt"
@@ -522,11 +544,6 @@ def test_parse_upload_spec_rejects_absolute_dest(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="must be relative or start with '~'"):
         parse_upload_spec(f"{source}:/absolute/path")
-
-
-# =============================================================================
-# _stage_consolidated_env Tests
-# =============================================================================
 
 
 def test_stage_consolidated_env_includes_env_files(
@@ -640,11 +657,6 @@ def test_stage_consolidated_env_preserves_values_with_hash(
     assert parsed["PASSWORD"] == "abc # def"
 
 
-# =============================================================================
-# modify_env_vars_for_deploy hook Tests
-# =============================================================================
-
-
 def test_modify_env_vars_for_deploy_plugin_adds_vars(
     plugin_manager: pluggy.PluginManager,
     tmp_path: Path,
@@ -721,11 +733,6 @@ def test_modify_env_vars_for_deploy_plugins_see_each_others_changes(
     mngr_ctx.pm.hook.modify_env_vars_for_deploy(mngr_ctx=mngr_ctx, env_vars=env_vars)
     assert env_vars["FROM_A"] == "value_a"
     assert env_vars["SAW_A"] == "true"
-
-
-# =============================================================================
-# _stage_consolidated_env with plugin env vars Tests
-# =============================================================================
 
 
 def test_stage_consolidated_env_includes_plugin_env_vars(
@@ -817,11 +824,6 @@ def test_stage_consolidated_env_plugin_overrides_have_highest_precedence(
     assert 'MY_VAR="from_plugin"' in result
     # Should only appear once (plugin value replaces env/file values)
     assert result.count("MY_VAR=") == 1
-
-
-# =============================================================================
-# stage_deploy_files with uploads Tests
-# =============================================================================
 
 
 def test_stage_deploy_files_stages_upload_file(
@@ -942,11 +944,6 @@ def test_stage_deploy_files_with_exclude_user_settings(
     assert (home_dir / ".claude.json").exists()
 
 
-# =============================================================================
-# mngr install mode Tests
-# =============================================================================
-
-
 def test_detect_mngr_install_mode_returns_valid_mode() -> None:
     """detect_mngr_install_mode should return either PACKAGE or EDITABLE."""
     result = detect_mngr_install_mode()
@@ -1004,11 +1001,6 @@ def test_stage_deploy_files_does_not_stage_mngr_source(
     assert not (staging_dir / "mngr_schedule_src").exists()
 
 
-# =============================================================================
-# get_mngr_dockerfile_path Tests
-# =============================================================================
-
-
 def test_get_mngr_dockerfile_path_editable_returns_resources_dockerfile() -> None:
     """get_mngr_dockerfile_path returns the mngr resources Dockerfile for EDITABLE mode."""
     result = get_mngr_dockerfile_path(MngrInstallMode.EDITABLE)
@@ -1035,11 +1027,6 @@ def test_get_mngr_dockerfile_path_auto_raises() -> None:
     """get_mngr_dockerfile_path raises for AUTO mode."""
     with pytest.raises(ScheduleDeployError, match="AUTO mode must be resolved"):
         get_mngr_dockerfile_path(MngrInstallMode.AUTO)
-
-
-# =============================================================================
-# _build_package_mode_dockerfile Tests
-# =============================================================================
 
 
 def test_build_package_mode_dockerfile_replaces_monorepo_install() -> None:
@@ -1144,11 +1131,6 @@ def test_build_package_mode_dockerfile_works_with_real_dockerfile() -> None:
     assert "apt-get" in result
 
 
-# =============================================================================
-# resolve_commit_hash_for_deploy Tests
-# =============================================================================
-
-
 def test_resolve_commit_hash_reads_cached_file(tmp_path: Path) -> None:
     """resolve_commit_hash_for_deploy returns the cached hash when the file exists."""
     commit_hash_file = tmp_path / "commit_hash"
@@ -1166,11 +1148,6 @@ def test_resolve_commit_hash_ignores_empty_cached_file(tmp_path: Path) -> None:
     # Will fail because tmp_path is not a git repo, proving it tried to resolve fresh
     with pytest.raises(ScheduleDeployError):
         resolve_commit_hash_for_deploy(commit_hash_file, repo_root=tmp_path)
-
-
-# =============================================================================
-# try_get_repo_root Tests
-# =============================================================================
 
 
 def test_try_get_repo_root_returns_path_in_git_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1191,11 +1168,6 @@ def test_try_get_repo_root_returns_none_outside_git_repo(tmp_path: Path, monkeyp
     monkeypatch.chdir(tmp_path)
     result = try_get_repo_root()
     assert result is None
-
-
-# =============================================================================
-# package_directory_as_tarball Tests
-# =============================================================================
 
 
 def test_package_directory_as_tarball_creates_tarball(tmp_path: Path) -> None:
@@ -1251,11 +1223,6 @@ def test_package_directory_as_tarball_creates_dest_dir(tmp_path: Path) -> None:
 
     assert dest_dir.exists()
     assert (dest_dir / "current.tar.gz").exists()
-
-
-# =============================================================================
-# unpack_current_tarball_in_place Tests
-# =============================================================================
 
 
 def test_unpack_current_tarball_in_place_extracts_and_cleans_up(tmp_path: Path) -> None:

@@ -8,13 +8,21 @@ import importlib.metadata
 import json
 import os
 import re
+import shlex
 import subprocess
+import sys
 import tomllib
+from collections.abc import Generator
+from collections.abc import Mapping
+from collections.abc import Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Final
 
+import psutil
 from loguru import logger
 
+from imbue.imbue_common.pure import pure
 from imbue.mngr.utils.testing import generate_test_environment_name
 from imbue.mngr_modal.modal_cli import parse_modal_app_listings
 
@@ -32,10 +40,61 @@ REAL_HOME: Path = Path.home()
 # packaging to work.
 REPO_ROOT: Path = Path(__file__).resolve().parent.parent.parent.parent
 
-# `cleanup_modal_app` runs in a test's `finally`, so it spends from the same
+# `cleanup_modal_app` runs inside a test, so it spends from the same
 # per-test timeout the test body does. Both of its Modal calls get this long.
 MODAL_APP_CLEANUP_TIMEOUT_SECONDS: Final[int] = 30
 MODAL_APP_CLEANUP_RESERVE_SECONDS: Final[int] = 2 * MODAL_APP_CLEANUP_TIMEOUT_SECONDS
+
+_KILLED_PROCESS_EXIT_WAIT_SECONDS: Final[float] = 10.0
+
+
+@pure
+def _decode_partial_output(partial_output: bytes | None) -> str:
+    return partial_output.decode("utf-8", errors="replace") if partial_output is not None else ""
+
+
+def _kill_process_tree(root_pid: int) -> None:
+    """SIGKILL a process and every descendant, including those in sessions of their own, then wait for them to exit."""
+    root = psutil.Process(root_pid)
+    descendants = root.children(recursive=True)
+    for process in (root, *descendants):
+        try:
+            process.kill()
+        except psutil.NoSuchProcess:
+            logger.debug("Process {} exited before it could be killed", process.pid)
+    _, survivors = psutil.wait_procs(descendants, timeout=_KILLED_PROCESS_EXIT_WAIT_SECONDS)
+    if survivors:
+        logger.warning("Processes still running after SIGKILL: {}", [process.pid for process in survivors])
+
+
+def run_command(
+    command: Sequence[str],
+    env: Mapping[str, str],
+    timeout_seconds: float,
+    cwd: Path | None,
+) -> subprocess.CompletedProcess[str]:
+    """Run ``command`` to completion and capture its output.
+
+    If the wait ends early, kills the command and every process still descended from it. On
+    timeout it also prints the output captured so far and re-raises the ``subprocess.TimeoutExpired``.
+    """
+    with subprocess.Popen(
+        command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, cwd=cwd
+    ) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=timeout_seconds)
+        except subprocess.TimeoutExpired as timeout_error:
+            print(
+                f"`{shlex.join(command)}` timed out after {timeout_seconds:.0f}s.\n"
+                f"Its stdout until then:\n{_decode_partial_output(timeout_error.stdout)}\n"
+                f"Its stderr until then:\n{_decode_partial_output(timeout_error.stderr)}",
+                file=sys.stderr,
+            )
+            raise
+        finally:
+            if process.returncode is None:
+                _kill_process_tree(process.pid)
+    return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
 
 def _get_all_plugin_names() -> frozenset[str]:
@@ -149,30 +208,49 @@ def cleanup_modal_app(
         logger.warning("Cannot clean up Modal app '{}': environment unknown", app_name)
         return
     try:
-        list_result = subprocess.run(
+        list_result = run_command(
             ["uv", "run", "modal", "app", "list", "--json", "--env", modal_environment],
-            capture_output=True,
-            text=True,
-            timeout=MODAL_APP_CLEANUP_TIMEOUT_SECONDS,
             env=env,
+            timeout_seconds=MODAL_APP_CLEANUP_TIMEOUT_SECONDS,
             cwd=cwd,
         )
         if list_result.returncode == 0:
             apps = parse_modal_app_listings(json.loads(list_result.stdout))
             for app in apps:
                 if app.description == app_name:
-                    subprocess.run(
+                    run_command(
                         # --yes: newer Modal CLIs prompt to confirm `app
                         # stop` and abort when run non-interactively (as in
                         # CI), which would otherwise leak the test app.
                         ["uv", "run", "modal", "app", "stop", app.app_id, "--env", modal_environment, "--yes"],
-                        capture_output=True,
-                        timeout=MODAL_APP_CLEANUP_TIMEOUT_SECONDS,
                         env=env,
+                        timeout_seconds=MODAL_APP_CLEANUP_TIMEOUT_SECONDS,
                         cwd=cwd,
                     )
     except (subprocess.TimeoutExpired, json.JSONDecodeError, FileNotFoundError) as exc:
         logger.warning("Failed to clean up Modal app '{}': {}", app_name, exc)
+
+
+@contextmanager
+def run_schedule_add_and_stop_app(
+    command: Sequence[str],
+    app_name: str,
+    env: dict[str, str],
+    timeout_seconds: float,
+    cwd: Path,
+) -> Generator[subprocess.CompletedProcess[str], None, None]:
+    """Run a ``mngr schedule add`` command and stop the Modal app it deployed on exit, even if the command timed out."""
+    try:
+        result = run_command(command, env=env, timeout_seconds=timeout_seconds, cwd=cwd)
+    except subprocess.TimeoutExpired as timeout_error:
+        cleanup_modal_app(
+            app_name, env, resolve_modal_environment(_decode_partial_output(timeout_error.stderr)), cwd=cwd
+        )
+        raise
+    try:
+        yield result
+    finally:
+        cleanup_modal_app(app_name, env, resolve_modal_environment(result.stderr), cwd=cwd)
 
 
 def remove_test_trigger(
@@ -185,7 +263,7 @@ def remove_test_trigger(
     """Remove a test trigger via mngr schedule remove. Best-effort cleanup."""
     disable_args = build_disable_plugin_args(enabled_plugins)
     try:
-        subprocess.run(
+        run_command(
             [
                 "uv",
                 "run",
@@ -198,10 +276,9 @@ def remove_test_trigger(
                 "--force",
                 *disable_args,
             ],
-            capture_output=True,
-            text=True,
-            timeout=60,
             env=env,
+            timeout_seconds=60,
+            cwd=None,
         )
     except subprocess.TimeoutExpired:
         logger.warning("Timed out removing test trigger '{}'", trigger_name)
@@ -226,7 +303,7 @@ def deploy_test_trigger(
     fixture chdir's into tmp_path which is outside any git repo).
     """
     disable_args = build_disable_plugin_args(enabled_plugins)
-    return subprocess.run(
+    return run_command(
         [
             "uv",
             "run",
@@ -250,9 +327,7 @@ def deploy_test_trigger(
             "none",
             *disable_args,
         ],
-        capture_output=True,
-        text=True,
-        timeout=timeout,
         env=env,
+        timeout_seconds=timeout,
         cwd=REPO_ROOT,
     )

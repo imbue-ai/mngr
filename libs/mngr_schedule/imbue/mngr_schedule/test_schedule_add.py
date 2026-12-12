@@ -4,7 +4,7 @@ These tests require Modal credentials and network access.
 """
 
 import json
-import subprocess
+import re
 from pathlib import Path
 from typing import Final
 
@@ -13,15 +13,15 @@ import pytest
 from imbue.mngr_schedule.implementations.modal.deploy import get_modal_app_name
 from imbue.mngr_schedule.testing import MODAL_APP_CLEANUP_RESERVE_SECONDS
 from imbue.mngr_schedule.testing import build_subprocess_env
-from imbue.mngr_schedule.testing import cleanup_modal_app
-from imbue.mngr_schedule.testing import resolve_modal_environment
+from imbue.mngr_schedule.testing import run_command
+from imbue.mngr_schedule.testing import run_schedule_add_and_stop_app
 
-# Each test here deploys to Modal and cleans the app up in its `finally`, all
+# Each test here deploys to Modal and stops the app afterwards, all
 # inside one pytest-timeout budget. Every command's budget is what that cap
 # leaves once the rest of the test is paid for, so a stuck command reports
 # before pytest-timeout fires.
 _TEST_TIMEOUT_SECONDS: Final[int] = 720
-# Held back for the `finally` cleanup and the interpreter work around it: twice
+# Held back for the cleanup and the interpreter work around it: twice
 # what the cleanup itself can spend.
 _AFTER_DEPLOY_RESERVE_SECONDS: Final[int] = 2 * MODAL_APP_CLEANUP_RESERVE_SECONDS
 _DEPLOY_TIMEOUT_SECONDS: Final[int] = _TEST_TIMEOUT_SECONDS - _AFTER_DEPLOY_RESERVE_SECONDS
@@ -38,55 +38,55 @@ def test_schedule_add_deploys_to_modal(monorepo_root: Path) -> None:
     1. CLI parses arguments correctly
     2. Repo is packaged at the specified commit
     3. Modal App is deployed with the cron function
-    4. Cleanup: stop/delete the deployed app
+    4. Each deploy phase logs how long it took
+    5. Cleanup: stop/delete the deployed app
     """
     trigger_name = "test-schedule-add"
     app_name = get_modal_app_name(trigger_name)
     env = build_subprocess_env()
 
-    result: subprocess.CompletedProcess[str] | None = None
-    try:
-        result = subprocess.run(
-            [
-                "uv",
-                "run",
-                "mngr",
-                "schedule",
-                "add",
-                trigger_name,
-                "--command",
-                "create",
-                "--args",
-                "test-agent --type command --no-connect --no-ensure-clean -- echo hello-from-schedule",
-                "--schedule",
-                "0 3 * * *",
-                "--provider",
-                "modal",
-                "--verify",
-                "none",
-                "--no-ensure-safe-commands",
-                "--no-auto-merge",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=_DEPLOY_TIMEOUT_SECONDS,
-            env=env,
-            cwd=monorepo_root,
-        )
-
+    with run_schedule_add_and_stop_app(
+        [
+            "uv",
+            "run",
+            "mngr",
+            "schedule",
+            "add",
+            trigger_name,
+            "--command",
+            "create",
+            "--args",
+            "test-agent --type command --no-connect --no-ensure-clean -- echo hello-from-schedule",
+            "--schedule",
+            "0 3 * * *",
+            "--provider",
+            "modal",
+            "--verify",
+            "none",
+            "--no-ensure-safe-commands",
+            "--no-auto-merge",
+        ],
+        app_name=app_name,
+        env=env,
+        timeout_seconds=_DEPLOY_TIMEOUT_SECONDS,
+        cwd=monorepo_root,
+    ) as result:
         assert result.returncode == 0, (
             f"schedule add failed with exit code {result.returncode}\nstdout: {result.stdout}\nstderr: {result.stderr}"
         )
         assert app_name in result.stdout or app_name in result.stderr, (
             f"Expected app name '{app_name}' in output\nstdout: {result.stdout}\nstderr: {result.stderr}"
         )
-    finally:
-        cleanup_modal_app(
-            app_name,
-            env,
-            resolve_modal_environment(result.stderr if result is not None else ""),
-            cwd=monorepo_root,
+        phase_timing_patterns = (
+            r"Packaged target repo in \d+\.\ds",
+            r"Ensured Modal environment '\S+' exists in \d+\.\ds",
+            r"Staged deploy files in \d+\.\ds",
+            r"Prepared mngr build context in \d+\.\ds",
+            r"Finished `modal deploy` in \d+\.\ds",
+            rf"Schedule '{trigger_name}' deployed to Modal app '{app_name}' in \d+\.\ds",
         )
+        missing_patterns = [pattern for pattern in phase_timing_patterns if re.search(pattern, result.stderr) is None]
+        assert missing_patterns == [], f"Phase timing lines missing: {missing_patterns}\nstderr: {result.stderr}"
 
 
 @pytest.mark.release
@@ -105,48 +105,37 @@ def test_schedule_add_with_verification(monorepo_root: Path) -> None:
     app_name = get_modal_app_name(trigger_name)
     env = build_subprocess_env()
 
-    result: subprocess.CompletedProcess[str] | None = None
-    try:
-        result = subprocess.run(
-            [
-                "uv",
-                "run",
-                "mngr",
-                "schedule",
-                "add",
-                trigger_name,
-                "--command",
-                "create",
-                "--args",
-                "test-agent --type command --no-connect --no-ensure-clean -- echo hello-verify",
-                "--schedule",
-                "0 3 * * *",
-                "--provider",
-                "modal",
-                "--verify",
-                "quick",
-                "--no-ensure-safe-commands",
-                "--no-auto-merge",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=_DEPLOY_TIMEOUT_SECONDS,
-            env=env,
-            cwd=monorepo_root,
-        )
-
+    with run_schedule_add_and_stop_app(
+        [
+            "uv",
+            "run",
+            "mngr",
+            "schedule",
+            "add",
+            trigger_name,
+            "--command",
+            "create",
+            "--args",
+            "test-agent --type command --no-connect --no-ensure-clean -- echo hello-verify",
+            "--schedule",
+            "0 3 * * *",
+            "--provider",
+            "modal",
+            "--verify",
+            "quick",
+            "--no-ensure-safe-commands",
+            "--no-auto-merge",
+        ],
+        app_name=app_name,
+        env=env,
+        timeout_seconds=_DEPLOY_TIMEOUT_SECONDS,
+        cwd=monorepo_root,
+    ) as result:
         assert result.returncode == 0, (
             f"schedule add with verify failed\nstdout: {result.stdout}\nstderr: {result.stderr}"
         )
         assert app_name in result.stdout or app_name in result.stderr, (
             f"Expected app name '{app_name}' in output\nstdout: {result.stdout}\nstderr: {result.stderr}"
-        )
-    finally:
-        cleanup_modal_app(
-            app_name,
-            env,
-            resolve_modal_environment(result.stderr if result is not None else ""),
-            cwd=monorepo_root,
         )
 
 
@@ -168,48 +157,37 @@ def test_schedule_add_with_full_verification(monorepo_root: Path) -> None:
     app_name = get_modal_app_name(trigger_name)
     env = build_subprocess_env()
 
-    result: subprocess.CompletedProcess[str] | None = None
-    try:
-        result = subprocess.run(
-            [
-                "uv",
-                "run",
-                "mngr",
-                "schedule",
-                "add",
-                trigger_name,
-                "--command",
-                "create",
-                "--args",
-                "test-agent --type command --no-connect --no-ensure-clean -- echo hello-full-verify",
-                "--schedule",
-                "0 3 * * *",
-                "--provider",
-                "modal",
-                "--verify",
-                "full",
-                "--no-ensure-safe-commands",
-                "--no-auto-merge",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=_DEPLOY_TIMEOUT_SECONDS,
-            env=env,
-            cwd=monorepo_root,
-        )
-
+    with run_schedule_add_and_stop_app(
+        [
+            "uv",
+            "run",
+            "mngr",
+            "schedule",
+            "add",
+            trigger_name,
+            "--command",
+            "create",
+            "--args",
+            "test-agent --type command --no-connect --no-ensure-clean -- echo hello-full-verify",
+            "--schedule",
+            "0 3 * * *",
+            "--provider",
+            "modal",
+            "--verify",
+            "full",
+            "--no-ensure-safe-commands",
+            "--no-auto-merge",
+        ],
+        app_name=app_name,
+        env=env,
+        timeout_seconds=_DEPLOY_TIMEOUT_SECONDS,
+        cwd=monorepo_root,
+    ) as result:
         assert result.returncode == 0, (
             f"schedule add with full verify failed\nstdout: {result.stdout}\nstderr: {result.stderr}"
         )
         assert app_name in result.stdout or app_name in result.stderr, (
             f"Expected app name '{app_name}' in output\nstdout: {result.stdout}\nstderr: {result.stderr}"
-        )
-    finally:
-        cleanup_modal_app(
-            app_name,
-            env,
-            resolve_modal_environment(result.stderr if result is not None else ""),
-            cwd=monorepo_root,
         )
 
 
@@ -227,47 +205,42 @@ def test_schedule_list_shows_deployed_schedule(monorepo_root: Path) -> None:
     app_name = get_modal_app_name(trigger_name)
     env = build_subprocess_env()
 
-    add_result: subprocess.CompletedProcess[str] | None = None
-    try:
-        # Deploy a schedule
-        add_result = subprocess.run(
-            [
-                "uv",
-                "run",
-                "mngr",
-                "schedule",
-                "add",
-                trigger_name,
-                "--command",
-                "create",
-                "--args",
-                "test-agent --type command --no-connect --no-ensure-clean -- echo hello-list-test",
-                "--schedule",
-                "0 4 * * *",
-                "--provider",
-                "modal",
-                "--verify",
-                "none",
-                "--no-ensure-safe-commands",
-                "--no-auto-merge",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=_DEPLOY_THEN_LIST_TIMEOUT_SECONDS,
-            env=env,
-            cwd=monorepo_root,
-        )
+    # Deploy a schedule
+    with run_schedule_add_and_stop_app(
+        [
+            "uv",
+            "run",
+            "mngr",
+            "schedule",
+            "add",
+            trigger_name,
+            "--command",
+            "create",
+            "--args",
+            "test-agent --type command --no-connect --no-ensure-clean -- echo hello-list-test",
+            "--schedule",
+            "0 4 * * *",
+            "--provider",
+            "modal",
+            "--verify",
+            "none",
+            "--no-ensure-safe-commands",
+            "--no-auto-merge",
+        ],
+        app_name=app_name,
+        env=env,
+        timeout_seconds=_DEPLOY_THEN_LIST_TIMEOUT_SECONDS,
+        cwd=monorepo_root,
+    ) as add_result:
         assert add_result.returncode == 0, (
             f"schedule add failed\nstdout: {add_result.stdout}\nstderr: {add_result.stderr}"
         )
 
         # List schedules and verify the deployed schedule appears
-        list_result = subprocess.run(
+        list_result = run_command(
             ["uv", "run", "mngr", "schedule", "list", "--provider", "modal", "--format=json"],
-            capture_output=True,
-            text=True,
-            timeout=_LIST_TIMEOUT_SECONDS,
             env=env,
+            timeout_seconds=_LIST_TIMEOUT_SECONDS,
             cwd=monorepo_root,
         )
         assert list_result.returncode == 0, (
@@ -294,10 +267,3 @@ def test_schedule_list_shows_deployed_schedule(monorepo_root: Path) -> None:
         assert record["hostname"] != ""
         assert record["working_directory"] != ""
         assert record["full_commandline"] != ""
-    finally:
-        cleanup_modal_app(
-            app_name,
-            env,
-            resolve_modal_environment(add_result.stderr if add_result is not None else ""),
-            cwd=monorepo_root,
-        )

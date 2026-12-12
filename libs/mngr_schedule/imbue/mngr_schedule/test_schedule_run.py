@@ -13,7 +13,6 @@ End-to-end flow:
 """
 
 import json
-import subprocess
 
 import pytest
 
@@ -21,6 +20,7 @@ from imbue.mngr_schedule.testing import build_disable_plugin_args
 from imbue.mngr_schedule.testing import build_subprocess_env
 from imbue.mngr_schedule.testing import deploy_test_trigger
 from imbue.mngr_schedule.testing import remove_test_trigger
+from imbue.mngr_schedule.testing import run_command
 
 # Only the schedule and modal plugins are needed for this test.
 # All other plugins are disabled to avoid needing their credentials
@@ -63,12 +63,11 @@ def test_schedule_run_and_remove_modal_trigger() -> None:
         )
 
         # Step 2: Verify the trigger appears in schedule list
-        list_result = subprocess.run(
+        list_result = run_command(
             ["uv", "run", "mngr", "schedule", "list", "--provider", "modal", "--format=json", *disable_args],
-            capture_output=True,
-            text=True,
-            timeout=60,
             env=env,
+            timeout_seconds=60,
+            cwd=None,
         )
         assert list_result.returncode == 0, (
             f"schedule list failed\nstdout: {list_result.stdout}\nstderr: {list_result.stderr}"
@@ -80,12 +79,11 @@ def test_schedule_run_and_remove_modal_trigger() -> None:
         )
 
         # Step 3: Run the trigger immediately via schedule run
-        run_result = subprocess.run(
+        run_result = run_command(
             ["uv", "run", "mngr", "schedule", "run", trigger_name, "--provider", "modal", *disable_args],
-            capture_output=True,
-            text=True,
-            timeout=600,
             env=env,
+            timeout_seconds=600,
+            cwd=None,
         )
         assert run_result.returncode == 0, (
             f"schedule run failed\nstdout: {run_result.stdout}\nstderr: {run_result.stderr}"
@@ -102,24 +100,22 @@ def test_schedule_run_and_remove_modal_trigger() -> None:
         )
 
         # Step 5: Remove the trigger
-        remove_result = subprocess.run(
+        remove_result = run_command(
             ["uv", "run", "mngr", "schedule", "remove", trigger_name, "--provider", "modal", "--force", *disable_args],
-            capture_output=True,
-            text=True,
-            timeout=60,
             env=env,
+            timeout_seconds=60,
+            cwd=None,
         )
         assert remove_result.returncode == 0, (
             f"schedule remove failed\nstdout: {remove_result.stdout}\nstderr: {remove_result.stderr}"
         )
 
         # Step 6: Verify the trigger is gone from schedule list
-        list_after_result = subprocess.run(
+        list_after_result = run_command(
             ["uv", "run", "mngr", "schedule", "list", "--provider", "modal", "--format=json", *disable_args],
-            capture_output=True,
-            text=True,
-            timeout=60,
             env=env,
+            timeout_seconds=60,
+            cwd=None,
         )
         assert list_after_result.returncode == 0, (
             f"schedule list after remove failed\nstdout: {list_after_result.stdout}\nstderr: {list_after_result.stderr}"

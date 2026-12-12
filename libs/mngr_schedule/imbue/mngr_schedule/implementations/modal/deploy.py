@@ -4,10 +4,13 @@ import importlib.resources
 import json
 import os
 import platform
+import re
 import shlex
 import shutil
 import sys
 import tarfile
+import time
+from collections.abc import Mapping
 from collections.abc import Sequence
 from datetime import datetime
 from datetime import timezone
@@ -22,12 +25,16 @@ import modal
 import modal.exception
 from dotenv import dotenv_values
 from loguru import logger
+from pydantic import Field
 from pydantic import ValidationError
 
 import imbue.mngr.resources as mngr_resources
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
+from imbue.imbue_common.frozen_model import FrozenModel
+from imbue.imbue_common.logging import info_span
 from imbue.imbue_common.logging import log_span
 from imbue.imbue_common.pure import pure
+from imbue.mngr.cli.output_helpers import format_size
 from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.errors import MngrError
 from imbue.mngr.errors import UserInputError
@@ -56,6 +63,11 @@ _DEFAULT_TARGET_REPO_PATH: Final[str] = "/code/project"
 # Path prefix on the state volume for schedule records
 _SCHEDULE_RECORDS_PREFIX: Final[str] = "/plugin/schedule"
 
+_MODAL_DEPLOY_TIMEOUT_SECONDS: Final[float] = 600.0
+
+# The line Modal's builder prints as it starts an image, e.g. `Building image im-AlttgJCUbktMhnXecOxLBC`.
+_MODAL_IMAGE_BUILD_START_PATTERN: Final[re.Pattern[str]] = re.compile(r"Building image (im-\w+)")
+
 
 def _forward_output(line: str, is_stdout: bool) -> None:
     if is_stdout:
@@ -63,6 +75,59 @@ def _forward_output(line: str, is_stdout: bool) -> None:
     else:
         sys.stderr.write(line)
         sys.stderr.flush()
+
+
+class _ModalDeployOutputForwarder(FrozenModel):
+    """Forwards `modal deploy` output, noting how far into the deploy each image build starts."""
+
+    started_at: float = Field(description="The time.monotonic() reading when `modal deploy` started")
+
+    def forward(self, line: str, is_stdout: bool) -> None:
+        _forward_output(line, is_stdout)
+        image_build_match = _MODAL_IMAGE_BUILD_START_PATTERN.search(line)
+        if image_build_match is not None:
+            logger.info(
+                "Started building image {} {:.1f}s into `modal deploy`",
+                image_build_match.group(1),
+                time.monotonic() - self.started_at,
+            )
+
+
+def _run_modal_deploy(
+    command: Sequence[str],
+    env: Mapping[str, str],
+    trigger_name: str,
+    timeout_seconds: float,
+) -> None:
+    """Run `modal deploy` and log how long it took. Raises ScheduleDeployError if it fails or times out."""
+    started_at = time.monotonic()
+    forwarder = _ModalDeployOutputForwarder(started_at=started_at)
+    with ConcurrencyGroup(name=f"modal-deploy-{trigger_name}") as cg:
+        result = cg.run_process_to_completion(
+            command,
+            timeout=timeout_seconds,
+            env=env,
+            is_checked_after=False,
+            on_output=forwarder.forward,
+        )
+    elapsed_seconds = time.monotonic() - started_at
+    if result.is_timed_out:
+        raise ScheduleDeployError(
+            f"`modal deploy` of schedule '{trigger_name}' did not finish within {timeout_seconds:.0f}s and was stopped. "
+            "See output above for how far it got."
+        )
+    if result.returncode != 0:
+        raise ScheduleDeployError(
+            f"Failed to deploy schedule '{trigger_name}' to Modal "
+            f"(exit code {result.returncode} after {elapsed_seconds:.1f}s). See output above for details."
+        )
+    logger.info("Finished `modal deploy` in {:.1f}s", elapsed_seconds)
+
+
+def _describe_directory_size(directory: Path) -> str:
+    """Summarize the files under ``directory``, e.g. ``653.0 MB in 12345 files``."""
+    files = [path for path in directory.rglob("*") if not path.is_dir()]
+    return f"{format_size(sum(path.lstat().st_size for path in files))} in {len(files)} files"
 
 
 @pure
@@ -868,6 +933,7 @@ def deploy_schedule(
 
     Raises ScheduleDeployError if any step fails.
     """
+    deploy_started_at = time.monotonic()
     # FIXME: we really should have a source repo path in the CLI that is passed through into here (not just assuming it is the current directory), eg, these defaults should happen at a higher level
     # Resolve the project root directory.
     # In full-copy mode, fall back to cwd if not in a git repo.
@@ -892,8 +958,9 @@ def deploy_schedule(
 
     logger.info("Deploying schedule '{}' (app: {}, env: {})", trigger.name, app_name, modal_env_name)
 
-    # --- Resolve and package the target repo ---
+    # Resolve and package the target repo
     target_repo_dir: Path | None = deploy_build_path / "target_repo"
+    target_packaging_started_at = time.monotonic()
 
     # FIXME: obviously full copy should be the default, please adjust CLI, docs, and code to account for that
     if is_full_copy:
@@ -905,18 +972,18 @@ def deploy_schedule(
             head_hash = resolve_git_ref("HEAD", cwd=repo_root)
             trigger = trigger.model_copy(update={"git_image_hash": head_hash})
             logger.info("Full-copy from git repo at HEAD ({})", head_hash)
-            with log_span("Packaging repo at HEAD {} (full copy)", head_hash):
+            with info_span("Packaging repo at HEAD {} (full copy)", head_hash):
                 package_repo_at_commit(head_hash, target_repo_dir, repo_root)
         else:
             logger.info("Full-copy from non-git directory {}", repo_root)
-            with log_span("Packaging project directory (full copy)"):
+            with info_span("Packaging project directory (full copy)"):
                 package_directory_as_tarball(repo_root, target_repo_dir)
     else:
         # Incremental mode: resolve commit hash and package via git.
         commit_hash = resolve_commit_hash_for_deploy(repo_root / ".mngr" / "image_commit_hash", repo_root)
         trigger = trigger.model_copy(update={"git_image_hash": commit_hash})
         logger.info("Using commit {} for target repo packaging", commit_hash)
-        with log_span("Packaging target repo at commit {}", commit_hash):
+        with info_span("Packaging target repo at commit {}", commit_hash):
             package_repo_at_commit(commit_hash, target_repo_dir, repo_root)
 
     target_tarball = target_repo_dir / "current.tar.gz"
@@ -924,17 +991,27 @@ def deploy_schedule(
         raise ScheduleDeployError(
             f"Expected tarball at {target_tarball} after packaging target repo, but it was not found"
         ) from None
+    logger.info(
+        "Packaged target repo in {:.1f}s: {} tarball",
+        time.monotonic() - target_packaging_started_at,
+        format_size(target_tarball.stat().st_size),
+    )
 
     # Ensure the Modal environment exists (modal deploy does not auto-create it)
+    environment_started_at = time.monotonic()
     _ensure_modal_environment(modal_env_name)
+    logger.info(
+        "Ensured Modal environment '{}' exists in {:.1f}s", modal_env_name, time.monotonic() - environment_started_at
+    )
 
-    # --- Build the mngr base image context ---
+    # Build the mngr base image context
     # For EDITABLE: package the mngr monorepo as the build context for the mngr Dockerfile.
     # For PACKAGE: use a modified Dockerfile that installs mngr from PyPI (no monorepo needed).
     mngr_dockerfile_path = get_mngr_dockerfile_path(resolved_install_mode)
 
     # Stage deploy files (collected from plugins via hook)
     staging_dir = deploy_build_path / "staging"
+    staging_started_at = time.monotonic()
     with log_span("Staging deploy files"):
         stage_deploy_files(
             staging_dir,
@@ -946,9 +1023,11 @@ def deploy_schedule(
             env_files=env_files,
             uploads=uploads,
         )
+    logger.info("Staged deploy files in {:.1f}s", time.monotonic() - staging_started_at)
 
     mngr_build_dir = deploy_build_path / "mngr_build"
     mngr_build_dir.mkdir(parents=True, exist_ok=True)
+    build_context_started_at = time.monotonic()
 
     match resolved_install_mode:
         case MngrInstallMode.SKIP:
@@ -962,7 +1041,7 @@ def deploy_schedule(
         case MngrInstallMode.EDITABLE:
             mngr_repo_root = _get_mngr_repo_root()
             mngr_head_commit = resolve_git_ref("HEAD", cwd=mngr_repo_root)
-            with log_span("Packaging mngr monorepo at commit {}", mngr_head_commit):
+            with info_span("Packaging mngr monorepo at commit {}", mngr_head_commit):
                 package_repo_at_commit(mngr_head_commit, mngr_build_dir, mngr_repo_root)
             unpack_current_tarball_in_place(mngr_build_dir)
             effective_dockerfile_path = mngr_dockerfile_path
@@ -980,6 +1059,11 @@ def deploy_schedule(
             )
         case _ as unreachable:
             assert_never(unreachable)
+    logger.info(
+        "Prepared mngr build context in {:.1f}s: {}",
+        time.monotonic() - build_context_started_at,
+        _describe_directory_size(mngr_build_dir),
+    )
 
     # Validate that GH_TOKEN will be available at runtime when auto-merge is enabled.
     # It must be present either in the consolidated env (via --pass-env or --env-file)
@@ -1020,22 +1104,15 @@ def deploy_schedule(
     cron_runner_path = Path(__file__).parent / "cron_runner.py"
     cmd = ["uv", "run", "modal", "deploy", "--env", modal_env_name, str(cron_runner_path)]
 
-    with log_span("Deploying to Modal as app '{}' in env '{}'", app_name, modal_env_name):
-        with ConcurrencyGroup(name=f"modal-deploy-{trigger.name}") as cg:
-            result = cg.run_process_to_completion(
-                cmd,
-                timeout=600.0,
-                env=env,
-                is_checked_after=False,
-                on_output=_forward_output,
-            )
-        if result.returncode != 0:
-            raise ScheduleDeployError(
-                f"Failed to deploy schedule '{trigger.name}' to Modal "
-                f"(exit code {result.returncode}). See output above for details."
-            ) from None
+    with info_span("Deploying to Modal as app '{}' in env '{}'", app_name, modal_env_name):
+        _run_modal_deploy(cmd, env, trigger.name, _MODAL_DEPLOY_TIMEOUT_SECONDS)
 
-    logger.info("Schedule '{}' deployed to Modal app '{}'", trigger.name, app_name)
+    logger.info(
+        "Schedule '{}' deployed to Modal app '{}' in {:.1f}s",
+        trigger.name,
+        app_name,
+        time.monotonic() - deploy_started_at,
+    )
 
     # FIXME: split this verification logic out and up a layer, this function is already more complicated than necessary
     # Post-deploy verification (must happen while temp dir is still alive).
