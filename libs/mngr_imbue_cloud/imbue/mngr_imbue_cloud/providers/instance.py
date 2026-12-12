@@ -40,6 +40,7 @@ from datetime import timezone
 from pathlib import Path
 from pathlib import PurePosixPath
 from threading import Lock
+from threading import RLock
 from typing import Any
 from typing import Final
 from typing import assert_never
@@ -659,6 +660,10 @@ class ImbueCloudProvider(BaseProviderInstance, LeasePublishedEndpointsInterface)
     # ``_is_workspaces_cache_loaded`` distinguishes "not fetched yet".
     _workspaces_cache: list[WorkspaceInfo] | None = PrivateAttr(default=None)
     _is_workspaces_cache_loaded: bool = PrivateAttr(default=False)
+    # Held while either listing cache is loaded or reset, so threads that find it
+    # empty share one connector fetch instead of each sending their own. Reentrant:
+    # the leased listing is derived from the lifecycle listing it loads inside it.
+    _listing_load_lock: RLock = PrivateAttr(default_factory=RLock)
     # Parsed listing output keyed by host_id; populated by
     # ``discover_hosts_and_agents`` via outer SSH + ``docker exec`` (running)
     # or ``docker cp`` (stopped), and consumed by ``get_host_and_agent_details``
@@ -711,9 +716,10 @@ class ImbueCloudProvider(BaseProviderInstance, LeasePublishedEndpointsInterface)
 
     def reset_caches(self) -> None:
         super().reset_caches()
-        self._leased_hosts_cache = None
-        self._workspaces_cache = None
-        self._is_workspaces_cache_loaded = False
+        with self._listing_load_lock:
+            self._leased_hosts_cache = None
+            self._workspaces_cache = None
+            self._is_workspaces_cache_loaded = False
         self._listing_raw_cache.clear()
 
     # Paths
@@ -923,27 +929,30 @@ class ImbueCloudProvider(BaseProviderInstance, LeasePublishedEndpointsInterface)
         fall back to the deprecated leased-only ``/hosts`` listing, which
         cannot see stopped workspaces. Transport failures map to
         ``ProviderUnavailableError`` exactly like the leased listing.
+
+        Concurrent callers that find it unloaded wait for one fetch and share it.
         """
-        if self._is_workspaces_cache_loaded:
+        with self._listing_load_lock:
+            if self._is_workspaces_cache_loaded:
+                return self._workspaces_cache
+            account = self._require_account()
+            try:
+                token = self._get_access_token(account)
+                self._workspaces_cache = self.client.list_workspaces(token)
+            except WorkspacesEndpointUnavailableError:
+                logger.debug("imbue_cloud[{}]: connector has no /workspaces; using leased-only listing", self.name)
+                self._workspaces_cache = None
+            except (httpx2.HTTPError, ImbueCloudUnreachableError) as exc:
+                raise ProviderUnavailableError(
+                    self.name,
+                    f"could not reach Imbue Cloud: {exc}",
+                    user_help_text=(
+                        "Check your internet connection and try again. If the problem persists, "
+                        "Imbue Cloud may be temporarily unavailable."
+                    ),
+                ) from exc
+            self._is_workspaces_cache_loaded = True
             return self._workspaces_cache
-        account = self._require_account()
-        try:
-            token = self._get_access_token(account)
-            self._workspaces_cache = self.client.list_workspaces(token)
-        except WorkspacesEndpointUnavailableError:
-            logger.debug("imbue_cloud[{}]: connector has no /workspaces; using leased-only listing", self.name)
-            self._workspaces_cache = None
-        except (httpx2.HTTPError, ImbueCloudUnreachableError) as exc:
-            raise ProviderUnavailableError(
-                self.name,
-                f"could not reach Imbue Cloud: {exc}",
-                user_help_text=(
-                    "Check your internet connection and try again. If the problem persists, "
-                    "Imbue Cloud may be temporarily unavailable."
-                ),
-            ) from exc
-        self._is_workspaces_cache_loaded = True
-        return self._workspaces_cache
 
     def _find_workspace(self, host_id: HostId) -> WorkspaceInfo | None:
         for workspace in self._list_workspaces_cached() or ():
@@ -957,65 +966,72 @@ class ImbueCloudProvider(BaseProviderInstance, LeasePublishedEndpointsInterface)
         Raises (via ``_require_account``) when no account can be resolved
         -- enabled providers must be active. Disable the provider in
         config if you don't want this to participate in ``mngr list``.
+
+        Concurrent callers that find it unloaded wait for one fetch and share it.
         """
-        if self._leased_hosts_cache is not None:
+        with self._listing_load_lock:
+            if self._leased_hosts_cache is not None:
+                return self._leased_hosts_cache
+            # Prefer deriving the running set from the full-lifecycle listing (one
+            # round-trip covers both); fall back to /hosts on an old connector.
+            workspaces = self._list_workspaces_cached()
+            if workspaces is not None:
+                leased_from_workspaces: list[LeasedHostInfo] = []
+                for workspace in workspaces:
+                    if workspace.status != WorkspaceStatus.RUNNING:
+                        continue
+                    if (
+                        workspace.vps_address is None
+                        or workspace.ssh_port is None
+                        or workspace.container_ssh_port is None
+                    ):
+                        # Connector invariant violation: a running workspace always
+                        # has placement. Skip it so one bad row cannot take down
+                        # the whole listing, but say so -- silently dropping it
+                        # would make the host vanish from every listing untraced.
+                        logger.warning(
+                            "imbue_cloud[{}]: running workspace {} is missing placement coordinates; skipping it",
+                            self.name,
+                            workspace.host_id,
+                        )
+                        continue
+                    leased_from_workspaces.append(leased_info_from_workspace(workspace))
+                self._leased_hosts_cache = leased_from_workspaces
+                return self._leased_hosts_cache
+            account = self._require_account()
+            # Do NOT swallow a discovery failure to an empty list: a transient
+            # connector outage / expired token would then look like "this account
+            # has zero leased hosts", which the discovery layer cannot distinguish
+            # from a real empty result (and which defeats mngr's mark-UNKNOWN-on-
+            # provider-failure safeguard). Let it propagate -- this method already
+            # raises (via _require_account), so callers tolerate it.
+            #
+            # Narrow the propagated type by cause so consumers can tell "the
+            # connector is unreachable" apart from "auth/account problem": a
+            # transport-level failure (connection refused, DNS, timeout -- the
+            # flaky-wifi / connector-down case, whether raised raw by httpx2 or as
+            # the client's typed unreachable error, which also covers the
+            # connector's own auth-upstream-down 503) becomes
+            # ProviderUnavailableError, which recovery UIs treat as "don't bother
+            # restarting, just retry". Any other connector status error
+            # (ImbueCloudConnectorError) or an auth failure (ImbueCloudAuthError)
+            # keeps its own type and falls through to the generic "can't reach
+            # your workspace" handling instead. The curated
+            # user_help_text keeps ProviderUnavailableError from telling a cloud
+            # user to "start Docker".
+            try:
+                token = self._get_access_token(account)
+                self._leased_hosts_cache = self.client.list_hosts(token)
+            except (httpx2.HTTPError, ImbueCloudUnreachableError) as exc:
+                raise ProviderUnavailableError(
+                    self.name,
+                    f"could not reach Imbue Cloud: {exc}",
+                    user_help_text=(
+                        "Check your internet connection and try again. If the problem persists, "
+                        "Imbue Cloud may be temporarily unavailable."
+                    ),
+                ) from exc
             return self._leased_hosts_cache
-        # Prefer deriving the running set from the full-lifecycle listing (one
-        # round-trip covers both); fall back to /hosts on an old connector.
-        workspaces = self._list_workspaces_cached()
-        if workspaces is not None:
-            leased_from_workspaces: list[LeasedHostInfo] = []
-            for workspace in workspaces:
-                if workspace.status != WorkspaceStatus.RUNNING:
-                    continue
-                if workspace.vps_address is None or workspace.ssh_port is None or workspace.container_ssh_port is None:
-                    # Connector invariant violation: a running workspace always
-                    # has placement. Skip it so one bad row cannot take down
-                    # the whole listing, but say so -- silently dropping it
-                    # would make the host vanish from every listing untraced.
-                    logger.warning(
-                        "imbue_cloud[{}]: running workspace {} is missing placement coordinates; skipping it",
-                        self.name,
-                        workspace.host_id,
-                    )
-                    continue
-                leased_from_workspaces.append(leased_info_from_workspace(workspace))
-            self._leased_hosts_cache = leased_from_workspaces
-            return self._leased_hosts_cache
-        account = self._require_account()
-        # Do NOT swallow a discovery failure to an empty list: a transient
-        # connector outage / expired token would then look like "this account
-        # has zero leased hosts", which the discovery layer cannot distinguish
-        # from a real empty result (and which defeats mngr's mark-UNKNOWN-on-
-        # provider-failure safeguard). Let it propagate -- this method already
-        # raises (via _require_account), so callers tolerate it.
-        #
-        # Narrow the propagated type by cause so consumers can tell "the
-        # connector is unreachable" apart from "auth/account problem": a
-        # transport-level failure (connection refused, DNS, timeout -- the
-        # flaky-wifi / connector-down case, whether raised raw by httpx2 or as
-        # the client's typed unreachable error, which also covers the
-        # connector's own auth-upstream-down 503) becomes
-        # ProviderUnavailableError, which recovery UIs treat as "don't bother
-        # restarting, just retry". Any other connector status error
-        # (ImbueCloudConnectorError) or an auth failure (ImbueCloudAuthError)
-        # keeps its own type and falls through to the generic "can't reach
-        # your workspace" handling instead. The curated
-        # user_help_text keeps ProviderUnavailableError from telling a cloud
-        # user to "start Docker".
-        try:
-            token = self._get_access_token(account)
-            self._leased_hosts_cache = self.client.list_hosts(token)
-        except (httpx2.HTTPError, ImbueCloudUnreachableError) as exc:
-            raise ProviderUnavailableError(
-                self.name,
-                f"could not reach Imbue Cloud: {exc}",
-                user_help_text=(
-                    "Check your internet connection and try again. If the problem persists, "
-                    "Imbue Cloud may be temporarily unavailable."
-                ),
-            ) from exc
-        return self._leased_hosts_cache
 
     def discover_hosts(
         self,

@@ -237,9 +237,12 @@ cached route being reused, so a move the comparison did not see still
 re-resolves on the next cycle instead of streaking against a dead endpoint; the
 route stays cached as the comparison's baseline, since a migration usually
 announces itself as exactly this failure before discovery reports the new
-coordinates. A failure of this computer's own end of the tunnel (trust material
-missing on disk, a socket it could not bind) says nothing about the host and
-keeps the route in use.
+coordinates. This happens once per failure episode: the route re-resolved after
+the failure stays in use while the tunnel keeps failing, so the provider's
+listing is not re-read once per agent per cycle, and only a tunnel to the host
+that succeeds again lets a later failure re-resolve it. A failure of this
+computer's own end of the tunnel (trust material missing on disk, a socket it
+could not bind) says nothing about the host and keeps the route in use.
 
 ## Error reporting (Sentry)
 

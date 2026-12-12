@@ -16,6 +16,7 @@ from datetime import timezone
 from pathlib import Path
 from threading import Event
 from threading import Lock
+from threading import Thread
 from typing import Any
 from typing import Final
 from typing import cast
@@ -69,6 +70,7 @@ from imbue.mngr.primitives import parse_published_port_declarations
 from imbue.mngr.providers.host_key_store import HostKeyOrigin
 from imbue.mngr.providers.ssh_utils import add_host_to_known_hosts
 from imbue.mngr.providers.ssh_utils import format_as_known_hosts_address
+from imbue.mngr.utils.polling import wait_for
 from imbue.mngr.utils.testing import FAILED_TURN_END
 from imbue.mngr.utils.testing import FAILED_TURN_END_LINE
 from imbue.mngr.utils.testing import allow_warnings
@@ -886,6 +888,59 @@ def test_list_workspaces_cached_preserves_auth_error() -> None:
 
     with pytest.raises(ImbueCloudAuthError):
         provider._list_workspaces_cached()
+
+
+# this tests: IF 20 threads look a leased host up at once while the listing is unloaded
+# (as the latchkey forward's per-agent route resolutions do after a provider reload)
+# THEN: the connector is asked for the listing once, and every thread gets that answer
+def test_concurrent_lookups_of_an_unloaded_listing_share_one_connector_fetch() -> None:
+    lookup_count = 20
+    workspace = make_workspace_info(WorkspaceStatus.RUNNING)
+    request_count_lock = Lock()
+    request_paths: list[str] = []
+    is_first_request_in = Event()
+    release_first_request = Event()
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        with request_count_lock:
+            request_paths.append(request.url.path)
+        is_first_request_in.set()
+        # Hold the answer back so every lookup arrives while the listing is still unloaded.
+        release_first_request.wait(timeout=10.0)
+        return httpx2.Response(200, json=[workspace.model_dump(mode="json")])
+
+    provider = _WorkspacesDiscoveryProvider.model_construct(
+        name=ProviderInstanceName("imbue-cloud-test"),
+        client=ImbueCloudConnectorClient(
+            base_url=AnyUrl("https://example.com"), transport=httpx2.MockTransport(handler)
+        ),
+    )
+    found_leases: list[LeasedHostInfo | None] = []
+    lookup_lock = Lock()
+    started_lookup_indices: list[int] = []
+
+    def look_up(index: int) -> None:
+        with lookup_lock:
+            started_lookup_indices.append(index)
+        lease = provider._find_leased(HostId(workspace.host_id))
+        with lookup_lock:
+            found_leases.append(lease)
+
+    threads = [Thread(target=look_up, args=(index,)) for index in range(lookup_count)]
+    for thread in threads:
+        thread.start()
+    assert is_first_request_in.wait(timeout=10.0)
+    wait_for(
+        lambda: len(started_lookup_indices) == lookup_count,
+        error_message="not every lookup started before the first fetch answered",
+    )
+    release_first_request.set()
+    for thread in threads:
+        thread.join(timeout=10.0)
+
+    assert request_paths == ["/workspaces"]
+    assert len(found_leases) == lookup_count
+    assert all(lease is not None and lease.host_id == workspace.host_id for lease in found_leases)
 
 
 # Longest a hanging host listing in these tests blocks before giving up on its release,

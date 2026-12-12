@@ -151,6 +151,26 @@ class _ContainerEndpoint(FrozenModel):
         return cls(host=ssh_info.host, port=ssh_info.port)
 
 
+class _RouteStanding(UpperCaseStrEnum):
+    """How far a cached gateway route can be trusted after failures to reach its outer endpoint.
+
+    - ``FRESH``: resolved, and reused every cycle.
+    - ``STALE``: a failure to reach the outer endpoint cast doubt on it. It is not
+      reused (the next cycle re-resolves it) but stays cached, so its endpoints
+      still identify a move of the host and the tunnel to its outer endpoint.
+    - ``REFRESHED_AFTER_FAILURE``: it replaced a stale route, on a provider listing
+      refreshed after the failure, and no tunnel to its outer endpoint has
+      succeeded since. It is reused, and further failures neither mark it stale
+      nor refresh the listing again: the provider has already re-read these
+      coordinates, and a move of the host reaches discovery as a changed
+      container endpoint.
+    """
+
+    FRESH = auto()
+    STALE = auto()
+    REFRESHED_AFTER_FAILURE = auto()
+
+
 class _GatewayRoute(FrozenModel):
     """Successfully-resolved gateway route for one host."""
 
@@ -163,13 +183,9 @@ class _GatewayRoute(FrozenModel):
             "a different endpoint means the workspace was restored onto new coordinates and the route is stale."
         )
     )
-    is_stale: bool = Field(
-        default=False,
-        description=(
-            "Whether a later failure to reach the outer endpoint cast doubt on this resolution. A stale route is "
-            "not reused (the next cycle re-resolves it) but stays cached, so its endpoints still identify a move "
-            "of the host and the tunnel to its outer endpoint."
-        ),
+    standing: _RouteStanding = Field(
+        default=_RouteStanding.FRESH,
+        description="How far the route can be trusted after failures to reach its outer endpoint",
     )
 
 
@@ -486,11 +502,17 @@ class LatchkeyDiscoveryHandler(MutableModel):
     _remote_hosts_lock: threading.Lock = PrivateAttr(default_factory=threading.Lock)
     # Successful route resolutions are reused on every discovery cycle for as
     # long as discovery keeps reporting the container endpoint they were
-    # resolved for (see ``_forget_route_if_host_moved``) and the tunnel to their
-    # outer endpoint keeps working (see ``_mark_gateway_route_stale``). Failures are
+    # resolved for (see ``_forget_route_if_host_moved``); a failure to reach their
+    # outer endpoint re-resolves them once per failure episode (see
+    # ``_mark_gateway_route_stale``). Failures to resolve are
     # deliberately absent so the next cycle retries once a late lease/provider
     # record becomes visible.
     _gateway_route_by_host_id: dict[str, _GatewayRoute] = PrivateAttr(default_factory=dict)
+    # One lock per host, held while its route is resolved, marked stale or
+    # retired by a move, so the agents of a host (each set up on a thread of its
+    # own) share one resolution and one listing refresh. Guarded by
+    # ``_remote_hosts_lock``.
+    _route_resolution_lock_by_host_id: dict[str, threading.Lock] = PrivateAttr(default_factory=dict)
     # host_ids already warned about an unresolvable gateway route, so the warning
     # is emitted once per host rather than on every discovery cycle.
     _unresolved_route_hosts: set[str] = PrivateAttr(default_factory=set)
@@ -730,20 +752,24 @@ class LatchkeyDiscoveryHandler(MutableModel):
             cached = self._gateway_route_by_host_id.get(host_id_str)
         if cached is None or cached.container_endpoint == current_endpoint:
             return
-        self._refresh_provider_listing(host_id, provider_name)
-        with self._remote_hosts_lock:
-            # Only the route compared against is dropped, so a fresh route
-            # another worker cached meanwhile stays, with the provisioning pass
-            # it may already have recorded.
-            is_winner = self._gateway_route_by_host_id.get(host_id_str) is cached
-            if is_winner:
-                del self._gateway_route_by_host_id[host_id_str]
-                self._provisioned_hosts.discard(host_id_str)
-                self._newer_machine_hosts.discard(host_id_str)
-                self._last_announcement_at_by_host_id.pop(host_id_str, None)
-        if not is_winner:
-            # The worker that retired the route also removed its tunnel; doing
-            # it again here could tear down the one it has since dialed.
+        with self._route_resolution_lock(host_id_str):
+            with self._remote_hosts_lock:
+                cached = self._gateway_route_by_host_id.get(host_id_str)
+            if cached is None or cached.container_endpoint == current_endpoint:
+                return
+            self._refresh_provider_listing(host_id, provider_name)
+            with self._remote_hosts_lock:
+                # A tunnel that succeeded meanwhile may have replaced the route
+                # with a copy of another standing, which still describes the old
+                # endpoint; a provider reload may have dropped it.
+                current = self._gateway_route_by_host_id.get(host_id_str)
+                is_route_still_cached = current is not None and current.container_endpoint == cached.container_endpoint
+                if is_route_still_cached:
+                    del self._gateway_route_by_host_id[host_id_str]
+                    self._provisioned_hosts.discard(host_id_str)
+                    self._newer_machine_hosts.discard(host_id_str)
+                    self._last_announcement_at_by_host_id.pop(host_id_str, None)
+        if not is_route_still_cached:
             return
         logger.info(
             "Detected host {} moving from {}:{} to {}:{}; re-resolving its latchkey gateway route{}",
@@ -766,27 +792,42 @@ class LatchkeyDiscoveryHandler(MutableModel):
                 host_id,
             )
 
-    def _mark_gateway_route_stale(self, host_id: HostId, provider_name: str) -> None:
+    def _mark_gateway_route_stale(self, host_id: HostId, provider_name: str, outer_ssh_info: RemoteSSHInfo) -> None:
         """Mark a host's cached route stale so the next cycle re-resolves it, on a refreshed provider listing.
 
         The route stays cached rather than being deleted: it is the baseline
         ``_forget_route_if_host_moved`` compares against, and a move often
         announces itself as exactly this failure first (the old VM stops
         answering before discovery reports the new coordinates).
+
+        A failure episode refreshes the listing once: a route re-resolved after
+        it is not marked again until a tunnel through it succeeds. Every agent
+        of a host tries the tunnel, so marking on each failure would re-list the
+        provider's hosts once per agent per cycle. Only a failure to reach the
+        route's own outer endpoint counts: a worker still dialing the endpoint
+        of a route since replaced says nothing about the one now cached.
         """
         host_id_str = str(host_id)
+        with self._route_resolution_lock(host_id_str):
+            with self._remote_hosts_lock:
+                cached = self._gateway_route_by_host_id.get(host_id_str)
+            if (
+                cached is None
+                or cached.standing is not _RouteStanding.FRESH
+                or cached.outer_ssh_info != outer_ssh_info
+            ):
+                return
+            self._refresh_provider_listing(host_id, provider_name)
+            with self._remote_hosts_lock:
+                # A provider reload may have dropped the route meanwhile; it is not put back.
+                if self._gateway_route_by_host_id.get(host_id_str) is cached:
+                    self._gateway_route_by_host_id[host_id_str] = cached.model_copy_update(
+                        to_update(cached.field_ref().standing, _RouteStanding.STALE)
+                    )
+
+    def _route_resolution_lock(self, host_id_str: str) -> threading.Lock:
         with self._remote_hosts_lock:
-            cached = self._gateway_route_by_host_id.get(host_id_str)
-        if cached is None or cached.is_stale:
-            return
-        self._refresh_provider_listing(host_id, provider_name)
-        with self._remote_hosts_lock:
-            # Only the route that failed is marked, so a fresh route another
-            # worker cached meanwhile stays.
-            if self._gateway_route_by_host_id.get(host_id_str) is cached:
-                self._gateway_route_by_host_id[host_id_str] = cached.model_copy_update(
-                    to_update(cached.field_ref().is_stale, True)
-                )
+            return self._route_resolution_lock_by_host_id.setdefault(host_id_str, threading.Lock())
 
     def _refresh_provider_listing(self, host_id: HostId, provider_name: str) -> None:
         """Make the provider re-read its host listing before a host's route is retired.
@@ -910,10 +951,11 @@ class LatchkeyDiscoveryHandler(MutableModel):
         A failure to reach the outer endpoint also marks the host's cached
         route stale, so the next cycle asks the provider for the host's
         coordinates afresh instead of retrying an endpoint that may no longer
-        exist. A failure of this device's own end
-        (``_is_local_tunnel_setup_failure``) keeps the route: it says nothing
-        about where the host is, and it persists, so re-resolving would re-list
-        the provider's hosts every cycle.
+        exist. That happens once per failure episode, which a tunnel that
+        succeeds ends (``_mark_gateway_route_stale``). A failure of this
+        device's own end (``_is_local_tunnel_setup_failure``) keeps the
+        route: it says nothing about where the host is, and it persists, so
+        re-resolving would re-list the provider's hosts every cycle.
         """
         try:
             device_port = self.tunnel_manager.setup_reverse_tunnel(
@@ -924,7 +966,7 @@ class LatchkeyDiscoveryHandler(MutableModel):
             )
         except (SSHTunnelError, OSError, paramiko.SSHException) as e:
             if not _is_local_tunnel_setup_failure(e):
-                self._mark_gateway_route_stale(host_id, provider_name)
+                self._mark_gateway_route_stale(host_id, provider_name, outer_ssh_info)
             self._record_wiring_step_failure(
                 host_id,
                 _RemoteWiringStep.DESKTOP_TO_VPS_TUNNEL,
@@ -934,6 +976,17 @@ class LatchkeyDiscoveryHandler(MutableModel):
             )
             return None
         self._record_wiring_step_success(host_id, _RemoteWiringStep.DESKTOP_TO_VPS_TUNNEL)
+        with self._remote_hosts_lock:
+            # The failure episode is over, so the next failure may refresh the listing again.
+            cached = self._gateway_route_by_host_id.get(str(host_id))
+            if (
+                cached is not None
+                and cached.standing is _RouteStanding.REFRESHED_AFTER_FAILURE
+                and cached.outer_ssh_info == outer_ssh_info
+            ):
+                self._gateway_route_by_host_id[str(host_id)] = cached.model_copy_update(
+                    to_update(cached.field_ref().standing, _RouteStanding.FRESH)
+                )
         return device_port
 
     def _is_provisioned(self, host_id: HostId) -> bool:
@@ -1368,10 +1421,11 @@ class LatchkeyDiscoveryHandler(MutableModel):
         Returns ``None`` when the answer is not knowable *yet*; that is never
         cached, so the next discovery cycle retries. Only answers derived from an
         opened outer host are cached, since those hold for as long as the host
-        stays at the container endpoint ``ssh_info`` names and its outer keeps
-        answering (a route a tunnel failure marked stale is re-resolved too): the
-        provider has no outer at all (modal, local, ssh, docker-over-tcp), its
-        outer is this very machine, or it is a genuinely remote VPS.
+        stays at the container endpoint ``ssh_info`` names (a failure to reach
+        its outer re-resolves it once per failure episode, see
+        ``_mark_gateway_route_stale``): the provider has no outer at all
+        (modal, local, ssh, docker-over-tcp), its outer is this very machine,
+        or it is a genuinely remote VPS.
 
         Deliberately *not* keyed off the cheap ``outer_host_id_for`` pre-check:
         that returns ``None`` both for "this provider has no outer" and for "the
@@ -1386,44 +1440,54 @@ class LatchkeyDiscoveryHandler(MutableModel):
         host_id_str = str(host_id)
         with self._remote_hosts_lock:
             cached = self._gateway_route_by_host_id.get(host_id_str)
-        if cached is not None and not cached.is_stale:
+        if cached is not None and cached.standing is not _RouteStanding.STALE:
             return cached
 
-        try:
-            provider = self._provider_for_route(provider_name)
+        with self._route_resolution_lock(host_id_str):
+            with self._remote_hosts_lock:
+                cached = self._gateway_route_by_host_id.get(host_id_str)
+            if cached is not None and cached.standing is not _RouteStanding.STALE:
+                return cached
+
             try:
-                route = self._resolve_route_via_provider(provider, host_id, ssh_info)
-            except HostNotFoundError:
-                # This supervisor holds one long-lived provider instance, and
-                # some providers cache their whole host/lease listing on it with
-                # no expiry (e.g. imbue_cloud's ``_leased_hosts_cache``). A host
-                # leased *after* that listing was taken is then permanently
-                # invisible: every new host would fall back to the desktop
-                # gateway (and never get a VPS gateway) until the app restarts.
-                # So treat "not found" as "our listing may be older than this
-                # host" and look again on fresh data.
+                provider = self._provider_for_route(provider_name)
+                try:
+                    route = self._resolve_route_via_provider(provider, host_id, ssh_info)
+                except HostNotFoundError:
+                    # This supervisor holds one long-lived provider instance, and
+                    # some providers cache their whole host/lease listing on it with
+                    # no expiry (e.g. imbue_cloud's ``_leased_hosts_cache``). A host
+                    # leased *after* that listing was taken is then permanently
+                    # invisible: every new host would fall back to the desktop
+                    # gateway (and never get a VPS gateway) until the app restarts.
+                    # So treat "not found" as "our listing may be older than this
+                    # host" and look again on fresh data.
+                    logger.debug(
+                        "Host {} not in provider {}'s cached listing; refreshing it and retrying",
+                        host_id,
+                        provider_name,
+                    )
+                    provider.reset_caches()
+                    route = self._resolve_route_via_provider(provider, host_id, ssh_info)
+                if route is None:
+                    return None
+            except (MngrError, OSError) as e:
                 logger.debug(
-                    "Host {} not in provider {}'s cached listing; refreshing it and retrying",
+                    "Could not resolve latchkey gateway route for host {} via provider {}: {}",
                     host_id,
                     provider_name,
+                    e,
                 )
-                provider.reset_caches()
-                route = self._resolve_route_via_provider(provider, host_id, ssh_info)
-            if route is None:
                 return None
-        except (MngrError, OSError) as e:
-            logger.debug(
-                "Could not resolve latchkey gateway route for host {} via provider {}: {}",
-                host_id,
-                provider_name,
-                e,
-            )
-            return None
 
-        with self._remote_hosts_lock:
-            self._gateway_route_by_host_id[host_id_str] = route
-            self._unresolved_route_hosts.discard(host_id_str)
-        return route
+            if cached is not None and cached.standing is _RouteStanding.STALE:
+                route = route.model_copy_update(
+                    to_update(route.field_ref().standing, _RouteStanding.REFRESHED_AFTER_FAILURE)
+                )
+            with self._remote_hosts_lock:
+                self._gateway_route_by_host_id[host_id_str] = route
+                self._unresolved_route_hosts.discard(host_id_str)
+            return route
 
     def _provider_for_route(self, provider_name: str) -> ProviderInstanceInterface:
         """Return the provider instance route resolution should ask (a seam for tests)."""
@@ -1453,7 +1517,7 @@ class LatchkeyDiscoveryHandler(MutableModel):
             )
 
     def reload_provider_config(self) -> None:
-        """Re-read the provider set from settings and forget cached route resolutions.
+        """Re-read the provider set from settings; if it changed, adopt it and forget cached route resolutions.
 
         The supervisor loads its :class:`MngrContext` once, at startup, and every
         route resolution goes through ``get_provider_instance`` against that
@@ -1470,10 +1534,15 @@ class LatchkeyDiscoveryHandler(MutableModel):
         overrides are applied *after* ``load_config`` and would otherwise be
         silently dropped here. A failed reload leaves the current provider set in
         place: a stale provider set still serves every workspace that was already
-        resolvable.
+        resolvable, and so does a reload that finds the provider set unchanged.
         """
         providers = self._load_provider_instance_configs()
         if providers is None:
+            return
+        if providers == dict(self.mngr_ctx.config.providers):
+            # Replacing an unchanged provider set would only throw away its listings
+            # and every resolved route for the next snapshot to rebuild.
+            logger.debug("Provider set unchanged on reload; keeping the providers and their resolved routes")
             return
         config = self.mngr_ctx.config.model_copy_update(
             to_update(self.mngr_ctx.config.field_ref().providers, providers)

@@ -115,6 +115,7 @@ from imbue.mngr_latchkey.discovery import _ContainerEndpoint
 from imbue.mngr_latchkey.discovery import _GatewayRoute
 from imbue.mngr_latchkey.discovery import _ObservedHostState
 from imbue.mngr_latchkey.discovery import _RemoteWiringStep
+from imbue.mngr_latchkey.discovery import _RouteStanding
 from imbue.mngr_latchkey.discovery import _TransientFailureStreak
 from imbue.mngr_latchkey.discovery import _TransientFailureStreakKey
 from imbue.mngr_latchkey.discovery import _describe_connect_errors
@@ -1751,13 +1752,24 @@ class _StubOuterHost(MutableModel):
 
 
 class _StubProviderHandler(_ProvisionRecordingHandler):
-    """Recording handler that resolves routes through a single stub provider."""
+    """Recording handler that resolves routes through a single stub provider.
+
+    Counts the workers that have asked for a host's route-resolution lock, so a
+    test can wait until every worker it fired is at the lock.
+    """
 
     provider: _StubProvider = Field(description="The stub provider every lookup returns")
+    _route_lock_request_count: int = PrivateAttr(default=0)
+    _route_lock_request_count_lock: threading.Lock = PrivateAttr(default_factory=threading.Lock)
 
     def _provider_for_route(self, provider_name: str) -> ProviderInstanceInterface:
         del provider_name
         return cast(ProviderInstanceInterface, self.provider)
+
+    def _route_resolution_lock(self, host_id_str: str) -> threading.Lock:
+        with self._route_lock_request_count_lock:
+            self._route_lock_request_count += 1
+        return super()._route_resolution_lock(host_id_str)
 
 
 def test_discovery_refreshes_a_stale_provider_listing_before_giving_up(
@@ -1977,10 +1989,25 @@ def _relocatable_handler(
     Workers are awaited by the test inside the block, so the gateway is stopped
     before the CG exits and joins them.
     """
+    provider = _StubProvider(outer_ssh_info=_VPS_OUTER_SSH_INFO)
+    with _running_stub_provider_handler(
+        tmp_path, temp_mngr_ctx, tunnel_manager, signed_listener_port=signed_listener_port, provider=provider
+    ) as (handler, host_side_port):
+        yield handler, provider, host_side_port
+
+
+@contextmanager
+def _running_stub_provider_handler(
+    tmp_path: Path,
+    temp_mngr_ctx: MngrContext,
+    tunnel_manager: SSHTunnelManager,
+    signed_listener_port: int | None,
+    provider: _StubProvider,
+) -> Generator[tuple[_StubProviderHandler, int], None, None]:
+    """A running gateway plus a handler resolving through ``provider``; yields the host-side port too."""
     fake_binary = _make_fake_latchkey_binary(tmp_path)
     manager = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(fake_binary))
     manager.initialize()
-    provider = _StubProvider(outer_ssh_info=_VPS_OUTER_SSH_INFO)
     with ConcurrencyGroup(name=f"test-{uuid4().hex}") as cg:
         handler = _StubProviderHandler(
             latchkey=manager,
@@ -1992,7 +2019,7 @@ def _relocatable_handler(
             signed_listener_port=signed_listener_port,
         )
         try:
-            yield handler, provider, manager.start_gateway(cg)
+            yield handler, manager.start_gateway(cg)
         finally:
             manager.stop_gateway()
 
@@ -2107,7 +2134,7 @@ def test_outer_tunnel_failure_marks_the_cached_route_stale_so_the_next_cycle_re_
         handler._run_remote_setup(agent_id, host_id, _CONTAINER_SSH_INFO, "imbue_cloud", host_side_port)
 
     # The failed cycle marked the route stale and refreshed the provider's listing.
-    assert routes_after_failure[str(host_id)].is_stale
+    assert routes_after_failure[str(host_id)].standing is _RouteStanding.STALE
     assert reset_count_after_failure == 1
     # The next cycle re-resolved (one more outer open), cached the fresh route
     # and wired the tunnel.
@@ -2258,7 +2285,7 @@ def test_a_move_reported_after_an_outer_tunnel_failure_is_still_followed(
     assert route_after_failure == _GatewayRoute(
         outer_ssh_info=_VPS_OUTER_SSH_INFO,
         container_endpoint=_ContainerEndpoint.from_ssh_info(_CONTAINER_SSH_INFO),
-        is_stale=True,
+        standing=_RouteStanding.STALE,
     )
     # The move was recognized against the stale route: one fresh provisioning
     # pass, and the tunnel to the old outer endpoint removed by its exact key.
@@ -2269,6 +2296,305 @@ def test_a_move_reported_after_an_outer_tunnel_failure_is_still_followed(
         outer_ssh_info=_MOVED_VPS_OUTER_SSH_INFO,
         container_endpoint=_ContainerEndpoint.from_ssh_info(_MOVED_CONTAINER_SSH_INFO),
     )
+
+
+# this tests: IF a host whose route was re-resolved after a tunnel failure moves, and another agent's tunnel
+# to the old outer endpoint succeeds while the move refreshes the provider's listing
+# THEN: the move is still followed on that cycle (route retired and re-resolved, old tunnel removed)
+def test_a_move_is_followed_when_a_tunnel_succeeds_while_the_listing_is_refreshed(
+    tmp_path: Path, temp_mngr_ctx: MngrContext
+) -> None:
+    tunnel_manager = _ConfigurableFailureTunnelManager()
+    agent_id = AgentId()
+    other_agent_id = AgentId()
+    host_id = HostId()
+    with _relocatable_handler(tmp_path, temp_mngr_ctx, tunnel_manager, signed_listener_port=None) as (
+        handler,
+        provider,
+        host_side_port,
+    ):
+        tunnel_manager._error_to_raise = SSHTunnelError("Unable to connect to port 22", SSHTunnelPhase.HOST_CONNECT)
+        handler._run_remote_setup(agent_id, host_id, _CONTAINER_SSH_INFO, "imbue_cloud", host_side_port)
+        _wait_for_provisioning_passes(handler, 1)
+        handler._run_remote_setup(agent_id, host_id, _CONTAINER_SSH_INFO, "imbue_cloud", host_side_port)
+        standing_before_move = handler._gateway_route_by_host_id[str(host_id)].standing
+        tunnel_manager._error_to_raise = None
+
+        def succeed_other_agents_tunnel() -> None:
+            handler._setup_desktop_gateway_reachability_on_vps(
+                other_agent_id, host_id, _VPS_OUTER_SSH_INFO, host_side_port, "imbue_cloud"
+            )
+
+        provider._on_reset = succeed_other_agents_tunnel
+        provider.outer_ssh_info = _MOVED_VPS_OUTER_SSH_INFO
+        handler._run_remote_setup(agent_id, host_id, _MOVED_CONTAINER_SSH_INFO, "imbue_cloud", host_side_port)
+        _wait_for_provisioning_passes(handler, 2)
+
+    assert standing_before_move is _RouteStanding.REFRESHED_AFTER_FAILURE
+    assert (_VPS_OUTER_SSH_INFO, host_side_port) in tunnel_manager._removed_endpoints
+    assert handler._gateway_route_by_host_id[str(host_id)] == _GatewayRoute(
+        outer_ssh_info=_MOVED_VPS_OUTER_SSH_INFO,
+        container_endpoint=_ContainerEndpoint.from_ssh_info(_MOVED_CONTAINER_SSH_INFO),
+    )
+
+
+# this tests: IF a host's desktop->VPS tunnel fails for every one of its 5 agents, two cycles running
+# THEN: the provider's listing is refreshed once for the whole failure episode, not once per agent,
+# and a tunnel that succeeds again lets the next failure refresh it once more
+def test_a_failing_outer_tunnel_refreshes_the_provider_listing_once_per_failure_episode(
+    tmp_path: Path, temp_mngr_ctx: MngrContext
+) -> None:
+    tunnel_manager = _ConfigurableFailureTunnelManager()
+    tunnel_failure = SSHTunnelError("Error reading SSH protocol banner", SSHTunnelPhase.HOST_CONNECT)
+    tunnel_manager._error_to_raise = tunnel_failure
+    host_id = HostId()
+    agent_ids = [AgentId() for _ in range(5)]
+    with _relocatable_handler(tmp_path, temp_mngr_ctx, tunnel_manager, signed_listener_port=None) as (
+        handler,
+        provider,
+        host_side_port,
+    ):
+        handler._run_remote_setup(agent_ids[0], host_id, _CONTAINER_SSH_INFO, "imbue_cloud", host_side_port)
+        _wait_for_provisioning_passes(handler, 1)
+        for _cycle in range(2):
+            for agent_id in agent_ids:
+                handler._run_remote_setup(agent_id, host_id, _CONTAINER_SSH_INFO, "imbue_cloud", host_side_port)
+        reset_count_during_the_episode = provider._reset_count
+
+        tunnel_manager._error_to_raise = None
+        handler._run_remote_setup(agent_ids[0], host_id, _CONTAINER_SSH_INFO, "imbue_cloud", host_side_port)
+        tunnel_manager._error_to_raise = tunnel_failure
+        handler._run_remote_setup(agent_ids[0], host_id, _CONTAINER_SSH_INFO, "imbue_cloud", host_side_port)
+
+    assert reset_count_during_the_episode == 1
+    assert provider._reset_count == 2
+    assert handler._gateway_route_by_host_id[str(host_id)].standing is _RouteStanding.STALE
+
+
+# this tests: IF a host's route was re-resolved after a tunnel failure, and a worker still holding an older
+# route succeeds a tunnel to an outer endpoint other than the re-resolved route's
+# THEN: the failure episode does not end; only a tunnel to the route's own outer endpoint ends it
+def test_only_a_tunnel_to_the_routes_own_outer_endpoint_ends_its_failure_episode(
+    tmp_path: Path, temp_mngr_ctx: MngrContext
+) -> None:
+    tunnel_manager = _ConfigurableFailureTunnelManager()
+    agent_id = AgentId()
+    host_id = HostId()
+    with _relocatable_handler(tmp_path, temp_mngr_ctx, tunnel_manager, signed_listener_port=None) as (
+        handler,
+        _provider,
+        host_side_port,
+    ):
+        tunnel_manager._error_to_raise = SSHTunnelError("Unable to connect to port 22", SSHTunnelPhase.HOST_CONNECT)
+        handler._run_remote_setup(agent_id, host_id, _CONTAINER_SSH_INFO, "imbue_cloud", host_side_port)
+        _wait_for_provisioning_passes(handler, 1)
+        handler._run_remote_setup(agent_id, host_id, _CONTAINER_SSH_INFO, "imbue_cloud", host_side_port)
+        tunnel_manager._error_to_raise = None
+
+        handler._setup_desktop_gateway_reachability_on_vps(
+            agent_id, host_id, _MOVED_VPS_OUTER_SSH_INFO, host_side_port, "imbue_cloud"
+        )
+        standing_after_other_endpoint = handler._gateway_route_by_host_id[str(host_id)].standing
+        handler._setup_desktop_gateway_reachability_on_vps(
+            agent_id, host_id, _VPS_OUTER_SSH_INFO, host_side_port, "imbue_cloud"
+        )
+
+    assert standing_after_other_endpoint is _RouteStanding.REFRESHED_AFTER_FAILURE
+    assert handler._gateway_route_by_host_id[str(host_id)].standing is _RouteStanding.FRESH
+
+
+# this tests: IF a worker still holding an older route fails a tunnel to an outer endpoint other than the
+# cached route's
+# THEN: the cached route stays in use and the provider's listing is not refreshed; only a failure to reach
+# the route's own outer endpoint marks it stale
+def test_only_a_tunnel_failure_at_the_routes_own_outer_endpoint_marks_it_stale(
+    tmp_path: Path, temp_mngr_ctx: MngrContext
+) -> None:
+    tunnel_manager = _ConfigurableFailureTunnelManager()
+    agent_id = AgentId()
+    host_id = HostId()
+    with _relocatable_handler(tmp_path, temp_mngr_ctx, tunnel_manager, signed_listener_port=None) as (
+        handler,
+        provider,
+        host_side_port,
+    ):
+        handler._run_remote_setup(agent_id, host_id, _CONTAINER_SSH_INFO, "imbue_cloud", host_side_port)
+        _wait_for_provisioning_passes(handler, 1)
+        tunnel_manager._error_to_raise = SSHTunnelError("Unable to connect to port 22", SSHTunnelPhase.HOST_CONNECT)
+
+        handler._setup_desktop_gateway_reachability_on_vps(
+            agent_id, host_id, _MOVED_VPS_OUTER_SSH_INFO, host_side_port, "imbue_cloud"
+        )
+        standing_after_other_endpoint = handler._gateway_route_by_host_id[str(host_id)].standing
+        reset_count_after_other_endpoint = provider._reset_count
+        handler._setup_desktop_gateway_reachability_on_vps(
+            agent_id, host_id, _VPS_OUTER_SSH_INFO, host_side_port, "imbue_cloud"
+        )
+
+    assert standing_after_other_endpoint is _RouteStanding.FRESH
+    assert reset_count_after_other_endpoint == 0
+    assert handler._gateway_route_by_host_id[str(host_id)].standing is _RouteStanding.STALE
+    assert provider._reset_count == 1
+
+
+def _wait_for_route_lock_requests(handler: _StubProviderHandler, expected_count: int) -> None:
+    wait_for(
+        lambda: handler._route_lock_request_count >= expected_count,
+        error_message=f"fewer than {expected_count} workers reached the host's route-resolution lock",
+    )
+
+
+@contextmanager
+def _first_listing_reset_held(handler: _StubProviderHandler, worker_count: int) -> Generator[None, None, None]:
+    """Hold the provider's first listing reset until the ``worker_count`` workers the block fires are at the host's lock."""
+    is_first_reset_in = threading.Event()
+    release_reset = threading.Event()
+
+    def hold_reset() -> None:
+        is_first_reset_in.set()
+        release_reset.wait(timeout=10.0)
+
+    route_lock_requests_before = handler._route_lock_request_count
+    handler.provider._on_reset = hold_reset
+    try:
+        yield
+        assert is_first_reset_in.wait(timeout=10.0)
+        _wait_for_route_lock_requests(handler, route_lock_requests_before + worker_count)
+    finally:
+        release_reset.set()
+
+
+# this tests: IF every agent of a host fails its desktop->VPS tunnel at once (each on a worker thread of its own)
+# THEN: the provider's listing is refreshed once, not once per agent
+def test_agents_of_one_host_failing_their_outer_tunnel_at_once_refresh_the_provider_listing_once(
+    tmp_path: Path, temp_mngr_ctx: MngrContext
+) -> None:
+    tunnel_manager = _ConfigurableFailureTunnelManager()
+    host_id = HostId()
+    agent_ids = [AgentId() for _ in range(5)]
+    with _relocatable_handler(tmp_path, temp_mngr_ctx, tunnel_manager, signed_listener_port=None) as (
+        handler,
+        provider,
+        host_side_port,
+    ):
+        handler._run_remote_setup(agent_ids[0], host_id, _CONTAINER_SSH_INFO, "imbue_cloud", host_side_port)
+        _wait_for_provisioning_passes(handler, 1)
+        tunnel_manager._error_to_raise = SSHTunnelError(
+            "Error reading SSH protocol banner", SSHTunnelPhase.HOST_CONNECT
+        )
+        with _first_listing_reset_held(handler, len(agent_ids)):
+            for agent_id in agent_ids:
+                handler(agent_id, host_id, _CONTAINER_SSH_INFO, "imbue_cloud", HostState.RUNNING)
+        wait_for(lambda: not handler._pending_remote_agents, error_message="agent setups never finished")
+
+    assert provider._reset_count == 1
+    assert handler._gateway_route_by_host_id[str(host_id)].standing is _RouteStanding.STALE
+
+
+# this tests: IF every agent of a host reports the host's new container endpoint at once (each on a worker
+# thread of its own) after the host moved
+# THEN: the provider's listing is refreshed once, not once per agent, and the route follows the move
+def test_agents_of_one_host_reporting_its_move_at_once_refresh_the_provider_listing_once(
+    tmp_path: Path, temp_mngr_ctx: MngrContext
+) -> None:
+    tunnel_manager = _RecordingTunnelManager()
+    host_id = HostId()
+    agent_ids = [AgentId() for _ in range(5)]
+    with _relocatable_handler(tmp_path, temp_mngr_ctx, tunnel_manager, signed_listener_port=None) as (
+        handler,
+        provider,
+        host_side_port,
+    ):
+        handler._run_remote_setup(agent_ids[0], host_id, _CONTAINER_SSH_INFO, "imbue_cloud", host_side_port)
+        _wait_for_provisioning_passes(handler, 1)
+        provider.outer_ssh_info = _MOVED_VPS_OUTER_SSH_INFO
+        with _first_listing_reset_held(handler, len(agent_ids)):
+            for agent_id in agent_ids:
+                handler(agent_id, host_id, _MOVED_CONTAINER_SSH_INFO, "imbue_cloud", HostState.RUNNING)
+        _wait_for_provisioning_passes(handler, 2)
+        wait_for(lambda: not handler._pending_remote_agents, error_message="agent setups never finished")
+
+    assert provider._reset_count == 1
+    assert handler._gateway_route_by_host_id[str(host_id)].outer_ssh_info == _MOVED_VPS_OUTER_SSH_INFO
+
+
+class _GatedListingProvider(_StubProvider):
+    """Stub provider whose outer lookups wait until the test opens the gate, as lookups on an unloaded listing wait."""
+
+    _gate: threading.Event = PrivateAttr(default_factory=threading.Event)
+    _open_count_lock: threading.Lock = PrivateAttr(default_factory=threading.Lock)
+
+    @contextmanager
+    def outer_host_for(self, host_id: HostId) -> Generator[OuterHostInterface | None, None, None]:
+        del host_id
+        with self._open_count_lock:
+            self._outer_host_open_count += 1
+        self._gate.wait(timeout=10.0)
+        yield cast(OuterHostInterface, _StubOuterHost(ssh_connection_info=self.outer_ssh_info))
+
+
+# this tests: IF 26 agents of one host are discovered at once with no route cached for it
+# (each set up on a worker thread of its own, as after a provider reload)
+# THEN: the provider is asked for the host's route once, and every agent's worker reuses it
+def test_agents_of_one_host_discovered_at_once_share_one_route_resolution(
+    tmp_path: Path, temp_mngr_ctx: MngrContext
+) -> None:
+    provider = _GatedListingProvider(outer_ssh_info=_VPS_OUTER_SSH_INFO)
+    host_id = HostId()
+    agent_ids = [AgentId() for _ in range(26)]
+    with _running_stub_provider_handler(
+        tmp_path, temp_mngr_ctx, _RecordingTunnelManager(), signed_listener_port=None, provider=provider
+    ) as (handler, _host_side_port):
+        for agent_id in agent_ids:
+            handler(agent_id, host_id, _CONTAINER_SSH_INFO, "imbue_cloud", HostState.RUNNING)
+        _wait_for_route_lock_requests(handler, len(agent_ids))
+        provider._gate.set()
+        _wait_for_provisioning_passes(handler, 1)
+        wait_for(lambda: not handler._pending_remote_agents, error_message="agent setups never finished")
+
+    assert provider._outer_host_open_count == 1
+    assert handler._gateway_route_by_host_id[str(host_id)].outer_ssh_info == _VPS_OUTER_SSH_INFO
+
+
+def test_reload_provider_config_keeps_the_providers_and_routes_when_the_provider_set_is_unchanged(
+    tmp_path: Path,
+    temp_host_dir: Path,
+    temp_git_repo: Path,
+    temp_mngr_ctx: MngrContext,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refresh that changes no provider (a session refreshed, SSH material synced) costs no re-resolution.
+
+    Replacing the providers would empty their listings and every cached route,
+    so the next snapshot would ask the connector again for every host.
+    """
+    monkeypatch.chdir(temp_git_repo)
+    (get_or_create_profile_dir(temp_host_dir) / "settings.toml").write_text(
+        f'is_allowed_in_pytest = true\n[providers."cloud-{uuid4().hex}"]\nbackend = "local"\n'
+    )
+    fake_binary = _make_fake_latchkey_binary(tmp_path)
+    manager = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(fake_binary))
+    provider = _StubProvider(outer_ssh_info=_VPS_OUTER_SSH_INFO)
+    host_id = HostId()
+    with ConcurrencyGroup(name=f"test-{uuid4().hex}") as cg:
+        handler = _StubProviderHandler(
+            latchkey=manager,
+            tunnel_manager=_RecordingTunnelManager(),
+            concurrency_group=cg,
+            mngr_ctx=temp_mngr_ctx,
+            device=_DEVICE,
+            provider=provider,
+        )
+        # The first reload adopts the provider set settings hold, as the forward's startup load did.
+        handler.reload_provider_config()
+        route = handler._resolve_gateway_route(host_id, "imbue_cloud", _CONTAINER_SSH_INFO)
+        ctx_before_reload = handler.mngr_ctx
+
+        handler.reload_provider_config()
+
+        assert handler._resolve_gateway_route(host_id, "imbue_cloud", _CONTAINER_SSH_INFO) == route
+    assert handler.mngr_ctx is ctx_before_reload
+    assert provider._outer_host_open_count == 1
 
 
 class _RetryingProvisionRecordingHandler(_FixedVpsRouteHandler):
