@@ -45,6 +45,10 @@ REPO_ROOT: Path = Path(__file__).resolve().parent.parent.parent.parent
 MODAL_APP_CLEANUP_TIMEOUT_SECONDS: Final[int] = 30
 MODAL_APP_CLEANUP_RESERVE_SECONDS: Final[int] = 2 * MODAL_APP_CLEANUP_TIMEOUT_SECONDS
 
+REMOVE_TEST_TRIGGER_TIMEOUT_SECONDS: Final[int] = 60
+
+TEST_TRIGGER_SCHEDULE_CRON: Final[str] = "0 3 * * *"
+
 _KILLED_PROCESS_EXIT_WAIT_SECONDS: Final[float] = 10.0
 
 
@@ -277,7 +281,7 @@ def remove_test_trigger(
                 *disable_args,
             ],
             env=env,
-            timeout_seconds=60,
+            timeout_seconds=REMOVE_TEST_TRIGGER_TIMEOUT_SECONDS,
             cwd=None,
         )
     except subprocess.TimeoutExpired:
@@ -316,7 +320,7 @@ def deploy_test_trigger(
             "--args",
             args,
             "--schedule",
-            "0 3 * * *",
+            TEST_TRIGGER_SCHEDULE_CRON,
             "--provider",
             provider,
             "--no-auto-merge",
