@@ -1,6 +1,6 @@
 Feature: The workspace switcher
   The trail's control that names the workspace on screen and opens a menu of what the window could show.
-  The menu lists every choice, what is on screen among them: that row is marked, and choosing it only closes the menu.
+  The menu lists every choice, what is on screen among them: that row is marked, and choosing it only closes the menu while the window shows the whole of it.
 
   @menu-sections
   Scenario: The menu lists the account's workspaces, then what is shared with it
@@ -61,10 +61,16 @@ Feature: The workspace switcher
 
   @choosing-the-row-on-screen
   Scenario: Choosing the row of what is on screen only closes the menu
-    Given the workspace switcher's menu is open in a window showing a workspace
+    Given the workspace switcher's menu is open in a window showing the whole of a workspace
     When the user chooses that workspace's row
     Then the menu closes
     And the window keeps showing the workspace, which is not loaded again
+
+  @choosing-a-workspace-open-on-an-app
+  Scenario: Choosing the row of a shared workspace open on one of its apps shows the whole workspace
+    Given the workspace switcher's menu is open in a window showing "harbor", a workspace Sam Okafor shared with the account, open on its app "Notes"
+    When the user chooses the row of "harbor"
+    Then the menu closes and the window shows the whole of "harbor", opened as a guest
 
   @menu-leaves-out
   Scenario Outline: The menu leaves out what the account has not accepted
@@ -220,11 +226,11 @@ Feature: The workspace switcher
     Examples:
       | highlight               | opened                                                                                                                                                   |
       | a row is highlighted    | that row                                                                                                                                                 |
-      | no row is highlighted   | the first row that can be chosen and is not on screen: of the account's own workspaces, else of the workspaces shared with it, else of the apps shared   |
+      | no row is highlighted   | the first row whose choice changes what is on screen: of the account's own workspaces, else of the workspaces shared with it, else of the apps shared    |
 
   @enter-with-only-the-row-on-screen
   Scenario: Enter closes the menu when the search leaves only the row of what is on screen
-    Given the workspace switcher's menu is open in a window showing a workspace, with no row highlighted
+    Given the workspace switcher's menu is open in a window showing the whole of a workspace, with no row highlighted
     When the user types that workspace's name, which no other row matches, and presses Enter
     Then the menu closes and the window keeps showing the workspace
 

@@ -1318,8 +1318,7 @@ export const LandingPage: m.ClosureComponent = () => {
   function inviteCard(entry: UiWorkspaceEntry): m.Children {
     if (!isSharedEntry(entry)) return null;
     const share = entry.share;
-    // A workspace invitation stays a workspace even when one of its apps is granted in its own right.
-    const firstApp = isWorkspaceShare(share) ? null : (sharedAppsOf(entry)[0] ?? null);
+    const firstApp = sharedAppsOf(entry)[0] ?? null;
     const isDeclined = share.status === "declined";
     const isBusy = state.sharedBusyKeys.has(share.share_key);
     const target = primaryTarget(share);

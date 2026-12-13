@@ -17,6 +17,7 @@ import {
   namedSharedOwner,
   required,
   secondAccountEntry,
+  sharedAppTarget,
   sharedWorkspace,
   sharedWorkspaceEntry,
   thirdAccountEntry,
@@ -226,20 +227,30 @@ describe("trailWorkspaceFor", () => {
     });
   });
 
-  it("names the app a workspace share's frame was opened on, and the workspace again once it is back on the shell", () => {
+  it("names the app an app share's frame shows, among the share's apps", () => {
+    const crm = sharedAppTarget("crm", "CRM");
+    const appShare = sharedWorkspaceEntry({ status: "accepted", owner: SAM, targets: [NOTES_TARGET, crm] });
+    const shell = shellWith([appShare]);
+    expect(trailWorkspaceFor(shell, appShare.id)).toMatchObject({ name: "Notes", isSharedApp: true });
+
+    shell.stores.workspaces.chooseSharedLink(appShare.id, required(crm.link ?? undefined), null);
+    expect(trailWorkspaceFor(shell, appShare.id)).toMatchObject({ name: "CRM", owner: "Sam Okafor", isSharedApp: true });
+  });
+
+  it("names a workspace shared whole as the workspace while its frame shows one of its apps, even one also shared on its own", () => {
     const share = sharedWorkspaceEntry({
       status: "accepted",
       owner: SAM,
       targets: [SHELL_TARGET, { ...NOTES_TARGET, is_granted_as_app: true }],
     });
     const shell = shellWith([share]);
-    expect(trailWorkspaceFor(shell, share.id)).toMatchObject({ name: "Beta", isSharedApp: false });
+    const workspace: TrailWorkspace = { name: "Beta", accent: "#112233", owner: "Sam Okafor", isSharedApp: false };
+    expect(trailWorkspaceFor(shell, share.id)).toEqual(workspace);
 
-    shell.stores.workspaces.chooseSharedLink(share.id, required(NOTES_TARGET.link ?? undefined), null);
-    expect(trailWorkspaceFor(shell, share.id)).toMatchObject({ name: "Notes", owner: "Sam Okafor", isSharedApp: true });
-
-    shell.stores.workspaces.chooseSharedLink(share.id, required(SHELL_TARGET.link ?? undefined), null);
-    expect(trailWorkspaceFor(shell, share.id)).toMatchObject({ name: "Beta", isSharedApp: false });
+    const notesLink = required(NOTES_TARGET.link ?? undefined);
+    shell.stores.workspaces.chooseSharedLink(share.id, notesLink, null);
+    expect(shell.stores.workspaces.sharedFrameLink(share.id)).toBe(notesLink);
+    expect(trailWorkspaceFor(shell, share.id)).toEqual(workspace);
   });
 });
 

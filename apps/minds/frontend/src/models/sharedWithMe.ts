@@ -369,14 +369,11 @@ export interface SharedApp {
 }
 
 /** The apps of a shared row, each named as the account sees it: every target of an app share (a pasted link's named by
- * its label), and, on a workspace share, the apps a grant names in their own right. */
+ * its label), and none of a workspace share, which holds its apps, even one a grant also names in its own right. */
 export function sharedAppsOf(entry: UiWorkspaceEntry): SharedApp[] {
-  if (!isSharedEntry(entry)) return [];
+  if (!isSharedEntry(entry) || isWorkspaceShare(entry.share)) return [];
   const share = entry.share;
-  const targets = isWorkspaceShare(share)
-    ? share.targets.filter((target) => target.app !== "system_interface" && target.is_granted_as_app === true)
-    : share.targets;
-  return targets.map((target) => {
+  return share.targets.map((target) => {
     const label = target.link === null || target.link === undefined ? null : pastedLinkLabel(target.link);
     const labelName = label === null ? target.app : pastedLinkAppName(label);
     return {
@@ -421,7 +418,7 @@ export function homeSharedRows(
     pendingDeclined: declined.filter((entry) => pendingDeclinedKeys.has(entry.share.share_key)),
     settledDeclined: declined.filter((entry) => !pendingDeclinedKeys.has(entry.share.share_key)),
     workspaceShares: accepted.filter((entry) => isWorkspaceShare(entry.share)),
-    sharedApps: accepted.filter((entry) => !isWorkspaceShare(entry.share)).flatMap((entry) => sharedAppsOf(entry)),
+    sharedApps: accepted.flatMap((entry) => sharedAppsOf(entry)),
   };
 }
 

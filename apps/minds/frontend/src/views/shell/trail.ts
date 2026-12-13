@@ -84,12 +84,12 @@ export function accountButtonContent(shell: ShellState, isOpen: boolean, nameId:
 
 /** What the workspace button stands for. */
 export interface TrailWorkspace {
-  /** The workspace's name, or the shared app's when one is open on its own. */
+  /** The workspace's name, or the app's when an app shared on its own is open. */
   name: string;
   accent: string | null;
   /** Who shared it with the account; null for one of the account's own. */
   owner: string | null;
-  /** Whether the frame shows one shared app on its own, which the button then names with its tile. */
+  /** Whether the frame shows an app shared on its own, which the button then names with its tile. */
   isSharedApp: boolean;
 }
 
@@ -129,9 +129,10 @@ export function trailWorkspaceFor(shell: ShellState, anyId: string | null): Trai
   if (entry === null || !isSharedEntry(entry)) return { name, accent, owner: null, isSharedApp: false };
   const owner = entry.share.is_manual ? null : ownerLabel(entry.share);
   const app = shell.sharedFrameTargetApp(entry);
-  if (app === null) return { name, accent, owner, isSharedApp: false };
+  // A workspace shared whole has no apps of its own here, so it is named whichever of its links the frame shows.
   const sharedApp = sharedAppsOf(entry).find((candidate) => candidate.target.app === app) ?? null;
-  return { name: sharedApp?.name ?? app, accent, owner, isSharedApp: true };
+  if (sharedApp === null) return { name, accent, owner, isSharedApp: false };
+  return { name: sharedApp.name, accent, owner, isSharedApp: true };
 }
 
 /** Whose it is, after a name: in the muted text colour. */

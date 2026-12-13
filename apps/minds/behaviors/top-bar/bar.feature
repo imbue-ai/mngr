@@ -13,6 +13,7 @@ Feature: What the top bar shows
       | "garden", one of the account's own workspaces                                             | a workspace switcher reading "garden" beside the workspace's colour        |
       | the page of "garden" while it is still being created                                      | a workspace switcher reading "garden" beside the workspace's colour        |
       | "orchard", a workspace Sam Okafor shared with the account                                 | a workspace switcher reading "orchard (Sam Okafor)"                        |
+      | "orchard", a workspace Sam Okafor shared with the account, open on one of its apps        | a workspace switcher reading "orchard (Sam Okafor)"                        |
       | "Recipes", an app of Sam Okafor's workspace shared with the account, open on its own      | a workspace switcher reading "Recipes (Sam Okafor)" beside the app's tile  |
       | a workspace opened from a link the account pasted                                         | a workspace switcher reading the workspace's name, with no owner after it  |
       | the new-workspace form                                                                    | the page's name, "New workspace", and no workspace switcher                |

@@ -338,14 +338,13 @@ describe("the home page's reading of a shared row", () => {
     ]);
   });
 
-  it("lists, on a workspace share, only the apps a grant names in their own right, never the shell", () => {
+  it("lists no app of a workspace share, not even one a grant also names in its own right", () => {
     const shell = sharedWorkspace().targets[0];
     const covered = { ...appTarget, app: "crm", display_name: "CRM", is_granted_as_app: false };
     const granted = { ...appTarget, is_granted_as_app: true };
     expect(sharedAppsOf(sharedWorkspaceEntry({ targets: [shell, covered] }))).toEqual([]);
-    const apps = sharedAppsOf(sharedWorkspaceEntry({ targets: [shell, covered, granted] }));
-    expect(apps.map((app) => [app.name, app.target.app])).toEqual([["Notes", "notes"]]);
-    expect(isWorkspaceShare(sharedWorkspaceEntry({ targets: [shell, granted] }).share!)).toBe(true);
+    expect(sharedAppsOf(sharedWorkspaceEntry({ targets: [shell, covered, granted] }))).toEqual([]);
+    expect(sharedAppsOf(sharedWorkspaceEntry({ targets: [granted] })).map((app) => app.name)).toEqual(["Notes"]);
   });
 
   it("opens the shell target as the whole workspace and any other by its app, and offers Retry offline or after a verdict", () => {

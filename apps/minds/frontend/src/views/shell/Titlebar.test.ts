@@ -303,6 +303,22 @@ describe("the bar's workspace button", () => {
     expect(withAttr(workspace.children, "data-workspace-swatch")).toEqual([]);
   });
 
+  it("names a shared workspace open on one of its apps as the workspace, with its colour and no app tile", () => {
+    const notes = required(SHARED.share?.targets.find((target) => target.app === "notes"));
+    const shell = makeShell([OWNED, SHARED]);
+    shell.stores.workspaces.chooseSharedLink(SHARED.id, required(notes.link ?? undefined), null);
+    const nodes = renderBar(shell, SHARED_PATH);
+
+    const workspace = barButton(nodes, "workspace-switcher-btn");
+    expect(collectText(required(byId(workspace.children, "workspace-switcher-name"))).join("")).toBe(
+      "Beta (Sam Okafor)",
+    );
+    expect(collectVnodes(workspace.children).some((vnode) => vnode.tag === MonogramTile)).toBe(false);
+    expect(withAttr(workspace.children, "data-workspace-swatch").map((vnode) => attrsOf(vnode)["data-workspace-swatch"])).toEqual([
+      SHARED.accent,
+    ]);
+  });
+
   it("opens the workspace menu, and puts it away on a second press", () => {
     const shell = makeShell();
     const closed = renderBar(shell, WORKSPACE_PATH);

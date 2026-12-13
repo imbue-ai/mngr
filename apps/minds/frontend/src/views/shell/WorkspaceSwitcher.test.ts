@@ -239,6 +239,7 @@ describe("workspaceSwitcherRows", () => {
       sharedApps: ["Sketchbook", "Ledger"],
     });
     expect(current(shell)).toEqual([null, "orchard", null]);
+    expect(workspaceSwitcherRows(shell, "").isCurrentSharedWorkspaceOnApp).toBe(false);
   });
 
   it("names the shared app on screen on its own", () => {
@@ -246,6 +247,7 @@ describe("workspaceSwitcherRows", () => {
 
     expect(listed(shell)).toMatchObject({ sharedWorkspaces: ["orchard"], sharedApps: ["Sketchbook", "Ledger"] });
     expect(current(shell)).toEqual([null, null, "Ledger"]);
+    expect(workspaceSwitcherRows(shell, "").isCurrentSharedWorkspaceOnApp).toBe(false);
   });
 
   it("names a workspace shared whole as on screen while it is open on one of its apps, which is not listed", () => {
@@ -254,6 +256,7 @@ describe("workspaceSwitcherRows", () => {
 
     expect(listed(shell)).toMatchObject({ sharedWorkspaces: ["orchard"], sharedApps: ["Sketchbook", "Ledger"] });
     expect(current(shell)).toEqual([null, "orchard", null]);
+    expect(workspaceSwitcherRows(shell, "").isCurrentSharedWorkspaceOnApp).toBe(true);
   });
 
   it("narrows away the row of what is on screen like any other, and still names it", () => {
@@ -794,6 +797,31 @@ describe("the workspace menu's keyboard", () => {
     expect(shell.isWorkspaceSwitcherOpen).toBe(false);
   });
 
+  it("opens the whole of the shared workspace on screen on Enter when the search lists only it and it is open on one of its apps", async () => {
+    const shell = makeShell(EVERYTHING, ORCHARD.id);
+    shell.stores.workspaces.chooseSharedLink(ORCHARD.id, NOTES_LINK, null);
+    const openSharedWorkspace = vi.spyOn(shell, "openSharedWorkspace").mockResolvedValue(undefined);
+    await openMenu(shell);
+    typeInSearch("orchard");
+
+    pressKey("Enter");
+
+    expect(openSharedWorkspace).toHaveBeenCalledWith(ORCHARD.id, null);
+    expect(shell.isWorkspaceSwitcherOpen).toBe(false);
+  });
+
+  it("closes the menu on Enter when the search lists only the shared workspace on screen, open on its shell", async () => {
+    const shell = makeShell(EVERYTHING, ORCHARD.id);
+    const openSharedWorkspace = vi.spyOn(shell, "openSharedWorkspace").mockResolvedValue(undefined);
+    await openMenu(shell);
+    typeInSearch("orchard");
+
+    pressKey("Enter");
+
+    expect(openSharedWorkspace).not.toHaveBeenCalled();
+    expect(shell.isWorkspaceSwitcherOpen).toBe(false);
+  });
+
   it("goes on to the shared workspaces, then the shared apps, when no workspace of the account's matches", async () => {
     const shell = makeShell(EVERYTHING, ALPHA.id);
     const openSharedWorkspace = vi.spyOn(shell, "openSharedWorkspace").mockResolvedValue(undefined);
@@ -1050,7 +1078,7 @@ describe("the workspace menu's shared rows", () => {
     expect(shell.isWorkspaceSwitcherOpen).toBe(false);
   });
 
-  it("keeps the app on screen on a click on its workspace's row, which only closes the menu", async () => {
+  it("opens the whole of a workspace shared whole on a click on its marked row while it is open on one of its apps", async () => {
     const shell = makeShell(EVERYTHING, ORCHARD.id);
     shell.stores.workspaces.chooseSharedLink(ORCHARD.id, NOTES_LINK, null);
     const openSharedWorkspace = vi.spyOn(shell, "openSharedWorkspace").mockResolvedValue(undefined);
@@ -1059,6 +1087,23 @@ describe("the workspace menu's shared rows", () => {
     expect(row(`shared:${ORCHARD.id}`).getAttribute("aria-current")).toBe("true");
     expect(navKeys()).not.toContain(`app:${ORCHARD.id}:notes`);
     clickRow(`shared:${ORCHARD.id}`);
+
+    expect(openSharedWorkspace).toHaveBeenCalledWith(ORCHARD.id, null);
+    expect(shell.isWorkspaceSwitcherOpen).toBe(false);
+  });
+
+  it("only closes on a click on the marked row of a workspace whose shell has no link yet, on the app an open of the whole loads", async () => {
+    const unlinkedShell = sharedWorkspaceEntry(
+      { ...ORCHARD.share, targets: [{ ...SHELL_TARGET, link: null }, NOTES_TARGET] },
+      { name: "orchard" },
+    );
+    const shell = makeShell([ALPHA, unlinkedShell], unlinkedShell.id);
+    shell.stores.workspaces.chooseSharedLink(unlinkedShell.id, NOTES_LINK, null);
+    const openSharedWorkspace = vi.spyOn(shell, "openSharedWorkspace").mockResolvedValue(undefined);
+    await openMenu(shell);
+
+    expect(row(`shared:${unlinkedShell.id}`).getAttribute("aria-current")).toBe("true");
+    clickRow(`shared:${unlinkedShell.id}`);
 
     expect(openSharedWorkspace).not.toHaveBeenCalled();
     expect(shell.isWorkspaceSwitcherOpen).toBe(false);

@@ -17,6 +17,7 @@ import {
   listedSharedRows,
   ownedWorkspaceEntries,
   ownerLabel,
+  primaryLink,
   sharedActionErrorMessage,
   sharedRouteId,
 } from "../../models/sharedWithMe";
@@ -111,7 +112,11 @@ export interface WorkspaceSwitcherRows {
   sharedApps: SharedApp[];
   /** The id of the account's own workspace on screen. */
   currentOwnedId: string | null;
+  /** The workspace shared whole on screen, whichever of its links the frame shows, since it holds its apps. */
   currentSharedWorkspace: SharedEntry | null;
+  /** Whether that workspace's frame shows one of its apps in place of what an open of the whole of it loads, so that
+   * choosing its row opens the whole of it. */
+  isCurrentSharedWorkspaceOnApp: boolean;
   currentSharedApp: SharedApp | null;
 }
 
@@ -123,6 +128,7 @@ export function workspaceSwitcherRows(shell: ShellState, query: string): Workspa
   const displayedSharedApp = displayedShared === null ? null : shell.sharedFrameTargetApp(displayedShared);
   const owned = ownedWorkspaceEntries(workspaces.workspaces);
   const listed = listedSharedRows(workspaces.workspaces);
+  const currentSharedWorkspace = listed.workspaceShares.find((entry) => entry === displayedShared) ?? null;
   return {
     owned: owned.filter((entry) => matchesQuery(query, entry.name || entry.id)),
     sharedWorkspaces: listed.workspaceShares.filter((entry) =>
@@ -132,11 +138,18 @@ export function workspaceSwitcherRows(shell: ShellState, query: string): Workspa
       matchesQuery(query, app.name, isSharedEntry(app.entry) ? ownerOf(app.entry) : ""),
     ),
     currentOwnedId: owned.find((entry) => entry.id === displayedAgentId)?.id ?? null,
-    // A workspace shared whole holds its apps, so it is on screen while the frame shows any of its links.
-    currentSharedWorkspace: listed.workspaceShares.find((entry) => entry === displayedShared) ?? null,
+    currentSharedWorkspace,
+    isCurrentSharedWorkspaceOnApp:
+      currentSharedWorkspace !== null &&
+      workspaces.sharedFrameLink(currentSharedWorkspace.share.share_key) !== primaryLink(currentSharedWorkspace.share),
     currentSharedApp:
       listed.sharedApps.find((app) => app.entry === displayedShared && app.target.app === displayedSharedApp) ?? null,
   };
+}
+
+/** Whether the shared workspace is on screen whole, so that choosing its row only closes the menu. */
+function isShownWhole(rows: WorkspaceSwitcherRows, entry: SharedEntry): boolean {
+  return entry === rows.currentSharedWorkspace && !rows.isCurrentSharedWorkspaceOnApp;
 }
 
 export interface WorkspaceSwitcherMenuAttrs {
@@ -259,7 +272,8 @@ export function WorkspaceSwitcherMenu(): m.Component<WorkspaceSwitcherMenuAttrs>
   }
 
   /** Enter with no row highlighted: go to the first place the search lists other than the one on screen, and
-   * close the menu when the one on screen is all it lists. */
+   * close the menu when the one on screen is all it lists. A workspace shared whole that is open on one of its apps
+   * is a place to go, as its row is: the whole of it. */
   function openFirstMatch(shell: ShellState, rows: WorkspaceSwitcherRows): void {
     const owned = rows.owned.find((entry) => !entry.is_remote && entry.id !== rows.currentOwnedId);
     if (owned !== undefined) {
@@ -268,7 +282,7 @@ export function WorkspaceSwitcherMenu(): m.Component<WorkspaceSwitcherMenuAttrs>
       else shell.enterWorkspace(owned.id);
       return;
     }
-    const sharedWorkspace = rows.sharedWorkspaces.find((entry) => entry !== rows.currentSharedWorkspace);
+    const sharedWorkspace = rows.sharedWorkspaces.find((entry) => !isShownWhole(rows, entry));
     if (sharedWorkspace !== undefined) {
       openShared(shell, sharedWorkspace.share.share_key, null, sharedWorkspace.name);
       return;
@@ -422,7 +436,9 @@ export function WorkspaceSwitcherMenu(): m.Component<WorkspaceSwitcherMenuAttrs>
                         owner: ownerOf(entry),
                         isCurrent,
                         attrs: { "data-share-key": entry.share.share_key },
-                        open: isCurrent ? close : () => openShared(shell, entry.share.share_key, null, name),
+                        open: isShownWhole(rows, entry)
+                          ? close
+                          : () => openShared(shell, entry.share.share_key, null, name),
                       });
                     }),
                   ]
