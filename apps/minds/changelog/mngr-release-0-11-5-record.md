@@ -1,3 +1,0 @@
-Records the 0.11.5 release in `apps/minds/docs/deploy/history/minds-v0.11.5.md`: the cut, the staging rehearsal and the production rollout of 2026-12-11 (services, relay redeploys, pool, channels and the relay secret rotation), and resets the running checklist to production's new state.
-
-The release runbook says which changelog entries the template's pin pull request owes, and the services runbook says what to do when the staging smoke account holds a workspace under another name, to delete the files a relay deploy leaves on the operator's machine, and to run a relay pass detached. The rotation runbook records production's first rotation.

@@ -17,6 +17,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 ### Changed
 
 - Changed: An idle antigravity agent's transcript streamer and converter only run when their inputs changed (about 9% to 0.1% of a core under gVisor); existing agents pick this up via `mngr upgrade`.
+- Changed: Transcripts mark directly invoked subagent conversations as ATIF sidechains (`extra.is_sidechain`, `extra.parent_conversation_id`) instead of flattening them into the root conversation, and decoded errors prefer `CortexErrorDetails.short_error` (e.g. `429 RESOURCE_EXHAUSTED`) over the generic banner.
 
 ### Fixed
 

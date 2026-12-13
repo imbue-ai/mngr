@@ -1,1 +1,0 @@
-Promotes Imbue Studio 0.11.5 to the alpha desktop channel (build `2612117n9agcnvm`), points web creates on every channel at `minds-v0.11.5`, and moves alpha's workspace update pin to `minds-v0.11.5`; beta's and stable's desktop builds and workspace update pins stay where they are.

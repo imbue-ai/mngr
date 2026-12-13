@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-12
+
+`mngr start` and `mngr stop` no longer wait a second for nothing when they are run from the agent's own environment (for example by a template's boot script that sources the agent's env file). The scan for an agent's leftover processes used to find the shells and the `grep` that ran the scan itself, since those inherit the agent's id from mngr, and the kill that followed always waited its full grace. The scan now leaves its own processes out, and the grace between SIGTERM and SIGKILL ends as soon as none of the processes is left, which also makes a stop faster when its processes exit promptly. SIGKILL is only sent to a process that is still there.
+
 ## 2026-12-10
 
 The acceptance test `test_remote_lock_cooperatively_retains_lock_on_error_when_env_var_set` now kills the detached lock holder it causes. The holder is the `sleep infinity` process that `MNGR_DEBUG_RETAIN_LOCK_FOR_FAILED_HOSTS_DURING_CREATE=1` leaves on a remote host to keep its lock held, and it is built to outlive the SSH session. The test's "remote host" is an sshd on the machine running the tests, so every run left one such process, and the shell waiting on it, running on that machine for good. The test finds the holder by the lock file it has open or names in its command line, on a pass and on a failure alike.

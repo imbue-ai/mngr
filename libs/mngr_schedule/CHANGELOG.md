@@ -9,6 +9,8 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 ### Changed
 
 - Changed: Full verification counts `RUNNING_BACKGROUND` as still running rather than a failed run.
+- Changed: `mngr schedule add --provider modal` from a source checkout builds the runner image from mngr's files at `HEAD` (`git archive`, a one-commit `/code/mngr`) instead of a full-history clone, shrinking the build context from about 880 MB to 120 MB.
+- Changed: `mngr schedule add --provider modal` logs each deploy phase and its duration, and reports a `modal deploy` that hits its 600 s limit as timed out.
 
 ## [v0.2.1] - 2026-10-28
 

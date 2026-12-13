@@ -4,6 +4,52 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-12
+
+When none of the device's own workspace machines answer over SSH, Studio now asks Imbue's SSH check host, `ssh-check.imbue.com`, to tell a blocking network from machines that are down. It asks on port 22222, inside the 22000-32000 range imbue_cloud workspaces use, and on port 22. Studio used to ask github, gitlab and bitbucket on port 22 instead. A network that blocks the workspace ports but passes 22, as hotel wifi did on 2026-10-15, therefore read as dead machines: Studio dispatched a restart that could not work and showed "isn't responding". Such a network now gets the "This network won't let Imbue Studio reach your workspaces" notice. A network that blocks only port 22 no longer withholds restarts. When the check host answers on neither port, Studio falls back to the public hosts as before and logs a warning.
+
+Operators: `apps/minds/docs/deploy/setup/ssh-check.md` is the bring-up runbook for the check hosts, and `setup/vault.md` lists their new `ssh-check` Vault entry.
+
+New `apps/minds/scripts/create_pool_workspace.py`, behind `just minds-create-on-pool`, creates an Imbue Cloud workspace through a running app's socket with web access on, which the create API leaves off unless asked, then waits for the create and for web access and prints the domain it is shared at.
+
+A workspace shared with you that is open on one of its apps alone (from the "Open <app>" items of its home card's menu) is named as the workspace in the top bar, not as the app, matching the workspace switcher, which marks the workspace's row. Choosing that marked row opens the whole workspace instead of only closing the menu, and so does Enter when the search leaves only that row.
+
+Production's sharing domain is now `imbue.space`: new shares, and a share turned off and on again, get an address there. Shares already made under `personal-imbue.com` keep their addresses and keep working, since a tier's `deploy.toml` can now list former content domains it still serves (`legacy_content_domains`).
+
+Creating a workspace from the web client is about three times faster: about 20 seconds from the click on Create to the workspace's first page on a dev environment, where it took about a minute. The connector and the workspace template changed for this as well.
+
+- The tab asks for a machine at the click, with no reads from the connector first. The new workspace's name is checked against the lists the page already holds, and the connector refuses a claim whose name another workspace took since (`name_taken`): a default name (`workspace-N`) is then chosen again and claimed once more, and any other ends the create. The workspace's key is sealed under the account key the tab holds, and its update settings are the account's as read when the form opened.
+
+- The claim answers the workspace's address, so the tab asks the workspace itself whether it is up, several times a second, in place of asking the connector every three seconds.
+
+- The creating page loads the workspace under its cover as soon as the workspace's gateway answers, while the tab's own checks of the create still run. A create that fails those checks takes the cover down and returns to the creating page, which says what went wrong at once.
+
+- The cover over a new workspace lowers as soon as the workspace has its first page on screen, on the desktop too. It no longer says "Your workspace is ready!" for a second and a half first; a workspace created with an app still says it and waits for Continue.
+
+- The web's creating page shows a checklist ("Create your keys", "Start your workspace", "Set up encryption", "Connect") in place of the line naming the step, brought in by a five-second opening for a create the page was opened for. It is only something to read: the page moves on when the create does. The bar expects a create to take about 20 seconds and keeps moving, ever more slowly, when a step runs long.
+
+- A web create that ends because its name is taken says that another workspace already has its name, and to check the workspaces list and create it again from home if it is not there.
+
+For callers of the web test helpers in `imbue/minds/testing.py`: `create_workspace_from_web` is built from `submit_web_create_form` and `wait_for_web_create`, which returns when the workspace opens; `wait_for_web_create_to_end` also waits for the cover to lower and raises a create's failure with the sentence the client showed; and `release_account_pool_hosts_best_effort` takes the connector's URL. The checked-in connector API description (`frontend/connector/front_end_api.json`) carries the new wording of `POST /hosts/claim`. The WSL browser installer test retries its container's package install up to three times.
+
+## 2026-12-11
+
+- The bundled latchkey moves to 3.33.1, which fixes the cookie-capture sign-in for a login URL that permanently redirects (to `www`, say), reports a `curl` that could not be started instead of crashing, and no longer ends on a sign-in that fails before its OAuth callback arrives.
+
+- Latchkey's new built-in `google-chat` service is hidden for now: it is absent from the connectors page and the permission dialog, and agents do not see it.
+
+- Adding a further Google account to a connected service (from the permission dialog, or Connect on the Add connection pane) opens the sign-in in your own browser, where Google asks which account to use, instead of a fresh browser window. Other services keep the fresh window. `GET /ui/api/this-computer` lists the services this holds for (`account_choosing_sign_in_services`), so the dialog does not offer the Chrome cookie import before such a sign-in.
+
+`app-release.md` step 9b and the `release-channels.toml` comments list the publish's new refusal of a template pin that drops the frozen workspace routes of a desktop release a channel still names, and step 6b says such a copy is never deleted. `pool-hosts.md` no longer says web pins are kept in step with the desktop channels: the pool alerts watch a web create pin's tag only while a desktop channel names the same tag.
+
+Promotes Imbue Studio 0.11.5 to the alpha desktop channel (build `2612117n9agcnvm`), points web creates on every channel at `minds-v0.11.5`, and moves alpha's workspace update pin to `minds-v0.11.5`; beta's and stable's desktop builds and workspace update pins stay where they are.
+
+Records the 0.11.5 release in `apps/minds/docs/deploy/history/minds-v0.11.5.md`: the cut, the staging rehearsal and the production rollout of 2026-12-11 (services, relay redeploys, pool, channels and the relay secret rotation), and resets the running checklist to production's new state.
+
+The release runbook says which changelog entries the template's pin pull request owes, and the services runbook says what to do when the staging smoke account holds a workspace under another name, to delete the files a relay deploy leaves on the operator's machine, and to run a relay pass detached. The rotation runbook records production's first rotation.
+
+A channel's web create pin and workspace update pin in `release-channels.toml` now move independently: the release runbook and the file's comments no longer say the publish refuses a channel whose two pins differ.
+
 ## 2026-12-10
 
 The Updates tab follows updates that a workspace's template runs as recurrences of one "Updates" chat, where every update shows under the same chat name.

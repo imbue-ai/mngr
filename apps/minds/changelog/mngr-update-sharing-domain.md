@@ -1,1 +1,0 @@
-Production's sharing domain is now `imbue.space`: new shares, and a share turned off and on again, get an address there. Shares already made under `personal-imbue.com` keep their addresses and keep working, since a tier's `deploy.toml` can now list former content domains it still serves (`legacy_content_domains`).

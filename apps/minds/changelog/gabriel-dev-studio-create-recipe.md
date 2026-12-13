@@ -1,1 +1,0 @@
-New `apps/minds/scripts/create_pool_workspace.py`, behind `just minds-create-on-pool`, creates an Imbue Cloud workspace through a running app's socket with web access on, which the create API leaves off unless asked, then waits for the create and for web access and prints the domain it is shared at.

@@ -4,6 +4,24 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-12
+
+- `mngr latchkey forward` resolves each host's gateway route once, shared by all of the host's agents, rather than once per agent. After a SIGHUP, a desktop client with hundreds of agents sent the connector one `GET /workspaces` per agent.
+
+- A SIGHUP that leaves the provider set unchanged (a session refreshed, synced SSH material written) keeps the forward's providers and resolved routes instead of rebuilding them.
+
+- A host whose desktop->VPS tunnel keeps failing has its provider's listing refreshed once per failure episode, not once per agent per discovery cycle; a tunnel that succeeds again starts a new episode.
+
+The comment above `GATEWAY_MAX_BODY_SIZE_BYTES` no longer puts a push at about 30 MiB (the first push of a repository carries its whole history, which was about 70 MiB for the one measured in December 2026), and says that the doorway of a remote host's machine is given a lower limit of its own. Nothing this package does changes.
+
+## 2026-12-11
+
+- The latchkey version installed on remote hosts moves to 3.33.1, and so does the minimum version of a locally installed latchkey CLI (`LATCHKEY_MIN_VERSION`, previously 3.32.0), which follows the release the doorway loads. Nothing this package runs as a command needs the new release.
+
+- Latchkey 3.33.0 added a built-in `google-chat` service, which is hidden for now: `HIDDEN_BUILTIN_SERVICES` names it beside `notion`, so every gateway's `settings.hideBuiltinServices` lists it and the bundled `services.json` leaves it out. The catalog generated from detent 1.20.0, which the release ships, is otherwise the one already bundled.
+
+- `Latchkey.add_account` takes `is_system_browser`, which signs the new account in through the user's own browser instead of latchkey's ephemeral one. Only the Google OAuth services accept it (`ACCOUNT_CHOOSING_SYSTEM_BROWSER_SERVICES`, `is_account_chosen_in_system_browser_login`): from latchkey 3.26.0 on, a Google sign-in asks which account to use.
+
 ## 2026-12-09
 
 - `Latchkey.auth_browser_github_app` signs in to `github` by authorizing the GitHub app this package provides, in whichever browser the caller asks for. The app is handed to that one sign-in (`latchkey auth browser github --with-preparation`, with the redirect page Imbue Studio hosts) and never registered, so nothing of it stays in the store. `auth_browser` and `add_account` still sign in to GitHub with a token latchkey creates, and no longer name a GitHub account to latchkey.

@@ -23,10 +23,11 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Added: `DoorwayVersion`; `install_doorway_on_new_machine` takes a version and raises `DoorwayVersionNotListedError` when the repository does not list it.
 - Added: `mngr latchkey forward` writes a `machine_pass_finished` marker per host once its provisioning pass has recorded whether the machine keeps its gateway.
 - Added: `Latchkey.auth_browser_github_app` signs in to GitHub by authorizing this package's GitHub app for that one sign-in (never registered in the store), and `Latchkey.auth_browser_by_method` (`SignInMethod`, `SIGN_IN_METHODS_BY_SERVICE`) selects such alternative sign-in methods.
+- Added: `Latchkey.add_account` takes `is_system_browser` to sign a new account in through the user's own browser, for the Google OAuth services only (`ACCOUNT_CHOOSING_SYSTEM_BROWSER_SERVICES`, `is_account_chosen_in_system_browser_login`).
 
 ### Changed
 
-- Changed: Bumped Latchkey to 3.30.1, which is also the remote-host version and the new minimum locally-installed version (`LATCHKEY_MIN_VERSION`); the bundled service catalog now includes Asana and follows detent 1.18.1.
+- Changed: Bumped Latchkey to 3.33.1, which is also the remote-host version and the new minimum locally-installed version (`LATCHKEY_MIN_VERSION`); the bundled service catalog now includes Asana and follows detent 1.20.0, and `HIDDEN_BUILTIN_SERVICES` hides latchkey's new built-in `google-chat` service beside `notion`.
 - Changed: Custom services belong to their machine (each machine store has its own `config.json`, migrated from the old symlink) and are deregistered with their last account; adds `Latchkey.deregister_custom_service` and `ServicesCatalog(is_including_every_machine=True)`.
 - Changed: The services catalog marks protocol-handshake permissions `is_implicit`; `ServicePermissionInfo` lists them under `implicit_permission_schemas` and `with_implicit_permissions` adds them to any non-empty grant.
 - Changed: `Latchkey.auth_browser` pins Imbue Studio's redirect URI before every MCP OAuth sign-in that registers a client (builtin `*-mcp` and custom `mcp` flow, per new `is_mcp_oauth_service`); `MINDS_OAUTH_REDIRECT_URI` replaces `MINDS_OAUTH_REDIRECT_URI_BY_SERVICE`.
@@ -42,7 +43,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Changed: The machine's desktop-forwarding gateway extension no longer reads bodies of any size into memory: a request fanned out to several desktops, a filed permission request, and each desktop's response to either are capped at 1 MiB (413 for a longer request; an `error` entry for a longer response). Single-desktop requests still stream unbounded. The `mngr-latchkey` machine package's version changes accordingly.
 - Changed: The machine package installs latchkey-curl-shims v0.8.1 (was v0.7.1), whose router reads the `curl --config` file latchkey 3.28+ passes, so the gateway's `X-Imbue-Impersonate` requests get Chrome impersonation and desktop routes again; machines take it on their next provisioning pass.
 - Changed: `auth_browser` ignores `account` for GitHub and no longer names a GitHub account to latchkey, which would authorize the GitHub app again for an account holding its tokens.
-- Changed: The latchkey installed on remote hosts and `LATCHKEY_MIN_VERSION` move to 3.32.0.
+- Changed: `mngr latchkey forward` resolves each host's gateway route once for all its agents, keeps providers and routes across a SIGHUP that leaves the provider set unchanged, and refreshes a failing tunnel's provider listing once per failure episode, ending per-agent `GET /workspaces` storms.
 
 ### Removed
 

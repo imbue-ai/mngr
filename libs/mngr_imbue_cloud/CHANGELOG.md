@@ -44,6 +44,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Changed: The fast path of `mngr create` writes `--upload-file` uploads with their modes, which it used to skip.
 - Changed: `mngr imbue_cloud machines resize` leaves size validation to the connector and prints its refusal.
 - Changed: `mngr list` recognizes an agent on Imbue Cloud hosts whose process name starts with one of its class's `alternate_process_name_prefixes` (e.g. grok's `agent-host-`).
+- Changed: Concurrent lookups that find the provider's workspace listing unloaded share one `GET /workspaces` instead of each sending their own.
 
 ### Removed
 

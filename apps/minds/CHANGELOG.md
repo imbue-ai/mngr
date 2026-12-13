@@ -6,6 +6,19 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+### Changed
+
+- Changed: Production's sharing domain is now `imbue.space`; shares already made under `personal-imbue.com` keep their addresses and keep working.
+- Changed: Creating a workspace from the web client is about three times faster (about 20 s from Create to the workspace's first page). The creating page shows a checklist of steps, and a create whose name another workspace took says so.
+- Changed: The cover over a new workspace lowers as soon as its first page is on screen, on the desktop too, without first showing "Your workspace is ready!" (a workspace created with an app still waits for Continue).
+- Changed: A workspace shared with you that is open on one of its apps is named as the workspace in the top bar, and choosing its marked row in the workspace switcher opens the whole workspace.
+- Changed: The bundled latchkey moves to 3.33.1, which fixes cookie-capture sign-in for a login URL that permanently redirects; its new built-in `google-chat` service is hidden for now.
+- Changed: Adding a further Google account to a connected service opens the sign-in in your own browser, where Google asks which account to use, instead of a fresh browser window.
+
+### Fixed
+
+- Fixed: A network that blocks the workspace ports but passes port 22 (e.g. hotel wifi) now gets the "This network won't let Imbue Studio reach your workspaces" notice instead of a doomed restart and "isn't responding": Studio probes Imbue's check host `ssh-check.imbue.com` on ports 22222 and 22 in place of github, gitlab and bitbucket.
+
 ## [minds-v0.11.5] - 2026-12-10
 
 Imbue Studio 0.11.5 is a patch release over 0.11.4. Accounts have invites: Settings shows how many you have left and your invite link, a gift icon in the titlebar says when you are given more, and you can ask for more once they are used. The hours in which Studio updates workspaces are now called quiet hours, and each workspace can have its own. A workspace's updates run as recurrences of one Updates chat, and the Updates tab follows them. Approving a permission request no longer grants a different account from the one the agent asked for, workspace pages that open many connections at once no longer fail on macOS, a workspace's tour can point at the title bar's controls, and the "studio" wordmark is redrawn.

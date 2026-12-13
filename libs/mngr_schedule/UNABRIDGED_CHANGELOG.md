@@ -4,6 +4,20 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-12
+
+`mngr schedule add --provider modal` with mngr installed from a source checkout now builds the runner image from mngr's files at `HEAD` (`git archive`) instead of a clone of the monorepo with its full history. The build context `modal deploy` hashes and uploads drops from about 880 MB to about 120 MB, and packaging it from about 25 s to about 3 s. `/code/mngr` in the runner image is now a one-commit repository instead of a clone with mngr's history. The target repo still ships with its history, which the scheduled command needs at run time.
+
+`mngr schedule add --provider modal` now says where its time goes. It logs each deploy phase and how long it took: packaging the target repo (with the tarball size), ensuring the Modal environment exists, staging the deploy files, preparing the mngr build context (with its size and file count), and `modal deploy` (with how far into the deploy each image build starts, and the total). A `modal deploy` that hits its 600-second limit is now reported as timed out rather than as a bare exit code.
+
+The Modal release tests run their `mngr` commands and their Modal app cleanup through a shared helper. When a command overruns its timeout, the helper kills it together with every process still running under it, including the `modal deploy` that mngr runs in a session of its own, and prints the output the command had written. The test then still cleans up the Modal app, using the environment name from that output.
+
+The Modal release tests for `mngr schedule` deploy three times per run instead of five. `test_schedule_add_deploys_to_modal` and `test_schedule_list_shows_deployed_schedule` are folded into `test_schedule_run_and_remove_modal_trigger`: it now also checks that each deploy phase logs its time and that `schedule list` shows the record's fields, not only its name. It makes these checks after `schedule run` and `schedule remove`, so a failure in them does not hide whether run and remove work. They also run under that test's configuration: only the schedule and modal plugins, and a `--full-copy` deploy without user or project settings. `test_schedule_add_with_verification` (`--verify quick`) and `test_schedule_add_with_full_verification` (`--verify full`) keep a deploy each, since each mode is a flag on `schedule add`.
+
+The run test's timeout is the sum of its commands' budgets: 600 s for the deploy, 120 s for `schedule run` (it took about 20 s), 60 s for each list and the remove, and 120 s for cleanup, 1020 s in all.
+
+`test_schedule_add_with_verification` is marked flaky. Its deploy hit the 600-second limit in a local run on 2026-12-12, while Modal's builder spent 279 s on the mngr base image.
+
 ## 2026-12-07
 
 The release test `test_schedule_add_with_full_verification` is marked flaky. Its `mngr schedule add --verify full` against Modal ran past the test's 600-second limit once in the release tests of 2026-12-07 and passed when the same commit was run again; the cause is not established, since a timed-out run keeps none of the command's output.

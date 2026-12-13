@@ -4,6 +4,12 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-12
+
+- Concurrent lookups that find the provider's workspace listing unloaded now share one `GET /workspaces` instead of each sending their own. A desktop client with hundreds of agents sent the connector one request per agent whenever its listing was empty.
+
+The description of a share's `needs_reshare` field says what the connector now reports: the share is active on a content domain the tier no longer serves. A share that keeps its address under one of the tier's legacy content domains is not flagged.
+
 ## 2026-12-10
 
 - The download (restore) script now carries transfer diagnostics (`slices/gen2_scripts/transfer_diagnostics.py`): its log is shipped to journald as `mngr-transfer`, and a sampler logs s5cmd's progress and TCP state every 10 seconds and reports a stall after 60 seconds without progress. `render_gen2_download_script` takes a new `diagnostics_settings` argument. The download itself is unchanged.

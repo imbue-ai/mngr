@@ -1,1 +1,0 @@
-- Concurrent lookups that find the provider's workspace listing unloaded now share one `GET /workspaces` instead of each sending their own. A desktop client with hundreds of agents sent the connector one request per agent whenever its listing was empty.

@@ -22,9 +22,10 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Changed: The package and installer carry the release keyring from the 2026-12-07 key ceremony (certify-only primary key, two non-expiring signing subkeys: one in use and a standby), replacing the provisional key.
 - Changed: A machine's doorway update bounds its waits below the workspace update's ten minutes: five minutes to prepare the install (index read and package downloads included), dpkg's lock until seven minutes after the start (at least 30 s for a rollback install), ending as `FAILED` with `REPOSITORY_NOT_REACHED` or `INSTALL_FAILED`. The installer ends each package-list read after two minutes (`REPOSITORY_NOT_READ`).
 - Changed: Updates and first installs satisfy the doorway's dependencies from the machine's own sources first (`apt-get satisfy`), so a release may add or raise a dependency; a plan that would remove the container runtime, SSH server or kernel is refused as `INSTALL_FAILED`.
-- Changed: The machine unit sets `MemoryMax=384M` (no swap) and `OOMScoreAdjust=1000`. The machine gateway accepts request bodies of at most 16 MiB (413 above, so a larger git push through it fails; the desktop doorway keeps 512 MiB), and a request fanned out to several desktops, and each desktop's response, is capped at 1 MiB.
+- Changed: The machine unit sets `MemoryMax=384M` (no swap) and `OOMScoreAdjust=1000`. The machine gateway accepts request bodies of at most 32 MiB (16 MiB through version 0.1.2; 413 above, so a larger git push through it fails; the desktop doorway keeps 512 MiB), and a request fanned out to several desktops, and each desktop's response, is capped at 1 MiB.
 - Changed: Version 0.1.1 bundles latchkey-curl-shims v0.8.1, whose curl router reads the `curl --config` file latchkey passes, so `X-Imbue-Impersonate` requests get Chrome impersonation and desktop routes are followed (v0.7.1 sent every request to the system curl).
 - Changed: Version 0.1.2 is released, loading latchkey 3.32.0 (with detent 1.19.0) as its library.
+- Changed: Version 0.1.3 loads latchkey 3.33.1 (detent 1.20.0), which streams responses, and hides latchkey's new built-in `google-chat` service beside `notion`.
 
 ### Security
 

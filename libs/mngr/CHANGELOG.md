@@ -72,6 +72,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Fixed: An agent whose process `ps` lists by path (common on macOS, e.g. `/Users/me/.local/bin/claude`) reads RUNNING or WAITING with its main process id instead of REPLACED or DONE.
 - Fixed: Two callers reviving the same DONE agent at once no longer restart it twice; the revive re-reads the agent's state under the host lock.
 - Fixed: The published `wait-for-agent` skill has valid YAML frontmatter, so strict loaders such as Antigravity's no longer skip it.
+- Fixed: `mngr start` and `mngr stop` run from the agent's own environment no longer wait a second for nothing: the leftover-process scan leaves out its own processes, and the SIGTERM grace ends as soon as no process is left.
 
 ### Security
 
