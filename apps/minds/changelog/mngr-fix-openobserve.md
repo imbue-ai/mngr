@@ -1,0 +1,3 @@
+- The observability runbook (`docs/deploy/setup/observability.md`) gains a *Replacing an instance* drill for OpenObserve upgrades: a Neon branch as the way back, `just quiesce-observability-instance`, `just provision-observability`, what to check before the old host is destroyed, and the few minutes of Modal telemetry the switch loses. The next-deploy checklist's OpenObserve item now names v1.2.0 and the `sslmode=verify-full` change each tier's Vault entry needs first.
+
+- Each tier's `deploy.toml` names the machine its OpenObserve instance runs on (`[observability] instance_flavor`): `d2-4` for dev and staging, and `b3-16` (4 vCPU, 16 GB) for production, which its instance moves to when it is next replaced.

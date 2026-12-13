@@ -191,6 +191,28 @@ def test_management_plane_loader_rejects_an_operator_outside_the_tier_operator_b
         _assert_operators_inside_tier_operator_block(config, "dev", Path("deploy.toml"))
 
 
+@pytest.mark.parametrize(
+    ("tier", "instance_flavor"),
+    [("dev", "d2-4"), ("staging", "d2-4"), ("production", "b3-16")],
+)
+def test_committed_deploy_toml_names_the_machine_of_the_tier_openobserve_instance(
+    tier: str, instance_flavor: str
+) -> None:
+    """The provisioning recipe orders exactly this flavor, so a changed size is a reviewed change here.
+
+    Dev and staging share the small machine on purpose: an instance short of
+    room should show on them before it does on production's larger one.
+    """
+    observability = load_deploy_config(tier).observability
+    assert observability is not None
+    assert observability.instance_flavor == instance_flavor
+
+
+def test_committed_ci_deploy_toml_owns_no_openobserve_instance() -> None:
+    # ci envs report to the dev tier's instance.
+    assert load_deploy_config("ci").observability is None
+
+
 def test_committed_ci_deploy_toml_has_no_management_plane() -> None:
     # The ci tier's gen-2 boxes stay open on purpose (no Modal Proxy, no :22
     # lockdown); pinned so a [management_plane] table there is deliberate.

@@ -1003,6 +1003,22 @@ class BackupStoreDeployConfig(FrozenModel):
     )
 
 
+class ObservabilityDeployConfig(FrozenModel):
+    """The ``[observability]`` block of a tier's ``deploy.toml``: the machine its OpenObserve instance runs on.
+
+    Read by the instance provisioning recipe (``just provision-observability``),
+    never by a deploy. Only a tier that owns an instance carries it: every dev
+    and ci env reports to the dev tier's.
+    """
+
+    instance_flavor: NonEmptyStr = Field(
+        description=(
+            "OVH Public Cloud flavor the tier's instance is ordered as (e.g. ``d2-4``). An instance takes a "
+            "changed flavor when it is next replaced."
+        )
+    )
+
+
 class DeployEnvConfig(FrozenModel):
     """Per-tier deploy-time config read by deploy scripts and `minds-admin env create`.
 
@@ -1122,6 +1138,13 @@ class DeployEnvConfig(FrozenModel):
         default=None,
         description=(
             "Whether new accounts without a signup code are waitlisted (the guest plan). None (the default) means off."
+        ),
+    )
+    observability: ObservabilityDeployConfig | None = Field(
+        default=None,
+        description=(
+            "The machine the tier's OpenObserve instance runs on. None (the default) is a tier that owns no "
+            "instance, for which the provisioning recipe refuses to order one."
         ),
     )
     legacy_backup_buckets: LegacyBackupBucketsDeployConfig | None = Field(

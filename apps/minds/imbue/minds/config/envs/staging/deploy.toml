@@ -268,3 +268,10 @@ is_deployed = true
 # to the connector as MINDS_LEGACY_BUCKET_REAPING_ENABLED.
 [legacy_backup_buckets]
 is_reaped = true
+
+# The machine this tier's OpenObserve instance runs on (an OVH Public Cloud
+# flavor), read by `just provision-observability` when it orders one. A
+# change reaches the tier when its instance is next replaced
+# (specs/minds-openobserve-telemetry.md).
+[observability]
+instance_flavor = "d2-4"
