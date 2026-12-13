@@ -274,6 +274,14 @@ describe("notification clicks across desktop windows", () => {
       systemEvent("sys", { link_path: "/workspace/agent-aa11" }),
       "/workspace/agent-aa11",
     ],
+    // A place in Settings floated over the workspace (a sharing failure's
+    // card) is handed over whole, for the workspace's own window to open.
+    [
+      systemEvent("sys", {
+        link_path: "/settings?workspace=agent-aa11&tab=workspace&group=sharing",
+      }),
+      "/settings?workspace=agent-aa11&tab=workspace&group=sharing",
+    ],
   ])(
     "opens the existing window without navigating this one",
     async (notification, route) => {

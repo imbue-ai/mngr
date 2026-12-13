@@ -15,6 +15,7 @@ from collections.abc import Sequence
 from collections.abc import Set as AbstractSet
 from typing import Final
 from urllib.parse import parse_qs
+from urllib.parse import quote
 
 from pydantic import Field
 
@@ -67,6 +68,17 @@ def is_valid_account_id(account_id: str) -> bool:
 def account_hub_route(account_id: str) -> str:
     """The home page of an account: ``/account/<account_id>/``."""
     return f"{ACCOUNT_HUB_PATH_PREFIX}{account_id}/"
+
+
+@pure
+def workspace_sharing_settings_route(
+    agent_id: str,
+    # The share target whose page opens; None opens the whole workspace's.
+    share_target: str | None,
+) -> str:
+    """Settings floated over a workspace, on the Workspace & apps tab's Sharing."""
+    route = f"/settings?{OVERLAY_WORKSPACE_QUERY_PARAMETER}={quote(agent_id)}&tab=workspace&group=sharing"
+    return route if share_target is None else f"{route}&share_target={quote(share_target)}"
 
 
 @pure

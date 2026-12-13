@@ -10,10 +10,14 @@ const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const {
   createBannerRegistry,
+  isInAppNotificationRoute,
   linkFallbackFor,
   nativeNotificationOptionsFor,
   routeNotificationClick,
 } = require('../../electron/notifications');
+
+// Settings floated over the workspace, on its Sharing: what a card about a sharing failure opens.
+const SHARING_SETTINGS_ROUTE = '/settings?workspace=agent-abcd&tab=workspace&group=sharing';
 
 // The window-set hooks every test starts from; each test overrides the ones it exercises.
 function windows(overrides) {
@@ -58,8 +62,13 @@ for (const kind of ['native banner', 'in-app notification']) {
   test(`${kind} focuses the existing workspace window and delivers its destination there`, () => {
     const source = kind === 'native banner' ? null : { name: 'other workspace' };
     const existing = { name: 'notification workspace' };
-    for (const suffix of ['?chat=chat-123', '?review=req-123', '/backups']) {
-      const url = `http://localhost:7777/workspace/agent-abcd${suffix}`;
+    for (const route of [
+      '/workspace/agent-abcd?chat=chat-123',
+      '/workspace/agent-abcd?review=req-123',
+      '/workspace/agent-abcd/backups',
+      SHARING_SETTINGS_ROUTE,
+    ]) {
+      const url = `http://localhost:7777${route}`;
       const actions = [];
       assert.equal(routeNotificationClick(url, source, windows({
         findWindow: (id) => { assert.equal(id, 'agent-abcd'); return existing; },
@@ -72,34 +81,47 @@ for (const kind of ['native banner', 'in-app notification']) {
 }
 
 test('a click the source window can answer itself stays local', () => {
-  const url = 'http://localhost:7777/workspace/agent-abcd?chat=c';
-  // The source already shows the workspace.
-  const onWorkspace = {};
-  assert.equal(routeNotificationClick(url, onWorkspace, windows({ findWindow: () => onWorkspace })), false);
-  // The source shows no workspace, and none shows this one: it takes the workspace on.
-  const blank = {};
-  assert.equal(routeNotificationClick(url, blank, windows({
-    findWindow: () => null,
-    showsWorkspace: () => false,
-  })), false);
+  for (const route of ['/workspace/agent-abcd?chat=c', SHARING_SETTINGS_ROUTE]) {
+    const url = `http://localhost:7777${route}`;
+    // The source already shows the workspace.
+    const onWorkspace = {};
+    assert.equal(routeNotificationClick(url, onWorkspace, windows({ findWindow: () => onWorkspace })), false);
+    // The source shows no workspace, and none shows this one: it takes the workspace on.
+    const blank = {};
+    assert.equal(routeNotificationClick(url, blank, windows({
+      findWindow: () => null,
+      showsWorkspace: () => false,
+    })), false);
+  }
 });
 
 for (const kind of ['native banner', 'in-app notification']) {
   test(`${kind} for a workspace with no window opens one, never taking over another workspace's`, () => {
     const source = kind === 'native banner' ? null : { name: 'shows another workspace' };
-    const url = 'http://localhost:7777/workspace/agent-abcd?chat=c';
-    const opened = { name: 'new window' };
-    const actions = [];
-    assert.equal(routeNotificationClick(url, source, windows({
-      findWindow: () => null,
-      showsWorkspace: () => true,
-      openWindow: (destination) => { actions.push(['open', destination]); return opened; },
-      openEntry: (window, how) => actions.push(['open-entry', window, how]),
-    })), true);
-    // The new window loads the destination itself; the entry action waits for its page.
-    assert.deepEqual(actions, [['open', url], ['open-entry', opened, { isNewWindow: true }]]);
+    for (const route of ['/workspace/agent-abcd?chat=c', SHARING_SETTINGS_ROUTE]) {
+      const url = `http://localhost:7777${route}`;
+      const opened = { name: 'new window' };
+      const actions = [];
+      assert.equal(routeNotificationClick(url, source, windows({
+        findWindow: (id) => { assert.equal(id, 'agent-abcd'); return null; },
+        showsWorkspace: () => true,
+        openWindow: (destination) => { actions.push(['open', destination]); return opened; },
+        openEntry: (window, how) => actions.push(['open-entry', window, how]),
+      })), true);
+      // The new window loads the destination itself; the entry action waits for its page.
+      assert.deepEqual(actions, [['open', url], ['open-entry', opened, { isNewWindow: true }]]);
+    }
   });
 }
+
+test('an in-app click hands another window only a workspace route or a place in Settings', () => {
+  assert.equal(isInAppNotificationRoute('/workspace/agent-abcd/backups'), true);
+  assert.equal(isInAppNotificationRoute(SHARING_SETTINGS_ROUTE), true);
+  assert.equal(isInAppNotificationRoute('/workspaces/shared'), false);
+  assert.equal(isInAppNotificationRoute(`https://elsewhere.example${SHARING_SETTINGS_ROUTE}`), false);
+  assert.equal(isInAppNotificationRoute(`//elsewhere.example${SHARING_SETTINGS_ROUTE}`), false);
+  assert.equal(isInAppNotificationRoute(null), false);
+});
 
 test('account-level clicks fall back to the most recent window, or open one when none is open', () => {
   const url = 'http://localhost:7777/accounts';

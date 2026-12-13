@@ -1,8 +1,14 @@
 'use strict';
 
-const { parseWorkspaceId, parseSpaWorkspaceRouteId } = require('./surface-routing');
+const { parseWorkspaceId, parseSpaWorkspaceRouteId, parseOverlayBehindWorkspaceId } = require('./surface-routing');
 const { PRODUCT_DISPLAY_NAME } = require('./product-name');
 const { decideWorkspaceWindowTarget } = require('./window-policy');
+
+// The routes an in-app click may hand to another window: the SPA's workspace
+// routes and Settings, never an external URL.
+function isInAppNotificationRoute(route) {
+  return typeof route === 'string' && (route.startsWith('/workspace/') || route.startsWith('/settings?'));
+}
 
 // All notification clicks share destination lookup, window selection, focus,
 // and navigation. Native banners have no source window. A click for a
@@ -17,7 +23,9 @@ function routeNotificationClick(
   { findWindow, mostRecentWindow, showsWorkspace, focus, navigate, openWindow, openEntry },
 ) {
   const originId = parseWorkspaceId(url);
-  const workspaceId = originId || parseSpaWorkspaceRouteId(url);
+  // An overlay floated over a workspace (its Sharing in Settings) is that
+  // workspace's too: the window it lands in holds the workspace behind it.
+  const workspaceId = originId || parseSpaWorkspaceRouteId(url) || parseOverlayBehindWorkspaceId(url);
   if (!workspaceId) {
     if (source) return false;
     const target = mostRecentWindow();
@@ -140,6 +148,7 @@ function linkFallbackFor(url) {
 
 module.exports = {
   createBannerRegistry,
+  isInAppNotificationRoute,
   routeNotificationClick,
   nativeNotificationOptionsFor,
   linkFallbackFor,

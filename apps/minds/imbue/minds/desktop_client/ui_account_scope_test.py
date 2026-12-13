@@ -14,6 +14,7 @@ from imbue.minds.desktop_client.ui_account_scope import choose_switch_route
 from imbue.minds.desktop_client.ui_account_scope import project_snapshot
 from imbue.minds.desktop_client.ui_account_scope import resolve_window_account_id
 from imbue.minds.desktop_client.ui_account_scope import workspace_any_id_from_query
+from imbue.minds.desktop_client.ui_account_scope import workspace_sharing_settings_route
 from imbue.minds.desktop_client.ui_models import AccountPanelState
 from imbue.minds.desktop_client.ui_models import NotificationKind
 from imbue.minds.desktop_client.ui_models import ProviderPanelStatus
@@ -261,6 +262,18 @@ def test_hub_path_and_query_parsing() -> None:
     assert workspace_any_id_from_query("workspace=../etc") is None
     assert workspace_any_id_from_query("tab=workspace") is None
     assert account_hub_route(ALICE) == f"/account/{ALICE}/"
+
+
+def test_a_workspaces_sharing_settings_route_floats_settings_over_that_workspace() -> None:
+    whole_workspace = workspace_sharing_settings_route("agent-a1", share_target=None)
+    assert whole_workspace == "/settings?workspace=agent-a1&tab=workspace&group=sharing"
+    # The route names its workspace as the one Settings floats over, which is what gives a window opened on it
+    # that workspace's account.
+    assert workspace_any_id_from_query(whole_workspace.partition("?")[2]) == "agent-a1"
+    assert (
+        workspace_sharing_settings_route("agent-a1", share_target="my app")
+        == "/settings?workspace=agent-a1&tab=workspace&group=sharing&share_target=my%20app"
+    )
 
 
 def test_resolve_window_account_id_follows_the_hub_the_workspace_the_attempt_the_query_then_the_recent_list() -> None:

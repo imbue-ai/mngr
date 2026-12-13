@@ -52,6 +52,7 @@ from imbue.minds.desktop_client.sharing_handler import ShareQuotaExceededError
 from imbue.minds.desktop_client.sharing_handler import SharingError
 from imbue.minds.desktop_client.sharing_handler import enable_web_access_for_workspace
 from imbue.minds.desktop_client.state import get_state
+from imbue.minds.desktop_client.ui_account_scope import workspace_sharing_settings_route
 from imbue.minds.desktop_client.workspace_event_card import build_workspace_system_event_card
 from imbue.minds.desktop_client.workspace_record_changes import AccountKeyState
 from imbue.minds.desktop_client.workspace_routes import WorkspaceRoutesClient
@@ -424,10 +425,10 @@ class WebAccessEnabler(MutableModel):
             )
         except ShareQuotaExceededError as exc:
             logger.warning("Could not enable web access for {}: {}", agent_id, exc)
-            self._notify_sharing_not_enabled(agent_id, str(exc), link_path=SHARED_WORKSPACES_PAGE_PATH)
+            self._notify_sharing_not_enabled(agent_id, str(exc), is_share_quota_exceeded=True)
         except SharingError as exc:
             logger.warning("Could not enable web access for {}: {}", agent_id, exc)
-            self._notify_sharing_not_enabled(agent_id, str(exc), link_path="")
+            self._notify_sharing_not_enabled(agent_id, str(exc), is_share_quota_exceeded=False)
         except Exception as exc:
             # Best-effort side effect: any unexpected failure (a bug, a
             # transport error the share flow did not wrap into SharingError)
@@ -436,7 +437,9 @@ class WebAccessEnabler(MutableModel):
             # that worker and skip the create's remaining steps (region
             # persistence). The user can still enable sharing from settings.
             logger.opt(exception=exc).error("Unexpected error enabling web access for {}", agent_id)
-            self._notify_sharing_not_enabled(agent_id, "an unexpected error; see the logs", link_path="")
+            self._notify_sharing_not_enabled(
+                agent_id, "an unexpected error; see the logs", is_share_quota_exceeded=False
+            )
         finally:
             # Mirror the sharing PUT handler: the share state may have changed
             # even on failure (the connector create can succeed before the
@@ -445,14 +448,18 @@ class WebAccessEnabler(MutableModel):
             # the new state immediately rather than at TTL expiry.
             self.active_share_cache.invalidate(str(host_id))
 
-    def _notify_sharing_not_enabled(self, agent_id: AgentId, detail: str, link_path: str) -> None:
+    def _notify_sharing_not_enabled(self, agent_id: AgentId, detail: str, is_share_quota_exceeded: bool) -> None:
         if self.notification_feed is None:
             return
-        remedy = (
-            "Review your shared workspaces to free a slot, then turn sharing on from the workspace's Share panel."
-            if link_path
-            else "Turn sharing on from the workspace's Share panel to try again."
-        )
+        # The card opens the place its remedy names.
+        if is_share_quota_exceeded:
+            remedy = (
+                "Review your shared workspaces to free a slot, then turn sharing on from the workspace's Share panel."
+            )
+            link_path = SHARED_WORKSPACES_PAGE_PATH
+        else:
+            remedy = "Turn sharing on from the workspace's Sharing settings to try again."
+            link_path = workspace_sharing_settings_route(str(agent_id), share_target=None)
         self.notification_feed.append_system_event(
             build_workspace_system_event_card(
                 agent_id=agent_id,

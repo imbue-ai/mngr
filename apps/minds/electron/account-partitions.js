@@ -12,7 +12,7 @@
 // runs under plain node (see ../test/unit/account-partitions.test.js).
 
 const { DEVICE_ACCOUNT_ID, parseAccountHubId, parseAccountQuery } = require('./account-routing');
-const { parsePopoutRoute, parseSpaWorkspaceRouteId } = require('./surface-routing');
+const { parseOverlayBehindWorkspaceId, parsePopoutRoute, parseSpaWorkspaceRouteId } = require('./surface-routing');
 
 const PARTITION_PREFIX = 'persist:account-';
 // The route alias of a pasted shared link's row (frontend/src/models/sharedWithMe.ts).
@@ -35,7 +35,8 @@ function partitionNameForAccount(accountId) {
 
 /**
  * The account a window opening on `url` is for: a hub route names it, an
- * overlay carries it, a workspace route takes the workspace's owning account
+ * overlay carries it, a workspace route -- or an overlay that carries none,
+ * floated over a workspace -- takes the workspace's owning account
  * (`workspaceAccountIdOf`, null for one no list knows), and anything else
  * answers null so the caller falls back to the focused window's account.
  *
@@ -49,7 +50,9 @@ function accountIdForWindowUrl(url, workspaceAccountIdOf) {
   const queryAccountId = parseAccountQuery(url);
   if (queryAccountId !== null) return queryAccountId;
   const popoutRoute = parsePopoutRoute(url);
-  const routeId = popoutRoute ? popoutRoute.workspaceId : parseSpaWorkspaceRouteId(url);
+  const routeId = popoutRoute
+    ? popoutRoute.workspaceId
+    : parseSpaWorkspaceRouteId(url) || parseOverlayBehindWorkspaceId(url);
   if (routeId === null) return null;
   return workspaceAccountIdOf(workspaceRowKeyOfRouteId(routeId)) || null;
 }

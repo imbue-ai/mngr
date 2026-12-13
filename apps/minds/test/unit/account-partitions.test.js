@@ -46,6 +46,11 @@ test('the account of a window URL comes from its hub route, its overlay query, o
   assert.equal(accountIdForWindowUrl('http://127.0.0.1:8420/workspace/shared-0f3a9c', ownerOf), USER_ID);
   assert.equal(accountIdForWindowUrl('http://127.0.0.1:8420/workspace/shared-ffffff', ownerOf), null);
   assert.equal(accountIdForWindowUrl('http://127.0.0.1:8420/workspace/agent-unknown', ownerOf), null);
+  // An overlay that carries no account takes the owner of the workspace it floats over; one it carries wins.
+  const sharingSettings = 'http://127.0.0.1:8420/settings?workspace=agent-abc&tab=workspace&group=sharing';
+  assert.equal(accountIdForWindowUrl(sharingSettings, ownerOf), USER_ID);
+  assert.equal(accountIdForWindowUrl(`${sharingSettings}&account=local`, ownerOf), 'local');
+  assert.equal(accountIdForWindowUrl('http://127.0.0.1:8420/settings?workspace=agent-ffffff', ownerOf), null);
   assert.equal(accountIdForWindowUrl('http://127.0.0.1:8420/', ownerOf), null);
   assert.equal(accountIdForWindowUrl('not a url', ownerOf), null);
 });

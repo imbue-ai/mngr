@@ -183,6 +183,7 @@ from imbue.minds.desktop_client.system_interface_health import RecoveryFailureCa
 from imbue.minds.desktop_client.system_interface_health import SystemInterfaceHealthTracker
 from imbue.minds.desktop_client.turn_credentials import TurnCredentialBroker
 from imbue.minds.desktop_client.ui_account_scope import ACCOUNT_SETTINGS_ROUTE
+from imbue.minds.desktop_client.ui_account_scope import workspace_sharing_settings_route
 from imbue.minds.desktop_client.ui_api import SPA_INDEX_ENDPOINT_PREFIX
 from imbue.minds.desktop_client.ui_api import create_ui_blueprint
 from imbue.minds.desktop_client.ui_api import serve_spa_index
@@ -1751,9 +1752,9 @@ def _handle_sharing_redirect(
     a 404. A service segment picks that target's page.
     """
     # The old /modal spelling is a rendering variant, not a share target.
-    target = f"&share_target={quote(service_name)}" if service_name and service_name != "modal" else ""
+    share_target = service_name if service_name and service_name != "modal" else None
     return make_redirect_response(
-        f"/settings?workspace={quote(agent_id)}&tab=workspace&group=sharing{target}", status_code=302
+        workspace_sharing_settings_route(agent_id, share_target=share_target), status_code=302
     )
 
 

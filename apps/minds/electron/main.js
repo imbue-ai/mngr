@@ -92,6 +92,7 @@ const {
 const { createTearOutWatch } = require('./tear-out-watch');
 const {
   createBannerRegistry,
+  isInAppNotificationRoute,
   linkFallbackFor,
   nativeNotificationOptionsFor,
   routeNotificationClick,
@@ -4353,8 +4354,7 @@ ipcMain.handle('claim-workspace-window', (event, workspaceId, route) => {
 
 ipcMain.handle('open-notification-in-existing-window', (event, route, entry) => {
   const source = getBundleFromEvent(event);
-  // This IPC only accepts local notification destinations, never external URLs.
-  if (!source || typeof route !== 'string' || !route.startsWith('/workspace/')) return false;
+  if (!source || !isInAppNotificationRoute(route)) return false;
   return openNotificationDestination(route, source, entry);
 });
 
