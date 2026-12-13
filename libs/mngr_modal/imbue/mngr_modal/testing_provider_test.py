@@ -89,6 +89,7 @@ from imbue.mngr_modal.instance import _build_image_from_dockerfile_contents
 from imbue.mngr_modal.instance import _build_modal_secrets_from_env
 from imbue.mngr_modal.instance import _build_modal_volumes
 from imbue.mngr_modal.instance import _parse_volume_spec
+from imbue.mngr_modal.instance import plan_dockerfile_layers
 from imbue.mngr_modal.plugin import MODAL_BACKEND_NAME
 from imbue.mngr_modal.plugin import register_provider_backend
 from imbue.mngr_modal.routes.deployment import deploy_function
@@ -3119,6 +3120,44 @@ def test_build_image_from_dockerfile_no_layer_caching(
     )
     assert isinstance(image, FakeImage)
     assert image.applied_command_batches == (("ARG V=1\n", "RUN echo hello\n"),)
+
+
+# plan_dockerfile_layers Tests
+
+
+def test_plan_dockerfile_layers_names_the_layers_the_dockerfile_image_builder_builds(
+    testing_provider: ModalProviderInstance,
+) -> None:
+    dockerfile_contents = (
+        "FROM debian:bookworm-slim\n"
+        "# a comment\n"
+        "ARG TOOL_VERSION=1\n"
+        "RUN install-tool $TOOL_VERSION\n"
+        "WORKDIR /code\n"
+        "COPY . /code/\n"
+        'CMD ["sleep", "1"]\n'
+    )
+    image = _build_image_from_dockerfile_contents(
+        dockerfile_contents,
+        modal_interface=testing_provider._modal_interface,
+        is_each_layer_cached=True,
+    )
+
+    plan = plan_dockerfile_layers(dockerfile_contents)
+
+    assert isinstance(image, FakeImage)
+    assert plan.base_image == "debian:bookworm-slim"
+    assert plan.instruction_batches == image.applied_command_batches
+    assert plan.instruction_batches == (
+        ("ARG TOOL_VERSION=1\n", "RUN install-tool $TOOL_VERSION\n"),
+        ("ARG TOOL_VERSION=1\n", "WORKDIR /code\n", "COPY . /code/\n"),
+        ("ARG TOOL_VERSION=1\n", 'CMD ["sleep", "1"]\n'),
+    )
+
+
+def test_plan_dockerfile_layers_raises_without_a_from_instruction() -> None:
+    with pytest.raises(MngrError, match="must have a FROM instruction"):
+        plan_dockerfile_layers("RUN echo hello\n")
 
 
 # SandboxConfig Tests

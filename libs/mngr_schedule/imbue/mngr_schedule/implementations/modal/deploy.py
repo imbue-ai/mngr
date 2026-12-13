@@ -34,6 +34,7 @@ from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
 from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.logging import info_span
 from imbue.imbue_common.logging import log_span
+from imbue.imbue_common.primitives import NonEmptyStr
 from imbue.imbue_common.pure import pure
 from imbue.mngr.cli.output_helpers import format_size
 from imbue.mngr.config.data_types import MngrContext
@@ -44,7 +45,9 @@ from imbue.mngr.providers.deploy_utils import MngrInstallMode
 from imbue.mngr.providers.deploy_utils import collect_deploy_files
 from imbue.mngr.providers.deploy_utils import detect_mngr_install_mode as _shared_detect_mngr_install_mode
 from imbue.mngr.providers.deploy_utils import resolve_mngr_install_mode as _shared_resolve_mngr_install_mode
+from imbue.mngr_modal.instance import DockerfileLayerPlan
 from imbue.mngr_modal.instance import ModalProviderInstance
+from imbue.mngr_modal.instance import plan_dockerfile_layers
 from imbue.mngr_modal.modal_cli import parse_modal_app_listings
 from imbue.mngr_schedule.data_types import ModalScheduleCreationRecord
 from imbue.mngr_schedule.data_types import ScheduleTriggerDefinition
@@ -65,6 +68,9 @@ _DEFAULT_TARGET_REPO_PATH: Final[str] = "/code/project"
 _SCHEDULE_RECORDS_PREFIX: Final[str] = "/plugin/schedule"
 
 _MODAL_DEPLOY_TIMEOUT_SECONDS: Final[float] = 600.0
+
+# Format of the deploy's UTC start time that keys the mngr image's base layer
+_BASE_LAYER_REFRESH_KEY_FORMAT: Final[str] = "%Y-%m"
 
 # The line Modal's builder prints as it starts an image, e.g. `Building image im-AlttgJCUbktMhnXecOxLBC`.
 _MODAL_IMAGE_BUILD_START_PATTERN: Final[re.Pattern[str]] = re.compile(r"Building image (im-\w+)")
@@ -489,6 +495,27 @@ def _build_package_mode_dockerfile(mngr_dockerfile_content: str) -> str:
         )
 
     return "\n".join(result_lines) + "\n"
+
+
+class MngrImageLayerPlan(FrozenModel):
+    """The cron runner's mngr image as the mngr Dockerfile's layer plan and the key its base layer carries."""
+
+    base_layer_refresh_key: NonEmptyStr = Field(
+        description="Built into the base layer, so every layer rebuilds when it changes, e.g. `2026-12`"
+    )
+    dockerfile_layers: DockerfileLayerPlan = Field(
+        description="The mngr Dockerfile's base image and instruction batches"
+    )
+
+
+def plan_mngr_image_layers(dockerfile_contents: str, deploy_started_at: datetime) -> MngrImageLayerPlan:
+    """Plan the mngr image's layers, keying its base layer by the deploy's UTC start time."""
+    return MngrImageLayerPlan(
+        base_layer_refresh_key=NonEmptyStr(
+            deploy_started_at.astimezone(timezone.utc).strftime(_BASE_LAYER_REFRESH_KEY_FORMAT)
+        ),
+        dockerfile_layers=plan_dockerfile_layers(dockerfile_contents),
+    )
 
 
 def parse_upload_spec(spec: str) -> tuple[Path, str]:
@@ -950,7 +977,8 @@ def deploy_schedule(
     1. Find project root (git root, or cwd for full-copy outside a git repo)
     2. Resolve mngr install mode (auto-detect if needed)
     3. Package target repo (incremental: via git commit, full-copy: entire directory)
-    4. Build the mngr base image (EDITABLE: export the monorepo's files, PACKAGE: modified Dockerfile)
+    4. Prepare the mngr base image's build context (EDITABLE: export the monorepo's files,
+       PACKAGE: modified Dockerfile) and write its image layer plan
     5. Stage deploy files (collected from plugins via hook) and env vars
     6. Write deploy config as a single JSON file
     7. Run modal deploy cron_runner.py with --env for the correct Modal environment
@@ -961,6 +989,7 @@ def deploy_schedule(
     Raises ScheduleDeployError if any step fails.
     """
     deploy_started_at = time.monotonic()
+    deploy_started_at_utc = datetime.now(timezone.utc)
     # FIXME: we really should have a source repo path in the CLI that is passed through into here (not just assuming it is the current directory), eg, these defaults should happen at a higher level
     # Resolve the project root directory.
     # In full-copy mode, fall back to cwd if not in a git repo.
@@ -1106,6 +1135,12 @@ def deploy_schedule(
                 "environment. Pass it via --pass-env GH_TOKEN or include it in an --env-file."
             )
 
+    # Plan the image layers the cron runner builds
+    mngr_image_layers_path = deploy_build_path / "mngr_image_layers.json"
+    mngr_image_layers_path.write_text(
+        plan_mngr_image_layers(effective_dockerfile_path.read_text(), deploy_started_at_utc).model_dump_json()
+    )
+
     # Write deploy config as a single JSON file into the staging dir
     deploy_config = build_deploy_config(
         app_name=app_name,
@@ -1123,7 +1158,7 @@ def deploy_schedule(
     env["SCHEDULE_DEPLOY_CONFIG"] = deploy_config_json
     env["SCHEDULE_BUILD_CONTEXT_DIR"] = str(mngr_build_dir)
     env["SCHEDULE_STAGING_DIR"] = str(staging_dir)
-    env["SCHEDULE_DOCKERFILE"] = str(effective_dockerfile_path)
+    env["SCHEDULE_MNGR_IMAGE_LAYERS"] = str(mngr_image_layers_path)
     if target_repo_dir:
         env["SCHEDULE_TARGET_REPO_DIR"] = str(target_repo_dir)
 

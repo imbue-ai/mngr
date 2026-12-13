@@ -20,6 +20,8 @@
 #    For EDITABLE mode, the mngr monorepo's files at HEAD, without git history,
 #    are the build context.
 #    For PACKAGE mode, a modified Dockerfile installs mngr from PyPI instead.
+#    The base layer carries the deploy's refresh key, and each Dockerfile
+#    instruction batch is its own cached Modal image layer.
 # 2. Target repo layer: the user's project tarball is extracted to the
 #    configured target_repo_path (default /code/project).
 # 3. Staging layer: deploy files (config, secrets, settings) are baked into
@@ -29,7 +31,7 @@
 # - SCHEDULE_DEPLOY_CONFIG: JSON string with all deploy configuration
 # - SCHEDULE_BUILD_CONTEXT_DIR: Local path to mngr build context (monorepo files for editable, empty for package)
 # - SCHEDULE_STAGING_DIR: Local path to staging directory (deploy files + secrets)
-# - SCHEDULE_DOCKERFILE: Local path to mngr Dockerfile (or modified version for package mode)
+# - SCHEDULE_MNGR_IMAGE_LAYERS: Local path to the mngr image's layer plan JSON (from the mngr Dockerfile, or modified version for package mode)
 # - SCHEDULE_TARGET_REPO_DIR: Local path to directory containing the target repo tarball
 import datetime
 import json
@@ -39,15 +41,19 @@ import shlex
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from typing import Protocol
+from typing import Self
+from typing import TypeVar
 
 import modal
 
 # At deploy time (modal.is_local() == True), we read configuration from a
 # single JSON env var and write it to /staging/deploy_config.json. At runtime,
 # we read from that baked-in file. Local filesystem paths (build context,
-# staging dir, dockerfile) are separate env vars since they're only needed
+# staging dir, image layer plan) are separate env vars since they're only needed
 # at deploy time for image building.
 
 
@@ -59,6 +65,32 @@ def _require_env(name: str) -> str:
     return value
 
 
+class _DockerfileCommandsImage(Protocol):
+    """The slice of ``modal.Image`` that ``_build_mngr_image`` uses."""
+
+    def dockerfile_commands(self, commands: list[str], /, *, context_dir: str) -> Self: ...
+
+
+_LayeredImage = TypeVar("_LayeredImage", bound=_DockerfileCommandsImage)
+
+
+def _build_mngr_image(
+    mngr_image_layer_plan: dict[str, Any],
+    context_dir: str,
+    # Builds the base layer from a registry image and the Dockerfile lines that follow its FROM
+    image_from_registry: Callable[[str, list[str]], _LayeredImage],
+) -> _LayeredImage:
+    """Build the planned base layer with the plan's refresh key, then each instruction batch as its own cached layer."""
+    dockerfile_layers = mngr_image_layer_plan["dockerfile_layers"]
+    image = image_from_registry(
+        dockerfile_layers["base_image"],
+        [f"ARG MNGR_BASE_LAYER_REFRESH={mngr_image_layer_plan['base_layer_refresh_key']}"],
+    )
+    for batch in dockerfile_layers["instruction_batches"]:
+        image = image.dockerfile_commands(batch, context_dir=context_dir)
+    return image
+
+
 if modal.is_local():
     _deploy_config_json: str = _require_env("SCHEDULE_DEPLOY_CONFIG")
     _deploy_config: dict[str, Any] = json.loads(_deploy_config_json)
@@ -66,7 +98,7 @@ if modal.is_local():
     # Local filesystem paths only needed at deploy time for image building
     _BUILD_CONTEXT_DIR: str = _require_env("SCHEDULE_BUILD_CONTEXT_DIR")
     _STAGING_DIR: str = _require_env("SCHEDULE_STAGING_DIR")
-    _DOCKERFILE: str = _require_env("SCHEDULE_DOCKERFILE")
+    _MNGR_IMAGE_LAYERS: str = _require_env("SCHEDULE_MNGR_IMAGE_LAYERS")
     _TARGET_REPO_DIR: str | None = os.environ.get("SCHEDULE_TARGET_REPO_DIR", None)
 else:
     _deploy_config: dict[str, Any] = json.loads(Path("/staging/deploy_config.json").read_text())
@@ -76,7 +108,7 @@ else:
     # with the local branch so the module-level types are unambiguous.
     _BUILD_CONTEXT_DIR: str = ""
     _STAGING_DIR: str = ""
-    _DOCKERFILE: str = ""
+    _MNGR_IMAGE_LAYERS: str = ""
     _TARGET_REPO_DIR: str | None = None
 
 # Extract config values used by both deploy-time image building and runtime scheduling
@@ -94,10 +126,13 @@ _AUTO_MERGE_BRANCH: str | None = _deploy_config.get("auto_merge_branch")
 # 3. Staging: deploy files (config, secrets) baked into $HOME and WORKDIR
 
 if modal.is_local():
-    # 1. Build base image from the mngr Dockerfile
-    _image = modal.Image.from_dockerfile(
-        _DOCKERFILE,
-        context_dir=_BUILD_CONTEXT_DIR,
+    # 1. Build base image from the mngr Dockerfile, one image layer per instruction batch
+    _image = _build_mngr_image(
+        json.loads(Path(_MNGR_IMAGE_LAYERS).read_text()),
+        _BUILD_CONTEXT_DIR,
+        lambda base_image, setup_commands: modal.Image.from_registry(
+            base_image, setup_dockerfile_commands=setup_commands
+        ),
     )
 
     # this is only skipped if the target repo and mngr repo are the same, eg, is an optimization for faster builds when iterating on mngr itself

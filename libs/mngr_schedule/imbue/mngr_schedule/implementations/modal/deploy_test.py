@@ -6,8 +6,10 @@ import re
 import subprocess
 import tarfile
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pluggy
 import pytest
@@ -21,6 +23,7 @@ from imbue.mngr.providers.deploy_utils import MngrInstallMode
 from imbue.mngr.utils.testing import capture_loguru
 from imbue.mngr.utils.testing import init_git_repo
 from imbue.mngr.utils.testing import run_git_command
+from imbue.mngr_modal.instance import plan_dockerfile_layers
 from imbue.mngr_schedule.data_types import ScheduleTriggerDefinition
 from imbue.mngr_schedule.data_types import ScheduledMngrCommand
 from imbue.mngr_schedule.errors import ScheduleDeployError
@@ -44,6 +47,7 @@ from imbue.mngr_schedule.implementations.modal.deploy import get_repo_root
 from imbue.mngr_schedule.implementations.modal.deploy import package_directory_as_tarball
 from imbue.mngr_schedule.implementations.modal.deploy import package_repo_at_commit
 from imbue.mngr_schedule.implementations.modal.deploy import parse_upload_spec
+from imbue.mngr_schedule.implementations.modal.deploy import plan_mngr_image_layers
 from imbue.mngr_schedule.implementations.modal.deploy import resolve_commit_hash_for_deploy
 from imbue.mngr_schedule.implementations.modal.deploy import resolve_cron_timezone
 from imbue.mngr_schedule.implementations.modal.deploy import resolve_mngr_install_mode
@@ -1130,6 +1134,47 @@ def test_build_package_mode_dockerfile_works_with_real_dockerfile() -> None:
     assert "FROM" in result
     # Must preserve system deps
     assert "apt-get" in result
+
+
+def _sources_copied_by(instruction: str) -> list[str]:
+    """The source paths of a COPY or ADD instruction line, e.g. ``["."]`` for ``COPY . /code/mngr/``."""
+    words = [word for word in instruction.split()[1:] if not word.startswith("--")]
+    return words[:-1]
+
+
+def test_real_mngr_dockerfile_copies_the_source_tree_only_from_its_last_layers() -> None:
+    """Only the layers from the whole-tree COPY on depend on the mngr commit being deployed."""
+    plan = plan_dockerfile_layers(get_mngr_dockerfile_path(MngrInstallMode.EDITABLE).read_text())
+
+    sources_copied_by_layer = [
+        [source for line in batch if line.startswith(("COPY ", "ADD ")) for source in _sources_copied_by(line)]
+        for batch in plan.instruction_batches
+    ]
+    whole_tree_layer_idxs = [idx for idx, sources in enumerate(sources_copied_by_layer) if "." in sources]
+    assert len(whole_tree_layer_idxs) == 1
+    sources_copied_below_the_source_tree = [
+        source for sources in sources_copied_by_layer[: whole_tree_layer_idxs[0]] for source in sources
+    ]
+    assert sources_copied_below_the_source_tree == ["apps/minds/scripts/git-manifest.json"]
+
+
+def test_package_mode_dockerfile_plans_layers_on_the_mngr_dockerfile_base_image() -> None:
+    mngr_dockerfile = get_mngr_dockerfile_path(MngrInstallMode.PACKAGE).read_text()
+
+    package_mode_plan = plan_dockerfile_layers(_build_package_mode_dockerfile(mngr_dockerfile))
+
+    assert package_mode_plan.base_image == plan_dockerfile_layers(mngr_dockerfile).base_image
+
+
+def test_plan_mngr_image_layers_keys_the_base_layer_by_the_deploy_start_in_utc() -> None:
+    dockerfile_contents = "FROM python:3.12-slim\nRUN true\n"
+
+    plan = plan_mngr_image_layers(
+        dockerfile_contents, datetime(2026, 12, 31, 20, 30, tzinfo=ZoneInfo("America/New_York"))
+    )
+
+    assert plan.base_layer_refresh_key == "2027-01"
+    assert plan.dockerfile_layers == plan_dockerfile_layers(dockerfile_contents)
 
 
 def test_resolve_commit_hash_reads_cached_file(tmp_path: Path) -> None:

@@ -9,7 +9,7 @@
 # boundaries.
 #
 # This module just:
-# 1. Builds the `modal run` command (including --verify-mode)
+# 1. Builds the `modal run` command (including --verify-mode) and its environment
 # 2. Streams stdout/stderr to the terminal so users see live progress
 # 3. Parses the sentinel line the runner emits at the end ("__MNGR_SCHEDULE_VERIFY__ {...}")
 # 4. Translates the structured result into success or ScheduleDeployError
@@ -96,6 +96,12 @@ def build_modal_run_command(
     ]
 
 
+@pure
+def build_verification_env(deploy_env: Mapping[str, str]) -> dict[str, str]:
+    """The deploy's environment without MODAL_FORCE_BUILD, so `modal run` reuses the image the deploy built."""
+    return {key: value for key, value in deploy_env.items() if key != "MODAL_FORCE_BUILD"}
+
+
 def _stream_and_capture(
     process: subprocess.Popen[str],
     error_event: threading.Event,
@@ -169,7 +175,7 @@ def verify_schedule_deployment(
         stderr=subprocess.STDOUT,
         text=True,
         bufsize=1,
-        env=dict(env),
+        env=build_verification_env(env),
     )
 
     error_event = threading.Event()

@@ -488,6 +488,15 @@ class _ImageBuildAttempt(FrozenModel):
         return len(captured_output) > self.captured_length_before_build
 
 
+class DockerfileLayerPlan(FrozenModel):
+    """A single-stage Dockerfile as a registry base image and the chain of Modal image layers built on it."""
+
+    base_image: ImageReference = Field(description="The registry image the Dockerfile's FROM instruction names")
+    instruction_batches: tuple[tuple[str, ...], ...] = Field(
+        description="The instructions after FROM, grouped in order into one batch per image layer"
+    )
+
+
 class ModalProviderApp(FrozenModel):
     """Encapsulates a Modal app and its associated resources.
 
@@ -3900,6 +3909,42 @@ def _batch_dockerfile_instructions(instructions: Sequence[Mapping[str, Any]]) ->
     return batches
 
 
+def _parse_single_stage_dockerfile(
+    dockerfile_contents: str,
+    build_args: Mapping[str, str],
+    # The image the last FROM names (None when there is no FROM) and the instructions after it
+) -> tuple[str | None, list[Mapping[str, Any]]]:
+    # DockerfileParser writes to a file, so use a temp directory to avoid conflicts
+    with tempfile.TemporaryDirectory() as tmpdir:
+        dfp = DockerfileParser(str(Path(tmpdir) / "Dockerfile"), build_args=dict(build_args))
+        dfp.content = dockerfile_contents
+
+        assert not dfp.is_multistage, "Multistage Dockerfiles are not supported yet"
+
+        structure = list(dfp.structure)
+        from_indexes = [i for i, instr in enumerate(structure) if instr["instruction"] == "FROM"]
+        if not from_indexes:
+            return None, structure
+        return dfp.baseimage, structure[from_indexes[-1] + 1 :]
+
+
+def plan_dockerfile_layers(dockerfile_contents: str) -> DockerfileLayerPlan:
+    """Split a single-stage Dockerfile into its base image and the instruction batches applied as one Modal layer each.
+
+    These are the layers ``_build_image_from_dockerfile_contents`` builds for the same Dockerfile
+    when it caches each layer.
+
+    Raises MngrError if the Dockerfile has no FROM instruction.
+    """
+    base_image_name, instructions = _parse_single_stage_dockerfile(dockerfile_contents, build_args={})
+    if base_image_name is None:
+        raise MngrError("Dockerfile must have a FROM instruction")
+    return DockerfileLayerPlan(
+        base_image=ImageReference(base_image_name),
+        instruction_batches=tuple(tuple(batch) for batch in _batch_dockerfile_instructions(instructions)),
+    )
+
+
 def _build_image_from_dockerfile_contents(
     dockerfile_contents: str,
     *,
@@ -3931,50 +3976,37 @@ def _build_image_from_dockerfile_contents(
     which is what resolves an ARG the ``FROM`` line interpolates: that one selects the base
     image rather than appearing in any batch.
     """
-    # DockerfileParser writes to a file, so use a temp directory to avoid conflicts
-    with tempfile.TemporaryDirectory() as tmpdir:
-        tmpfile = Path(tmpdir) / "Dockerfile"
-        dfp = DockerfileParser(str(tmpfile), build_args=dict(build_args))
-        dfp.content = dockerfile_contents
+    base_image_name, instructions = _parse_single_stage_dockerfile(dockerfile_contents, build_args)
 
-        assert not dfp.is_multistage, "Multistage Dockerfiles are not supported yet"
+    if initial_image is None:
+        assert base_image_name is not None, "Dockerfile must have a FROM instruction"
+        modal_image = modal_interface.image_from_registry(base_image_name)
+    else:
+        assert base_image_name is None, "If initial_image is provided, Dockerfile cannot have a FROM instruction"
+        modal_image = initial_image
 
-        last_from_index = None
-        for i, instr in enumerate(dfp.structure):
-            if instr["instruction"] == "FROM":
-                last_from_index = i
-
-        if initial_image is None:
-            assert last_from_index is not None, "Dockerfile must have a FROM instruction"
-            instructions = dfp.structure[last_from_index + 1 :]
-            modal_image = modal_interface.image_from_registry(dfp.baseimage)
-        else:
-            assert last_from_index is None, "If initial_image is provided, Dockerfile cannot have a FROM instruction"
-            instructions = list(dfp.structure)
-            modal_image = initial_image
-
-        if len(instructions) > 0:
-            secrets_list = list(secrets)
-            expanded_context_dir = context_dir.expanduser() if context_dir is not None else None
-            if is_each_layer_cached:
-                for batch in _batch_dockerfile_instructions(instructions):
-                    modal_image = modal_image.dockerfile_commands(
-                        batch,
-                        context_dir=expanded_context_dir,
-                        secrets=secrets_list,
-                        build_args=build_args,
-                    )
-            else:
-                # The downside of doing them all at once is that if any one fails,
-                # Modal will re-run all of them
+    if len(instructions) > 0:
+        secrets_list = list(secrets)
+        expanded_context_dir = context_dir.expanduser() if context_dir is not None else None
+        if is_each_layer_cached:
+            for batch in _batch_dockerfile_instructions(instructions):
                 modal_image = modal_image.dockerfile_commands(
-                    [x["content"] for x in instructions if x["instruction"] != "COMMENT"],
+                    batch,
                     context_dir=expanded_context_dir,
                     secrets=secrets_list,
                     build_args=build_args,
                 )
+        else:
+            # The downside of doing them all at once is that if any one fails,
+            # Modal will re-run all of them
+            modal_image = modal_image.dockerfile_commands(
+                [x["content"] for x in instructions if x["instruction"] != "COMMENT"],
+                context_dir=expanded_context_dir,
+                secrets=secrets_list,
+                build_args=build_args,
+            )
 
-        return modal_image
+    return modal_image
 
 
 def _set_result(future: Future, func: Callable[[], str]) -> None:
