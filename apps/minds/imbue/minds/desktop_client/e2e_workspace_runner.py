@@ -1525,9 +1525,9 @@ def _describe_chat_frame(chat: Frame) -> str:
 
 
 # The cover the Studio shell keeps over a workspace it has just created (``views/shell/FirstRunCover.ts``), in the
-# chrome page. It says the workspace is ready and lowers by itself once the workspace reports its provider page on
-# screen, or once the shell has waited long enough for that report. Over a workspace created with an app it waits
-# for its Continue instead, which nothing here presses.
+# chrome page. It lowers by itself once the workspace reports its provider page on screen, or once the shell has
+# waited long enough for that report. Over a workspace created with an app it waits for its Continue instead, which
+# nothing here presses.
 _STUDIO_COVER_SELECTOR: Final[str] = "#first-run-cover"
 # The template's own cover over the new workspace's desktop, in the workspace's frame: a frame of the chat app's
 # provider page (``FirstRunProvidersPage.ts``), which the system interface gives the same id the Studio cover has.
@@ -1544,10 +1544,9 @@ _FIRST_RUN_ANY_ACCOUNT_SELECTOR: Final[str] = "[data-first-run-account]"
 _PROVIDER_CHOOSER_SELECTOR: Final[str] = "[data-e2e=provider-chooser]"
 PROVIDER_CHOOSER_ANTHROPIC_LANE_SELECTOR: Final[str] = "[data-e2e=lane-anthropic]"
 _ACCOUNTS_API_PATH: Final[str] = "/api/accounts"
-# Well past the bound after which the shell lowers the cover without the workspace's report
-# (``WELCOME_CHAT_WAIT_BOUND_MS`` in ``welcomeChatArrival.ts``), with its hold on "Your workspace is ready!"
-# (``READY_HOLD_MS`` in ``firstRunCover.ts``) and its fade on top.
-_STUDIO_COVER_DOWN_TIMEOUT_SECONDS: Final[float] = 150.0
+# For the cover of a create that is over. Well past the bound after which the shell lowers it without the
+# workspace's report (``WELCOME_CHAT_WAIT_BOUND_MS`` in ``welcomeChatArrival.ts``), with its fade on top.
+STUDIO_COVER_DOWN_TIMEOUT_SECONDS: Final[float] = 150.0
 # A cover the shell lowered because it stopped waiting lands on a workspace still booting its apps, so the
 # provider page gets the budget a fresh workspace's first chat page does.
 FIRST_RUN_PROVIDERS_TIMEOUT_SECONDS: Final[float] = 240.0
@@ -1557,9 +1556,9 @@ _FIRST_RUN_CONTROL_TIMEOUT_MS: Final[float] = 60_000.0
 _FIRST_RUN_COVER_DOWN_TIMEOUT_MS: Final[float] = 60_000.0
 
 
-def wait_out_first_run_cover(page: Page) -> None:
+def wait_out_first_run_cover(page: Page, timeout_seconds: float) -> None:
     """Wait for the cover the app keeps over a workspace it has just created, without an app, to lower itself."""
-    page.wait_for_selector(_STUDIO_COVER_SELECTOR, state="detached", timeout=_STUDIO_COVER_DOWN_TIMEOUT_SECONDS * 1000)
+    page.wait_for_selector(_STUDIO_COVER_SELECTOR, state="detached", timeout=timeout_seconds * 1000)
     logger.info("The cover over the new workspace lowered itself")
 
 
@@ -1716,7 +1715,7 @@ def complete_first_run(page: Page, workspace: Frame, provider_choice: FirstRunPr
     frame ``wait_for_workspace_ready_or_failure`` returned. Signing in here starts the main chat's agent as
     the page is left, so the chat the desktop opens on can be messaged at once.
     """
-    wait_out_first_run_cover(page)
+    wait_out_first_run_cover(page, STUDIO_COVER_DOWN_TIMEOUT_SECONDS)
     providers = first_run_providers_frame(workspace, FIRST_RUN_PROVIDERS_TIMEOUT_SECONDS)
     match provider_choice:
         case LeaveFirstRunProviderPageSignedOut():

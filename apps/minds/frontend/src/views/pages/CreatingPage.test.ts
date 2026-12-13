@@ -9,6 +9,9 @@ import { SETTING_UP_LINE, SETTING_UP_LONG_LINE } from "../../models/firstRun";
 import { firstRunCover } from "../../models/firstRunCover";
 import { WELCOME_CHAT_WAIT_BOUND_MS, welcomeChatArrival } from "../../models/welcomeChatArrival";
 import * as current from "../../platform/current";
+import type { CreateEnd, CreateStep } from "../../platform/lifecycle/creation";
+import type { Operation } from "../../platform/lifecycle/operation";
+import type { ClientResult } from "../../platform/result";
 import type { AnyVnode } from "../../testing";
 import {
   InertEventSource,
@@ -20,6 +23,7 @@ import {
   collectVnodes,
   jsonResponse,
   renderDeep,
+  settle,
   withAttr,
   withCapabilities,
   withMindsNative,
@@ -283,7 +287,7 @@ describe("CreatingPage", () => {
     (second.page.onremove as () => void).call(second.page);
   });
 
-  it("enters under the cover as soon as the create is done, and says it is ready when a chat of the workspace's is on screen", async () => {
+  it("enters under the cover as soon as the create is done, and lowers it when a chat of the workspace's is on screen", async () => {
     const { page, entered, landings, otherRequests } = mountLiveAttempt("create-attempt-d", "DONE");
     await vi.waitFor(() => expect(entered).toEqual(["agent-0123abcd"]));
     expect(firstRunCover.state).toEqual({
@@ -299,7 +303,7 @@ describe("CreatingPage", () => {
     expect(firstRunCover.state?.isReady).toBe(false);
     welcomeChatArrival.noteChatOnScreen();
     await vi.advanceTimersByTimeAsync(0);
-    expect(firstRunCover.state?.isReady).toBe(true);
+    expect(firstRunCover.state).toBeNull();
     expect(landings).toEqual([{ landing: "ON_SCREEN", waited_ms: expect.any(Number) }]);
     expect(otherRequests).toEqual([]);
   });
@@ -316,9 +320,154 @@ describe("CreatingPage", () => {
     expect(firstRunCover.state?.isReady).toBe(false);
     welcomeChatArrival.noteProviderChooserOnScreen();
     await vi.advanceTimersByTimeAsync(0);
-    expect(firstRunCover.state?.isReady).toBe(true);
+    expect(firstRunCover.state).toBeNull();
     // The landing is the user's computer's to record.
     expect(landings).toEqual([]);
+  });
+
+  /** Mount the page over a create that goes on while its workspace can already be loaded, on a platform with no
+   * computer, and answer what the test ends the create with and what the page did. */
+  function mountCreateWhoseWorkspaceLoadsEarly(createAttemptId: string): {
+    page: m.Component;
+    entered: string[];
+    routesSet: string[];
+    endCreate: (result: ClientResult<CreateEnd>) => void;
+  } {
+    const entered: string[] = [];
+    const routesSet: string[] = [];
+    const workspaces = { toAgentScopedId: (id: string) => id };
+    const stores = { workspaces, accounts: { accounts: [GLEB] } };
+    registerAppContext({
+      stores,
+      shell: {
+        stores,
+        displayedWorkspaceAnyId: null as string | null,
+        enterWorkspace(id: string) {
+          entered.push(id);
+          this.displayedWorkspaceAnyId = id;
+        },
+      },
+    } as unknown as AppContext);
+    let endCreate: (result: ClientResult<CreateEnd>) => void = () => undefined;
+    const operation: Operation<CreateStep, CreateEnd> = {
+      id: createAttemptId,
+      subscribe(listener) {
+        listener({
+          step: "opening-workspace",
+          earlierSteps: ["initializing", "creating-workspace", "waiting-for-ready"],
+          logLines: [],
+          isLogUnavailable: false,
+          weighted: null,
+        });
+        return () => undefined;
+      },
+      result: new Promise((resolve) => {
+        endCreate = resolve;
+      }),
+    };
+    const real = withCapabilities(current.getPlatform(), { hasComputer: false });
+    const platform = Object.create(real, {
+      lifecycle: {
+        value: Object.create(real.lifecycle, {
+          creation: {
+            value: Object.create(real.lifecycle.creation, {
+              resume: { value: () => operation },
+              entryWhileCreating: { value: () => "/goto/agent-0123abcd/" },
+            }),
+          },
+        }),
+      },
+    }) as typeof real;
+    vi.spyOn(current, "getPlatform").mockReturnValue(platform);
+    vi.spyOn(m, "redraw").mockImplementation(() => undefined);
+    vi.spyOn(m.route, "set").mockImplementation((path: string) => {
+      routesSet.push(path);
+    });
+    const page = CreatingPage(vnodeFor(createAttemptId));
+    (page.oninit as (v: m.VnodeDOM) => void).call(page, vnodeFor(createAttemptId));
+    return { page, entered, routesSet, endCreate: (result) => endCreate(result) };
+  }
+
+  const CREATE_DONE: ClientResult<CreateEnd> = {
+    ok: true,
+    status: 200,
+    body: { outcome: "done", redirectUrl: "/goto/agent-0123abcd/" },
+  };
+  const CREATE_FAILED: ClientResult<CreateEnd> = {
+    ok: true,
+    status: 200,
+    body: {
+      outcome: "failed",
+      failure: { error: "It did not take its settings.", errorKind: "", quotaRefusal: null, providerRemediation: "" },
+    },
+  };
+
+  it("loads the workspace under the cover while its create goes on, and lowers the cover only once the create has ended as done", async () => {
+    const { page, entered, routesSet, endCreate } = mountCreateWhoseWorkspaceLoadsEarly("create-attempt-e");
+    await vi.waitFor(() => expect(entered).toEqual(["agent-0123abcd"]));
+    expect(firstRunCover.state).toMatchObject({ createAttemptId: "create-attempt-e", isReady: false });
+    (page.onremove as () => void).call(page);
+
+    // The provider page is on screen before the create has ended: the cover stays.
+    welcomeChatArrival.noteProviderChooserOnScreen();
+    await settle();
+    expect(firstRunCover.state).not.toBeNull();
+
+    endCreate(CREATE_DONE);
+    await vi.waitFor(() => expect(firstRunCover.state).toBeNull());
+    expect(entered).toEqual(["agent-0123abcd"]);
+    expect(routesSet).toEqual([]);
+  });
+
+  it("keeps the cover of a create that has ended as done until its workspace has its first page on screen", async () => {
+    const { page, entered, endCreate } = mountCreateWhoseWorkspaceLoadsEarly("create-attempt-g");
+    await vi.waitFor(() => expect(entered).toEqual(["agent-0123abcd"]));
+    (page.onremove as () => void).call(page);
+
+    endCreate(CREATE_DONE);
+    await settle();
+    expect(firstRunCover.state).not.toBeNull();
+
+    welcomeChatArrival.noteProviderChooserOnScreen();
+    await vi.waitFor(() => expect(firstRunCover.state).toBeNull());
+  });
+
+  it("goes to the workspace once when the create ends as done before the page has been removed", async () => {
+    const { page, entered, endCreate } = mountCreateWhoseWorkspaceLoadsEarly("create-attempt-j");
+    await vi.waitFor(() => expect(entered).toEqual(["agent-0123abcd"]));
+
+    endCreate(CREATE_DONE);
+    await settle();
+    expect(entered).toEqual(["agent-0123abcd"]);
+    expect(firstRunCover.state).not.toBeNull();
+
+    welcomeChatArrival.noteProviderChooserOnScreen();
+    await vi.waitFor(() => expect(firstRunCover.state).toBeNull());
+    (page.onremove as () => void).call(page);
+  });
+
+  it("takes the cover down and comes back to the creating page when the create fails after its workspace was loaded", async () => {
+    const { page, entered, routesSet, endCreate } = mountCreateWhoseWorkspaceLoadsEarly("create-attempt-h");
+    await vi.waitFor(() => expect(entered).toEqual(["agent-0123abcd"]));
+    (page.onremove as () => void).call(page);
+
+    endCreate(CREATE_FAILED);
+
+    await vi.waitFor(() => expect(routesSet).toEqual(["/creating/create-attempt-h"]));
+    expect(firstRunCover.state).toBeNull();
+  });
+
+  it("leaves a user who has gone elsewhere where they are when the create fails after its workspace was loaded", async () => {
+    const { page, entered, routesSet, endCreate } = mountCreateWhoseWorkspaceLoadsEarly("create-attempt-i");
+    await vi.waitFor(() => expect(entered).toEqual(["agent-0123abcd"]));
+    (page.onremove as () => void).call(page);
+    // The user went to the home page, which dropped the cover.
+    firstRunCover.lower();
+
+    endCreate(CREATE_FAILED);
+    await settle();
+
+    expect(routesSet).toEqual([]);
   });
 
   it("hands what installing the workspace's app came to on to the cover", async () => {
@@ -339,18 +488,18 @@ describe("CreatingPage", () => {
     });
   });
 
-  it("says it is ready once the provider chooser is on screen", async () => {
+  it("lowers the cover once the provider chooser is on screen", async () => {
     const mounted = mountLiveAttempt("create-attempt-p", "DONE");
     await runToEntry(mounted);
     expect(firstRunCover.state?.isReady).toBe(false);
 
     welcomeChatArrival.noteProviderChooserOnScreen();
     await vi.advanceTimersByTimeAsync(0);
-    expect(firstRunCover.state?.isReady).toBe(true);
+    expect(firstRunCover.state).toBeNull();
     expect(mounted.landings).toEqual([{ landing: "PROVIDER_CHOOSER_ON_SCREEN", waited_ms: expect.any(Number) }]);
   });
 
-  it("says it is ready at the bound when the chat never shows, so the user is not stranded", async () => {
+  it("lowers the cover at the bound when the chat never shows, so the user is not stranded", async () => {
     const mounted = mountLiveAttempt("create-attempt-t", "DONE");
     await runToEntry(mounted);
 
@@ -358,7 +507,7 @@ describe("CreatingPage", () => {
     await vi.advanceTimersByTimeAsync(WELCOME_CHAT_WAIT_BOUND_MS - 5_000);
     expect(firstRunCover.state?.isReady).toBe(false);
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(firstRunCover.state?.isReady).toBe(true);
+    expect(firstRunCover.state).toBeNull();
     expect(mounted.landings).toEqual([{ landing: "TIMED_OUT", waited_ms: expect.any(Number) }]);
   });
 

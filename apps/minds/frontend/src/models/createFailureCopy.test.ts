@@ -107,18 +107,22 @@ describe("failureCopy", () => {
     expect(copy).toMatchObject({ isRetryOffered: true, isDiscardOffered: false, isRunHereOffered: false });
   });
 
-  it("says a create tried again under a taken name may already have made its workspace, and offers no further try", () => {
+  it("says an earlier try or another create may have made the workspace of a taken name, and offers no further try", () => {
     const copy = failureCopy("alpha", failure("NAME_TAKEN"), null, NO_COMPUTER);
     expect(copy.message).toBe(
-      "Couldn't create alpha. There's already a workspace called alpha: an earlier try may have made it. " +
-        "*Check your workspaces list.*",
+      "Couldn't create alpha. There's already a workspace called alpha: " +
+        "an earlier try or another create may have made it. *Check your workspaces list.*",
     );
     expect(copy).toMatchObject({ isRetryOffered: false, isDiscardOffered: false });
-    // The page of a create whose claim never answered knows no name for it.
-    expect(failureCopy("", failure("NAME_TAKEN"), null, NO_COMPUTER).message).toBe(
-      "Couldn't create the workspace. There's already a workspace with that name: an earlier try may have made it. " +
-        "*Check your workspaces list.*",
+    // A page that knows no name names none, and still sends the user to the list before another create: the name
+    // may be one nobody typed, and the workspace may be one an earlier try made.
+    const unnamed = failureCopy("", failure("NAME_TAKEN"), null, NO_COMPUTER);
+    expect(unnamed.message).toBe(
+      "Couldn't create the workspace. Another workspace already has its name: " +
+        "an earlier try or another create may have made it. " +
+        "*Check your workspaces list, and create it again from home if it isn't there.*",
     );
+    expect(unnamed).toMatchObject({ isRetryOffered: false, isDiscardOffered: false });
     // With the attempt's record, Retry reopens the form, where another name is picked.
     expect(failureCopy("alpha", failure("NAME_TAKEN"), request(), HERE)).toMatchObject({
       message: "Couldn't create alpha. There's already a workspace called alpha. *Select Retry and pick a different name.*",

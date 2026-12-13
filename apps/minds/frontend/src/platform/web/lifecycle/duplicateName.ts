@@ -8,7 +8,11 @@
 // refusal, and `test_web_lifecycle_constants_alignment.py` to the same
 // constants.
 
-import type { WebWorkspaceRecords } from "../account/workspaceRecords";
+import type { Machine } from "../../connector/machines";
+import type {
+  WebWorkspaceRecords,
+  WorkspaceRecord,
+} from "../account/workspaceRecords";
 import { connectorRefusal, recordRefusal, refused } from "./failures";
 import type { FailedResult } from "./failures";
 import type { MachineRoutes } from "./machines";
@@ -59,6 +63,31 @@ export interface NamesInUse {
  * backend names one (`resolve_create_host_name`): it is always numbered. */
 const AUTOMATIC_NAME_BASE = "workspace";
 
+/** The names in use among `records` and `machines`, leaving out those of
+ * `exceptWorkspaceId`, which is the workspace being renamed. */
+export function namesAmong(
+  records: readonly WorkspaceRecord[],
+  machines: readonly Machine[],
+  exceptWorkspaceId: string | null,
+): NamesInUse {
+  return {
+    displayNames: new Set(
+      records
+        .filter(
+          (record) =>
+            record.agent_id !== exceptWorkspaceId &&
+            record.state === ACTIVE_STATE,
+        )
+        .map((record) => record.display_name.trim().toLowerCase()),
+    ),
+    hostNames: new Set(
+      machines
+        .filter((machine) => machine.agent_id !== exceptWorkspaceId)
+        .map((machine) => machine.host_name.toLowerCase()),
+    ),
+  };
+}
+
 /** Read the names in use, leaving out those of `exceptWorkspaceId`, which is
  * the workspace being renamed. A list that could not be read is a refusal: a
  * name that cannot be checked is not taken on trust. */
@@ -79,22 +108,11 @@ export async function namesInUse(
     return { ok: false, refusal: connectorRefusal(listedMachines) };
   return {
     ok: true,
-    names: {
-      displayNames: new Set(
-        listedRecords.value
-          .filter(
-            (record) =>
-              record.agent_id !== exceptWorkspaceId &&
-              record.state === ACTIVE_STATE,
-          )
-          .map((record) => record.display_name.trim().toLowerCase()),
-      ),
-      hostNames: new Set(
-        listedMachines.body
-          .filter((machine) => machine.agent_id !== exceptWorkspaceId)
-          .map((machine) => machine.host_name.toLowerCase()),
-      ),
-    },
+    names: namesAmong(
+      listedRecords.value,
+      listedMachines.body,
+      exceptWorkspaceId,
+    ),
   };
 }
 
@@ -117,12 +135,16 @@ export function nextAutomaticName(names: NamesInUse): string {
   }
 }
 
+/** What a name another workspace has is refused with, as a sentence. */
+export function nameTakenSentence(name: string): string {
+  return `There's already a workspace called ${name.trim()}. Pick a different name.`;
+}
+
 export function nameTakenRefusal(name: string, field: string): FailedResult {
-  return refused(
-    HTTP_CONFLICT,
-    `There's already a workspace called ${name.trim()}. Pick a different name.`,
-    { field, code: NAME_TAKEN_CODE },
-  );
+  return refused(HTTP_CONFLICT, nameTakenSentence(name), {
+    field,
+    code: NAME_TAKEN_CODE,
+  });
 }
 
 /** The name a create is made under and the host name of its machine, from

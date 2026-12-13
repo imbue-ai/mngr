@@ -345,6 +345,9 @@ export class FakeConnector {
    * signs its answers with: null for a machine with no such doorway, and
    * undefined for a connector that answers no such field. */
   doorwayAnswerKeyLine: string | null | undefined = CLAIMED_ANSWER_KEY_LINE;
+  /** The label a claim answers as the one its workspace's shell is entered
+   * through: null for a claim whose container named none. */
+  claimEntryLabel: string | null = SHELL_LABEL;
   /** The sign-in sandboxes the account claimed, as what runs them serves them. */
   readonly sandboxHost: FakeSandboxHost;
   /** Whether a mint is answered a sandbox that was kept ready. One that was
@@ -585,6 +588,25 @@ export class FakeConnector {
           },
           422,
         );
+      // A name another workspace of the account has: a machine's host name,
+      // or an active record's display name, in any case of letters. The
+      // connector looks before it picks a machine, so a claim it would
+      // refuse for its name and for its key is refused for its name.
+      const askedHostName = String(body["host_name"]).toLowerCase();
+      const askedDisplayName = String(body["display_name"] ?? body["host_name"])
+        .trim()
+        .toLowerCase();
+      const isNameTaken =
+        this.machines.some(
+          (each) => each.host_name.toLowerCase() === askedHostName,
+        ) ||
+        [...this.records.values()].some(
+          (each) =>
+            each["state"] === "active" &&
+            String(each["display_name"]).trim().toLowerCase() ===
+              askedDisplayName,
+        );
+      if (isNameTaken) return refusal("name_taken", 409);
       // A lease's record is an Imbue Cloud record, so only its key is judged.
       const refused = this.sealedWriteRefusal(body, false);
       if (refused !== null) return refused;
@@ -604,7 +626,7 @@ export class FakeConnector {
         ...machine,
         display_name: body["display_name"] ?? machine.host_name,
         workspace_domain: WORKSPACE_DOMAIN,
-        entry_label: SHELL_LABEL,
+        entry_label: this.claimEntryLabel,
         region: "us1",
         outer_host_public_key: CLAIMED_HOST_KEY_LINE,
         doorway_answer_key: this.doorwayAnswerKeyLine,
@@ -1209,11 +1231,17 @@ export class FakeConnector {
   }
 
   /** The account's own profile routes, each answering its identity record as it then stands. */
-  private profileAnswer(line: string, body: JsonObject | null): Response | null {
+  private profileAnswer(
+    line: string,
+    body: JsonObject | null,
+  ): Response | null {
     if (line === "PUT /accounts/api/profile" && body !== null) {
       const name = body["display_name"];
       if (typeof name === "string" && name.length > MAX_DISPLAY_NAME_LENGTH)
-        return detail(`Display name must be at most ${MAX_DISPLAY_NAME_LENGTH} characters`, 400);
+        return detail(
+          `Display name must be at most ${MAX_DISPLAY_NAME_LENGTH} characters`,
+          400,
+        );
       this.displayName = typeof name === "string" ? name : null;
     } else if (line === "PUT /accounts/api/profile/picture") {
       this.profilePictureUrl = `https://pictures.example/${this.signedInUserId}-${this.uploadedPictures.length}.jpg`;

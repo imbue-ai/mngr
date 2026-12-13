@@ -18,6 +18,7 @@ from types import ModuleType
 from typing import Any
 from typing import Final
 from typing import TypeVar
+from urllib.parse import urlsplit
 
 import httpx2
 import pytest
@@ -36,6 +37,7 @@ from pydantic import SecretStr
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
 from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.primitives import NonEmptyStr
+from imbue.imbue_common.pure import pure
 from imbue.minds.bootstrap import CI_SNAPSHOT_MINDS_ROOT_NAME
 from imbue.minds.bootstrap import MindsPathRole
 from imbue.minds.bootstrap import env_name_from_root_name
@@ -52,6 +54,7 @@ from imbue.minds.desktop_client.e2e_workspace_runner import configure_logging
 from imbue.minds.desktop_client.e2e_workspace_runner import ensure_minds_env_defaults
 from imbue.minds.desktop_client.e2e_workspace_runner import fetch_from_page
 from imbue.minds.desktop_client.e2e_workspace_runner import resolve_default_workspace_template_path
+from imbue.minds.desktop_client.e2e_workspace_runner import wait_out_first_run_cover
 from imbue.minds.desktop_client.latchkey.local_doorway import DOORWAY_MACHINE_PACKAGE_DIRECTORY_ENV_VAR
 from imbue.minds.desktop_client.latchkey.local_doorway import resolve_doorway_machine_package_directory
 from imbue.minds.desktop_client.ui_account_scope import ACCOUNT_QUERY_PARAMETER
@@ -860,6 +863,10 @@ _PAGE_TIMEOUT_MS: Final[float] = 60_000.0
 _POLL_INTERVAL_MS: Final[float] = 1_000.0
 # A claim leases a slice, adopts it, starts its services and brings its share up before it answers.
 _WEB_CREATE_TIMEOUT_SECONDS: Final[float] = 600.0
+# The client keeps its cover over a web create's workspace until the create has ended. It gives a create three
+# minutes from its claim's answer (``READY_LIMIT_MS`` in its ``lifecycle/context.ts``), and the request the
+# create is on when they are up its own time on top.
+_WEB_CREATE_COVER_DOWN_TIMEOUT_SECONDS: Final[float] = 360.0
 _WEB_DESTROY_TIMEOUT_SECONDS: Final[float] = 300.0
 
 _LANDING_CREATE_SELECTOR: Final[str] = "#landing-create"
@@ -876,6 +883,9 @@ _WORKSPACE_ROUTE_MARKER: Final[str] = "/workspace/"
 _GENERAL_SETTINGS_PATH_TEMPLATE: Final[str] = "/settings?workspace={agent_id}&tab=workspace&group=general"
 # The label a workspace's shell is shared under, which starts the host name of its share's origin.
 _SHELL_SERVICE_LABEL: Final[str] = "system-interface"
+# What the web client loads, on that origin, in a frame nobody sees, to sign the browser in to a workspace
+# (``HANDOFF_FRAME_PATH`` in its ``reach.ts``). A create has that frame open beside the workspace's own for a moment.
+WEB_SIGN_IN_FRAME_PATH: Final[str] = "/api/health"
 
 
 class WebClientError(MindError):
@@ -939,11 +949,17 @@ def signed_in_web_session(
         browser.close()
 
 
+@pure
+def is_web_workspace_page_address(url: str) -> bool:
+    """Whether ``url`` is a page of a workspace's shared shell, and not what the client's sign-in frame loads there."""
+    address = urlsplit(url)
+    return address.netloc.startswith(_SHELL_SERVICE_LABEL) and address.path != WEB_SIGN_IN_FRAME_PATH
+
+
 def find_web_workspace_frame(page: Page) -> Frame | None:
     """The frame of ``page`` on a workspace's shared shell, or None while the page frames none."""
     for frame in page.frames:
-        host = frame.url.partition("://")[2].partition("/")[0]
-        if host.startswith(_SHELL_SERVICE_LABEL):
+        if is_web_workspace_page_address(frame.url):
             return frame
     return None
 
@@ -954,14 +970,8 @@ def _agent_id_of_workspace_route(url: str) -> str | None:
     return agent_id if marker and agent_id else None
 
 
-def create_workspace_from_web(
-    session: WebSession, name: str, region: str, provider_choice: FirstRunProviderChoice
-) -> WebWorkspace:
-    """Create a workspace from the web client's create form and go through its first run.
-
-    Returns once the workspace's desktop has rendered, on the page that is showing it. A create the client
-    reports as failed raises with the sentence the client showed.
-    """
+def submit_web_create_form(session: WebSession, name: str, region: str) -> Page:
+    """Open the web client's create form, fill it in and submit it; the page is left on the creating page."""
     page = session.context.new_page()
     page.goto(str(session.web_url), wait_until="domcontentloaded")
     page.wait_for_selector(_LANDING_CREATE_SELECTOR, timeout=_PAGE_TIMEOUT_MS)
@@ -975,7 +985,16 @@ def create_workspace_from_web(
     page.select_option(_REGION_SELECTOR, region)
     logger.info("Submitting the web create form for {} in {}", name, region)
     page.click(_CREATE_SUBMIT_SELECTOR)
+    return page
 
+
+def wait_for_web_create(page: Page, name: str) -> tuple[Frame, NonEmptyStr]:
+    """Wait for the create ``page`` submitted to open its workspace; return the workspace's frame and agent id.
+
+    The client opens the workspace under its cover while the last of the create still runs, so the create may
+    not have ended by then: ``wait_for_web_create_to_end`` waits for that too. A create the client reports as
+    failed raises with the sentence the client showed.
+    """
     deadline = time.monotonic() + _WEB_CREATE_TIMEOUT_SECONDS
     workspace_frame: Frame | None = None
     while time.monotonic() < deadline:
@@ -999,8 +1018,37 @@ def create_workspace_from_web(
             f"{_WEB_CREATE_TIMEOUT_SECONDS:.0f}s (the page is at {page.url!r})"
         )
     logger.info("The web create of {} opened workspace {}", name, agent_id)
+    return workspace_frame, NonEmptyStr(agent_id)
+
+
+def wait_for_web_create_to_end(page: Page, name: str) -> tuple[Frame, NonEmptyStr]:
+    """Wait for the create ``page`` submitted to end; return its workspace's frame and agent id.
+
+    The create has ended once the client's cover over the workspace has lowered. A create the client reports as
+    failed raises with the sentence the client showed, whether it failed before or after its workspace opened.
+    """
+    opened = wait_for_web_create(page, name)
+    wait_out_first_run_cover(page, _WEB_CREATE_COVER_DOWN_TIMEOUT_SECONDS)
+    if _agent_id_of_workspace_route(page.url) is None:
+        # The create failed under the cover: the client took the cover down and went back to the creating page,
+        # which says how the create ended. The wait raises with that sentence.
+        opened = wait_for_web_create(page, name)
+        wait_out_first_run_cover(page, _WEB_CREATE_COVER_DOWN_TIMEOUT_SECONDS)
+    return opened
+
+
+def create_workspace_from_web(
+    session: WebSession, name: str, region: str, provider_choice: FirstRunProviderChoice
+) -> WebWorkspace:
+    """Create a workspace from the web client's create form and go through its first run.
+
+    Returns once the workspace's desktop has rendered, on the page that is showing it. A create the client
+    reports as failed raises with the sentence the client showed.
+    """
+    page = submit_web_create_form(session, name, region)
+    workspace_frame, agent_id = wait_for_web_create_to_end(page, name)
     complete_first_run(page, workspace_frame, provider_choice, label="web")
-    return WebWorkspace(session=session, page=page, agent_id=NonEmptyStr(agent_id))
+    return WebWorkspace(session=session, page=page, agent_id=agent_id)
 
 
 def list_web_workspace_ids(session: WebSession) -> list[str]:
@@ -1448,16 +1496,14 @@ def prepare_desktop_e2e_runtime(
     )
 
 
-def release_account_pool_hosts_best_effort(runtime: DesktopE2ERuntime, account: SyncE2EAccount) -> None:
+def release_account_pool_hosts_best_effort(connector_url: AnyUrl, account: SyncE2EAccount) -> None:
     """Teardown: release every pool host the account holds, whatever state its workspace is in.
 
     A CI env's teardown destroys only the slices nobody holds, so a workspace a test leaves leased keeps its
     slice until the CI slice sweep. A release that fails is logged, since teardown must not mask the test's
     result.
     """
-    connector = ImbueCloudConnectorClient(
-        base_url=runtime.connector.base_url, timeout_seconds=_POOL_HOST_RELEASE_TIMEOUT_SECONDS
-    )
+    connector = ImbueCloudConnectorClient(base_url=connector_url, timeout_seconds=_POOL_HOST_RELEASE_TIMEOUT_SECONDS)
     try:
         workspaces = connector.list_workspaces(account.access_token)
     except (ImbueCloudError, httpx2.HTTPError, OSError) as e:

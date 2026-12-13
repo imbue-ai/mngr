@@ -110,6 +110,12 @@ type OwnerRefusal = Extract<OwnerReach, { readonly isOwner: false }>;
 export interface OwnerReachOptions {
   /** The caller's scheduler, which the waits between the asks run on. */
   readonly schedule?: Schedule;
+  /** How long the ask of who this browser is at the workspace may take;
+   * `HEALTH_ASK_LIMIT_MS` for a caller that names none. */
+  readonly healthAskLimitMs?: number;
+  /** Answer what the workspace's gateway says of this browser and run no
+   * handoff, for a caller that only asks whether the gateway answers yet. */
+  readonly isHandoffHeldBack?: boolean;
 }
 
 /** The share addresses learned so far, which are read without waiting. */
@@ -518,6 +524,7 @@ export function createWorkspaceReach(deps: WorkspaceReachDeps): WorkspaceReach {
   async function askHealth(
     workspaceId: string,
     address: WorkspaceShareAddress,
+    limitMs: number = HEALTH_ASK_LIMIT_MS,
   ): Promise<HealthAnswer> {
     let response: Response;
     try {
@@ -526,7 +533,7 @@ export function createWorkspaceReach(deps: WorkspaceReachDeps): WorkspaceReach {
         {
           credentials: "include",
           mode: "cors",
-          signal: askLimit(HEALTH_ASK_LIMIT_MS),
+          signal: askLimit(limitMs),
         },
       );
     } catch {
@@ -694,12 +701,18 @@ export function createWorkspaceReach(deps: WorkspaceReachDeps): WorkspaceReach {
   async function reachAsOwner(
     workspaceId: string,
     schedule: Schedule,
+    healthAskLimitMs: number | undefined,
+    isHandoffHeldBack: boolean,
   ): Promise<OwnerReach> {
     const share = await shareOf(workspaceId);
     if (share.kind !== "ADDRESS") return refusal(share.kind, share.detail);
-    const health = await askHealth(workspaceId, share.address);
+    const health = await askHealth(
+      workspaceId,
+      share.address,
+      healthAskLimitMs,
+    );
     const replaced = sessionToReplace(health);
-    return replaced === null
+    return replaced === null || isHandoffHeldBack
       ? reachOf(workspaceId, share.address, health)
       : runHandoff(workspaceId, share.address, schedule, replaced);
   }
@@ -715,9 +728,21 @@ export function createWorkspaceReach(deps: WorkspaceReachDeps): WorkspaceReach {
     // One handoff at a time for a workspace: a second caller waits on the first.
     const running = handoffs.get(workspaceId);
     if (running !== undefined) return running;
+    const schedule = options?.schedule ?? defaultSchedule;
+    // An ask that runs no handoff is not one a second caller waits on: that
+    // caller may be owed the handoff.
+    if (options?.isHandoffHeldBack === true)
+      return reachAsOwner(
+        workspaceId,
+        schedule,
+        options.healthAskLimitMs,
+        true,
+      );
     const started = reachAsOwner(
       workspaceId,
-      options?.schedule ?? defaultSchedule,
+      schedule,
+      options?.healthAskLimitMs,
+      false,
     ).finally(() => {
       handoffs.delete(workspaceId);
     });

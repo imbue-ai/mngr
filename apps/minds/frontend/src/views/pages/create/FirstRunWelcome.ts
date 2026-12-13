@@ -1,7 +1,7 @@
 // The creation page's one layout (specs/onboarding-tweaks): its heading and whatever stands under it (the build's
-// progress or its failure, then that the workspace is ready). Drawn by the creation page while the workspace is
-// built, and by the shell's cover over the workspace while it loads (views/shell/FirstRunCover.ts), so the two read
-// as one screen.
+// progress or its failure, then, for a workspace created with an app, that it is ready). Drawn by the creation page
+// while the workspace is built, and by the shell's cover over the workspace while it loads
+// (views/shell/FirstRunCover.ts), so the two read as one screen.
 
 import m from "mithril";
 import type { AppInstallStatus } from "../../../models/create";
@@ -10,6 +10,10 @@ import type { AppInstallStatus } from "../../../models/create";
 export const APP_INSTALL_DETAILS_LABEL = "See details";
 export const WORKSPACE_READY_LINE = "Your workspace is ready!";
 export const CONTINUE_LABEL = "Continue";
+
+/** For a status taller than the height the welcome keeps under its heading: it takes exactly that height, and what
+ * is left of it hangs below, so the heading stands where it does over a status that fits. */
+export const HANGING_STATUS_CLASS = "h-[120px]";
 
 export interface FirstRunWelcomeAttrs {
   /** The element's id: the creation page's is `creating`. */
@@ -41,7 +45,7 @@ export function firstRunWelcome(attrs: FirstRunWelcomeAttrs): m.Children {
         attrs.heading,
       ),
       // One height for whatever stands here (progress, opening, ready), so the heading above it never moves
-      // as one gives way to the next.
+      // as one gives way to the next. A taller status keeps to it with HANGING_STATUS_CLASS.
       m("div", { key: "status", class: "flex min-h-[120px] w-full flex-col items-center" }, attrs.status),
       ...(attrs.overlays ?? []),
     ],
@@ -104,24 +108,21 @@ export function appInstallNote(
   ]);
 }
 
-/** "Your workspace is ready!". Alone, it stands for a beat before the welcome gives way to the workspace. Under
- * `note` (what installing the workspace's app came to) it stands with Continue, for the user to press once they
- * have read the note. */
-export function readyStatus(note: m.Children = null, onContinue: (() => void) | null = null): m.Children {
+/** "Your workspace is ready!" under `note` (what installing the workspace's app came to), with Continue for the
+ * user to press once they have read the note. */
+export function readyStatus(note: m.Children, onContinue: () => void): m.Children {
   return m("div", { class: "mt-10 flex flex-col items-center gap-4" }, [
     note,
     m("p", { id: "creating-ready", class: "text-lg" }, WORKSPACE_READY_LINE),
-    onContinue === null
-      ? null
-      : m(
-          "button",
-          {
-            id: "creating-continue",
-            type: "button",
-            class: "first-run-button type-heading",
-            onclick: onContinue,
-          },
-          CONTINUE_LABEL,
-        ),
+    m(
+      "button",
+      {
+        id: "creating-continue",
+        type: "button",
+        class: "first-run-button type-heading",
+        onclick: onContinue,
+      },
+      CONTINUE_LABEL,
+    ),
   ]);
 }

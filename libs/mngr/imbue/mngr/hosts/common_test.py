@@ -2,13 +2,18 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
+import time
 import types
+from collections.abc import Sequence
 from datetime import timezone
 from pathlib import Path
 from typing import ClassVar
 from typing import Final
 from typing import cast
+from uuid import uuid4
 
+import psutil
 import pytest
 
 from imbue.mngr.api.testing import FakeHost
@@ -19,8 +24,10 @@ from imbue.mngr.config.data_types import MngrConfig
 from imbue.mngr.hosts.common import PROCESS_TABLE_SNAPSHOT_COMMAND
 from imbue.mngr.hosts.common import TMUX_PANES_SNAPSHOT_COMMAND
 from imbue.mngr.hosts.common import add_safe_directory_on_remote
+from imbue.mngr.hosts.common import build_agent_id_carrier_pids_command
 from imbue.mngr.hosts.common import build_orphaned_agent_helper_pids_command
 from imbue.mngr.hosts.common import build_ssh_transport_command
+from imbue.mngr.hosts.common import build_terminate_pids_command
 from imbue.mngr.hosts.common import check_agent_type_known
 from imbue.mngr.hosts.common import classify_waiting_reason
 from imbue.mngr.hosts.common import copy_on_host
@@ -42,6 +49,7 @@ from imbue.mngr.primitives import AgentTypeName
 from imbue.mngr.primitives import CommandString
 from imbue.mngr.primitives import LifecycleProbeResult
 from imbue.mngr.primitives import WaitingReason
+from imbue.mngr.utils.polling import wait_for
 from imbue.mngr.utils.testing import write_executable_script
 
 
@@ -1391,3 +1399,146 @@ def test_orphaned_agent_helper_pids_command_reports_a_failing_ps_or_awk_on_stder
 
     assert failing_program in run.stderr
     assert run.stdout == ""
+
+
+_REQUIRES_LINUX_PROC: Final = pytest.mark.skipif(
+    sys.platform != "linux", reason="the scan reads /proc/<pid>/environ, which only Linux has"
+)
+
+
+def _spawn_orphan(shell_script: str, env: dict[str, str]) -> int:
+    """Run ``shell_script``, which backgrounds one process and prints its pid, and answer that pid.
+
+    The shell exits at once, so the process is nobody's child here: when it dies it is reaped, and
+    ``kill -0`` stops finding it, as for a process of an agent that mngr did not start itself.
+    """
+    completed = subprocess.run(["sh", "-c", shell_script], env=env, capture_output=True, text=True, check=True)
+    return int(completed.stdout.strip())
+
+
+def _kill_orphan(pid: int) -> None:
+    try:
+        os.kill(pid, 9)
+    except ProcessLookupError:
+        pass
+
+
+def _agent_environment(agent_id: AgentId) -> dict[str, str]:
+    """The environment of an mngr started from the agent's own: every process it starts carries the id."""
+    return {**os.environ, "MNGR_AGENT_ID": str(agent_id)}
+
+
+def _scan_under_two_shells(agent_id: AgentId) -> subprocess.CompletedProcess[str]:
+    """Run the scan for ``agent_id`` under two shells that both carry the id and both hold the scan in their arguments.
+
+    A shell that hands a command on (a login shell over SSH) waits for the one that runs it, and only the
+    latter is the command's ``$$``. The outer shell here has a command of its own to run afterwards, so
+    that it cannot exec the inner one in its place.
+    """
+    command = build_agent_id_carrier_pids_command(agent_id, uuid4())
+    return subprocess.run(
+        ["sh", "-c", f"sh -c {shlex.quote(command)}; exit $?"],
+        env=_agent_environment(agent_id),
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+def _run_terminate_pids_command(
+    pids: Sequence[int], grace_seconds: float
+) -> tuple[subprocess.CompletedProcess[str], float]:
+    """Run the kill of ``pids`` and answer its result and the seconds it took."""
+    started_at = time.monotonic()
+    completed = subprocess.run(
+        ["sh", "-c", build_terminate_pids_command([str(pid) for pid in pids], grace_seconds)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    return completed, time.monotonic() - started_at
+
+
+@_REQUIRES_LINUX_PROC
+def test_agent_id_carrier_scan_finds_a_leftover_process_but_none_of_the_processes_running_the_scan() -> None:
+    agent_id = AgentId.generate()
+    leftover_pid = _spawn_orphan("sleep 58391 >/dev/null 2>&1 & echo $!", _agent_environment(agent_id))
+    try:
+        scan = _scan_under_two_shells(agent_id)
+    finally:
+        _kill_orphan(leftover_pid)
+
+    assert scan.stderr == ""
+    assert scan.stdout.split() == [str(leftover_pid)]
+
+
+@_REQUIRES_LINUX_PROC
+def test_agent_id_carrier_scan_finds_nothing_when_only_its_own_processes_carry_the_id() -> None:
+    scan = _scan_under_two_shells(AgentId.generate())
+
+    assert scan.stderr == ""
+    assert scan.stdout == ""
+
+
+@_REQUIRES_LINUX_PROC
+def test_agent_id_carrier_scan_leaves_out_a_scan_of_its_own_id_only() -> None:
+    # Another scan for the same agent, still running, is some other mngr's: its shell carries the id and
+    # is not one of this scan's processes, so it is found like any other process of the agent.
+    agent_id = AgentId.generate()
+    # One process that keeps another scan's id in its arguments for as long as it runs.
+    other_scan_stand_in = f"{shlex.quote(sys.executable)} -c 'import signal; signal.pause()' SCAN_ID={uuid4().hex}"
+    other_pid = _spawn_orphan(f"{other_scan_stand_in} >/dev/null 2>&1 & echo $!", _agent_environment(agent_id))
+    try:
+        scan = _scan_under_two_shells(agent_id)
+    finally:
+        _kill_orphan(other_pid)
+
+    assert scan.stdout.split() == [str(other_pid)]
+
+
+def test_terminate_pids_command_does_not_wait_for_processes_that_are_already_gone() -> None:
+    gone_pid = _spawn_orphan("sleep 58392 >/dev/null 2>&1 & echo $!", dict(os.environ))
+    _kill_orphan(gone_pid)
+    wait_for(lambda: not psutil.pid_exists(gone_pid), error_message="the stand-in process did not exit")
+    grace_seconds = 20.0
+
+    completed, elapsed_seconds = _run_terminate_pids_command([gone_pid], grace_seconds)
+
+    assert elapsed_seconds < grace_seconds / 2
+    assert "no such process" in completed.stderr.lower()
+
+
+def test_terminate_pids_command_ends_its_grace_as_soon_as_the_processes_exit() -> None:
+    pid = _spawn_orphan("sleep 58393 >/dev/null 2>&1 & echo $!", dict(os.environ))
+    grace_seconds = 20.0
+
+    try:
+        completed, elapsed_seconds = _run_terminate_pids_command([pid], grace_seconds)
+        is_left = psutil.pid_exists(pid)
+    finally:
+        _kill_orphan(pid)
+
+    assert elapsed_seconds < grace_seconds / 2
+    assert completed.stderr == ""
+    assert not is_left
+
+
+def test_terminate_pids_command_kills_a_process_that_ignores_sigterm_once_the_grace_has_passed() -> None:
+    # It prints its own pid, so the pid is only known once SIGTERM is ignored.
+    stubborn_pid = _spawn_orphan(
+        "sh -c 'trap \"\" TERM; echo $$; exec sleep 58394 >/dev/null 2>&1' &", dict(os.environ)
+    )
+    yielding_pid = _spawn_orphan("sleep 58395 >/dev/null 2>&1 & echo $!", dict(os.environ))
+    grace_seconds = 0.5
+
+    try:
+        completed, elapsed_seconds = _run_terminate_pids_command([stubborn_pid, yielding_pid], grace_seconds)
+        is_yielding_left = psutil.pid_exists(yielding_pid)
+        wait_for(lambda: not psutil.pid_exists(stubborn_pid), error_message="SIGKILL did not end the process")
+    finally:
+        _kill_orphan(stubborn_pid)
+        _kill_orphan(yielding_pid)
+
+    assert elapsed_seconds >= grace_seconds
+    assert completed.stderr == ""
+    assert not is_yielding_left

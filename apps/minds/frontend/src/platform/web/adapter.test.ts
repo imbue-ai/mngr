@@ -711,7 +711,9 @@ describe("opening the account", () => {
   it("goes on from the signed-out address to the path of this site it names, and to the sign-in page for anything else", async () => {
     const world = new WebWorld();
     world.connector.isSignedIn = false;
-    const leftForAfterLandingAt = async (address: string): Promise<string[]> => {
+    const leftForAfterLandingAt = async (
+      address: string,
+    ): Promise<string[]> => {
       const browser = world.openBrowser(address);
       await browser.platform.account.access.read();
       return browser.leftFor;
@@ -918,12 +920,104 @@ describe("a create from the web", () => {
   });
 
   it(
-    "claims nothing from a tab left open while a master password was set elsewhere, and starts the page over at the gate",
+    "claims nothing from a tab left open while a master password was set elsewhere: the connector refuses the claim for its key, and the page starts over at the gate",
     { timeout: 20_000 },
     async () => {
       const world = new WebWorld();
       const browser = await signedIn(world);
       await world.openBrowser().setMasterPassword();
+      const sentBeforeTheCreate = world.connector.lines().length;
+
+      const end = await operationEnd(
+        begun(
+          await browser.platform.lifecycle.creation.create({
+            host_name: "Alpha",
+          }),
+        ),
+      );
+
+      expect(end).toMatchObject({
+        ok: true,
+        body: {
+          outcome: "failed",
+          failure: {
+            error:
+              "The account's key changed while the workspace was being created, so no workspace was created. Try again.",
+          },
+        },
+      });
+      // The tab sealed under the key it held and read no bundle first: the
+      // one claim it sent is what found the key was no longer the account's.
+      const lines = world.connector.lines().slice(sentBeforeTheCreate);
+      expect(count(lines, "POST /hosts/claim")).toBe(1);
+      expect(lines.slice(0, lines.indexOf("POST /hosts/claim"))).not.toContain(
+        "GET /sync/bundle",
+      );
+      expect(world.connector.machines).toEqual([]);
+      expect(browser.tabKeys.getItem("minds-web-dek")).toBeNull();
+      expect(browser.reloadCount).toBe(1);
+      expect(await browser.platform.account.access.read()).toMatchObject({
+        kind: "LOCKED",
+      });
+    },
+  );
+
+  it(
+    "claims nothing from a tab left open while the account's master password was removed elsewhere: the connector refuses the claim for its key, and the page starts over at the gate once",
+    { timeout: 20_000 },
+    async () => {
+      const world = new WebWorld();
+      const browser = await signedIn(world);
+      await browser.setMasterPassword();
+      // Nothing in the open tab has read that the connector stores no master
+      // password: it still hands out the key that password protected.
+      world.connector.keyBundle = null;
+      const sentBeforeTheCreate = world.connector.lines().length;
+
+      const end = await operationEnd(
+        begun(
+          await browser.platform.lifecycle.creation.create({
+            host_name: "Alpha",
+          }),
+        ),
+      );
+
+      expect(end).toMatchObject({
+        ok: true,
+        body: {
+          outcome: "failed",
+          failure: {
+            error:
+              "The account's key changed while the workspace was being created, so no workspace was created. Try again.",
+          },
+        },
+      });
+      const lines = world.connector.lines().slice(sentBeforeTheCreate);
+      expect(count(lines, "POST /hosts/claim")).toBe(1);
+      // The refusal has the stored bundle read once, and no key that read
+      // could answer is one to claim under again.
+      expect(count(lines, "GET /sync/bundle")).toBe(1);
+      expect(world.connector.machines).toEqual([]);
+      expect(browser.reloadCount).toBe(1);
+      expect(await browser.platform.account.access.read()).toMatchObject({
+        kind: "MASTER_PASSWORD_REMOVED",
+      });
+    },
+  );
+
+  it(
+    "claims nothing from a tab that hands out no key since the account's master password was removed elsewhere, and starts the page over at the gate",
+    { timeout: 20_000 },
+    async () => {
+      const world = new WebWorld();
+      const browser = await signedIn(world);
+      await browser.setMasterPassword();
+      world.connector.keyBundle = null;
+      // The account's card has read that the connector stores no master
+      // password, which the open page is left as it is by.
+      await masterPasswordOf(browser).read(OWNER_USER_ID);
+      expect(browser.reloadCount).toBe(0);
+      const sentBeforeTheCreate = world.connector.lines().length;
 
       const end = await operationEnd(
         begun(
@@ -943,48 +1037,73 @@ describe("a create from the web", () => {
         },
       });
       expect(
-        world.connector.sent.filter(
-          (request) => request.path === "/hosts/claim",
+        count(
+          world.connector.lines().slice(sentBeforeTheCreate),
+          "POST /hosts/claim",
         ),
-      ).toEqual([]);
-      expect(world.connector.machines).toEqual([]);
-      expect(browser.tabKeys.getItem("minds-web-dek")).toBeNull();
+      ).toBe(0);
       expect(browser.reloadCount).toBe(1);
       expect(await browser.platform.account.access.read()).toMatchObject({
-        kind: "LOCKED",
+        kind: "MASTER_PASSWORD_REMOVED",
       });
     },
   );
 
-  it("has the tab read its key again when the connector refuses the claim for the key it names, and starts the page over at the gate", async () => {
+  it("asks the connector for nothing between the click and the claim, from a page that has listed the account's workspaces and opened the form", async () => {
     const world = new WebWorld();
     const browser = await signedIn(world);
-    // The tab's check of its key is answered before a master password is
-    // set elsewhere, and its claim arrives after.
-    const answerKeyCheck = world.connector.holdNext("GET /sync/bundle");
-    const started = begun(
-      await browser.platform.lifecycle.creation.create({ host_name: "Alpha" }),
+    world.connector.addMachine("workspace-1");
+    // What a page does before a create: its feed lists the account's
+    // records and machines, and its create form opens.
+    browser.startFeed();
+    await polled(browser);
+    await browser.platform.lifecycle.creation.formOptions("", true);
+    await until(() =>
+      world.connector.lines().includes("GET /sync/documents/settings"),
     );
-    await until(() => world.connector.lines().includes("GET /sync/bundle"));
-    world.connector.keyBundle = storedBundleOf(new Uint8Array(32).fill(7));
-    answerKeyCheck();
+    await polled(browser);
+    const sentBeforeTheCreate = world.connector.lines().length;
 
-    const end = await operationEnd(started);
+    redirectOf(
+      await operationEnd(
+        begun(
+          await browser.platform.lifecycle.creation.create({ host_name: "" }),
+        ),
+      ),
+    );
 
-    expect(end).toMatchObject({
-      ok: true,
-      body: {
-        outcome: "failed",
-        failure: {
-          error:
-            "The account's key changed while the workspace was being created, so no workspace was created. Try again.",
-        },
-      },
+    const lines = world.connector.lines().slice(sentBeforeTheCreate);
+    expect(lines[0]).toBe("POST /hosts/claim");
+    const claim = world.connector.sent
+      .slice(sentBeforeTheCreate)
+      .find((request) => request.path === "/hosts/claim");
+    // The name is the next one the held lists leave free.
+    expect(claim?.body).toMatchObject({
+      host_name: "workspace-2",
+      display_name: "workspace-2",
     });
-    expect(world.connector.lines()).toContain("POST /hosts/claim");
-    expect(world.connector.machines).toEqual([]);
-    expect(browser.tabKeys.getItem("minds-web-dek")).toBeNull();
-    expect(browser.reloadCount).toBe(1);
+  });
+
+  it("refuses a name this tab has just renamed a workspace to, with nothing sent, before the account's records are listed again", async () => {
+    const world = new WebWorld();
+    const browser = await signedIn(world);
+    const machine = world.connector.addMachine("alpha");
+    // The rename's own check of its name lists the records and machines, and
+    // nothing lists them after it: no feed runs here.
+    expect(
+      await browser.platform.lifecycle.workspaces.rename(
+        machine.agent_id,
+        "Beta",
+      ),
+    ).toMatchObject({ ok: true });
+    const sentBeforeTheCreate = world.connector.lines().length;
+
+    const refused = await browser.platform.lifecycle.creation.create({
+      host_name: "beta",
+    });
+
+    expect(refused).toMatchObject({ ok: false, status: 409 });
+    expect(world.connector.lines().slice(sentBeforeTheCreate)).toEqual([]);
   });
 
   it("claims once more, under the default key read again, when the connector's secret was rotated under the open tab", async () => {
@@ -1216,7 +1335,8 @@ describe("a workspace's backups, from the web", () => {
       "rest:https://backups.example.com/u/w/",
       "t-1",
     );
-    const revisionBefore = world.connector.records.get(workspaceId)?.["revision"];
+    const revisionBefore =
+      world.connector.records.get(workspaceId)?.["revision"];
     const keyChecks = (): number =>
       count(world.connector.lines(), "GET /sync/bundle");
     const checksBefore = keyChecks();
@@ -1434,7 +1554,8 @@ describe("a workspace's backups, from the web", () => {
     const moved = begun(
       await browser.platform.workspace.backupService.configure(workspaceId, {
         backup_provider: "API_KEY",
-        api_key_env: "RESTIC_REPOSITORY=s3:s3.example.com/mine\nAWS_ACCESS_KEY_ID=key\n",
+        api_key_env:
+          "RESTIC_REPOSITORY=s3:s3.example.com/mine\nAWS_ACCESS_KEY_ID=key\n",
       }),
     );
 

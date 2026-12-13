@@ -39,6 +39,7 @@ from imbue.minds.desktop_client.ai_keys import build_credential_blob
 from imbue.minds.desktop_client.e2e_workspace_runner import FIRST_RUN_ACCOUNT_SELECTOR_TEMPLATE
 from imbue.minds.desktop_client.e2e_workspace_runner import FIRST_RUN_PROVIDERS_TIMEOUT_SECONDS
 from imbue.minds.desktop_client.e2e_workspace_runner import PageFetchAnswer
+from imbue.minds.desktop_client.e2e_workspace_runner import STUDIO_COVER_DOWN_TIMEOUT_SECONDS
 from imbue.minds.desktop_client.e2e_workspace_runner import USER_TURN_SELECTOR
 from imbue.minds.desktop_client.e2e_workspace_runner import chat_frame
 from imbue.minds.desktop_client.e2e_workspace_runner import fetch_from_page
@@ -367,7 +368,7 @@ def wait_for_first_workspace(session: StudioAppSession) -> Frame:
 
 def reach_provider_page(session: StudioAppSession, workspace_frame: Frame) -> Frame:
     """Wait for the cover over the new workspace to lower itself; return the frame of the provider page it reveals."""
-    wait_out_first_run_cover(session.page)
+    wait_out_first_run_cover(session.page, STUDIO_COVER_DOWN_TIMEOUT_SECONDS)
     return first_run_providers_frame(workspace_frame, FIRST_RUN_PROVIDERS_TIMEOUT_SECONDS)
 
 

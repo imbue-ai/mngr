@@ -17,6 +17,9 @@ export type CreateStep =
   | "checking-out-branch"
   | "creating-workspace"
   | "waiting-for-ready"
+  /** The new workspace answers at its address, and the create goes on: see
+   * `LifecycleCreation.entryWhileCreating`. */
+  | "opening-workspace"
   | "installing-app"
   | "done"
   | "failed";
@@ -73,4 +76,10 @@ export interface LifecycleCreation {
     operationId: string,
     options?: ResumeOptions,
   ): Operation<CreateStep, CreateEnd>;
+  /** Where the page goes to load the workspace a create is making while the
+   * create goes on, from its step `opening-workspace` until it ends. The
+   * page loads the workspace under its cover and keeps the cover up until
+   * the create has ended as done. Null before that step, after the end, and
+   * on a client whose creates never report the step. */
+  entryWhileCreating(operationId: string): string | null;
 }

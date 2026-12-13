@@ -62,8 +62,10 @@ from imbue.mngr.errors import UnknownAgentTypeError
 from imbue.mngr.errors import UserInputError
 from imbue.mngr.hosts.common import PROCESS_TABLE_SNAPSHOT_COMMAND
 from imbue.mngr.hosts.common import TMUX_PANES_SNAPSHOT_COMMAND
+from imbue.mngr.hosts.common import build_agent_id_carrier_pids_command
 from imbue.mngr.hosts.common import build_orphaned_agent_helper_pids_command
 from imbue.mngr.hosts.common import build_ssh_transport_command
+from imbue.mngr.hosts.common import build_terminate_pids_command
 from imbue.mngr.hosts.common import get_agent_state_dir_path
 from imbue.mngr.hosts.common import get_agents_root_dir
 from imbue.mngr.hosts.common import get_descendant_pids
@@ -3620,9 +3622,9 @@ class Host(OuterHost, BaseHost, OnlineHostInterface):
           recognized benign message (tmux "can't find session", kill ESRCH "No such
           process"), so it is filtered out.
 
-        The exit code is intentionally not used for classification: several stop commands
-        (the kill loop, a tmux command whose session is already gone) exit non-zero
-        benignly, and message matching is robust to the session vanishing mid-teardown.
+        The exit code is intentionally not used for classification: a tmux command whose
+        session is already gone exits non-zero benignly, and message matching is robust to
+        the session vanishing mid-teardown.
         """
         try:
             result = self.execute_idempotent_command(command, timeout_seconds=timeout_seconds, raise_on_timeout=True)
@@ -3751,9 +3753,11 @@ class Host(OuterHost, BaseHost, OnlineHostInterface):
 
         Linux: walks /proc/<pid>/environ. The file is NUL-separated KEY=VALUE
         records, so `grep -z` is used and `^` anchors at the start of each record
-        (see the inline comment below for why anchoring matters). macOS: the agent's
-        helpers orphaned to pid 1 (see ``build_orphaned_agent_helper_pids_command``), since
-        ``ps -E`` hides the environment of Apple's own binaries such as /bin/bash.
+        (see ``build_agent_id_carrier_pids_command``, which also leaves out the scan's own
+        processes: they carry the id whenever this mngr was started from the agent's
+        environment). macOS: the agent's helpers orphaned to pid 1 (see
+        ``build_orphaned_agent_helper_pids_command``), since ``ps -E`` hides the environment
+        of Apple's own binaries such as /bin/bash.
 
         The shared tmux server (comm ``tmux: server``) is exempt from the Linux scan even
         when its environ carries the marker. The server hosts *every* agent's session
@@ -3781,47 +3785,14 @@ class Host(OuterHost, BaseHost, OnlineHostInterface):
         control and reparenting without re-introducing the issues those commits
         fixed.
         """
-        # AgentId is `agent-<32 hex chars>` (see RandomId), so the value is
-        # regex-safe and does not need escaping for grep BRE.
-        quoted_id = shlex.quote(str(agent_id))
-        # SELF excludes our own scan shell so a caller running inside an agent that
-        # happens to inherit the env doesn't kill itself.
-        #
-        # The grep pattern is anchored with `^` so it matches only env vars
-        # *named* MNGR_AGENT_ID. Under `grep -z`, `^` matches the start of each
-        # NUL-separated record (i.e. the start of each KEY=VALUE pair), so a
-        # hypothetical env var like `OTHER_MNGR_AGENT_ID=...` cannot trigger a
-        # false match. We use BRE (drop -F) because -F has no anchors.
-        #
-        # ONE grep invocation over every environ file, not one grep per process:
-        # the per-process form forks ~15-20ms of grep per pid (measured under
-        # gVisor), which multiplies to seconds per agent on a busy host and past
-        # the 10s cleanup bound under a parallel multi-agent destroy -- at which
-        # point the scan was skipped and orphans were never killed. `grep -l`
-        # prints the matching /proc/<pid>/environ paths (stopping each file at
-        # its first match) in 0.05-0.1s; the tiny shell loop over MATCHES ONLY
-        # converts paths to pids and drops SELF. Unreadable environ files are
-        # silenced by 2>/dev/null exactly as before.
-        #
         # Trailing `; true` forces a clean exit: grep exits 1 when nothing
         # matches (the common case). Without `; true`, `result.success` would be
         # False even on a legitimately empty scan, and the env-scan fallback
         # would silently no-op. We rely on stdout content alone -- the exit code
         # carries no useful signal here.
         cmd = (
-            f"AGENT_ID={quoted_id}; "
-            "SELF=$$; "
             'if [ "$(uname -s)" = "Linux" ]; then '
-            '  for f in $(grep -lza "^MNGR_AGENT_ID=$AGENT_ID" /proc/[0-9]*/environ 2>/dev/null); do '
-            "    pid=${f#/proc/}; pid=${pid%/environ}; "
-            '    [ "$pid" = "$SELF" ] && continue; '
-            # The shared tmux server must survive a single agent's stop even when its
-            # environ carries the marker (see the docstring). Matches are few, so a
-            # read per matched pid stays off the hot path the single-grep design
-            # above protects.
-            '    case "$(cat "/proc/$pid/comm" 2>/dev/null)" in "tmux: server") continue ;; esac; '
-            '    echo "$pid"; '
-            "  done; "
+            f"  {build_agent_id_carrier_pids_command(agent_id, uuid4())}; "
             'elif [ "$(uname -s)" = "Darwin" ]; then '
             f"  {build_orphaned_agent_helper_pids_command(agent_id)}; "
             "fi; true"
@@ -3849,29 +3820,21 @@ class Host(OuterHost, BaseHost, OnlineHostInterface):
         return list(dict.fromkeys(pids))
 
     def _terminate_pids(self, pids: Sequence[str], failures: list[CleanupFailure], *, timeout_seconds: float) -> None:
-        """SIGTERM then (after a short grace) SIGKILL every pid, in one batched shell
-        command so a single unresponsive process can't starve the others of SIGKILL.
+        """SIGTERM every pid, then SIGKILL whichever is left once a short grace has passed, in one
+        batched shell command (see ``build_terminate_pids_command``).
         """
         if not pids:
             return
-        pid_list = " ".join(pids)
-        # Send SIGTERM to all processes at once, then wait briefly and SIGKILL survivors.
-        # Batching avoids the issue where one non-responsive process (e.g. interactive
-        # bash that ignores SIGTERM) consumes the whole timeout budget in a serial loop.
-        #
-        # stderr is captured (no `2>/dev/null`) so kill failures can be classified: a pid
-        # that died between collection and the kill (ESRCH "No such process") is benign,
-        # while an unkillable process (EPERM) is a real PROCESSES_REMAIN failure.
+        # stderr is captured so kill failures can be classified: a pid that died between
+        # collection and its SIGTERM (ESRCH "No such process") is benign, while an
+        # unkillable process (EPERM) is a real PROCESSES_REMAIN failure.
         grace_seconds = min(1.0, timeout_seconds)
         _result, failure = self._run_classified_cleanup_command(
-            f"for p in {pid_list}; do kill -TERM $p; done; "
-            f"sleep {grace_seconds}; "
-            f"for p in {pid_list}; do kill -KILL $p; done",
+            build_terminate_pids_command(pids, grace_seconds),
             failure_category=CleanupFailureCategory.PROCESSES_REMAIN,
             benign_stderr_substrings=_KILL_BENIGN_STDERR_SUBSTRINGS,
             agent_name=None,
-            # Bound by the grace sleep plus a fixed margin so a stuck kill loop can't hang
-            # cleanup; the command itself only sleeps once.
+            # Bound by the grace plus a fixed margin so a stuck kill loop can't hang cleanup.
             timeout_seconds=grace_seconds + _STOP_AGENT_COMMAND_TIMEOUT_SECONDS,
         )
         if failure is not None:

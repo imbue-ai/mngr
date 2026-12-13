@@ -24,6 +24,7 @@ import {
 } from "../fakeConnector.testing";
 import type {
   OwnerReach,
+  OwnerReachOptions,
   WorkspaceAddressBook,
   WorkspaceReach,
   WorkspaceShareAddress,
@@ -31,7 +32,7 @@ import type {
 import { createWebConnectorFetcher } from "../transport";
 import { createWebLifecycleClient } from "./client";
 import type { WebLifecycleClient } from "./client";
-import type { LifecycleChange, WebLifecycleDeps } from "./context";
+import type { HeldLists, LifecycleChange, WebLifecycleDeps } from "./context";
 import { createMachineRoutes } from "./machines";
 
 export const DATA_KEY = Uint8Array.from({ length: 32 }, (_, i) => i);
@@ -48,7 +49,9 @@ export function heldAccountKey(
 ): () => HeldAccountKey | null {
   return () => {
     const held = key();
-    return held === null ? null : { userId: OWNER_USER_ID, key: held, keyState };
+    return held === null
+      ? null
+      : { userId: OWNER_USER_ID, key: held, keyState };
   };
 }
 
@@ -97,7 +100,15 @@ export class FakeReach implements WorkspaceReach {
   /** What a workspace with no entry of its own answers; its owner when null. */
   fallback: Exclude<OwnerReach, { isOwner: true }>["state"] | "HANGS" | null =
     null;
+  /** The workspaces asked to make this browser their owner, in order. */
   readonly asked: string[] = [];
+  /** The limit each of those asks named for its ask of the workspace's
+   * gateway, in order; undefined for an ask that named none. */
+  readonly askLimits: (number | undefined)[] = [];
+  /** The workspaces whose gateway was asked with the handoff held back, in
+   * order, and the limit each of those asks named. */
+  readonly gatewayAsked: string[] = [];
+  readonly gatewayAskLimits: (number | undefined)[] = [];
   readonly forgotten: string[] = [];
   private readonly known = new Map<string, WorkspaceShareAddress>();
 
@@ -116,9 +127,21 @@ export class FakeReach implements WorkspaceReach {
 
   readonly carriersOwnAnswer = () => null;
 
-  ensureOwner(workspaceId: string): Promise<OwnerReach> {
-    this.asked.push(workspaceId);
+  ensureOwner(
+    workspaceId: string,
+    options?: OwnerReachOptions,
+  ): Promise<OwnerReach> {
     const state = this.states.get(workspaceId) ?? this.fallback;
+    if (options?.isHandoffHeldBack === true) {
+      this.gatewayAsked.push(workspaceId);
+      this.gatewayAskLimits.push(options.healthAskLimitMs);
+      if (state === "HANGS") return never();
+      // A workspace that would answer its owner has no session for this
+      // browser until a handoff has run.
+      return Promise.resolve(notOwner(state ?? "NO_SESSION"));
+    }
+    this.asked.push(workspaceId);
+    this.askLimits.push(options?.healthAskLimitMs);
     if (state === "HANGS") return never();
     return Promise.resolve(
       state === null
@@ -243,6 +266,12 @@ export interface Tab {
   /** What a check of the tab's key against the account's stored bundle
    * answers; the key the tab holds, until a test says otherwise. */
   sealingKey: SealingKey;
+  /** The key the tab seals a new workspace's record under, read from
+   * nothing: the key it holds, until a test says otherwise. */
+  heldSealingKey: WebLifecycleDeps["heldSealingKey"];
+  /** The records and machines the tab's page last listed; null for a page
+   * that has listed none, whose create reads them. */
+  heldLists: HeldLists | null;
   /** How many times the tab was told to check its key at once, because the
    * connector refused a claim for the key it named. */
   keyCheckCount: number;
@@ -294,6 +323,16 @@ export class World {
         () => (tab.isUnlocked ? DATA_KEY : null),
         "DEFAULT",
       ),
+      heldSealingKey: async () =>
+        tab.isUnlocked
+          ? {
+              userId: OWNER_USER_ID,
+              key: DATA_KEY,
+              keyCheck: await keyCheckOf(DATA_KEY),
+              keyState: "DEFAULT",
+            }
+          : null,
+      heldLists: null,
       keyCheckCount: 0,
       generateSshKey: () =>
         Promise.resolve({
@@ -316,6 +355,8 @@ export class World {
         session: createWebSession(this.fetcher),
         dataKey: () => (tab.isUnlocked ? DATA_KEY : null),
         sealingKey: () => tab.sealingKey(),
+        heldSealingKey: () => tab.heldSealingKey(),
+        heldLists: () => tab.heldLists,
         onKeyNotCurrent: () => {
           tab.keyCheckCount += 1;
           return Promise.resolve();

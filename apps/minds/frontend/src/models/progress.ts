@@ -8,6 +8,9 @@
 // as far as the server expects the running step to carry the bar in the next
 // few seconds; past that only the next poll moves the bar. Keep in sync with
 // create_progress.py.
+//
+// A reading nothing follows with another (an estimate made once, as a step
+// begins) says how the bar moves past its cap instead (`overrun`).
 
 export type ProgressStepStatus = "PENDING" | "RUNNING" | "DONE";
 
@@ -28,6 +31,16 @@ export interface OperationProgress {
   /** The caption of the innermost running step; empty before the first. */
   current_label: string;
   steps: ProgressStepSummary[];
+  /** How the bar moves once the step under way has run for longer than it was expected to. A reading the server
+   * measured carries none: its next poll moves the bar. */
+  overrun?: ProgressOverrun;
+}
+
+/** A step that runs long keeps moving: past the cap, which it reaches after `expected_seconds`, the bar covers half
+ * of what is left to `percent_limit` in every further `expected_seconds`, and so never reaches it. */
+export interface ProgressOverrun {
+  expected_seconds: number;
+  percent_limit: number;
 }
 
 /** The highest the bar is drawn while the operation still runs: completion alone fills it. */
@@ -63,7 +76,9 @@ export class ProgressDisplay {
     if (latest === null) return this.drawnPercent;
     const elapsedSeconds = Math.max(0, nowMs - this.polledAtMs) / 1000;
     const extrapolated = latest.percent + latest.percent_per_second * elapsedSeconds;
-    const bounded = Math.min(extrapolated, Math.max(latest.percent, latest.percent_cap), MAX_RUNNING_PERCENT);
+    const cap = Math.max(latest.percent, latest.percent_cap);
+    const moved = Math.min(extrapolated, cap) + overrunPercent(latest, cap, elapsedSeconds);
+    const bounded = Math.min(moved, MAX_RUNNING_PERCENT);
     this.drawnPercent = Math.max(this.drawnPercent, bounded);
     return this.drawnPercent;
   }
@@ -82,6 +97,17 @@ export class ProgressDisplay {
   isOverAMinuteLeft(): boolean {
     return this.latest?.is_over_a_minute_left ?? false;
   }
+}
+
+/** How far past `cap` a reading's bar stands `elapsedSeconds` after it was taken: nothing for a reading that says
+ * nothing of a step that runs long, and until the step has. */
+function overrunPercent(progress: OperationProgress, cap: number, elapsedSeconds: number): number {
+  const overrun = progress.overrun;
+  if (overrun === undefined || overrun.expected_seconds <= 0) return 0;
+  const overrunSeconds = elapsedSeconds - overrun.expected_seconds;
+  if (overrunSeconds <= 0) return 0;
+  const leftAtCap = Math.max(0, overrun.percent_limit - cap);
+  return leftAtCap * (1 - 0.5 ** (overrunSeconds / overrun.expected_seconds));
 }
 
 /** Whether a status body carries a progress object this page can draw. */

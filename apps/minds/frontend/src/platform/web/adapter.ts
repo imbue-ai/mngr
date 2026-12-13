@@ -10,6 +10,7 @@ import type { Capabilities } from "../capabilities";
 import { createConnectorApi } from "../connector/api";
 import { createAuthSandboxes } from "../connector/authSandboxes";
 import type { ConnectorClient } from "../connector/client";
+import type { Machine } from "../connector/machines";
 import { createConnectorSharedMethods } from "../connector/shared";
 import { createSharedWithMe } from "../connector/sharedWithMe";
 import type { SharedWithMe } from "../connector/sharedWithMe";
@@ -25,7 +26,11 @@ import { createBackupMirror } from "./account/backupMirror";
 import { createWebAccountClient } from "./account/client";
 import { createDataKeyStore } from "./account/dataKey";
 import { isImbueCloudProviderKind } from "./account/recordChanges";
-import type { DataKeyStoreOptions, SealingKey } from "./account/dataKey";
+import type {
+  CheckedSealingKey,
+  DataKeyStoreOptions,
+  SealingKey,
+} from "./account/dataKey";
 import { createWebSession } from "./account/session";
 import { createWebSettingsDocument } from "./account/settingsDocument";
 import type { WebSettingsDocument } from "./account/settingsDocument";
@@ -42,6 +47,7 @@ import { createWebLifecycleClient } from "./lifecycle/client";
 import type { WebLifecycleDeps } from "./lifecycle/context";
 import { DEFAULT_WORKSPACE_COLOR } from "./lifecycle/createColor";
 import { createMachineRoutes } from "./lifecycle/machines";
+import type { MachineRoutes } from "./lifecycle/machines";
 import { createWebMachineClient } from "./machine/client";
 import { createWorkspaceKeys } from "./machine/keys";
 import { createPendingRequestsBook } from "./machine/requests";
@@ -197,7 +203,8 @@ export function createWebAdapter(
   // account that was signed in before it.
   const heldKey = (): Uint8Array | null =>
     dataKey.currentFor(session.accountId());
-  // Asked before anything is sealed: the read drops a key that is no longer
+  // Asked before a change to a record is sealed, and by a create whose claim
+  // the connector refused for its key: the read drops a key that is no longer
   // the account's. An account that is then locked under the open page has
   // the page start over, at the gate, which asks for its master password.
   const sealingKey: SealingKey = async () => {
@@ -227,13 +234,37 @@ export function createWebAdapter(
     if (loaded.body.key === null) reloadPage();
     return loaded.body.keyState === "DEFAULT" ? loaded.body.key : null;
   };
+  // What a create seals under: the key the tab holds, with nothing read. An
+  // account the tab hands out no key for is locked under the open page, which
+  // starts over at the gate.
+  const heldSealingKey = async (): Promise<CheckedSealingKey | null> => {
+    const accountId = session.accountId();
+    if (accountId === "") return null;
+    const held = await dataKey.heldSealingKeyFor(accountId);
+    if (held === null) reloadPage();
+    return held;
+  };
   const storedSettings = createWebSettingsDocument(connectorFetcher);
-  const machines = createMachineRoutes(connectorFetcher);
+  // The machines as last listed, which a create checks its name against
+  // without waiting. Null until they have been listed once.
+  let machinesAsLastListed: readonly Machine[] | null = null;
+  const plainMachines = createMachineRoutes(connectorFetcher);
+  const machines: MachineRoutes = {
+    ...plainMachines,
+    async list() {
+      const listed = await plainMachines.list();
+      if (listed.ok) machinesAsLastListed = listed.body;
+      return listed;
+    },
+  };
   const deployCheck = createDeployCheck(connectorFetcher, deployId);
 
   // The records as last listed, by workspace, which are read without
   // waiting.
   const recordByWorkspaceId = new Map<string, WorkspaceRecord>();
+  // The same records as one list, which is null until they have been listed
+  // once.
+  let recordsAsLastListed: readonly WorkspaceRecord[] | null = null;
   const plainRecords = createWebWorkspaceRecords(
     connectorFetcher,
     () => dataKey.heldKeyFor(session.accountId()),
@@ -247,15 +278,23 @@ export function createWebAdapter(
     ...plainRecords,
     async list() {
       const listed = await plainRecords.list();
-      if (listed.ok)
+      if (listed.ok) {
+        recordsAsLastListed = listed.value;
         for (const record of listed.value)
           recordByWorkspaceId.set(record.agent_id, record);
+      }
       return listed;
     },
     async applyChange(workspaceId, change) {
       const applied = await plainRecords.applyChange(workspaceId, change);
-      if (applied.ok)
-        recordByWorkspaceId.set(workspaceId, applied.value.record);
+      if (applied.ok) {
+        const changed = applied.value.record;
+        recordByWorkspaceId.set(workspaceId, changed);
+        recordsAsLastListed =
+          recordsAsLastListed?.map((record) =>
+            record.agent_id === workspaceId ? changed : record,
+          ) ?? null;
+      }
       return applied;
     },
   };
@@ -447,6 +486,11 @@ export function createWebAdapter(
     session,
     dataKey: heldKey,
     sealingKey,
+    heldSealingKey,
+    heldLists: () =>
+      recordsAsLastListed !== null && machinesAsLastListed !== null
+        ? { records: recordsAsLastListed, machines: machinesAsLastListed }
+        : null,
     onKeyNotCurrent: checkKeyAtOnce,
     timezone: options.timezone,
     channel: options.channel,

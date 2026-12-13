@@ -7,8 +7,10 @@
 // one long request to the connector and a wait for the workspace. So each
 // step is given the time it is expected to take, and a reading is made as the
 // step begins: the bar stands at the share of the steps before it, and moves
-// at the step's own pace towards most of the step's share, where it holds
-// until the step ends. A step that runs long therefore never reads as done.
+// at the step's own pace to most of the step's share by the time the step was
+// expected to end. A step that runs longer keeps moving, by half of what is
+// left of its share for every further expected time, so it never stops and
+// never reads as done.
 
 import type { WeightedReading } from "../../lifecycle/operation";
 
@@ -30,6 +32,10 @@ export interface StepEstimate<Step extends string> {
  * expected to end, as the desktop's measure has it
  * (`_FRACTION_AT_EXPECTED_TIME` in create_progress.py). */
 const FRACTION_AT_EXPECTED_TIME = 0.8;
+
+/** The most of a step's share the bar covers while the step runs, however
+ * long it runs (`_MAX_RUNNING_FRACTION` in create_progress.py). */
+const MAX_RUNNING_FRACTION = 0.99;
 
 /** The reading of an operation that has just begun `step`; null for a step
  * the plan does not list, and for a plan that takes no time at all, which
@@ -61,6 +67,16 @@ export function readingAtStepStart<Step extends string>(
       is_over_a_minute_left: false,
       current_label: "",
       steps: [],
+      ...(stepSeconds > 0
+        ? {
+            overrun: {
+              expected_seconds: stepSeconds,
+              percent_limit:
+                percent +
+                (100 * MAX_RUNNING_FRACTION * stepSeconds) / totalSeconds,
+            },
+          }
+        : {}),
     },
     readAtMs: estimate.now(),
   };

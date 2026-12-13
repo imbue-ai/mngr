@@ -1,8 +1,8 @@
 // Creating a workspace on the web. The tab does three things:
 //
 // 1. Generate the workspace's SSH key, and encrypt the record's encrypted
-//    part, which holds the private key, under the account's data key, once
-//    that key is known to be the account's.
+//    part, which holds the private key, under the account's data key as the
+//    tab holds it.
 // 2. Ask the connector for a machine (`POST /hosts/claim`), with the public
 //    key, the name, the region, the browser's release channel, the encrypted
 //    part and the key it was sealed under, the colour, and what the connector
@@ -17,6 +17,17 @@
 // authorizes the tab's key as its last step. So the workspace itself does not
 // depend on the tab once the claim is sent. A claim that failed left nothing,
 // and one that answered left a workspace like any other.
+//
+// The tab reads nothing from the connector before the claim where the page
+// already holds what a create needs. The name is checked against the records
+// and machines the page has listed, the part is sealed under the key the tab
+// holds, and the update settings are the ones read when the create form
+// opened. A page that has listed none, or whose form read no settings, reads
+// them first. The connector holds the claim to the name and the key: it
+// refuses a name another workspace has (`name_taken`) and a key that is not
+// the account's (`key_not_current`), and leases nothing. A name the user
+// typed is then refused as taken. A name the tab chose itself is chosen again
+// from lists read afresh, and claimed once more.
 //
 // The one thing the tab writes is the key the machine's doorway signs its
 // answers with, which the claim answers as that doorway reported it
@@ -76,12 +87,15 @@ import {
   createNameOf,
   isNameTaken,
   NAME_TAKEN_CODE,
+  namesAmong,
   namesInUse,
+  nameTakenSentence,
+  nextAutomaticName,
 } from "./duplicateName";
 import type { NamesInUse } from "./duplicateName";
 import { connectorRefusal, refused, sentenceOf } from "./failures";
 import type { FailedResult } from "./failures";
-import type { ClaimRequest } from "./machines";
+import type { ClaimedMachine, ClaimRequest } from "./machines";
 import { IMBUE_CLOUD_REGIONS, nearestImbueCloudRegion } from "./nearestRegion";
 import { runOperation, waitOn } from "./runningOperation";
 import type { StepPlan } from "./stepEstimate";
@@ -115,24 +129,27 @@ const HTTP_CONFLICT = 409;
 const HTTP_UPGRADE_REQUIRED = 426;
 const HTTP_UNAVAILABLE = 503;
 
-/** How long each step of a web create usually takes, in seconds: the checks
- * before the claim, the claim (the connector leases, adopts and starts a
- * baked machine in one request), and the wait for the workspace to answer
- * its owner and say its initial data is applied. */
+/** How long each step of a web create usually takes, in seconds: the tab's
+ * work before the claim, which is no time to speak of, the claim (the
+ * connector leases, adopts and starts a baked machine in one request, and
+ * answers once the workspace's certificate is in place), the wait for the
+ * workspace's gateway to answer, and what is left once it has: the workspace
+ * answers its owner and says its initial data is applied. */
 const CREATE_STEP_PLAN: StepPlan<CreateStep> = [
-  ["initializing", 2],
-  ["creating-workspace", 12],
-  ["waiting-for-ready", 30],
+  ["initializing", 0],
+  ["creating-workspace", 11],
+  ["waiting-for-ready", 4.5],
+  ["opening-workspace", 4],
 ];
 
 const SIGNED_OUT_SENTENCE = "You are signed out of Imbue Studio.";
 const LOCKED_SENTENCE =
   "Unlock the account with its master password before creating a workspace: the workspace's key is kept with the account's secrets.";
-const KEY_NOT_CHECKED_SENTENCE =
-  "The account's key could not be checked, so no workspace was created.";
 const KEY_NOT_CURRENT_SENTENCE =
   "The account's key changed while the workspace was being created, so no workspace was created. Try again.";
 const KEY_NOT_CURRENT_CODE = "key_not_current";
+/** The connector's refusal of a claim whose name another workspace has. */
+const CLAIM_NAME_TAKEN_CODE = "name_taken";
 const NOT_FOLLOWED_SENTENCE =
   "This tab is not following that create. If its workspace was made, it is listed on the home page.";
 const INITIAL_DATA_NOT_TAKEN_SENTENCE =
@@ -237,6 +254,19 @@ export function browserTimezone(): string | null {
   return claimTimezoneOf(Intl.DateTimeFormat().resolvedOptions().timeZone);
 }
 
+/** What a create asks the connector for a machine under. */
+interface CreateAsk {
+  readonly request: Record<string, unknown>;
+  /** The host name its claim asks for. */
+  readonly hostName: string;
+  /** Whether the tab chose the name, for a form that named none. */
+  readonly isNameAutomatic: boolean;
+  /** Whether the connector refused that name of the tab's own choosing and
+   * no other was chosen in its place. The name is another workspace's, and
+   * no claim under it made one, so a try again chooses another. */
+  readonly isNameRefused: boolean;
+}
+
 /** The web's creation group, with what its own feed asks of it. */
 export interface WebCreation extends LifecycleCreation {
   /** Whether this tab is running the create of `workspaceId` now. */
@@ -257,21 +287,17 @@ export function createWebCreation(context: LifecycleContext): WebCreation {
 
   // The creates this tab is running, under each id a page may know one by.
   const running = new Map<string, Operation<CreateStep, CreateEnd>>();
-  // The creates this tab began that ended before a page asked for them, and
+  // The creates this tab began that ended with no page following them, and
   // the ids of the ones a page has been handed.
   const endedUnseen = new Map<string, Operation<CreateStep, CreateEnd>>();
   const seenCreateIds = new Set<string>();
   // The creates that ended with no claim answered, by create id, each with
-  // its request and the host name it asked for. Such a create left nothing,
-  // so trying it again is a new claim, which only the user asks for: until
-  // then the create is answered as it ended.
+  // what it asked for. Such a create left nothing, so trying it again is a
+  // new claim, which only the user asks for: until then the create is
+  // answered as it ended.
   const unclaimed = new Map<
     string,
-    {
-      readonly request: Record<string, unknown>;
-      readonly hostName: string;
-      readonly ended: Operation<CreateStep, CreateEnd>;
-    }
+    CreateAsk & { readonly ended: Operation<CreateStep, CreateEnd> }
   >();
   // The creates whose claim has not answered, by the host name each asked for.
   const claiming = new Map<string, Operation<CreateStep, CreateEnd>>();
@@ -279,6 +305,16 @@ export function createWebCreation(context: LifecycleContext): WebCreation {
   // home page opens a create's page under its workspace's id, and that page
   // outlives the create's run.
   const createIdOf = new Map<string, string>();
+  // The workspaces whose create has reached `opening-workspace` and has not
+  // ended: each answers at its address, and its page can be loaded there.
+  const openable = new Set<string>();
+  // The workspaces whose create reached that step, until the create's end is
+  // kept or dropped: the page that followed such a create left for the
+  // workspace, and was not there to be handed how the create ended.
+  const leftFor = new Set<string>();
+  // The account's settings as read when the create form last opened, which a
+  // create takes its update settings from.
+  let settingsAtFormOpen: ReturnType<typeof deps.settings.read> | null = null;
 
   function tabStorage(): Pick<
     Storage,
@@ -299,20 +335,26 @@ export function createWebCreation(context: LifecycleContext): WebCreation {
 
   /** Keep `operation` where a page finds it, under each of `ids`, for as
    * long as it runs. A create nobody was handed before it ended is kept
-   * until the page that began it asks. */
+   * until the page that began it asks. So is one that did not end as done
+   * after its page had left for its workspace: that page comes back to be
+   * told how it ended, and waiting for the workspace again could take as
+   * long as the create did. */
   function follow(
     ids: readonly string[],
     operation: Operation<CreateStep, CreateEnd>,
   ): void {
     for (const id of ids) running.set(id, operation);
-    void operation.result.then(() => {
+    void operation.result.then((result) => {
       for (const [id, each] of running)
         if (each === operation) running.delete(id);
-      if (!seenCreateIds.delete(operation.id))
+      const workspaceId = workspaceIdOf(operation.id);
+      const isPageGone = workspaceId !== null && leftFor.delete(workspaceId);
+      const isDone = result.ok && result.body.outcome === "done";
+      const isHandedToAPage = seenCreateIds.delete(operation.id);
+      if (!isHandedToAPage || (isPageGone && !isDone))
         endedUnseen.set(operation.id, operation);
       // Its workspace read as being created for as long as the create ran,
       // however the create ended.
-      const workspaceId = workspaceIdOf(operation.id);
       if (workspaceId !== null) deps.onOperationEnded?.(workspaceId);
     });
   }
@@ -370,27 +412,47 @@ export function createWebCreation(context: LifecycleContext): WebCreation {
     }
   }
 
-  /** Step 3, which this tab runs again for a workspace whose create it began. */
+  /** Step 3, which this tab runs again for a workspace whose create it
+   * began. `isAddressHeld` says the claim has just answered where the
+   * workspace is. */
   async function awaitWorkspace(
     workspaceId: string,
     report: (step: CreateStep) => void,
     schedule: Schedule,
+    isAddressHeld: boolean,
   ): Promise<ClientResult<CreateEnd>> {
     report("waiting-for-ready");
     const deadline = context.now() + READY_LIMIT_MS;
-    const reached = await context.waitForOwner(workspaceId, schedule);
-    if (!reached.isOwner)
-      return failedCreate(reached.detail, {
-        errorKind: WORKSPACE_NOT_ANSWERING_KIND,
-      });
-    const failed = await initialDataEnd(workspaceId, schedule, deadline);
-    if (failed !== null) return failed;
-    context.changed(workspaceId, "created");
-    return {
-      ok: true,
-      status: 200,
-      body: { outcome: "done", redirectUrl: webEntryUrl(workspaceId) },
-    };
+    try {
+      // The page loads the workspace as soon as its gateway answers: a
+      // frame it loads there is signed in on its way, so the workspace's
+      // first page loads beside what is left of the create, and not after it.
+      const reached = await context.waitForOwner(
+        workspaceId,
+        schedule,
+        isAddressHeld
+          ? () => {
+              openable.add(workspaceId);
+              leftFor.add(workspaceId);
+              report("opening-workspace");
+            }
+          : undefined,
+      );
+      if (!reached.isOwner)
+        return failedCreate(reached.detail, {
+          errorKind: WORKSPACE_NOT_ANSWERING_KIND,
+        });
+      const failed = await initialDataEnd(workspaceId, schedule, deadline);
+      if (failed !== null) return failed;
+      context.changed(workspaceId, "created");
+      return {
+        ok: true,
+        status: 200,
+        body: { outcome: "done", redirectUrl: webEntryUrl(workspaceId) },
+      };
+    } finally {
+      openable.delete(workspaceId);
+    }
   }
 
   /** What the claim carries of the workspace's initial data: what the
@@ -398,7 +460,15 @@ export function createWebCreation(context: LifecycleContext): WebCreation {
    * out, as ones whose window has no length are: the workspace is given
    * them when it is first opened. */
   async function initialDataOf(): Promise<ClaimRequest["initial_data"]> {
-    const settings = await deps.settings.read();
+    // A workspace is given the account's settings as they stand when it is
+    // first opened, so the copy from the form's opening is recent enough.
+    // One that could not be read then is read again.
+    const atFormOpen =
+      settingsAtFormOpen === null ? null : await settingsAtFormOpen;
+    const settings =
+      atFormOpen !== null && atFormOpen.ok
+        ? atFormOpen
+        : await deps.settings.read();
     return {
       timezone: (deps.timezone ?? browserTimezone)(),
       update_settings: settings.ok
@@ -435,29 +505,48 @@ export function createWebCreation(context: LifecycleContext): WebCreation {
       );
   }
 
+  /** Forget each workspace `learnClaimed` took for the one `create` is
+   * making, once the connector has refused the create the name it was
+   * matched by: a machine listed under that name is another create's. No
+   * claim of the create's has answered by then, so every id it is kept under
+   * but its own is such a workspace's. */
+  function forgetLearnedFor(create: Operation<CreateStep, CreateEnd>): void {
+    for (const [workspaceId, each] of running)
+      if (each === create && workspaceId !== create.id) {
+        running.delete(workspaceId);
+        createIdOf.delete(workspaceId);
+      }
+  }
+
   /** Steps 1 and 2, then the rest. `claimed` is told the workspace's id as
-   * soon as the claim answers it. */
+   * soon as the claim answers it. `renamed` is told null when the connector
+   * refuses a name of the tab's own choosing, and then the name the create
+   * is claimed under instead. */
   async function runCreate(
-    request: Record<string, unknown>,
-    hostName: string,
+    { request, hostName, isNameAutomatic }: CreateAsk,
+    own: () => Operation<CreateStep, CreateEnd>,
     claimed: (workspaceId: string) => void,
+    renamed: (name: string | null) => void,
     report: (step: CreateStep) => void,
     schedule: Schedule,
   ): Promise<ClientResult<CreateEnd>> {
-    const checked = await deps.sealingKey();
-    if (!checked.ok)
-      return failedCreate(sentenceOf(checked, KEY_NOT_CHECKED_SENTENCE));
-    const sealing = checked.body;
+    const sealing = await deps.heldSealingKey();
     if (sealing === null) return failedCreate(LOCKED_SENTENCE);
     const region = stringOf(request["region"]);
     const key = await (deps.generateSshKey ?? generateWorkspaceSshKey)();
     const initialData = await initialDataOf();
     report("creating-workspace");
+    // The name the claim asks for: the one the create began with, until a
+    // name of the tab's own choosing is found taken.
+    let name = {
+      display: stringOf(request["host_name"]).trim(),
+      host: hostName,
+    };
     const claimUnder = async (sealedUnder: CheckedSealingKey) =>
       machines.claim({
         ssh_public_key: key.publicKeyLine,
-        host_name: hostName,
-        display_name: stringOf(request["host_name"]).trim(),
+        host_name: name.host,
+        display_name: name.display,
         region: region === "" ? null : region,
         channel: (deps.channel ?? readWebChannel)(),
         // What `SET_SSH_KEY` leaves on a record that had no encrypted part.
@@ -479,28 +568,70 @@ export function createWebCreation(context: LifecycleContext): WebCreation {
         color: stringOf(request["color"]) || null,
         initial_data: initialData,
       });
-    const isRefusedForItsKey = (
-      claim: Awaited<ReturnType<typeof claimUnder>>,
-    ): boolean =>
+    const isRefusedForItsKey = (claim: ClientResult<ClaimedMachine>): boolean =>
       !claim.ok && connectorFailureOf(claim).code === KEY_NOT_CURRENT_CODE;
-    let answered = await claimUnder(sealing);
-    if (isRefusedForItsKey(answered)) {
-      // The key was replaced between the check and the claim. Nothing was
-      // claimed, and the tab's key is checked against the account's at once.
-      // A tab that check leaves holding none is locked. Where it finds the
-      // default key replaced, the claim is made once more, under the key the
-      // tab now holds.
-      await deps.onKeyNotCurrent?.();
-      if (deps.dataKey() === null)
-        return failedCreate(KEY_NOT_CURRENT_SENTENCE);
-      const checkedAgain = await deps.sealingKey();
-      const sealingNow = checkedAgain.ok ? checkedAgain.body : null;
-      if (sealingNow === null || !isDefaultKeyReplaced(sealing, sealingNow))
-        return failedCreate(KEY_NOT_CURRENT_SENTENCE);
-      answered = await claimUnder(sealingNow);
-      if (isRefusedForItsKey(answered)) {
+    const isRefusedForItsName = (
+      claim: ClientResult<ClaimedMachine>,
+    ): boolean =>
+      !claim.ok && connectorFailureOf(claim).code === CLAIM_NAME_TAKEN_CODE;
+    let sealedUnder = sealing;
+    /** The answer to a claim under the name the create asks for now, or null
+     * when the create ends for its key with nothing claimed. The connector
+     * looks at a claim's name before its key, so the claim under a name
+     * chosen again can be the first it refuses for the key. */
+    const claimHeldToKey =
+      async (): Promise<ClientResult<ClaimedMachine> | null> => {
+        const answered = await claimUnder(sealedUnder);
+        if (!isRefusedForItsKey(answered)) return answered;
+        // The key the tab holds is not the account's. Nothing was claimed, and
+        // the tab's key is checked against the account's at once. A tab that
+        // check leaves holding none is locked, and only a default key is ever
+        // replaced by another to claim under. Where the check finds the
+        // default key replaced, the claim is made once more, under the key
+        // the tab now holds.
         await deps.onKeyNotCurrent?.();
-        return failedCreate(KEY_NOT_CURRENT_SENTENCE);
+        if (deps.dataKey() === null || sealedUnder.keyState !== "DEFAULT")
+          return null;
+        const checkedAgain = await deps.sealingKey();
+        const sealingNow = checkedAgain.ok ? checkedAgain.body : null;
+        if (
+          sealingNow === null ||
+          !isDefaultKeyReplaced(sealedUnder, sealingNow)
+        )
+          return null;
+        sealedUnder = sealingNow;
+        const answeredAgain = await claimUnder(sealingNow);
+        if (!isRefusedForItsKey(answeredAgain)) return answeredAgain;
+        await deps.onKeyNotCurrent?.();
+        return null;
+      };
+    let answered = await claimHeldToKey();
+    if (answered === null) return failedCreate(KEY_NOT_CURRENT_SENTENCE);
+    if (isRefusedForItsName(answered)) {
+      // Another workspace took the name since the page listed the account's.
+      // Nothing was claimed. A name the user typed is theirs to change. One
+      // the tab chose is chosen again, from lists read now, and claimed once
+      // more.
+      forgetLearnedFor(own());
+      if (!isNameAutomatic)
+        return failedCreate(nameTakenSentence(name.display), {
+          errorKind: NAME_TAKEN_CODE,
+        });
+      renamed(null);
+      const inUse = await namesNow(own, true);
+      if (!inUse.ok)
+        return failedCreate(sentenceOf(inUse.refusal, NAMES_NOT_READ_SENTENCE));
+      const nextName = nextAutomaticName(inUse.names);
+      name = { display: nextName, host: nextName };
+      renamed(nextName);
+      answered = await claimHeldToKey();
+      if (answered === null) return failedCreate(KEY_NOT_CURRENT_SENTENCE);
+      if (isRefusedForItsName(answered)) {
+        forgetLearnedFor(own());
+        renamed(null);
+        return failedCreate(nameTakenSentence(nextName), {
+          errorKind: NAME_TAKEN_CODE,
+        });
       }
     }
     if (!answered.ok) {
@@ -512,7 +643,13 @@ export function createWebCreation(context: LifecycleContext): WebCreation {
     }
     const workspaceId = answered.body.agent_id;
     claimed(workspaceId);
-    await keepAnswerKey(workspaceId, answered.body.doorway_answer_key);
+    // Written beside the wait: the workspace is still booting, and nothing
+    // the wait asks reads the record.
+    const answerKeyKept = keepAnswerKey(
+      workspaceId,
+      answered.body.doorway_answer_key,
+    );
+    const isAddressHeld = Boolean(answered.body.entry_label);
     if (answered.body.entry_label)
       reach.addresses.learn(workspaceId, {
         hostId: answered.body.host_id,
@@ -520,23 +657,37 @@ export function createWebCreation(context: LifecycleContext): WebCreation {
         entryLabel: answered.body.entry_label,
       });
     context.changed(workspaceId, "claimed");
-    return awaitWorkspace(workspaceId, report, schedule);
+    const [ended] = await Promise.all([
+      awaitWorkspace(workspaceId, report, schedule, isAddressHeld),
+      answerKeyKept,
+    ]);
+    return ended;
   }
 
-  /** The names in use now: those of the account's workspaces and machines,
-   * and the host names the claims of this tab's other creates are asking
-   * for, which are in no list of the connector's until each has leased its
-   * machine. */
+  /** The names in use: those of the account's workspaces and machines, and
+   * the host names the claims of this tab's other creates are asking for,
+   * which are in no list of the connector's until each has leased its
+   * machine. They are taken from the lists the page already holds, however
+   * old, and read from the connector only where it holds none yet or
+   * `isReadAfresh` asks. */
   async function namesNow(
     // The create that asks, whose own claim does not take its name from it.
     // Read once the lists have answered: a create that is tried again asks
     // from inside its operation, before that operation can be named.
     own: () => Operation<CreateStep, CreateEnd> | null,
+    isReadAfresh: boolean,
   ): Promise<
     | { readonly ok: true; readonly names: NamesInUse }
     | { readonly ok: false; readonly refusal: FailedResult }
   > {
-    const inUse = await namesInUse({ records, machines }, null);
+    const held = isReadAfresh ? null : deps.heldLists();
+    const inUse =
+      held === null
+        ? await namesInUse({ records, machines }, null)
+        : {
+            ok: true as const,
+            names: namesAmong(held.records, held.machines, null),
+          };
     if (!inUse.ok) return inUse;
     const asking = own();
     const asked = [...claiming]
@@ -552,16 +703,23 @@ export function createWebCreation(context: LifecycleContext): WebCreation {
   }
 
   /** How a create that is tried again ends before it claims, or null when it
-   * may claim. Its name is checked afresh: the claim before it may have made
-   * its workspace after all, where nothing answered it, and the connector
-   * refuses no second machine of the same name. */
+   * may claim. Its name is checked against lists read afresh: the claim
+   * before it may have made its workspace after all, where nothing answered
+   * it, and the page that asks should say so. A name the connector refused
+   * made no workspace, so another is chosen from those lists in its place,
+   * which `renamed` is told. */
   async function triedAgainEnd(
-    request: Record<string, unknown>,
+    { request, isNameRefused }: CreateAsk,
     own: () => Operation<CreateStep, CreateEnd>,
+    renamed: (name: string) => void,
   ): Promise<ClientResult<CreateEnd> | null> {
-    const inUse = await namesNow(own);
+    const inUse = await namesNow(own, true);
     if (!inUse.ok)
       return failedCreate(sentenceOf(inUse.refusal, NAMES_NOT_READ_SENTENCE));
+    if (isNameRefused) {
+      renamed(nextAutomaticName(inUse.names));
+      return null;
+    }
     const name = stringOf(request["host_name"]).trim();
     return isNameTaken(inUse.names, name)
       ? failedCreate(
@@ -575,15 +733,32 @@ export function createWebCreation(context: LifecycleContext): WebCreation {
    * `isTriedAgain`, a new one after the one before ended with none answered. */
   function beginCreate(
     createId: string,
-    request: Record<string, unknown>,
-    hostName: string,
+    first: CreateAsk,
     schedule: Schedule,
     isTriedAgain: boolean,
   ): Operation<CreateStep, CreateEnd> {
     unclaimed.delete(createId);
     let isClaimed = false;
+    // What the create asks for now: a name of the tab's own choosing is
+    // replaced when the connector says another workspace took it.
+    let asked = first;
     const claimEnded = (): void => {
-      if (claiming.get(hostName) === operation) claiming.delete(hostName);
+      if (claiming.get(asked.hostName) === operation)
+        claiming.delete(asked.hostName);
+    };
+    const renamed = (name: string | null): void => {
+      claimEnded();
+      if (name === null) {
+        asked = { ...asked, isNameRefused: true };
+        return;
+      }
+      asked = {
+        ...asked,
+        request: { ...asked.request, host_name: name },
+        hostName: name,
+        isNameRefused: false,
+      };
+      claiming.set(name, operation);
     };
     const operation: Operation<CreateStep, CreateEnd> = runOperation<
       CreateStep,
@@ -595,12 +770,12 @@ export function createWebCreation(context: LifecycleContext): WebCreation {
         endingAsCreate(
           (async () => {
             const ended = isTriedAgain
-              ? await triedAgainEnd(request, () => operation)
+              ? await triedAgainEnd(asked, () => operation, renamed)
               : null;
             if (ended !== null) return ended;
             return runCreate(
-              request,
-              hostName,
+              asked,
+              () => operation,
               (workspaceId) => {
                 isClaimed = true;
                 claimEnded();
@@ -611,6 +786,7 @@ export function createWebCreation(context: LifecycleContext): WebCreation {
                 );
                 running.set(workspaceId, operation);
               },
+              renamed,
               report,
               schedule,
             );
@@ -619,11 +795,10 @@ export function createWebCreation(context: LifecycleContext): WebCreation {
       lastCreateStep,
       createEstimate,
     );
-    claiming.set(hostName, operation);
+    if (!first.isNameRefused) claiming.set(first.hostName, operation);
     void operation.result.then(() => {
       claimEnded();
-      if (!isClaimed)
-        unclaimed.set(createId, { request, hostName, ended: operation });
+      if (!isClaimed) unclaimed.set(createId, { ...asked, ended: operation });
     });
     follow([createId], operation);
     return operation;
@@ -682,6 +857,8 @@ export function createWebCreation(context: LifecycleContext): WebCreation {
     },
 
     async formOptions() {
+      // Read beside what the form is drawn from, for the create it leads to.
+      settingsAtFormOpen = deps.settings.read();
       const [signedIn, listed] = await Promise.all([
         signedInAccount(),
         records.list(),
@@ -743,27 +920,37 @@ export function createWebCreation(context: LifecycleContext): WebCreation {
     async create(request, options) {
       if (deps.dataKey() === null)
         return refused(HTTP_CONFLICT, LOCKED_SENTENCE, { reason: "LOCKED" });
-      const inUse = await namesNow(() => null);
+      const inUse = await namesNow(() => null, false);
       if (!inUse.ok) return inUse.refusal;
       // The form asks for no name: one left empty is given the next free
       // automatic one, as the desktop's backend gives it.
-      const chosen = createNameOf(
-        stringOf(request["host_name"]).trim(),
-        inUse.names,
-        "host_name",
-      );
+      const typed = stringOf(request["host_name"]).trim();
+      const chosen = createNameOf(typed, inUse.names, "host_name");
       if (!chosen.ok) return chosen.refusal;
       return {
         ok: true,
         status: HTTP_ACCEPTED,
         body: beginCreate(
           newCreateId(),
-          { ...request, host_name: chosen.name },
-          chosen.hostName,
+          {
+            request: { ...request, host_name: chosen.name },
+            hostName: chosen.hostName,
+            isNameAutomatic: typed === "",
+            isNameRefused: false,
+          },
           context.scheduleOf(options),
           false,
         ),
       };
+    },
+
+    entryWhileCreating(operationId) {
+      const workspaceId = workspaceIdOf(
+        createIdOf.get(operationId) ?? operationId,
+      );
+      return workspaceId !== null && openable.has(workspaceId)
+        ? webEntryUrl(workspaceId)
+        : null;
     },
 
     resume(operationId, options) {
@@ -781,13 +968,7 @@ export function createWebCreation(context: LifecycleContext): WebCreation {
       const left = unclaimed.get(createId);
       if (left !== undefined)
         return options?.isTryAgain === true
-          ? beginCreate(
-              createId,
-              left.request,
-              left.hostName,
-              context.scheduleOf(options),
-              true,
-            )
+          ? beginCreate(createId, left, context.scheduleOf(options), true)
           : left.ended;
       // The tab kept which workspace this id came to name only for a create
       // it began, so a workspace's own id is waited on only where this tab
@@ -800,7 +981,7 @@ export function createWebCreation(context: LifecycleContext): WebCreation {
         "waiting-for-ready",
         (report) =>
           endingAsCreate(
-            awaitWorkspace(awaited, report, context.scheduleOf(options)),
+            awaitWorkspace(awaited, report, context.scheduleOf(options), false),
           ),
         lastCreateStep,
         createEstimate,

@@ -410,7 +410,7 @@ def test_an_imbue_cloud_workspace_updates_from_the_desktop_once_its_ai_account_i
                 lambda reading: _is_read_of_the_workspace(reading) and reading.machine_version_line is not None,
             )
     finally:
-        release_account_pool_hosts_best_effort(runtime, sync_e2e_account)
+        release_account_pool_hosts_best_effort(runtime.connector.base_url, sync_e2e_account)
 
     assert "Sign in" in tab_with_no_account.action_labels
     assert state_with_no_account is not None
@@ -528,7 +528,7 @@ def test_an_update_scheduled_from_the_desktop_runs_with_the_app_closed(
                 lambda: read_update_state_through_app(page, origin, agent_id), _TAB_READ_TIMEOUT_SECONDS
             )
     finally:
-        release_account_pool_hosts_best_effort(runtime, sync_e2e_account)
+        release_account_pool_hosts_best_effort(runtime.connector.base_url, sync_e2e_account)
 
     assert outcome.verdict == UPDATED_VERDICT, outcome
     assert verdict == UPDATED_VERDICT

@@ -73,7 +73,24 @@ describe("the estimate of an operation nothing measures", () => {
     expect(readingAtStepStart(timeless, "checking")).toBeNull();
   });
 
-  it("draws a bar that moves through the step and holds short of its end while the step runs long", () => {
+  it("says how a step that runs long keeps moving, and nothing of it for a step the plan gives no time", () => {
+    expect(readingAtStepStart(ESTIMATE, "claiming")?.progress.overrun).toEqual({
+      expected_seconds: 15,
+      percent_limit: 39.7,
+    });
+    const instant: StepEstimate<Step> = {
+      plan: [
+        ["checking", 0],
+        ["claiming", 20],
+      ],
+      now: () => NOW_MS,
+    };
+    expect(
+      readingAtStepStart(instant, "checking")?.progress.overrun,
+    ).toBeUndefined();
+  });
+
+  it("draws a bar that moves through the step, and slows short of the step's end while the step runs long", () => {
     const display = new ProgressDisplay();
     const reading = readingAtStepStart(ESTIMATE, "claiming");
     if (reading === null) throw new Error("the plan lists the step");
@@ -81,8 +98,13 @@ describe("the estimate of an operation nothing measures", () => {
 
     expect(display.percentAt(NOW_MS, false)).toBe(10);
     expect(display.percentAt(NOW_MS + 5_000, false)).toBeCloseTo(18);
-    // The step was expected to take fifteen seconds, and has taken a minute.
-    expect(display.percentAt(NOW_MS + 60_000, false)).toBeCloseTo(34);
+    expect(display.percentAt(NOW_MS + 15_000, false)).toBeCloseTo(34);
+    // Half of what is left of the step's share for each further fifteen
+    // seconds: the step ends at 40, and the bar never reads more than 39.7.
+    expect(display.percentAt(NOW_MS + 30_000, false)).toBeCloseTo(36.85);
+    expect(display.percentAt(NOW_MS + 60_000, false)).toBeCloseTo(38.9875);
+    expect(display.percentAt(NOW_MS + 3_600_000, false)).toBeCloseTo(39.7);
+    expect(display.percentAt(NOW_MS + 3_600_000, false)).toBeLessThan(40);
     expect(display.percentAt(NOW_MS + 61_000, true)).toBe(100);
   });
 });

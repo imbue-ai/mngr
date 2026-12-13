@@ -95,7 +95,10 @@ def test_wsl_installer_sends_links_to_the_windows_browser_unless_the_distro_has_
     with _distro_container(tmp_path) as container:
         setup = _exec(
             container,
-            "set -e; apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq xdg-utils python3;"
+            # The runner's network drops now and then, and one failed lookup of the archive ends the install.
+            "set -e; is_installed=0; for attempt in 1 2 3; do"
+            " if apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq xdg-utils python3;"
+            " then is_installed=1; break; fi; sleep 5; done; [ $is_installed = 1 ];"
             f" mkdir {_FAKE_WINDOWS_DIR}; install -m 755 /work/rundll32.exe {_FAKE_WINDOWS_DIR}/;"
             " useradd -m fresh; useradd -m has-browser",
         )

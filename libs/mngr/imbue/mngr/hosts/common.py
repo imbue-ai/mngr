@@ -7,6 +7,7 @@ from datetime import datetime
 from datetime import timezone
 from pathlib import Path
 from typing import Final
+from uuid import UUID
 
 from loguru import logger
 
@@ -461,6 +462,78 @@ def build_orphaned_agent_helper_pids_command(agent_id: AgentId) -> str:
         '{ LC_ALL=C ps -ww -axo pid=,ppid=,uid=,ucomm=,command= || echo "ps exited with status $?" >&2; } | '
         f'LC_ALL=C awk -v uid="$(id -u)" -v commands_dir={shlex.quote(f"/agents/{agent_id}/commands/")} '
         f'{shlex.quote(selection)} || echo "awk exited with status $?" >&2'
+    )
+
+
+@pure
+def build_agent_id_carrier_pids_command(agent_id: AgentId, scan_id: UUID) -> str:
+    """Shell command (Linux ``/proc``) printing the pids of the processes whose environment names agent_id.
+
+    The processes that run the scan are left out. They inherit the environment of the mngr that started them,
+    which carries the agent's id when mngr was itself started from the agent's environment, so the scan would
+    otherwise find its own shells and its own ``grep``. ``scan_id`` is how it knows them: the command assigns it,
+    so it is in the arguments of every shell that was handed the command, and no other process has it. The
+    ``grep`` has exited by the time its matches are read, and a match whose process is gone is passed over.
+    """
+    # AgentId is `agent-<32 hex chars>` (see RandomId), so the value is regex-safe and does not need escaping
+    # for grep BRE.
+    quoted_id = shlex.quote(str(agent_id))
+    # SELF leaves out the scan shell itself when the command reached it some other way than in its arguments.
+    #
+    # The grep pattern is anchored with `^` so it matches only env vars *named* MNGR_AGENT_ID. Under `grep -z`,
+    # `^` matches the start of each NUL-separated record (i.e. the start of each KEY=VALUE pair), so a
+    # hypothetical env var like `OTHER_MNGR_AGENT_ID=...` cannot trigger a false match. We use BRE (drop -F)
+    # because -F has no anchors.
+    #
+    # ONE grep invocation over every environ file, not one grep per process: the per-process form forks
+    # ~15-20ms of grep per pid (measured under gVisor), which multiplies to seconds per agent on a busy host
+    # and past the 10s cleanup bound under a parallel multi-agent destroy -- at which point the scan was
+    # skipped and orphans were never killed. `grep -l` prints the matching /proc/<pid>/environ paths (stopping
+    # each file at its first match) in 0.05-0.1s; the tiny shell loop over MATCHES ONLY converts paths to pids
+    # and drops the ones that are not the agent's. Unreadable environ files are silenced by 2>/dev/null.
+    return (
+        f"AGENT_ID={quoted_id}; "
+        # Hex needs no quoting, so the arguments hold exactly the text the scan looks for in them.
+        f"SCAN_ID={scan_id.hex}; "
+        "SELF=$$; "
+        'for f in $(grep -lza "^MNGR_AGENT_ID=$AGENT_ID" /proc/[0-9]*/environ 2>/dev/null); do '
+        "  pid=${f#/proc/}; pid=${pid%/environ}; "
+        '  [ "$pid" = "$SELF" ] && continue; '
+        '  [ -d "/proc/$pid" ] || continue; '
+        # The arguments are NUL-separated, and a shell warns about a NUL in a command substitution.
+        '  case "$(tr -d "\\0" 2>/dev/null < "/proc/$pid/cmdline")" in *"SCAN_ID=$SCAN_ID"*) continue ;; esac; '
+        # The shared tmux server must survive a single agent's stop even when its environ carries the marker.
+        # Matches are few, so a read per matched pid stays off the hot path the single-grep design protects.
+        '  case "$(cat "/proc/$pid/comm" 2>/dev/null)" in "tmux: server") continue ;; esac; '
+        '  echo "$pid"; '
+        "done"
+    )
+
+
+# How often the kill of a set of processes looks whether any of them is still there.
+_TERMINATE_POLL_INTERVAL_SECONDS: Final[float] = 0.1
+
+
+@pure
+def build_terminate_pids_command(pids: Sequence[str], grace_seconds: float) -> str:
+    """Shell command sending SIGTERM to every pid, then SIGKILL to whichever is left once the grace has passed.
+
+    The command looks for a process that is left right after the SIGTERMs and then once per
+    ``_TERMINATE_POLL_INTERVAL_SECONDS``, and the grace ends at the first look that finds none: pids that are
+    already gone cost no wait, and processes that exit at the SIGTERM cost about one interval. All are signalled
+    at once, so one that ignores SIGTERM cannot keep the others from their SIGKILL. A SIGKILL is only sent to a
+    process that is still there.
+    """
+    pid_list = " ".join(pids)
+    poll_count = max(1, round(grace_seconds / _TERMINATE_POLL_INTERVAL_SECONDS))
+    return (
+        f"for p in {pid_list}; do kill -TERM $p; done; "
+        f"i=0; while [ $i -lt {poll_count} ]; do "
+        f"left=0; for p in {pid_list}; do kill -0 $p 2>/dev/null && left=1; done; "
+        "[ $left -eq 0 ] && break; "
+        f"sleep {_TERMINATE_POLL_INTERVAL_SECONDS}; i=$((i + 1)); "
+        "done; "
+        f"for p in {pid_list}; do kill -0 $p 2>/dev/null && kill -KILL $p; done; true"
     )
 
 

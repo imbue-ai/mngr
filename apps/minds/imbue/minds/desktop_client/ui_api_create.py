@@ -366,7 +366,7 @@ class RecordCreateAttemptDetail(FrozenModel):
 
 
 class WelcomeChatLanding(UpperCaseStrEnum):
-    """How the cover over a new workspace came to say it is ready."""
+    """How the wait for a new workspace's first page on screen ended."""
 
     ON_SCREEN = auto()
     PROVIDER_CHOOSER_ON_SCREEN = auto()
@@ -377,10 +377,8 @@ class WelcomeChatLanding(UpperCaseStrEnum):
 class WelcomeChatLandingRequest(FrozenModel):
     """Body of POST /ui/api/create/attempts/<id>/welcome-chat/landing."""
 
-    landing: WelcomeChatLanding = Field(description="How the cover came to say it is ready")
-    waited_ms: NonNegativeInt = Field(
-        description="From the page seeing the attempt done to the cover saying it is ready"
-    )
+    landing: WelcomeChatLanding = Field(description="How the wait ended")
+    waited_ms: NonNegativeInt = Field(description="From the page seeing the attempt done to the end of the wait")
 
 
 class CreateAttemptDetailResponse(FrozenModel):

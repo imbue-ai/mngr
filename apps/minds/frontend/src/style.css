@@ -1365,6 +1365,87 @@ body.first-run-chrome #minds-titlebar {
 .first-run-bar > div {
   background: var(--first-run-ink);
 }
+/*
+ * The creation page's checklist (views/pages/create/CreateChecklist.ts): an item still to come is muted beside an
+ * empty ring, the one under way is in full ink beside a turning ring, and one that is done beside a filled disc
+ * with its tick.
+ */
+.create-checklist-item {
+  color: var(--first-run-ink);
+  transition: color 200ms ease-out;
+}
+.create-checklist-item--planned {
+  color: var(--first-run-ink-muted);
+}
+.create-checklist-mark {
+  position: relative;
+  box-sizing: border-box;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border: 1.5px solid rgb(from var(--first-run-ink) r g b / 0.28);
+  border-radius: 50%;
+  transition: background-color 200ms ease-out, border-color 200ms ease-out;
+}
+.create-checklist-item--active .create-checklist-mark {
+  border-width: 2px;
+  border-top-color: var(--first-run-ink);
+  animation: spin 800ms linear infinite;
+}
+.create-checklist-item--done .create-checklist-mark {
+  border-color: var(--first-run-ink);
+  background: var(--first-run-ink);
+}
+.create-checklist-item--done .create-checklist-mark::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 1px;
+  width: 4px;
+  height: 8px;
+  border: solid var(--first-run-ground);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+.create-checklist-text {
+  animation: create-checklist-text-in 250ms ease-out both;
+}
+@keyframes create-checklist-text-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+/*
+ * The creation page's opening animation, for a create the page was opened for (models/createChecklist.ts,
+ * CHECKLIST_INTRO_MS, which these beats fit inside): the items of the plan come in one after another, then the bar
+ * draws in over them, and only then does the first item start.
+ */
+.create-intro .create-checklist-item {
+  animation: create-intro-item 500ms ease-out both;
+  animation-delay: calc(600ms + var(--create-checklist-index, 0) * 800ms);
+}
+.create-intro .first-run-bar {
+  transform-origin: left center;
+  animation: create-intro-bar 700ms ease-out 3900ms both;
+}
+@keyframes create-intro-item {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes create-intro-bar {
+  from { opacity: 0; transform: scaleX(0); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .create-checklist-item,
+  .create-checklist-mark {
+    transition: none;
+  }
+  .create-checklist-text,
+  .create-intro .create-checklist-item,
+  .create-intro .first-run-bar {
+    animation: none;
+  }
+}
 /* "Reimagine": the brand's tints drifting through the letters. */
 .first-run-reimagine {
   color: transparent;

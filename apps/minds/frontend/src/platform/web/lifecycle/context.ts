@@ -13,7 +13,7 @@ import type { RequestOutcome } from "../../result";
 import { MANAGED_FROM_DESKTOP_CODE } from "../../workspace/refusals";
 import type { ReleaseChannelName } from "../../workspace/releaseChannel";
 import type { WorkspaceRoutes } from "../../workspace/routes";
-import type { SealingKey } from "../account/dataKey";
+import type { CheckedSealingKey, SealingKey } from "../account/dataKey";
 import type { WebSession } from "../account/session";
 import {
   generateKeypair,
@@ -29,6 +29,7 @@ import type {
   WebWorkspaceRecords,
   WorkspaceRecord,
 } from "../account/workspaceRecords";
+import { SHARE_ADDRESS_KEPT_MS } from "../workspace/reach";
 import type { OwnerReach, WorkspaceReach } from "../workspace/reach";
 import { recordRefusal, refused } from "./failures";
 import type { FailedResult } from "./failures";
@@ -71,6 +72,13 @@ export async function generateWorkspaceSshKey(): Promise<GeneratedSshKey> {
   };
 }
 
+/** The account's workspace records and machines as the page last listed
+ * them. */
+export interface HeldLists {
+  readonly records: readonly WorkspaceRecord[];
+  readonly machines: readonly Machine[];
+}
+
 export interface WebLifecycleDeps {
   readonly machines: MachineRoutes;
   readonly records: WebWorkspaceRecords;
@@ -85,9 +93,19 @@ export interface WebLifecycleDeps {
   /** The account's data key as this tab holds it, or null while it is
    * locked. */
   readonly dataKey: () => Uint8Array | null;
-  /** The key a new workspace's key is sealed under before the machine is
-   * asked for. */
+  /** The tab's key once it is known to be the account's, which a create
+   * asks for after the connector refused its claim for the key it named. */
   readonly sealingKey: SealingKey;
+  /** The key the tab holds for the signed-in account, with its check value,
+   * read from nothing; null when it holds none. A create seals under it at
+   * once: the connector refuses a claim that names a key other than the
+   * account's, and leases nothing. */
+  readonly heldSealingKey: () => Promise<CheckedSealingKey | null>;
+  /** The records and machines the page already holds, however old, or null
+   * before it has listed both. A create checks its name against these and
+   * reads nothing: names seldom change, and the connector refuses a claim
+   * whose name was taken since. */
+  readonly heldLists: () => HeldLists | null;
   /** Called when the connector refuses a claim for the key its record's
    * encrypted part names: the tab's key is to be checked against the
    * account's at once, with its default key read again. */
@@ -131,6 +149,15 @@ export const MACHINE_TRANSITION_LIMIT_MS = 30 * 60 * 1000;
 export const READY_POLL_INTERVAL_MS = 3000;
 /** How long a machine that runs is given for its workspace to answer. */
 export const READY_LIMIT_MS = 180_000;
+/** How often a workspace is asked at an address the tab was handed with its
+ * claim. No request to the connector stands before such an ask, and a relay
+ * refuses an address no tunnel has claimed at once. */
+export const HELD_ADDRESS_POLL_INTERVAL_MS = 300;
+/** How long one such ask may take, so that an address that swallows a
+ * request costs a few seconds. The first ask a workspace answers makes a
+ * connection through its relay, which on a slow link takes seconds: a limit
+ * below that would abandon every ask such a browser sends. */
+export const HELD_ADDRESS_ASK_LIMIT_MS = 5000;
 
 /** How following a machine ended. */
 export type MachineFollowEnd =
@@ -187,8 +214,17 @@ export interface LifecycleContext {
     limitSentence: string,
   ): Promise<MachineFollowEnd>;
   /** Ask the workspace until this browser is its owner there, it is known
-   * that it will not be, or `READY_LIMIT_MS` have passed. */
-  waitForOwner(workspaceId: string, schedule: Schedule): Promise<OwnerReach>;
+   * that it will not be, or `READY_LIMIT_MS` have passed. With
+   * `onAnsweringAtHeldAddress`, the tab was just handed the workspace's
+   * address: it asks at it often for as long as that address is used unread
+   * (`SHARE_ADDRESS_KEPT_MS`), runs no handoff until the workspace's gateway
+   * answers there, and calls the function once when it does and a frame of
+   * the page can be loaded there. */
+  waitForOwner(
+    workspaceId: string,
+    schedule: Schedule,
+    onAnsweringAtHeldAddress?: () => void,
+  ): Promise<OwnerReach>;
   changed(workspaceId: string, change: LifecycleChange): void;
   /** Why the record of a workspace the connector lists no machine for is not
    * written destroyed: the record names a provider other than Imbue Cloud,
@@ -270,12 +306,50 @@ export function createLifecycleContext(
       }
     },
 
-    async waitForOwner(workspaceId, schedule) {
-      const deadline = now() + READY_LIMIT_MS;
+    async waitForOwner(workspaceId, schedule, onAnsweringAtHeldAddress) {
+      const startedAt = now();
+      const deadline = startedAt + READY_LIMIT_MS;
+      let hasGatewayAnswered = false;
       for (;;) {
-        const reach = await deps.reach.ensureOwner(workspaceId, { schedule });
+        // Past that time the reach reads the address from the connector
+        // again before it asks the workspace, so the wait is paced as any
+        // other.
+        const isAskedAtHeldAddress =
+          onAnsweringAtHeldAddress !== undefined &&
+          now() - startedAt < SHARE_ADDRESS_KEPT_MS;
+        if (isAskedAtHeldAddress && !hasGatewayAnswered) {
+          const answer = await deps.reach.ensureOwner(workspaceId, {
+            schedule,
+            healthAskLimitMs: HELD_ADDRESS_ASK_LIMIT_MS,
+            isHandoffHeldBack: true,
+          });
+          if (isWorthWaitingOn(answer)) {
+            await waitOn(schedule, HELD_ADDRESS_POLL_INTERVAL_MS);
+            continue;
+          }
+          hasGatewayAnswered = true;
+          // A gateway that answers a browser with no session, or with
+          // another account's, signs in a frame the page loads there.
+          if (
+            answer.isOwner ||
+            answer.state === "NO_SESSION" ||
+            answer.state === "NOT_OWNER"
+          )
+            onAnsweringAtHeldAddress();
+        }
+        const reach = await deps.reach.ensureOwner(
+          workspaceId,
+          isAskedAtHeldAddress
+            ? { schedule, healthAskLimitMs: HELD_ADDRESS_ASK_LIMIT_MS }
+            : { schedule },
+        );
         if (!isWorthWaitingOn(reach) || now() >= deadline) return reach;
-        await waitOn(schedule, READY_POLL_INTERVAL_MS);
+        await waitOn(
+          schedule,
+          isAskedAtHeldAddress
+            ? HELD_ADDRESS_POLL_INTERVAL_MS
+            : READY_POLL_INTERVAL_MS,
+        );
       }
     },
 

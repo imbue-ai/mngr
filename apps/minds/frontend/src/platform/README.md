@@ -318,6 +318,7 @@ A platform with no computer has none of these, and its pages offer none of those
 | `creation` | `formOptions` | A result |
 | `creation` | `create` | An operation, or the refusal to begin one |
 | `creation` | `resume` | The operation of a create that is under way, by its id |
+| `creation` | `entryWhileCreating` | The address that opens the workspace a create is making while the create goes on, or null: on the desktop, always null |
 | `workspaces` | `start`, `stop`, `restart`, `destroy` | An operation, or the refusal to begin one |
 | `workspaces` | `destroyUnderWay` | The destroy already running on a workspace |
 | `workspaces` | `resize`, `rename`, `recolour`, `machineSize` | A result |
@@ -329,7 +330,7 @@ The group has no list of creates that did not finish and no method that discards
 
 Whatever takes time is an `Operation` (`lifecycle/operation.ts`): an `id`, `subscribe`, and a `result`.
 
-- `subscribe(listener)` calls the listener at once with the progress so far, and again each time it changes: the step under way, the steps before it, the log lines, and how far along the operation reads: measured where the platform measures it, and on the web estimated for a create from how long each of its steps usually takes (`web/lifecycle/stepEstimate.ts`).
+- `subscribe(listener)` calls the listener at once with the progress so far, and again each time it changes: the step under way, the steps before it, the log lines, and how far along the operation reads: measured where the platform measures it, and on the web estimated for a create from how long each of its steps usually takes (`web/lifecycle/stepEstimate.ts`), with a step that runs long still moving, ever more slowly.
 - `result` settles when the operation ends and never rejects.
   A failure (`ok: false`) is a request the operation needed that was refused or went unanswered.
   An operation that ran and reports its own end answers that as its body (`outcome: "done"`, `"failed"`, `"declined"`).
@@ -859,13 +860,14 @@ A kept key is handed out only while it is the account's, which `isHeldKeyCurrent
 | A bundle that carries none | A key that names another bundle, or none | Dropped |
 
 A key check value is `HMAC-SHA256` under the key of the text `imbue-studio/data-key-check/v1` (`keyCheckOf` in `secretbox.ts`).
-The judgement is made when the page loads (`loadForAccount`, which also reads the default key again), before a master password is changed or removed, and before anything is sealed (`SealingKey`: a create, and a change to a record that acts on its encrypted part), where a default key the tab already holds is not read again.
+The judgement is made when the page loads (`loadForAccount`, which also reads the default key again), before a master password is changed or removed, and before a change to a record that acts on its encrypted part is sealed (`SealingKey`), where a default key the tab already holds is not read again.
+A create makes no such judgement itself: it seals under the key the tab holds, with nothing read (`heldSealingKeyFor`), and leaves the judgement to the connector, which refuses a claim that names another key than the account's.
 
 **A master password the connector no longer stores.**
 The connector is the one party a master password keeps out, so its answer that an account has none is not followed by itself.
 The browser notes, in `localStorage`, each account it has seen a stored bundle for (`minds-web-master-password-seen:<user id>`, which holds no secret).
 A key the device remembers for an account says the same as its note.
-When the connector stores none for such an account, `loadForAccount` answers `REMOVED_ELSEWHERE`: the tab keeps the key it holds and the one the device remembers, reads and holds no default key, and hands out no key to read or to seal with (`heldKeyFor`, `sealingKeyFor`).
+When the connector stores none for such an account, `loadForAccount` answers `REMOVED_ELSEWHERE`: the tab keeps the key it holds and the one the device remembers, reads and holds no default key, and hands out no key to read or to seal with (`heldKeyFor`, `heldSealingKeyFor`, `sealingKeyFor`).
 A bundle that is stored again ends that with nothing lost.
 `confirmRemoval` ends it otherwise: it reads the default key, then drops the kept keys and the note and holds that key, and drops nothing where the default key could not be read.
 So does a set from the account's card in a tab that was open when the bundle went: `setPassword` tries the key the tab kept after the default key, so what the master password before protected is sealed under the new key.
@@ -996,6 +998,7 @@ The only credential a request from the page carries is the share gateway's parti
   The gateway names its services' labels itself, so a label is used only when it is one hostname label, the rule the connector holds its own to.
 - `reach.ensureOwner(id)` does the same, and for a browser with no session there, or with another account's at a gateway whose `/_health` says whose it is (`user_id`), loads the shell's `/api/health`, naming the page's account, in a hidden frame, which runs the handoff, and asks again every second until the owner answers or 30 seconds have passed.
   A probe says whether it would (`isHandoffDue`).
+  With `isHandoffHeldBack` it runs no handoff and answers what the gateway said: a create asks that way until the gateway answers at all.
 - `reach.shellFetcher(id)` is what `createWorkspaceRoutes` sends through: it makes sure of the owner before the first request, sends only what the gateway admits from the page (`credentials: "include"`, `Content-Type`, and the methods the routes use), and on a 401 runs the handoff once more and sends the request once more.
   Each request is given a minute, which is what the desktop's backend gives one it passes on to a workspace, so a request that is accepted and never answered ends as a workspace that was not reached.
 - `reach.browser` is the browser check. A handoff that had its time in a browser that has never been any workspace's owner, while the account is still signed in to the connector, means the browser does not keep such a cookie: every workspace is then one this browser cannot act on, and `onUnsupported` is called once.
@@ -1015,15 +1018,29 @@ The tab runs each operation itself (`runningOperation.ts`), so an operation goes
 | `machines.ts`, `createColor.ts`, `nearestRegion.ts`, `failures.ts` | The connector's machine routes the web alone calls (beside the connector client's `machines` group), the colour a create suggests, the regions the create form offers and the one it suggests, which is the nearest to the browser's timezone, and a failure in the shape the pages read, a refused resize among them |
 
 **A create.**
-The tab checks that the data key it holds is still the account's, since what is sealed under any other is lost: a master password set elsewhere makes a new data key, and the create then ends as failed with nothing claimed.
-It generates the workspace's SSH key and encrypts the record's encrypted part (what `SET_SSH_KEY` leaves on a record that had none) under that key.
+The tab asks the connector for nothing before the claim: every request to it costs most of a second, and the connector holds the claim to what the tab would have checked.
+The name is checked against the records and machines the page already holds (`heldLists`, which the adapter keeps as the feed and the pages last listed them, however old), and read from the connector only by a page that has listed none yet.
+The update settings are the account's as read when the create form opened, and a create reads them itself only where that read failed or no form was opened.
+The tab generates the workspace's SSH key and encrypts the record's encrypted part (what `SET_SSH_KEY` leaves on a record that had none) under the data key it holds (`heldSealingKey`), without reading the account's stored bundle first. What is sealed under a key that is no longer the account's would be lost, and the connector is what finds that: it refuses a claim that names another key than the account's.
 It then sends one request, `POST /hosts/claim`, with the public key, the name, the region, the browser's release channel, the encrypted part and the check value of the key it was sealed under, the colour, and what the connector does not know of the workspace's initial data: the browser's timezone, the account's update settings, and where the backups go, which is Imbue Cloud.
 A claim the connector refuses for that key (`key_not_current`) claimed nothing: the tab reads its key again at once. Where it then holds another default key, which a rotation of the connector's secret leaves it with, it claims once more under that key. Otherwise the create ends as failed.
+A tab that hands out no key to seal under, as one that has read that the account's master password was removed elsewhere, sends no claim: the create ends as failed, and the web adapter loads the page again, which draws the gate.
 The connector writes the workspace's whole record with the lease, hands the machine its initial data, and authorizes the key as its last step, so the workspace itself does not depend on the tab once the claim is sent.
-The one thing the tab writes is the answer key: the claim answers the key the machine's doorway reported that it signs its answers with (`doorway_answer_key`), and the tab keeps it in the record's encrypted part (`SET_DOORWAY_ANSWER_KEY`).
+The one thing the tab writes is the answer key: the claim answers the key the machine's doorway reported that it signs its answers with (`doorway_answer_key`), and the tab keeps it in the record's encrypted part (`SET_DOORWAY_ANSWER_KEY`), beside its wait for the workspace.
 That is the only time the tab takes the connector's word for the key, and a write that fails does not fail the create.
 A claim that names no key (its machine runs no doorway with a signed listener) and a tab that never sees the claim's answer (one loaded again while the claim runs) write none, and the record then names no answer key until a desktop writes it.
 The tab then waits for the workspace to answer this browser as its owner and for its status to say the initial data was applied (`initialData.state`), and hands the page the address that opens it.
+The claim answers where the workspace will be (`entry_label`, which the connector reads from the container's app registry), so the tab asks the workspace itself, at that address, every 300 milliseconds, and gives each ask five seconds: a relay refuses an address no tunnel has claimed at once, and no request to the connector stands before an ask. The first ask the workspace answers makes a connection through its relay, which takes seconds on a slow link, so the limit is one such a connection fits in.
+It asks that way for as long as the reach uses the address unread (a minute). After that, and for a claim that answered no address, it asks the connector where the workspace is every three seconds, as a start or a restart does.
+
+**The workspace loads while the create goes on.**
+Until the workspace's gateway answers at the address the claim named, the tab only asks it whether it does, and runs no handoff.
+When it answers, the create reports the step `opening-workspace`, and `creation.entryWhileCreating(id)` answers the address that opens the workspace from then until the create ends.
+The creating page goes there at once: it raises the cover and loads the workspace's frame under it. The gateway sends a frame with no session through the connector's broker and back, so the frame is signed in on its way to the shell's page, and the workspace's first page loads beside what is left of the create.
+The create itself goes on as it always has: it makes this browser the workspace's owner through the hidden frame, which is what finds a browser that keeps no session, and reads the workspace's status. So the browser is signed in twice over, once by each frame.
+The cover lowers once the workspace has its first page on screen and the create has ended as done.
+A create that ends any other way after the page went to the workspace takes the cover down and brings the page back to the creating page, when the user is still on that workspace. The tab keeps how such a create ended for the page that left, so the creating page says it at once, with no second wait for the workspace first. It is handed out once: the user trying the create again, or the creating page opened again later, waits for the workspace again.
+A create whose claim answered no address reports no such step, and its page goes to the workspace when the create is done.
 
 | How the wait ends | What the create ends as |
 |---|---|
@@ -1045,20 +1062,25 @@ The home page opens a create's page under its workspace's id, so the tab also ke
 | `resume(id)` finds | What it answers |
 |---|---|
 | A create this tab is running | That operation |
+| A create of this tab's that ended with no page there to be handed its end: before a page asked for it, or not as done after its page had left for the workspace | That create as it ended, once |
 | A create of this tab's that ended with no claim answered | That create as it ended. With `isTryAgain`, which only the creating page's "Try again" passes, a new claim with a new key under the same id: a page that is only loaded again claims nothing |
 | An id the tab kept a workspace for | A new wait for that workspace |
 | Anything else: a page loaded again while the claim ran, or a workspace another tab is creating | A create this tab cannot follow: a failed result that says nothing of how the create ended, and the creating page leaves for the home page |
 
 The connector's list of machines says which machine a claim is still making (`is_claim_running`).
 `creation.learnClaimed(machines)` matches such a machine to a claim of this tab's own by the host name it asked for, so the tab knows its own create's row before the claim has answered.
+A match made while the tab asked for a name the connector then refuses it is taken back: the machine of that name is another create's.
 A start, a stop, a restart, a resize and a destroy of such a machine are refused before anything is sent: the connector is still at work on it, and a stop or a release would fail its create.
 
 **A new name.**
 A name is refused, before a create and before a rename, when another active workspace of the account has it as its display name, or another of the account's machines has the host name it makes, in any case of letters.
+A create checks against the lists the page holds, and the connector checks the claim against the account as it stands (`name_taken`, with nothing claimed), which is what catches a name taken since the page listed them, or in another tab.
+A name the user typed then ends the create as failed (`NAME_TAKEN`). A name the tab chose itself is chosen again from lists read afresh and claimed once more, and a second refusal ends the create as failed.
 The host name is the name's letters and digits in lower case, with every run of anything else as one dash, cut to 32 characters, and a name with no letter or digit is refused, before a create and before a rename, with the sentence the desktop's backend refuses it with.
 A create with no name is given the first of `workspace-1`, `workspace-2`, ... that nothing has, as the desktop's backend names one: the create form asks for no name unless its advanced fields are opened.
 The desktop's backend makes a host name in Python (`host_names.py`), and the two make the same one of every name: `host-name-cases.json` holds the cases, which `web/lifecycle/hostNameCases.test.ts` runs through `createNameOf` and `host_name_cases_test.py` through the backend's `resolve_create_host_name`.
 A create that is tried again has its name checked afresh before it claims: where nothing answered the claim before it, that claim may have made its workspace after all, and the create then ends as failed (`NAME_TAKEN`) with a sentence that says to check the list.
+A name of the tab's own that the connector refused made no workspace, so a create that ended with that name refused, or before another could be chosen in its place, has its name chosen again from those lists when it is tried again.
 A rename and a recolour change the record's field: the record is the truth for a workspace's name and colour.
 
 ## The web adapter

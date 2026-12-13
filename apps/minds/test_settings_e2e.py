@@ -1178,7 +1178,7 @@ def test_the_desktop_changes_the_settings_of_an_imbue_cloud_workspace_and_of_its
             with subtests.test(msg="Account: the name and the picture"):
                 _change_the_accounts_name_and_picture(client, connector_url, account, tmp_path)
     finally:
-        release_account_pool_hosts_best_effort(runtime, account)
+        release_account_pool_hosts_best_effort(runtime.connector.base_url, account)
 
 
 @pytest.mark.minds_snapshot_resume

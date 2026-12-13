@@ -43,5 +43,6 @@ export function createDesktopCreation(
     },
     resume: (operationId, options) =>
       createOperation(transport, operationId, options?.schedule),
+    entryWhileCreating: () => null,
   };
 }

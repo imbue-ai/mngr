@@ -179,13 +179,22 @@ function causeCopy(
       }
       break;
     case "NAME_TAKEN":
-      // With no record of the attempt to reopen the form from, the create is tried again as it was, so the name
-      // is one an earlier try may have taken itself.
-      return platform.hasComputer
-        ? copyOf(`${couldNot} There's already a workspace called ${name}. *Select Retry and pick a different name.*`)
+      if (platform.hasComputer)
+        return copyOf(`${couldNot} There's already a workspace called ${name}. *Select Retry and pick a different name.*`);
+      // With no record of the attempt to reopen the form from, no other name can be picked here. The name is one
+      // another create took first, or one an earlier try took itself, since a create is tried again as it was.
+      // A page that knows no name for the create cannot say which name was taken, and the user may have typed none.
+      // It cannot tell an earlier try's workspace from another create's either, and a second create beside the
+      // first would make a second workspace: the list is checked before anything is created again.
+      return workspaceName
+        ? copyOf(
+            `${couldNot} There's already a workspace called ${workspaceName}: ` +
+              "an earlier try or another create may have made it. *Check your workspaces list.*",
+            { isRetryOffered: false },
+          )
         : copyOf(
-            `${couldNot} There's already a workspace ${workspaceName ? `called ${workspaceName}` : "with that name"}: ` +
-              "an earlier try may have made it. *Check your workspaces list.*",
+            `${couldNot} Another workspace already has its name: an earlier try or another create may have made it. ` +
+              "*Check your workspaces list, and create it again from home if it isn't there.*",
             { isRetryOffered: false },
           );
     case "EMAIL_NOT_VERIFIED":

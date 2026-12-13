@@ -322,6 +322,36 @@ describe("an account with no master password", () => {
     expect(count(connector, GET_DEFAULT_KEY)).toBe(0);
   });
 
+  it("hands out the key it holds for sealing, with its check value, and reads nothing to do so", async () => {
+    const dek = generateDek();
+    const { store, connector } = await storeWithPassword(dek, "hunter22");
+    await store.unlock(ALICE, "hunter22", false);
+    const sentBefore = connector.sent.length;
+
+    const sealing = await store.heldSealingKeyFor(ALICE);
+
+    expect(sealing).toMatchObject({
+      userId: ALICE,
+      keyState: "PROTECTED",
+      keyCheck: await keyCheckOf(dek),
+    });
+    expect(b64(sealing?.key ?? null)).toBe(bytesToBase64(dek));
+    expect(connector.sent.length).toBe(sentBefore);
+    expect(await store.heldSealingKeyFor("user-of-another-account")).toBeNull();
+  });
+
+  it("hands out no key for sealing while the connector stores no master password for an account it has seen one for", async () => {
+    const { store, connector } = await storeWithPassword(
+      generateDek(),
+      "hunter22",
+    );
+    await store.unlock(ALICE, "hunter22", false);
+    connector.keyBundle = null;
+    await store.loadForAccount(ALICE);
+
+    expect(await store.heldSealingKeyFor(ALICE)).toBeNull();
+  });
+
   it("holds the key again, with nothing lost, once the connector stores the bundle again", async () => {
     const dek = generateDek();
     const { store, connector } = await storeWithPassword(dek, "hunter22");

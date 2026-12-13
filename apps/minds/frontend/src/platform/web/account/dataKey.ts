@@ -190,6 +190,11 @@ export interface DataKeyStore {
    * while the connector stores no master password for an account this
    * browser has seen one for. */
   heldKeyFor(userId: string): HeldAccountKey | null;
+  /** That key with its check value, for something about to be sealed under
+   * it by a caller whose write the connector holds to the key it names:
+   * nothing is read, so a key that is no longer the account's is found by
+   * the connector's refusal of the write. */
+  heldSealingKeyFor(userId: string): Promise<CheckedSealingKey | null>;
   /** Read the account's key state as the page does when it loads. With no
    * stored bundle, the default key is read from the connector and held,
    * unless this browser has seen a master password for the account: the read
@@ -665,6 +670,16 @@ export function createDataKeyStore(
     return { ok: true, key: inTab.dek, stored: fetched.body };
   }
 
+  function heldKeyFor(userId: string): HeldAccountKey | null {
+    const inTab = heldFor(userId);
+    if (inTab === null || removedElsewhereUserId === userId) return null;
+    return {
+      userId,
+      key: inTab.dek,
+      keyState: inTab.wrappedDek === null ? "DEFAULT" : "PROTECTED",
+    };
+  }
+
   return {
     currentFor: (userId) => heldFor(userId)?.dek ?? null,
 
@@ -674,14 +689,13 @@ export function createDataKeyStore(
       return inTab.wrappedDek === null ? "DEFAULT" : "PROTECTED";
     },
 
-    heldKeyFor(userId) {
-      const inTab = heldFor(userId);
-      if (inTab === null || removedElsewhereUserId === userId) return null;
-      return {
-        userId,
-        key: inTab.dek,
-        keyState: inTab.wrappedDek === null ? "DEFAULT" : "PROTECTED",
-      };
+    heldKeyFor,
+
+    async heldSealingKeyFor(userId) {
+      const held = heldKeyFor(userId);
+      return held === null
+        ? null
+        : { ...held, keyCheck: await keyCheckOf(held.key) };
     },
 
     loadForAccount: (userId) => readKeyState(userId, true),

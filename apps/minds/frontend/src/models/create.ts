@@ -9,7 +9,7 @@ import { askComputer, computerFor } from "../platform/adapter";
 import type { PlatformAdapter } from "../platform/adapter";
 import type { CreateEnd, CreateStep } from "../platform/lifecycle/creation";
 import { operationEnd } from "../platform/lifecycle/operation";
-import type { OperationProgress, StartedOperation } from "../platform/lifecycle/operation";
+import type { Operation, OperationProgress, StartedOperation } from "../platform/lifecycle/operation";
 import type { ClientResult } from "../platform/result";
 import { TextResponseBody } from "./errors";
 import type { RequestOutcome, RequestResult } from "./errors";
@@ -529,6 +529,9 @@ export interface CreateAttemptWatcherHooks {
   onProgress(progress: WeightedProgress, readAtMs: number): void;
   /** The step the create is on, each time it reports. */
   onStep?(step: CreateStep): void;
+  /** The create's workspace can be loaded while the create goes on (its step `opening-workspace`): where the page
+   * goes to load it, and whether the create then ends as done, which is still to come. Called once. */
+  onEntryOpen?(redirectUrl: string, isCreateDone: Promise<boolean>): void;
   /** The create is one this page cannot follow: a request it needed was
    * refused or went unanswered, which says nothing of how the create ended. */
   onLost?(): void;
@@ -541,6 +544,7 @@ export class CreateAttemptWatcher {
   private unsubscribe: (() => void) | null = null;
   private deliveredLogLineCount = 0;
   private isStopped = false;
+  private isEntryOpened = false;
 
   constructor(createAttemptId: string, hooks: CreateAttemptWatcherHooks, platform: PlatformAdapter = getPlatform()) {
     this.createAttemptId = createAttemptId;
@@ -551,8 +555,24 @@ export class CreateAttemptWatcher {
   /** Follow the create. `isTryAgain` is the user asking for a create that ended as failed to be tried again. */
   start(isTryAgain = false): void {
     const operation = this.platform.lifecycle.creation.resume(this.createAttemptId, { isTryAgain });
-    this.unsubscribe = operation.subscribe((progress) => this.applyProgress(progress));
+    this.unsubscribe = operation.subscribe((progress) => {
+      this.applyProgress(progress);
+      this.openEntry(operation);
+    });
     void operation.result.then((result) => this.applyEnd(result));
+  }
+
+  /** Hand the page the address of a workspace that can be loaded while its create goes on, once. How the create
+   * ends is read from the operation itself: the page leaves for the workspace, and stops this watcher as it does. */
+  private openEntry(operation: Operation<CreateStep, CreateEnd>): void {
+    if (this.isStopped || this.isEntryOpened || this.hooks.onEntryOpen === undefined) return;
+    const redirectUrl = this.platform.lifecycle.creation.entryWhileCreating(this.createAttemptId);
+    if (redirectUrl === null) return;
+    this.isEntryOpened = true;
+    this.hooks.onEntryOpen(
+      redirectUrl,
+      operationEnd(operation).then((result) => result.ok && result.body.outcome === "done"),
+    );
   }
 
   stop(): void {

@@ -40,6 +40,36 @@ describe("ProgressDisplay", () => {
     expect(display.percentAt(30000, false)).toBe(30);
   });
 
+  it("keeps moving past the cap of a reading that says how a step that runs long moves", () => {
+    const display = new ProgressDisplay();
+    const reading = progress({
+      percent: 20,
+      percent_cap: 30,
+      percent_per_second: 2,
+      overrun: { expected_seconds: 5, percent_limit: 38 },
+    });
+    display.apply(reading, 1000);
+
+    expect(display.percentAt(3000, false)).toBe(24);
+    expect(display.percentAt(6000, false)).toBe(30);
+    // Half of the eight percent left to the limit for each further five seconds.
+    expect(display.percentAt(11_000, false)).toBeCloseTo(34);
+    expect(display.percentAt(16_000, false)).toBeCloseTo(36);
+    expect(display.percentAt(3_600_000, false)).toBeCloseTo(38);
+  });
+
+  it("holds at the cap where a reading's limit is no higher, and where it expects the step to take no time", () => {
+    const toCap = { percent: 20, percent_cap: 30, percent_per_second: 2 };
+
+    const low = new ProgressDisplay();
+    low.apply(progress({ ...toCap, overrun: { expected_seconds: 5, percent_limit: 25 } }), 0);
+    expect(low.percentAt(60_000, false)).toBe(30);
+
+    const timeless = new ProgressDisplay();
+    timeless.apply(progress({ ...toCap, overrun: { expected_seconds: 0, percent_limit: 40 } }), 0);
+    expect(timeless.percentAt(60_000, false)).toBe(30);
+  });
+
   it("never pulls the bar back when a later poll reads lower than what was drawn", () => {
     const display = new ProgressDisplay();
     display.apply(progress({ percent: 20, percent_cap: 40, percent_per_second: 5 }), 0);

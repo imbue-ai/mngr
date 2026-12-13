@@ -54,6 +54,31 @@ function world(accountId = OWNER_USER_ID) {
   return { clock, connector, gateway, machine, reach, id: machine.agent_id };
 }
 
+/** A reach whose gateway takes a request and never answers it: the request
+ * ends when its time is up, which here it already is. `limits` holds the time
+ * each ask was given. */
+function reachOfSilentGateway() {
+  const clock = new FakeClock();
+  const connector = new FakeConnector(clock);
+  const machine = connector.addMachine("garden");
+  const limits: number[] = [];
+  const reach = createWorkspaceReach({
+    accountId: () => OWNER_USER_ID,
+    connector: connector.fetcher,
+    hostIdOf: async () => machine.host_id,
+    fetchWorkspace: (_url, init) =>
+      init.signal?.aborted === true
+        ? Promise.reject(new DOMException("timed out", "TimeoutError"))
+        : Promise.resolve(jsonResponse({ owner: true, backend: "ok" })),
+    askLimit: (milliseconds) => {
+      limits.push(milliseconds);
+      return AbortSignal.abort();
+    },
+    now: clock.now,
+  });
+  return { reach, id: machine.agent_id, limits };
+}
+
 /** Wait on `pending` while the clock is moved on by `ms`. */
 async function after<T>(
   clock: FakeClock,
@@ -153,28 +178,9 @@ describe("probe", () => {
   });
 
   it("gives the gateway ten seconds to answer, and reads an ask that ran out of them as a workspace that is not answering", async () => {
-    const clock = new FakeClock();
-    const connector = new FakeConnector(clock);
-    const machine = connector.addMachine("garden");
-    const limits: number[] = [];
-    const reach = createWorkspaceReach({
-      accountId: () => OWNER_USER_ID,
-      connector: connector.fetcher,
-      hostIdOf: async () => machine.host_id,
-      // A gateway that takes the request and never answers it: the request
-      // ends when its time is up, which here it already is.
-      fetchWorkspace: (_url, init) =>
-        init.signal?.aborted === true
-          ? Promise.reject(new DOMException("timed out", "TimeoutError"))
-          : Promise.resolve(jsonResponse({ owner: true, backend: "ok" })),
-      askLimit: (milliseconds) => {
-        limits.push(milliseconds);
-        return AbortSignal.abort();
-      },
-      now: clock.now,
-    });
+    const { reach, id, limits } = reachOfSilentGateway();
 
-    const probe = await reach.probe(machine.agent_id);
+    const probe = await reach.probe(id);
 
     expect(limits).toEqual([HEALTH_ASK_LIMIT_MS]);
     expect(probe.state).toBe("NOT_ANSWERING");
@@ -226,6 +232,38 @@ describe("ensureOwner", () => {
     expect(gateway.healthAskCount()).toBe(4);
     expect(gateway.closedFrameCount).toBe(1);
     expect(reach.browser.isUnsupported()).toBe(false);
+  });
+
+  it("answers what the gateway says and opens no frame when the handoff is held back, and is not what a caller owed the handoff waits on", async () => {
+    const { reach, gateway, clock, id } = world();
+    gateway.onFrame = () => undefined;
+
+    const held = await reach.ensureOwner(id, { isHandoffHeldBack: true });
+
+    expect(refusalOf(held).state).toBe("NO_SESSION");
+    expect(gateway.framesOpened).toEqual([]);
+    expect(gateway.healthAskCount()).toBe(1);
+
+    // A caller that asks for the owner while such an ask is out gets its handoff.
+    const heldAgain = reach.ensureOwner(id, { isHandoffHeldBack: true });
+    const pending = reach.ensureOwner(id);
+    expect(refusalOf(await heldAgain).state).toBe("NO_SESSION");
+    await clock.advance(0);
+    expect(gateway.framesOpened).toEqual([HANDOFF_FRAME_URL]);
+    gateway.session = "OWNER";
+    expect((await after(clock, HANDOFF_ASK_INTERVAL_MS, pending)).isOwner).toBe(
+      true,
+    );
+  });
+
+  it("answers the owner at once when the handoff is held back and the browser is already signed in", async () => {
+    const { reach, gateway, id } = world();
+    gateway.session = "OWNER";
+
+    const held = await reach.ensureOwner(id, { isHandoffHeldBack: true });
+
+    expect(held.isOwner).toBe(true);
+    expect(gateway.framesOpened).toEqual([]);
   });
 
   it("gives the handoff 30 seconds, then finds the browser unsupported and says so once", async () => {
@@ -310,6 +348,15 @@ describe("ensureOwner", () => {
 
     expect(refusalOf(await reach.ensureOwner(id)).state).toBe("NOT_ANSWERING");
     expect(gateway.framesOpened).toEqual([]);
+  });
+
+  it("gives the gateway the time its caller names for the ask of who this browser is there", async () => {
+    const { reach, id, limits } = reachOfSilentGateway();
+
+    const reached = await reach.ensureOwner(id, { healthAskLimitMs: 1500 });
+
+    expect(limits).toEqual([1500]);
+    expect(reached).toMatchObject({ isOwner: false, state: "NOT_ANSWERING" });
   });
 
   it("signs the browser in again as the page's account over another account's session", async () => {
@@ -860,6 +907,34 @@ describe("the addresses learned", () => {
     expect(reach.addresses.get(id)).toBeNull();
     expect(reach.addresses.get("agent-ff")).toEqual(learned);
   });
+
+  it("are asked at with no request to the connector when handed over, until the connector is asked again", async () => {
+    const { reach, gateway, connector, clock, id, machine } = world();
+    gateway.session = "OWNER";
+    // What the share of a workspace just created says, until its tunnel has
+    // claimed a label.
+    connector.shares.set(machine.host_id, {
+      state: "active",
+      workspace_domain: WORKSPACE_DOMAIN,
+      entry_label: null,
+    });
+    const statusLine = `GET /shares/${machine.host_id}/status`;
+    const statusReads = () =>
+      connector.lines().filter((line) => line === statusLine).length;
+    reach.addresses.learn(id, {
+      hostId: machine.host_id,
+      domain: WORKSPACE_DOMAIN,
+      entryLabel: SHELL_LABEL,
+    });
+
+    expect((await reach.ensureOwner(id)).isOwner).toBe(true);
+    expect(statusReads()).toBe(0);
+    expect(gateway.lines()).toEqual([`GET ${SHELL_ORIGIN}/_health`]);
+
+    await clock.advance(SHARE_ADDRESS_KEPT_MS);
+    expect(refusalOf(await reach.ensureOwner(id)).state).toBe("NOT_ANSWERING");
+    expect(statusReads()).toBe(1);
+  });
 });
 
 describe("the machine origin's fetcher", () => {
@@ -981,15 +1056,20 @@ describe("the machine origin's fetcher", () => {
     expect(failed).not.toBeInstanceOf(NoMachineOriginError);
   });
 
-  it.each(["PUT", "DELETE"])("takes no %s request, which the gateway does not admit for the machine", async (method) => {
-    const { reach, gateway, id } = world();
-    gateway.session = "OWNER";
-    gateway.serveMachine(() => signedAnswer());
+  it.each(["PUT", "DELETE"])(
+    "takes no %s request, which the gateway does not admit for the machine",
+    async (method) => {
+      const { reach, gateway, id } = world();
+      gateway.session = "OWNER";
+      gateway.serveMachine(() => signedAnswer());
 
-    await expect(
-      reach.machineFetcher(id)("/doorway/v1/signed", { method }),
-    ).rejects.toThrow(`a workspace takes no ${method} request from this page`);
-  });
+      await expect(
+        reach.machineFetcher(id)("/doorway/v1/signed", { method }),
+      ).rejects.toThrow(
+        `a workspace takes no ${method} request from this page`,
+      );
+    },
+  );
 
   it("takes no header the gateway does not admit for the machine, and takes the signed ones the shell's fetcher refuses", async () => {
     const { reach, gateway, id } = world();
@@ -1001,7 +1081,9 @@ describe("the machine origin's fetcher", () => {
         method: "POST",
         headers: { ...SIGNED_HEADERS, Authorization: "Bearer x" },
       }),
-    ).rejects.toThrow("a workspace takes no authorization header from this page");
+    ).rejects.toThrow(
+      "a workspace takes no authorization header from this page",
+    );
     await expect(
       reach.shellFetcher(id)("/api/workspace/status", {
         headers: { Signature: "sig1=:AA==:" },
@@ -1026,7 +1108,11 @@ describe("the machine origin's fetcher", () => {
     expect(response.status).toBe(200);
     expect(gateway.framesOpened).toHaveLength(1);
     expect(
-      gateway.lines().filter((line) => line === `GET ${MACHINE_ORIGIN}/doorway/v1/signed/key`),
+      gateway
+        .lines()
+        .filter(
+          (line) => line === `GET ${MACHINE_ORIGIN}/doorway/v1/signed/key`,
+        ),
     ).toHaveLength(3);
   });
 
@@ -1062,7 +1148,11 @@ describe("the machine origin's fetcher", () => {
       fetchWorkspace: (url) =>
         Promise.resolve(
           url.endsWith("/_health")
-            ? jsonResponse({ owner: true, backend: "ok", services: { machine: "machine-1" } })
+            ? jsonResponse({
+                owner: true,
+                backend: "ok",
+                services: { machine: "machine-1" },
+              })
             : signedAnswer(),
         ),
       askLimit: (milliseconds) => {
@@ -1080,7 +1170,10 @@ describe("the machine origin's fetcher", () => {
   it("uses no label of the gateway's that could name another host", async () => {
     const { reach, gateway, id } = world();
     gateway.session = "OWNER";
-    gateway.serviceLabels = { ...SERVICE_LABELS, machine: "evil.example.com/x" };
+    gateway.serviceLabels = {
+      ...SERVICE_LABELS,
+      machine: "evil.example.com/x",
+    };
 
     await expect(
       reach.machineFetcher(id)("/doorway/v1/signed/key"),

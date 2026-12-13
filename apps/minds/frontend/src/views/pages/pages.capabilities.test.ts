@@ -16,6 +16,8 @@ import { PermissionsModel } from "../../models/workspacePermissions";
 import { permissionsView } from "../../models/workspacePermissions.testing";
 import type { PlatformAdapter } from "../../platform/adapter";
 import type { Capabilities } from "../../platform/capabilities";
+import type { CreateEnd, CreateStep } from "../../platform/lifecycle/creation";
+import type { Operation } from "../../platform/lifecycle/operation";
 import type { AnyVnode } from "../../testing";
 import {
   accountEntry,
@@ -23,6 +25,7 @@ import {
   allText,
   attrsOf,
   byId,
+  classesOf,
   collectVnodes,
   createFormDefaults,
   jsonResponse,
@@ -33,6 +36,7 @@ import {
   platformOverFetch,
   platformOverLifecycleDeps,
   renderDeep,
+  required,
   settingsOverview,
   settle,
   sharedWorkspaceEntry,
@@ -54,6 +58,7 @@ import { ShellState } from "../shell/shell-state";
 import { CreatePage } from "./CreatePage";
 import { CreatingPage } from "./CreatingPage";
 import { CloudAccountsModal } from "./create/CloudAccountsModal";
+import { HANGING_STATUS_CLASS } from "./create/FirstRunWelcome";
 import { PresetCards } from "./create/PresetCards";
 import { DestroyingPage } from "./DestroyingPage";
 import { RecoveryPage } from "./RecoveryPage";
@@ -275,15 +280,39 @@ describe("the create form with no computer", () => {
 describe("the creating page with no computer", () => {
   const ATTEMPT_ID = "create-attempt-0123abcd";
 
-  /** The page on an attempt whose create answers `status`. */
+  /** The page on an attempt whose create answers `status`, or on the create `found` where the platform answers
+   * the page with one already under way, once it has been open for `openForMs`. */
   async function creating(
     status: Record<string, unknown>,
     capabilities: Partial<Capabilities> = {},
-    isFollowed = true,
+    {
+      isFollowed = true,
+      isMotionReduced = false,
+      found = null,
+      openForMs = 5000,
+    }: {
+      isFollowed?: boolean;
+      isMotionReduced?: boolean;
+      found?: Operation<CreateStep, CreateEnd> | null;
+      openForMs?: number;
+    } = {},
   ) {
     vi.useFakeTimers();
+    // The page asks the window whether motion is reduced, for a create it draws with its checklist, and the
+    // address it is at, which the address of a workspace it enters is read against.
+    vi.stubGlobal("window", {
+      matchMedia: () => ({ matches: isMotionReduced }),
+      location: { origin: "http://localhost" },
+    });
     const over = backend(() => status);
     runWithoutComputer(over, capabilities);
+    if (found !== null) {
+      const platform = running.platform as PlatformAdapter;
+      running.platform = {
+        ...platform,
+        lifecycle: { ...platform.lifecycle, creation: { ...platform.lifecycle.creation, resume: () => found } },
+      };
+    }
     if (!isFollowed) {
       // A create the platform cannot follow: its end says nothing of how the
       // create ended.
@@ -325,11 +354,12 @@ describe("the creating page with no computer", () => {
       accounts: { accounts: [] },
     };
     const hubVisits: number[] = [];
+    const entered: string[] = [];
     registerAppContext({
       stores,
       shell: {
         stores,
-        enterWorkspace: () => undefined,
+        enterWorkspace: (id: string) => entered.push(id),
         requestFocusChat: () => undefined,
         routeToHub: () => hubVisits.push(1),
       },
@@ -341,11 +371,12 @@ describe("the creating page with no computer", () => {
     const page = CreatingPage(vnode);
     (page.oninit as (v: m.VnodeDOM) => void).call(page, vnode);
     cleanups.push(() => (page.onremove as () => void).call(page));
-    await vi.advanceTimersByTimeAsync(5000);
+    await vi.advanceTimersByTimeAsync(openForMs);
     return {
       view: () => (page.view as (v: m.Vnode) => m.Vnode).call(page, vnode),
       over,
       hubVisits,
+      entered,
       tryAgains,
     };
   }
@@ -355,6 +386,45 @@ describe("the creating page with no computer", () => {
     return withAttr(renderDeep(view()), "data-answer").map(
       (node) => attrsOf(node)["data-answer"],
     );
+  }
+
+  /** The state of each item of the checklist the page draws, in the list's order. */
+  function checklistStates(view: () => m.Vnode): unknown[] {
+    return withAttr(byId(shown(view()), "creating-checklist"), "data-item").map((item) => attrsOf(item)["data-state"]);
+  }
+
+  /** Whether the page marks its progress for the opening animation. */
+  function isOpeningMarked(view: () => m.Vnode): boolean {
+    return classesOf(required(byId(shown(view()), "creating-progress"))).includes("create-intro");
+  }
+
+  /** A create under way on `step`, which began that step `stepAgeMs` before the page first looks. */
+  function createFoundOn(step: CreateStep, stepAgeMs: number): Operation<CreateStep, CreateEnd> {
+    return {
+      id: ATTEMPT_ID,
+      subscribe: (listener) => {
+        listener({
+          step,
+          earlierSteps: [],
+          logLines: [],
+          isLogUnavailable: false,
+          weighted: {
+            progress: {
+              percent: 0,
+              percent_cap: 40,
+              percent_per_second: 4,
+              remaining_text: "",
+              is_over_a_minute_left: false,
+              current_label: "",
+              steps: [],
+            },
+            readAtMs: Date.now() - stepAgeMs,
+          },
+        });
+        return () => undefined;
+      },
+      result: new Promise(() => undefined),
+    };
   }
 
   it("follows the create itself, reading no record of the attempt, and shows its progress without its log", async () => {
@@ -481,17 +551,113 @@ describe("the creating page with no computer", () => {
     const followed = await creating({ status: "RUNNING" });
     expect(followed.hubVisits).toEqual([]);
 
-    const lost = await creating({ status: "RUNNING" }, {}, false);
+    const lost = await creating({ status: "RUNNING" }, {}, { isFollowed: false });
 
     expect(lost.hubVisits).toEqual([1]);
   });
 
-  it("says which step the create is on where it has no log to show, and leaves that to the log where it has one", async () => {
+  it("keeps the checklist to the height the welcome keeps under its heading, so the heading stands where the cover's does", async () => {
     const { view } = await creating({ status: "CREATING_WORKSPACE" });
-    expect(allText(byId(shown(view()), "creating-step"))).toBe("Making the workspace's machine…");
+
+    expect(classesOf(required(byId(shown(view()), "creating-progress"))).split(" ")).toContain(HANGING_STATUS_CLASS);
+  });
+
+  it("draws a checklist of what the create does where it has no log to show, and leaves that to the log where it has one", async () => {
+    const { view } = await creating({ status: "CREATING_WORKSPACE" });
+    const list = byId(shown(view()), "creating-checklist");
+    expect(withAttr(list, "data-item").map((item) => attrsOf(item)["data-item"])).toEqual([
+      "keys",
+      "workspace",
+      "encryption",
+      "connection",
+    ]);
+    expect(allText(list)).toContain("Start your workspace");
+    expect(byId(shown(view()), "creating-welcome-bar")).toBeDefined();
 
     const logged = await creating({ status: "CREATING_WORKSPACE" }, { hasOperationLogs: true });
-    expect(byId(shown(logged.view()), "creating-step")).toBeUndefined();
+    expect(byId(shown(logged.view()), "creating-checklist")).toBeUndefined();
+    expect(byId(shown(logged.view()), "creating-welcome-bar")).toBeDefined();
+  });
+
+  it("moves the checklist on with time, and with the steps the create reports", async () => {
+    const status = { status: "CREATING_WORKSPACE" };
+    const { view } = await creating(status);
+    // The page has had the five seconds of its opening.
+    expect(checklistStates(view)).toEqual(["active", "planned", "planned", "planned"]);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    // The workspace is taken as started on time alone. Encryption waits for the claim's answer.
+    expect(checklistStates(view)).toEqual(["done", "done", "active", "planned"]);
+
+    status.status = "WAITING_FOR_READY";
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(checklistStates(view)).toEqual(["done", "done", "done", "active"]);
+  });
+
+  it("marks its progress for the opening for a create it sees begin, and not where motion is reduced", async () => {
+    const opened = await creating({ status: "CREATING_WORKSPACE" });
+    expect(isOpeningMarked(opened.view)).toBe(true);
+
+    const reduced = await creating({ status: "CREATING_WORKSPACE" }, {}, { isMotionReduced: true });
+    expect(isOpeningMarked(reduced.view)).toBe(false);
+    // With no opening the list started as the create did, so it is five seconds further on.
+    expect(checklistStates(reduced.view)).toEqual(["done", "active", "planned", "planned"]);
+  });
+
+  it("starts the checklist of a create it finds some way in where that create stands, with no opening", async () => {
+    const { view } = await creating({}, {}, { found: createFoundOn("creating-workspace", 8000) });
+
+    expect(isOpeningMarked(view)).toBe(false);
+    // The claim began eight seconds before the page looked, which was five seconds ago: the workspace is taken as
+    // started, and encryption waits for the claim's answer.
+    expect(checklistStates(view)).toEqual(["done", "done", "active", "planned"]);
+  });
+
+  it("shows a create's failure in the checklist's place at once, though its opening is still playing", async () => {
+    const status: Record<string, unknown> = { status: "CREATING_WORKSPACE" };
+    const { view } = await creating(status, {}, { openForMs: 1000 });
+    expect(isOpeningMarked(view)).toBe(true);
+    expect(checklistStates(view)).toEqual(["planned", "planned", "planned", "planned"]);
+
+    Object.assign(status, { status: "FAILED", error: "boom", error_kind: "" });
+    // Long enough for the create's status to be read again, and a second and a half short of the opening's end.
+    await vi.advanceTimersByTimeAsync(2500);
+
+    expect(byId(renderDeep(view()), "failure-view")).toBeDefined();
+    expect(byId(shown(view()), "creating-checklist")).toBeUndefined();
+  });
+
+  it("leaves for the workspace of a create that is done at once, though the checklist's opening is still playing", async () => {
+    const status: Record<string, unknown> = { status: "CREATING_WORKSPACE" };
+    const { view, entered } = await creating(status, {}, { openForMs: 1000 });
+    expect(isOpeningMarked(view)).toBe(true);
+    expect(checklistStates(view)).toEqual(["planned", "planned", "planned", "planned"]);
+    expect(entered).toEqual([]);
+
+    Object.assign(status, { status: "DONE", redirect_url: "/goto/agent-0123abcd/" });
+    // Long enough for the create's status to be read again, and a second and a half short of the opening's end.
+    await vi.advanceTimersByTimeAsync(2500);
+
+    expect(entered).toEqual(["agent-0123abcd"]);
+    expect(firstRunCover.state).toMatchObject({ createAttemptId: ATTEMPT_ID });
+  });
+
+  it("starts the checklist of a create that is tried again from its opening, wherever the failed one stood", async () => {
+    const status: Record<string, unknown> = { status: "CREATING_WORKSPACE" };
+    const { view } = await creating(status, {}, { openForMs: 20_000 });
+    expect(checklistStates(view)).toEqual(["done", "done", "active", "planned"]);
+    Object.assign(status, { status: "FAILED", error: "boom", error_kind: "" });
+    await vi.advanceTimersByTimeAsync(2500);
+    const tryAgain = required(
+      withAttr(renderDeep(view()), "data-answer").find((node) => attrsOf(node)["data-answer"] === "resume"),
+    );
+
+    Object.assign(status, { status: "CREATING_WORKSPACE" });
+    (attrsOf(tryAgain).onclick as () => void)();
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(isOpeningMarked(view)).toBe(true);
+    expect(checklistStates(view)).toEqual(["planned", "planned", "planned", "planned"]);
   });
 });
 

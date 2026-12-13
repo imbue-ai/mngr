@@ -8,9 +8,14 @@
 // once its workspace was made offers Dismiss, which keeps the workspace, and Discard, which removes it, and no
 // Retry: the workspace holds its name. Retry reopens the create form as a modal prefilled from the attempt's record.
 //
+// A create that delivers no lines of its output (the web's) is drawn with a checklist of what it does in the log's
+// place (models/createChecklist.ts), which a create the page was opened for brings in with an opening animation.
+//
 // When the attempt is done the workspace loads under the shell's cover (models/firstRunCover.ts), which carries
-// this page's heading on and says the workspace is ready, then lowers, once the workspace has its provider page, or
-// its chat, on screen. For a workspace created with an app the cover also says what installing it came to and waits
+// this page's heading on and lowers once the workspace has its provider page, or its chat, on screen. A create
+// that says its workspace can be loaded while it goes on loads it under the cover from then, and the cover stays
+// until that create has also ended as done; one that ends any other way comes back to this page. For a
+// workspace created with an app the cover says the workspace is ready and what installing it came to, and waits
 // for Continue; the workspace's installer leaves that, and the message that finishes or retries the install, for
 // the chat the workspace opens.
 
@@ -24,6 +29,7 @@ import type {
   CreateAttemptRequestSummary,
 } from "../../models/create";
 import { CreateAttemptWatcher, fetchCreateAttemptDetail } from "../../models/create";
+import { CreateChecklistClock } from "../../models/createChecklist";
 import type { FailureCopy } from "../../models/createFailureCopy";
 import { failureCopy, interruptedLine, retryLabel } from "../../models/createFailureCopy";
 import type { ErrorAction, UserFacingError } from "../../models/errors";
@@ -31,18 +37,19 @@ import { errorFromResponse, fallbackErrorSentence } from "../../models/errors";
 import { SETTING_UP_LINE, SETTING_UP_LONG_LINE, creationHeading, firstNameOf } from "../../models/firstRun";
 import { firstRunCover } from "../../models/firstRunCover";
 import { ProgressDisplay } from "../../models/progress";
+import { isReducedMotion } from "../../models/wash";
 import { postWelcomeChatLanding } from "../../models/welcomeChat";
 import { webLogin } from "../../models/webLogin";
 import { welcomeChatArrival } from "../../models/welcomeChatArrival";
 import { askComputer } from "../../platform/adapter";
 import { getPlatform } from "../../platform/current";
-import type { CreateStep } from "../../platform/lifecycle/creation";
 import { updateAppActions } from "../components/ErrorDisplay";
 import { Spinner } from "../components/Spinner";
 import { createFormModal } from "./CreatePage";
 import { signInOutcome } from "./create/sign-in-gate";
+import { createChecklist } from "./create/CreateChecklist";
 import { CreateFailure } from "./create/CreateFailure";
-import { firstRunWelcome, settingUpStatus } from "./create/FirstRunWelcome";
+import { HANGING_STATUS_CLASS, firstRunWelcome, settingUpStatus } from "./create/FirstRunWelcome";
 
 /** The most create-log lines a failure's details carry. */
 const FAILURE_LOG_MAX_LINES = 1000;
@@ -59,6 +66,8 @@ interface CreatingState {
   detail: CreateAttemptDetail | null;
   watcher: CreateAttemptWatcher | null;
   isDone: boolean;
+  /** Whether the page has left for the workspace of a create that still goes on. */
+  isEntered: boolean;
   isFailed: boolean;
   /** Why a live attempt failed, once it has. */
   failure: CreateAttemptFailure | null;
@@ -67,8 +76,10 @@ interface CreatingState {
   /** The bar, fed by the status polls and extrapolated between them. */
   progress: ProgressDisplay;
   logLines: string[];
-  /** The step the create is on; null until it has reported one. */
-  step: CreateStep | null;
+  /** What the create has reported of its steps and when, which its checklist is read from. */
+  checklist: CreateChecklistClock;
+  /** When the create's latest progress was read; null until it has reported any. */
+  progressReadAtMs: number | null;
   isLogOpen: boolean;
   /** Whether the log is kept scrolled to its end as lines arrive: it is until the reader scrolls up. */
   isLogPinnedToEnd: boolean;
@@ -93,19 +104,6 @@ interface CreatingState {
   isStopped: boolean;
   progressTimer: ReturnType<typeof setInterval> | null;
 }
-
-/** What the page says of the step a create is on, where the create delivers no lines of its output to show in
- * its place. A create that has ended says so otherwise. */
-const CREATE_STEP_LINES: Record<CreateStep, string> = {
-  initializing: "Getting ready…",
-  "cloning-repo": "Fetching the workspace's template…",
-  "checking-out-branch": "Fetching the workspace's template…",
-  "creating-workspace": "Making the workspace's machine…",
-  "waiting-for-ready": "Waiting for the workspace to start…",
-  "installing-app": "Installing the app…",
-  done: "",
-  failed: "",
-};
 
 /** The workspace a finished create's address enters; the shell resolves either coordinate. */
 function workspaceIdFromRedirect(redirectUrl: string): string | null {
@@ -133,12 +131,14 @@ function freshState(createAttemptId: string): CreatingState {
     detail: null,
     watcher: null,
     isDone: false,
+    isEntered: false,
     isFailed: false,
     failure: null,
     appInstall: null,
     progress: new ProgressDisplay(),
     logLines: [],
-    step: null,
+    checklist: new CreateChecklistClock(),
+    progressReadAtMs: null,
     isLogOpen: false,
     isLogPinnedToEnd: true,
     pinnedLogLineCount: 0,
@@ -184,17 +184,22 @@ export const CreatingPage: m.ClosureComponent = () => {
   let state: CreatingState = freshState("");
 
   /**
-   * The create is done: load the workspace, which opens its own first chat, under the shell's cover, which
-   * carries this page's heading on (and what installing the workspace's app came to, when it was created with
-   * one) and says it is ready only when the workspace has its provider page, or its chat, on screen.
+   * Load the workspace, which opens its own first chat, under the shell's cover, which carries this page's heading
+   * on (and what installing the workspace's app came to, when it was created with one) and lowers only when the
+   * workspace has its provider page, or its chat, on screen and the create has ended as done. `isCreateDone` is
+   * settled already for a create that is over. For one that goes on while its workspace loads it settles after this
+   * page is gone: a create that then does not end as done takes the cover down and comes back to this page, which
+   * is handed how it ended.
    */
-  function beginEntry(redirectUrl: string): void {
+  function beginEntry(redirectUrl: string, isCreateDone: Promise<boolean>): void {
     const own = state;
     const detail = own.detail;
     if (detail === null) return;
     const startedAtMs = Date.now();
+    const workspaceId = workspaceIdFromRedirect(redirectUrl);
     firstRunCover.raise(own.createAttemptId, headingFor(detail), own.appInstall);
-    void welcomeChatArrival.begin().then((landing) => {
+    void Promise.all([welcomeChatArrival.begin(), isCreateDone]).then(([landing, isDone]) => {
+      if (!isDone) return;
       firstRunCover.markReady(own.createAttemptId);
       // The landing is recorded in the user's computer's log.
       if (landing === null || !getPlatform().capabilities.hasComputer) return;
@@ -204,6 +209,16 @@ export const CreatingPage: m.ClosureComponent = () => {
         },
       );
     });
+    void isCreateDone.then((isDone) => {
+      // A cover that is no longer this attempt's is a workspace the user has left, or a later attempt's.
+      if (isDone || firstRunCover.state?.createAttemptId !== own.createAttemptId) return;
+      welcomeChatArrival.cancel();
+      firstRunCover.lower();
+      const shell = getAppContext().shell;
+      const displayed = shell.displayedWorkspaceAnyId;
+      if (displayed !== null && shell.stores.workspaces.toAgentScopedId(displayed) === workspaceId)
+        m.route.set(`/creating/${own.createAttemptId}`);
+    });
     enterWorkspaceFromRedirect(redirectUrl);
   }
 
@@ -212,9 +227,13 @@ export const CreatingPage: m.ClosureComponent = () => {
       onAppInstall(appInstall) {
         state.appInstall = appInstall;
       },
+      onEntryOpen(redirectUrl, isCreateDone) {
+        state.isEntered = true;
+        beginEntry(redirectUrl, isCreateDone);
+      },
       onDone(redirectUrl) {
         state.isDone = true;
-        beginEntry(redirectUrl);
+        if (!state.isEntered) beginEntry(redirectUrl, Promise.resolve(true));
       },
       onFailed(failure) {
         state.isFailed = true;
@@ -225,9 +244,14 @@ export const CreatingPage: m.ClosureComponent = () => {
       },
       onProgress(progress, readAtMs) {
         state.progress.apply(progress, readAtMs);
+        state.progressReadAtMs = readAtMs;
       },
       onStep(step) {
-        state.step = step;
+        // Only a create with no log is drawn with the checklist. Such a create estimates its own progress and
+        // reads it as each step begins, so the first reading the page is handed says when the step it finds the
+        // create on began.
+        if (getPlatform().capabilities.hasOperationLogs) return;
+        state.checklist.noteStep(step, Date.now(), state.progressReadAtMs, isReducedMotion());
       },
       onLost() {
         // Where the user's computer keeps a record of the attempt, the page stays and reads it again. Where
@@ -577,11 +601,22 @@ export const CreatingPage: m.ClosureComponent = () => {
     // Only a first workspace is talked to here; a later one's heading already says what is being set up.
     const line = !live.is_first_workspace ? "" : isLongWait ? SETTING_UP_LONG_LINE : SETTING_UP_LINE;
     const hasLogs = getPlatform().capabilities.hasOperationLogs;
-    const stepLine = hasLogs || state.step === null ? "" : CREATE_STEP_LINES[state.step];
+    const checklistItems = hasLogs ? null : state.checklist.itemsAt(Date.now());
+    if (checklistItems !== null) {
+      return m(
+        "div",
+        {
+          id: "creating-progress",
+          // The list is taller than the cover's one line. The cover takes this page's place when the workspace
+          // answers, and the heading must not move as it does.
+          class:
+            `flex w-full flex-col items-center ${HANGING_STATUS_CLASS}` +
+            (state.checklist.isIntroPlayed ? " create-intro" : ""),
+        },
+        settingUpStatus(line, percent, [createChecklist(checklistItems)]),
+      );
+    }
     return settingUpStatus(line, percent, [
-      stepLine === ""
-        ? null
-        : m("p", { id: "creating-step", class: "mt-4 type-body text-[color:var(--first-run-ink-muted)]" }, stepLine),
       m("div", { class: "mt-4 flex items-center gap-6 type-body" }, [
         isLongWait
           ? m(

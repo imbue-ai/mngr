@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import m from "mithril";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { READY_HOLD_MS, firstRunCover } from "../../models/firstRunCover";
+import { firstRunCover } from "../../models/firstRunCover";
 import type { AnyVnode } from "../../testing";
 import { allText, attrsOf, byId, collectVnodes, renderDeep } from "../../testing";
 import { WORKSPACE_READY_LINE } from "../pages/create/FirstRunWelcome";
@@ -18,15 +18,13 @@ describe("FirstRunCover", () => {
     firstRunCover.lower();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
-    vi.useRealTimers();
   });
 
   it("draws nothing until it is raised", () => {
     expect(render("/workspace/agent-1")).toBeNull();
   });
 
-  it("holds the welcome while the workspace is not ready, says it is ready for a beat, then lowers itself", () => {
-    vi.useFakeTimers();
+  it("holds the welcome while the workspace is not ready, then lowers itself as soon as it is", () => {
     vi.spyOn(m, "redraw").mockImplementation(() => undefined);
     const requestedUrls: string[] = [];
     vi.stubGlobal("fetch", (url: string) => {
@@ -41,18 +39,12 @@ describe("FirstRunCover", () => {
 
     // A report for another attempt changes nothing.
     firstRunCover.markReady("create-attempt-b");
-    expect(byId(render("/workspace/agent-1") as AnyVnode, "creating-ready")).toBeUndefined();
+    expect(firstRunCover.state).not.toBeNull();
+    expect(allText(byId(render("/workspace/agent-1") as AnyVnode, "creating-setting-up"))).toBe(
+      OPENING_WORKSPACE_LINE,
+    );
 
     firstRunCover.markReady("create-attempt-a");
-    const ready = render("/workspace/agent-1") as AnyVnode;
-    expect(allText(byId(ready, "creating-ready"))).toBe(WORKSPACE_READY_LINE);
-    expect(byId(ready, "creating-setting-up")).toBeUndefined();
-    expect(byId(ready, "creating-app-install")).toBeUndefined();
-    expect(byId(ready, "creating-continue")).toBeUndefined();
-
-    vi.advanceTimersByTime(READY_HOLD_MS - 1);
-    expect(firstRunCover.state).not.toBeNull();
-    vi.advanceTimersByTime(1);
 
     // The cover is down, and nothing more is handed to the workspace: its seed went at done.
     expect(firstRunCover.state).toBeNull();
@@ -61,7 +53,6 @@ describe("FirstRunCover", () => {
   });
 
   it("says what installing the workspace's app came to above the ready line, and waits for Continue", () => {
-    vi.useFakeTimers();
     vi.spyOn(m, "redraw").mockImplementation(() => undefined);
     firstRunCover.raise("create-attempt-a", "Welcome, Gleb!", {
       result: "INSTALLED",
@@ -74,33 +65,16 @@ describe("FirstRunCover", () => {
     firstRunCover.markReady("create-attempt-a");
     const ready = render("/workspace/agent-1") as AnyVnode;
     expect(allText(byId(ready, "creating-app-install"))).toBe("todo is installed.");
+    expect(allText(byId(ready, "creating-ready"))).toBe(WORKSPACE_READY_LINE);
+    expect(byId(ready, "creating-setting-up")).toBeUndefined();
     expect(byId(ready, "creating-app-install-details")).toBeUndefined();
     const ids = collectVnodes(ready).map((node) => attrsOf(node).id);
     expect(ids.indexOf("creating-app-install")).toBeLessThan(ids.indexOf("creating-ready"));
 
     // There is something to read, so the cover does not lower by itself.
-    vi.advanceTimersByTime(READY_HOLD_MS * 10);
     expect(firstRunCover.state).not.toBeNull();
     (attrsOf(byId(ready, "creating-continue") as AnyVnode).onclick as () => void)();
     expect(firstRunCover.state).toBeNull();
-  });
-
-  it("is not lowered by the hold an earlier attempt's cover was in when it was raised", () => {
-    vi.useFakeTimers();
-    vi.spyOn(m, "redraw").mockImplementation(() => undefined);
-    firstRunCover.raise("create-attempt-a", "Welcome, Gleb!", null);
-    firstRunCover.markReady("create-attempt-a");
-    vi.advanceTimersByTime(READY_HOLD_MS - 1);
-
-    firstRunCover.raise("create-attempt-b", "Setting up workspace-2", {
-      result: "INSTALLED",
-      message: "todo is installed.",
-      detail: "",
-    });
-    firstRunCover.markReady("create-attempt-b");
-    vi.advanceTimersByTime(READY_HOLD_MS * 10);
-
-    expect(firstRunCover.state?.createAttemptId).toBe("create-attempt-b");
   });
 
   it("keeps the installer's own words on an install that fell short behind a toggle, and still offers Continue", () => {

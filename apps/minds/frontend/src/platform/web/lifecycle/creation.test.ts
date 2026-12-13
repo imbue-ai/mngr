@@ -27,7 +27,14 @@ import {
   opensshPublicKeyLine,
   parseOpensshEd25519PrivateKeyPem,
 } from "../account/sshKey";
-import { generateWorkspaceSshKey, READY_LIMIT_MS } from "./context";
+import { SHARE_ADDRESS_KEPT_MS } from "../workspace/reach";
+import {
+  generateWorkspaceSshKey,
+  HELD_ADDRESS_ASK_LIMIT_MS,
+  HELD_ADDRESS_POLL_INTERVAL_MS,
+  READY_LIMIT_MS,
+  READY_POLL_INTERVAL_MS,
+} from "./context";
 import { claimFailureOf, claimTimezoneOf } from "./creation";
 import {
   after,
@@ -85,7 +92,7 @@ async function startCreate(tab: Tab, hasGotTo?: () => boolean) {
 
 /** Where a create stands once it has asked the workspace who the browser is. */
 function askedTheWorkspace(tab: Tab): () => boolean {
-  return () => tab.reach.asked.length > 0;
+  return () => tab.reach.asked.length + tab.reach.gatewayAsked.length > 0;
 }
 
 /** The id of the one workspace the connector has made a machine for. */
@@ -104,6 +111,17 @@ function claimsOf(world: World) {
 /** The account's machines as the connector lists them. */
 function listedMachines(world: World): Machine[] {
   return world.connector.machines as unknown as Machine[];
+}
+
+/** Have `tab` hold the account's records and machines as the connector
+ * lists them now, as a page that has listed them does. */
+async function holdListsNow(world: World, tab: Tab): Promise<void> {
+  const listed = await world.records.list();
+  if (!listed.ok) throw new Error("the records were not listed");
+  tab.heldLists = {
+    records: listed.value,
+    machines: [...listedMachines(world)],
+  };
 }
 
 /** The requests that write a record. A create on the web sends one: the key
@@ -133,17 +151,20 @@ describe("a create on the web", () => {
       "initializing",
       "creating-workspace",
       "waiting-for-ready",
+      "opening-workspace",
       "done",
     ]);
-    const [checking, claiming, waiting, done] = readings.map(
+    const [beginning, claiming, waiting, opening, done] = readings.map(
       ([, percent]) => percent ?? Number.NaN,
     );
-    expect(checking).toBe(0);
-    expect(claiming).toBeGreaterThan(checking);
+    expect(beginning).toBe(0);
+    // The tab's own work before the claim takes no time to speak of.
+    expect(claiming).toBe(0);
     expect(waiting).toBeGreaterThan(claiming);
-    expect(waiting).toBeLessThan(100);
+    expect(opening).toBeGreaterThan(waiting);
+    expect(opening).toBeLessThan(100);
     // The end is no step of the plan: the page fills the bar itself.
-    expect(done).toBe(waiting);
+    expect(done).toBe(opening);
   });
 
   it("claims a machine with the record's encrypted part and the initial data, waits for the workspace, and opens it", async () => {
@@ -162,6 +183,7 @@ describe("a create on the web", () => {
       "initializing",
       "creating-workspace",
       "waiting-for-ready",
+      "opening-workspace",
       "done",
     ]);
 
@@ -362,7 +384,7 @@ describe("a create on the web", () => {
     expect(world.connector.sent).toEqual([]);
   });
 
-  it("claims nothing, and makes no key, when the key the tab holds is no longer the account's", async () => {
+  it("claims nothing, and makes no key, when the tab holds no key to seal under", async () => {
     const world = new World();
     const tab = world.openTab();
     let keyCount = 0;
@@ -373,10 +395,9 @@ describe("a create on the web", () => {
         privateKeyPem: PRIVATE_KEY_PEM,
       });
     };
-    // The tab still holds a key, and the check of it against the account's
-    // stored bundle finds it is not that bundle's.
-    tab.sealingKey = () =>
-      Promise.resolve({ ok: true, status: 200, body: null });
+    // The create was let begin, and the tab holds no key by the time it
+    // comes to seal the workspace's.
+    tab.heldSealingKey = () => Promise.resolve(null);
 
     const failure = failureOf(await operationEnd(await startCreate(tab)));
 
@@ -390,8 +411,8 @@ describe("a create on the web", () => {
   it("has the tab check its key at once when the connector refuses the claim for the key it names, and claims nothing", async () => {
     const world = new World();
     const tab = world.openTab();
-    // A master password was set elsewhere between the tab's check and its
-    // claim: the account's key is no longer the one the tab sealed under.
+    // A master password was set elsewhere under the open tab: the account's
+    // key is no longer the one the tab sealed under.
     world.connector.keyBundle = storedBundleOf(new Uint8Array(32).fill(7));
 
     const failure = failureOf(await operationEnd(await startCreate(tab)));
@@ -415,11 +436,7 @@ describe("a create on the web", () => {
     // place arrived.
     const keyReadAgain = new Uint8Array(32).fill(8);
     world.connector.defaultKey = new Uint8Array(32).fill(9);
-    const keysInTurn = [DATA_KEY, keyReadAgain];
-    tab.sealingKey = uncheckedSealingKey(
-      () => keysInTurn.shift() ?? keyReadAgain,
-      "DEFAULT",
-    );
+    tab.sealingKey = uncheckedSealingKey(() => keyReadAgain, "DEFAULT");
 
     const failure = failureOf(await operationEnd(await startCreate(tab)));
 
@@ -439,35 +456,155 @@ describe("a create on the web", () => {
     expect(world.connector.records.size).toBe(0);
   });
 
-  it("claims nothing when the tab's key could not be checked, and is tried again as a claim once it can", async () => {
+  it("asks the connector for nothing before the claim when the page holds the account's lists", async () => {
     const world = new World();
     const tab = world.openTab();
-    const checked = tab.sealingKey;
-    tab.sealingKey = () =>
-      Promise.resolve({
-        ok: false,
-        status: 0,
-        body: null,
-        answeredBy: "nobody",
-      });
+    world.connector.addMachine("workspace-1");
+    await holdListsNow(world, tab);
+    const sentBefore = world.connector.sent.length;
 
-    const first = await startCreate(tab);
+    await operationEnd(
+      begun(await tab.lifecycle.creation.create({ host_name: "" })),
+    );
 
-    expect(tab.lifecycle.creation.resume("create-1")).toBe(first);
-    expect(failureOf(await operationEnd(first))).toMatchObject({
+    // The name is the next one free in the lists the page held, and the
+    // claim is the first thing the connector was sent.
+    expect(claimsOf(world)[0]?.body?.["host_name"]).toBe("workspace-2");
+    expect(world.connector.sent[sentBefore]).toMatchObject({
+      method: "POST",
+      path: "/hosts/claim",
+    });
+  });
+
+  it("refuses a typed name the held lists show taken, and sends the connector nothing", async () => {
+    const world = new World();
+    const tab = world.openTab();
+    world.connector.addMachine("alpha");
+    await holdListsNow(world, tab);
+    const sentBefore = world.connector.sent.length;
+
+    const refused = refusalOf(
+      await tab.lifecycle.creation.create({ host_name: "Alpha" }),
+    );
+
+    expect(refused.status).toBe(409);
+    expect(world.connector.sent.length).toBe(sentBefore);
+  });
+
+  it("fails a create whose typed name the connector says another workspace took since the page listed them", async () => {
+    const world = new World();
+    const tab = world.openTab();
+    // The page's lists are from before another tab made a workspace of the name.
+    tab.heldLists = { records: [], machines: [] };
+    world.connector.addMachine("alpha");
+
+    const failure = failureOf(
+      await operationEnd(
+        begun(await tab.lifecycle.creation.create({ host_name: "Alpha" })),
+      ),
+    );
+
+    expect(failure).toMatchObject({
+      error: "There's already a workspace called Alpha. Pick a different name.",
+      errorKind: "NAME_TAKEN",
+    });
+    expect(claimsOf(world)).toHaveLength(1);
+    expect(world.connector.machines).toHaveLength(1);
+  });
+
+  it("claims once more, under the next free name, when the name the tab chose was taken since the page listed them", async () => {
+    const world = new World();
+    const tab = world.openTab();
+    tab.heldLists = { records: [], machines: [] };
+    world.connector.addMachine("workspace-1");
+    world.connector.addMachine("workspace-2");
+
+    const end = await operationEnd(
+      begun(await tab.lifecycle.creation.create({ host_name: "" })),
+    );
+
+    redirectOf(end);
+    // The first claim asked for the name the stale lists left free, and the
+    // second for the next one free in lists read afresh.
+    expect(
+      claimsOf(world).map((claim) => [
+        claim.body?.["host_name"],
+        claim.body?.["display_name"],
+      ]),
+    ).toEqual([
+      ["workspace-1", "workspace-1"],
+      ["workspace-3", "workspace-3"],
+    ]);
+    expect(
+      world.connector.machines.map((machine) => machine.host_name),
+    ).toEqual(["workspace-1", "workspace-2", "workspace-3"]);
+  });
+
+  it("gives up on a name of its own choosing after the second claim is refused for it", async () => {
+    const world = new World();
+    const tab = world.openTab();
+    tab.heldLists = { records: [], machines: [] };
+    world.connector.addMachine("workspace-1");
+    // The lists read afresh are answered before yet another workspace takes
+    // the name they leave free.
+    const answerRecords = world.connector.holdNext("GET /sync/records");
+    const started = begun(
+      await tab.lifecycle.creation.create({ host_name: "" }),
+    );
+    await until(() => world.connector.lines().includes("GET /sync/records"));
+    answerRecords();
+    await until(
+      () =>
+        world.connector.lines().filter((line) => line === "GET /workspaces")
+          .length > 0,
+    );
+    world.connector.addMachine("workspace-2");
+
+    const failure = failureOf(await operationEnd(started));
+
+    expect(failure.errorKind).toBe("NAME_TAKEN");
+    expect(claimsOf(world)).toHaveLength(2);
+    expect(
+      world.connector.machines.map((machine) => machine.host_name),
+    ).toEqual(["workspace-1", "workspace-2"]);
+
+    // Tried again, it chooses once more: the name it ended on was refused it
+    // as well.
+    expect(tab.lifecycle.creation.resume("create-1")).toBe(started);
+    redirectOf(
+      await operationEnd(
+        tab.lifecycle.creation.resume("create-1", { isTryAgain: true }),
+      ),
+    );
+    expect(claimsOf(world).at(-1)?.body?.["host_name"]).toBe("workspace-3");
+  });
+
+  it("has the tab check its key at once when the claim under the name chosen again is the one refused for its key", async () => {
+    const world = new World();
+    const tab = world.openTab();
+    tab.heldLists = { records: [], machines: [] };
+    world.connector.addMachine("workspace-1");
+    // The connector looks at a claim's name before its key, so the tab's
+    // first claim is refused for its name alone.
+    world.connector.keyBundle = storedBundleOf(new Uint8Array(32).fill(7));
+
+    const failure = failureOf(
+      await operationEnd(
+        begun(await tab.lifecycle.creation.create({ host_name: "" })),
+      ),
+    );
+
+    expect(failure).toMatchObject({
       error:
-        "The account's key could not be checked, so no workspace was created.",
+        "The account's key changed while the workspace was being created, so no workspace was created. Try again.",
       errorKind: "",
     });
-    expect(claimsOf(world)).toEqual([]);
-
-    tab.sealingKey = checked;
-    const again = tab.lifecycle.creation.resume("create-1", {
-      isTryAgain: true,
-    });
-    expect(redirectOf(await operationEnd(again))).toBe(
-      `/goto/${onlyWorkspaceId(world)}/`,
-    );
+    expect(tab.keyCheckCount).toBe(1);
+    expect(claimsOf(world).map((claim) => claim.body?.["host_name"])).toEqual([
+      "workspace-1",
+      "workspace-2",
+    ]);
+    expect(world.connector.machines).toHaveLength(1);
   });
 
   it("gives a create with no name the first automatic name nothing has, reusing a gap", async () => {
@@ -526,6 +663,37 @@ describe("a create on the web", () => {
       timezone: "Europe/Berlin",
       update_settings: null,
       backup_destination: "IMBUE_CLOUD",
+    });
+  });
+
+  it("carries the update settings read when the create form opened, whatever the account's have become since", async () => {
+    const world = new World();
+    const tab = world.openTab();
+    await tab.lifecycle.creation.formOptions(OWNER_USER_ID, true);
+    world.accountSettings = {
+      ...world.accountSettings,
+      update_window_start_hour: 9,
+      update_window_end_hour: 11,
+    };
+
+    await operationEnd(await startCreate(tab));
+
+    expect(claimsOf(world)[0].body?.["initial_data"]).toMatchObject({
+      update_settings: { window_start_hour: 2, window_end_hour: 5 },
+    });
+  });
+
+  it("reads the update settings itself when they could not be read as the create form opened", async () => {
+    const world = new World();
+    const tab = world.openTab();
+    world.isSettingsReadable = false;
+    await tab.lifecycle.creation.formOptions(OWNER_USER_ID, true);
+    world.isSettingsReadable = true;
+
+    await operationEnd(await startCreate(tab));
+
+    expect(claimsOf(world)[0].body?.["initial_data"]).toMatchObject({
+      update_settings: { window_start_hour: 2, window_end_hour: 5 },
     });
   });
 });
@@ -745,6 +913,142 @@ describe("the end of a create", () => {
     expect(tab.reach.asked.length).toBeGreaterThan(1);
   });
 
+  it("asks a workspace's gateway at the address its claim answered often, with a short limit on each ask, and runs no handoff until it answers", async () => {
+    const world = new World();
+    const tab = world.openTab();
+    tab.reach.fallback = "NOT_ANSWERING";
+
+    const operation = await startCreate(tab, askedTheWorkspace(tab));
+    expect(tab.reach.gatewayAsked).toHaveLength(1);
+    await world.clock.advance(HELD_ADDRESS_POLL_INTERVAL_MS - 1);
+    expect(tab.reach.gatewayAsked).toHaveLength(1);
+    await world.clock.advance(1);
+    await until(() => tab.reach.gatewayAsked.length === 2);
+
+    expect(tab.reach.gatewayAskLimits).toEqual([
+      HELD_ADDRESS_ASK_LIMIT_MS,
+      HELD_ADDRESS_ASK_LIMIT_MS,
+    ]);
+    expect(tab.reach.asked).toEqual([]);
+    expect(stepsOf(operation)).not.toContain("opening-workspace");
+    expect(tab.lifecycle.creation.entryWhileCreating(operation.id)).toBeNull();
+  });
+
+  it("says its workspace can be loaded once the gateway answers, while the create goes on, and no longer once it has ended", async () => {
+    const world = new World();
+    const tab = world.openTab();
+    // The gateway answers, and the workspace's status goes unanswered.
+    world.connector.onClaim = () => {
+      tab.statuses.initialData.set(onlyWorkspaceId(world), "UNREACHED");
+    };
+
+    const operation = await startCreate(
+      tab,
+      () => tab.statuses.asked.length > 0,
+    );
+    const workspaceId = onlyWorkspaceId(world);
+
+    expect(stepsOf(operation)).toEqual([
+      "initializing",
+      "creating-workspace",
+      "waiting-for-ready",
+      "opening-workspace",
+    ]);
+    expect(tab.lifecycle.creation.entryWhileCreating(operation.id)).toBe(
+      `/goto/${workspaceId}/`,
+    );
+    // The page that follows the create by its workspace's id is told the same.
+    expect(tab.lifecycle.creation.entryWhileCreating(workspaceId)).toBe(
+      `/goto/${workspaceId}/`,
+    );
+    // The gateway was asked once before the handoff was run.
+    expect(tab.reach.gatewayAsked).toEqual([workspaceId]);
+    expect(tab.reach.asked).toEqual([workspaceId]);
+
+    tab.statuses.initialData.delete(workspaceId);
+    const end = await after(
+      world.clock,
+      READY_POLL_INTERVAL_MS,
+      operationEnd(operation),
+    );
+    expect(redirectOf(end)).toBe(`/goto/${workspaceId}/`);
+    expect(tab.lifecycle.creation.entryWhileCreating(operation.id)).toBeNull();
+  });
+
+  it("does not say a workspace this browser cannot act on can be loaded", async () => {
+    const world = new World();
+    const tab = world.openTab();
+    tab.reach.fallback = "BROWSER_UNSUPPORTED";
+
+    const operation = await startCreate(tab);
+
+    expect(stepsOf(operation)).not.toContain("opening-workspace");
+    expect(tab.lifecycle.creation.entryWhileCreating(operation.id)).toBeNull();
+  });
+
+  it("asks at the pace of any other wait once the address its claim answered is no longer used unread", async () => {
+    const world = new World();
+    const tab = world.openTab();
+    tab.reach.fallback = "NOT_ANSWERING";
+
+    await startCreate(tab, askedTheWorkspace(tab));
+    await world.clock.advance(SHARE_ADDRESS_KEPT_MS);
+    await until(() => tab.reach.asked.length === 1);
+    const gatewayAskCount = tab.reach.gatewayAsked.length;
+    await world.clock.advance(READY_POLL_INTERVAL_MS - 1);
+    expect(tab.reach.asked).toHaveLength(1);
+    await world.clock.advance(1);
+    await until(() => tab.reach.asked.length === 2);
+
+    expect(tab.reach.askLimits).toEqual([undefined, undefined]);
+    expect(tab.reach.gatewayAsked).toHaveLength(gatewayAskCount);
+  });
+
+  it("asks a workspace whose claim answered no address at the pace of any other wait, and never says it can be loaded", async () => {
+    const world = new World();
+    const tab = world.openTab();
+    world.connector.claimEntryLabel = null;
+    tab.reach.fallback = "NOT_ANSWERING";
+
+    const operation = await startCreate(tab, askedTheWorkspace(tab));
+    await world.clock.advance(READY_POLL_INTERVAL_MS - 1);
+    expect(tab.reach.asked).toHaveLength(1);
+    await world.clock.advance(1);
+    await until(() => tab.reach.asked.length === 2);
+
+    expect(tab.reach.askLimits).toEqual([undefined, undefined]);
+    expect(tab.reach.gatewayAsked).toEqual([]);
+    expect(tab.reach.addresses.get(onlyWorkspaceId(world))).toBeNull();
+    expect(tab.lifecycle.creation.entryWhileCreating(operation.id)).toBeNull();
+  });
+
+  it("asks the workspace while the answer key is still being written, and ends only once it is", async () => {
+    const world = new World();
+    const tab = world.openTab();
+    let releaseWrite: () => void = () => undefined;
+    world.connector.onClaim = () => {
+      releaseWrite = world.connector.holdNext(
+        `PUT /sync/records/by-workspace/${onlyWorkspaceId(world)}`,
+      );
+    };
+
+    const operation = await startCreate(
+      tab,
+      () => tab.statuses.asked.length > 0,
+    );
+    let hasEnded = false;
+    void operation.result.then(() => {
+      hasEnded = true;
+    });
+    await until(() => recordWritesOf(world).length === 1);
+    expect(hasEnded).toBe(false);
+    releaseWrite();
+
+    expect(redirectOf(await operationEnd(operation))).toBe(
+      `/goto/${onlyWorkspaceId(world)}/`,
+    );
+  });
+
   it("gives a status that goes unanswered the same time, then fails the same way", async () => {
     const world = new World();
     const tab = world.openTab();
@@ -757,13 +1061,60 @@ describe("the end of a create", () => {
       () => tab.statuses.asked.length > 0,
     );
     await world.clock.advance(READY_LIMIT_MS - 1);
-    expect(stepsOf(operation).at(-1)).toBe("waiting-for-ready");
+    expect(stepsOf(operation).at(-1)).toBe("opening-workspace");
     const end = await after(world.clock, 1, operationEnd(operation));
 
     expect(failureOf(end)).toMatchObject({
       errorKind: "WORKSPACE_NOT_ANSWERING",
     });
     expect(tab.statuses.asked.length).toBeGreaterThan(1);
+  });
+
+  it("hands the page that left for the workspace a create that then failed, and waits for nothing again", async () => {
+    const world = new World();
+    const tab = world.openTab();
+    world.connector.onClaim = () => {
+      tab.statuses.initialData.set(onlyWorkspaceId(world), "UNREACHED");
+    };
+    const first = await startCreate(tab, () => tab.statuses.asked.length > 0);
+    const workspaceId = onlyWorkspaceId(world);
+    // The creating page followed the create, and left for its workspace.
+    expect(tab.lifecycle.creation.resume("create-1")).toBe(first);
+    expect(stepsOf(first)).toContain("opening-workspace");
+    failureOf(await after(world.clock, READY_LIMIT_MS, operationEnd(first)));
+    const statusAskCount = tab.statuses.asked.length;
+
+    // The page comes back, and is handed how the create ended.
+    expect(tab.lifecycle.creation.resume("create-1")).toBe(first);
+    expect(tab.lifecycle.creation.entryWhileCreating("create-1")).toBeNull();
+    await world.clock.advance(READY_LIMIT_MS);
+    expect(tab.statuses.asked).toHaveLength(statusAskCount);
+    expect(tab.reach.gatewayAsked).toEqual([workspaceId]);
+
+    // Trying it again is what waits for the workspace again, with no word that it can be loaded.
+    tab.statuses.initialData.delete(workspaceId);
+    const again = tab.lifecycle.creation.resume("create-1", {
+      isTryAgain: true,
+    });
+    expect(again).not.toBe(first);
+    expect(redirectOf(await operationEnd(again))).toBe(`/goto/${workspaceId}/`);
+    expect(stepsOf(again)).not.toContain("opening-workspace");
+  });
+
+  it("waits for the workspace again for a create that ended as done after its page left for the workspace", async () => {
+    const world = new World();
+    const tab = world.openTab();
+    const first = await startCreate(tab, () => tab.statuses.asked.length > 0);
+    const workspaceId = onlyWorkspaceId(world);
+    // The creating page followed the create, and left for its workspace.
+    expect(tab.lifecycle.creation.resume("create-1")).toBe(first);
+    expect(redirectOf(await operationEnd(first))).toBe(`/goto/${workspaceId}/`);
+    expect(stepsOf(first)).toContain("opening-workspace");
+
+    const again = tab.lifecycle.creation.resume("create-1");
+
+    expect(again).not.toBe(first);
+    expect(redirectOf(await operationEnd(again))).toBe(`/goto/${workspaceId}/`);
   });
 
   it("waits for the workspace again when a create that it did not answer is tried again", async () => {
@@ -845,6 +1196,8 @@ describe("a creating page that is loaded again", () => {
     tab.reach.fallback = "HANGS";
     await startCreate(tab, askedTheWorkspace(tab));
     const workspaceId = onlyWorkspaceId(world);
+    // The first tab writes its record beside its wait for the workspace.
+    await until(() => recordWritesOf(world).length === 1);
 
     const reloaded = world.openTab(storage);
     const end = await operationEnd(
@@ -911,6 +1264,110 @@ describe("a create whose claim is running", () => {
 
     expect(tab.lifecycle.creation.isRunning(machine.agent_id)).toBe(true);
     expect(tab.lifecycle.creation.resume(machine.agent_id)).toBe(operation);
+  });
+
+  it("is the create of the machine it is claimed under, and not of the one that has the name it chose first", async () => {
+    const world = new World();
+    const tab = world.openTab();
+    tab.heldLists = { records: [], machines: [] };
+    // Another tab's claim runs under the name this tab chooses first.
+    const others = world.connector.addMachine("workspace-1", {
+      is_claim_running: true,
+    });
+    world.connector.onClaim = () => never();
+    const operation = begun(
+      await tab.lifecycle.creation.create({ host_name: "" }),
+    );
+    await until(() => world.connector.machines.length === 2);
+    const own = world.connector.machines[1];
+    expect(own.host_name).toBe("workspace-2");
+
+    tab.lifecycle.creation.learnClaimed(listedMachines(world));
+
+    expect(tab.lifecycle.creation.isRunning(own.agent_id)).toBe(true);
+    expect(tab.lifecycle.creation.resume(own.agent_id)).toBe(operation);
+    expect(tab.lifecycle.creation.isRunning(others.agent_id)).toBe(false);
+  });
+
+  it("is no create of a machine it took for its own while it asked for that machine's name, once the connector refuses it the name", async () => {
+    const world = new World();
+    const tab = world.openTab();
+    tab.heldLists = { records: [], machines: [] };
+    const others = world.connector.addMachine("workspace-1", {
+      is_claim_running: true,
+    });
+    const answerFirstClaim = world.connector.holdNext("POST /hosts/claim");
+    const answerMachines = world.connector.holdNext("GET /workspaces");
+    world.connector.onClaim = () => never();
+    const operation = begun(
+      await tab.lifecycle.creation.create({ host_name: "" }),
+    );
+    await until(() => claimsOf(world).length === 1);
+    // The machines are listed while the tab still asks for the name.
+    tab.lifecycle.creation.learnClaimed(listedMachines(world));
+
+    answerFirstClaim();
+    // They are listed again while the tab chooses another name, and asks
+    // for none.
+    await until(() => world.connector.lines().includes("GET /workspaces"));
+    tab.lifecycle.creation.learnClaimed(listedMachines(world));
+    expect(tab.lifecycle.creation.isRunning(others.agent_id)).toBe(false);
+
+    answerMachines();
+    await until(() => world.connector.machines.length === 2);
+
+    expect(tab.lifecycle.creation.isRunning(others.agent_id)).toBe(false);
+    expect(tab.lifecycle.creation.resume(others.agent_id)).not.toBe(operation);
+  });
+
+  it("is no create of such a machine either when the name the connector refuses it was typed", async () => {
+    const world = new World();
+    const tab = world.openTab();
+    tab.heldLists = { records: [], machines: [] };
+    const others = world.connector.addMachine("alpha", {
+      is_claim_running: true,
+    });
+    const answerClaim = world.connector.holdNext("POST /hosts/claim");
+    const operation = begun(
+      await tab.lifecycle.creation.create({ host_name: "Alpha" }),
+    );
+    await until(() => claimsOf(world).length === 1);
+    tab.lifecycle.creation.learnClaimed(listedMachines(world));
+
+    answerClaim();
+    failureOf(await operationEnd(operation));
+
+    expect(tab.lifecycle.creation.resume(others.agent_id)).not.toBe(operation);
+  });
+
+  it("is no create of a machine it took for its own under the name it chose again either, once the connector refuses it that name too", async () => {
+    const world = new World();
+    const tab = world.openTab();
+    tab.heldLists = { records: [], machines: [] };
+    world.connector.addMachine("workspace-1");
+    const answerRecords = world.connector.holdNext("GET /sync/records");
+    const operation = begun(
+      await tab.lifecycle.creation.create({ host_name: "" }),
+    );
+    await until(
+      () =>
+        world.connector.lines().includes("GET /sync/records") &&
+        world.connector.lines().includes("GET /workspaces"),
+    );
+    // Another tab's claim takes the name the lists leave free, after they
+    // were answered and before this tab's claim under it arrives.
+    const others = world.connector.addMachine("workspace-2", {
+      is_claim_running: true,
+    });
+    const answerSecondClaim = world.connector.holdNext("POST /hosts/claim");
+    answerRecords();
+    await until(() => claimsOf(world).length === 2);
+    tab.lifecycle.creation.learnClaimed(listedMachines(world));
+
+    answerSecondClaim();
+    failureOf(await operationEnd(operation));
+
+    expect(tab.lifecycle.creation.resume(others.agent_id)).not.toBe(operation);
   });
 
   it("is not another tab's: a machine whose claim runs is no create of a tab that did not send it", async () => {
@@ -1087,6 +1544,44 @@ describe("a claim that failed", () => {
     expect(redirectOf(await operationEnd(again))).toBe(
       `/goto/${onlyWorkspaceId(world)}/`,
     );
+  });
+
+  it("is tried again under a name chosen anew when the connector refused the name the tab chose, and no other could be chosen then", async () => {
+    const world = new World();
+    const tab = world.openTab();
+    tab.heldLists = { records: [], machines: [] };
+    const others = world.connector.addMachine("workspace-1", {
+      is_claim_running: true,
+    });
+    // The lists another name is chosen from cannot be read.
+    world.connector.answerNext("GET /workspaces", 503, { detail: "down" });
+    const first = begun(await tab.lifecycle.creation.create({ host_name: "" }));
+    expect(failureOf(await operationEnd(first))).toMatchObject({
+      error: "down",
+      errorKind: "",
+    });
+    expect(tab.lifecycle.creation.resume("create-1")).toBe(first);
+    const answerMachines = world.connector.holdNext("GET /workspaces");
+
+    const again = tab.lifecycle.creation.resume("create-1", {
+      isTryAgain: true,
+    });
+    // The machines are listed while it chooses: it asks for no name until
+    // then, so the machine of the name it was refused is not its create.
+    await until(
+      () =>
+        world.connector.lines().filter((line) => line === "GET /workspaces")
+          .length === 2,
+    );
+    tab.lifecycle.creation.learnClaimed(listedMachines(world));
+    expect(tab.lifecycle.creation.isRunning(others.agent_id)).toBe(false);
+    answerMachines();
+
+    redirectOf(await operationEnd(again));
+    expect(claimsOf(world).map((claim) => claim.body?.["host_name"])).toEqual([
+      "workspace-1",
+      "workspace-2",
+    ]);
   });
 
   it("says the outcome is not known when nothing answered the claim, which the connector may still be carrying", async () => {

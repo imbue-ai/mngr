@@ -508,7 +508,7 @@ class _FakeFirstRunWorkspace:
 
 def test_waiting_out_the_cover_presses_nothing_and_waits_for_the_cover_to_go() -> None:
     page = _FakeCoveredChromePage()
-    wait_out_first_run_cover(cast(Page, page))
+    wait_out_first_run_cover(cast(Page, page), timeout_seconds=1.0)
     assert page.actions == [("wait", _STUDIO_COVER, "detached")]
 
 
