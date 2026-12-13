@@ -57,10 +57,13 @@ The SSH facet asks about the endpoints Imbue Studio itself dials, supplied by wh
 constructs the detector. It has to: Imbue Studio's machines are not on port 22 -- an
 imbue_cloud host answers on a port its box forwarded, somewhere in the
 22000-32000 range -- so a public :22 check would measure a port those machines
-never use, in both directions. Public SSH is still probed, but only to break the
-tie when none of Imbue Studio's own endpoints answer, which is the one case the
-endpoints cannot resolve alone: every machine failing is either the network or
-those machines, and a public host still serving SSH says it was the machines.
+never use, in both directions. When none of Imbue Studio's own endpoints
+answer, every machine failing is either the network or those machines, and
+Imbue's own SSH check host breaks the tie. It is asked on a port inside that
+range and on 22: a banner on the high port says it was the machines, and a
+banner on 22 alone says the network filters the ports workspaces are reached
+on. Public SSH is asked alongside it, and decides only when the check host
+answers on neither port.
 """
 
 import socket
@@ -73,6 +76,7 @@ from datetime import datetime
 from datetime import timezone
 from enum import auto
 from typing import Final
+from typing import assert_never
 
 from loguru import logger
 from pydantic import ConfigDict
@@ -88,6 +92,7 @@ from imbue.concurrency_group.executor import ConcurrencyGroupExecutor
 from imbue.imbue_common.enums import UpperCaseStrEnum
 from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.mutable_model import MutableModel
+from imbue.imbue_common.pure import pure
 from imbue.minds.errors import MindError
 from imbue.mngr.errors import MngrError
 
@@ -306,20 +311,26 @@ class SleepTracker(MutableModel):
 
 # Public hosts probed to decide whether this device can reach anything. Chosen
 # for independence: three separate operators, so one of them being down (or
-# blocked by a single site's policy) cannot by itself produce a verdict. The same
-# three answer for both ports, which is what makes the SSH verdict possible at
-# all: whichever one answered on 443 is among the ones asked on 22, so passing
-# HTTPS while every one of them refuses SSH is the network blocking a port
-# rather than the hosts being unreachable. Both facets ask all three together,
-# for the reason :meth:`ConnectivityDetector._does_any_ssh_endpoint_answer`
-# gives: the answer that costs the most is the one that has to hear from every
-# host.
+# blocked by a single site's policy) cannot by itself produce a verdict. The SSH
+# facet falls back on the same hosts on 22: whichever one answered on 443 is
+# among the ones asked on 22, so passing HTTPS while every one of them refuses
+# SSH is the network blocking a port rather than the hosts being unreachable.
+# Both facets ask all of them together, for the reason
+# :meth:`ConnectivityDetector._find_ssh_endpoints_that_answer` gives: the answer
+# that costs the most is the one that has to hear from every host.
 _PROBE_HOSTS: Final[tuple[str, ...]] = ("github.com", "gitlab.com", "bitbucket.org")
 _HTTPS_PORT: Final[int] = 443
 _PUBLIC_SSH_PORT: Final[int] = 22
 
+# Imbue's own SSH check host (apps/ssh_check), asked once none of this device's
+# own SSH endpoints answer. One process answers on both ports: one inside the
+# 22000-32000 range imbue_cloud forwards workspaces on, and 22 as the control.
+_SSH_CHECK_HOST: Final[str] = "ssh-check.imbue.com"
+SSH_CHECK_WORKSPACE_PORT: Final[int] = 22222
+SSH_CHECK_CONTROL_PORT: Final[int] = 22
+
 # How many of Imbue Studio's own SSH endpoints one probe will try before falling back to
-# the public quorum. The question is about the network, which any one of them
+# the tie-break round. The question is about the network, which any one of them
 # answers when it succeeds; the cap bounds the case where none of them do.
 _MAX_SAMPLED_WORKSPACE_SSH_ENDPOINTS: Final[int] = 3
 
@@ -390,6 +401,38 @@ class SshEndpoint(FrozenModel):
     port: int = Field(description="Port the SSH server answers on; rarely 22 for Imbue Studio's own machines")
 
 
+class SshTieBreak(UpperCaseStrEnum):
+    """What the SSH check host and the public quorum say once none of this device's own SSH endpoints answered."""
+
+    NETWORK_PASSES_WORKSPACE_PORTS = auto()
+    NETWORK_FILTERS_WORKSPACE_PORTS = auto()
+    CHECK_HOST_UNREACHABLE = auto()
+    NETWORK_BLOCKS_SSH = auto()
+
+
+@pure
+def classify_ssh_tie_break(
+    is_check_host_answering_on_workspace_port: bool,
+    is_check_host_answering_on_control_port: bool,
+    is_public_ssh_answering: bool,
+) -> SshTieBreak:
+    """Read the tie-break round, most specific evidence first.
+
+    The workspace port is the question itself, so a banner there settles it. The
+    control port is served by the same process on the same address, so a banner
+    there alone can only be the network filtering the high port. Public SSH
+    cannot tell that network from machines that are down, so it decides only
+    when the check host is silent on both.
+    """
+    if is_check_host_answering_on_workspace_port:
+        return SshTieBreak.NETWORK_PASSES_WORKSPACE_PORTS
+    if is_check_host_answering_on_control_port:
+        return SshTieBreak.NETWORK_FILTERS_WORKSPACE_PORTS
+    if is_public_ssh_answering:
+        return SshTieBreak.CHECK_HOST_UNREACHABLE
+    return SshTieBreak.NETWORK_BLOCKS_SSH
+
+
 class ConnectivityReading(FrozenModel):
     """What the last probe found, as two independent facets.
 
@@ -403,8 +446,9 @@ class ConnectivityReading(FrozenModel):
     ssh: ConnectivityFacet = Field(
         description=(
             "Whether this device can open the SSH connections Imbue Studio needs: whether any of the "
-            "endpoints it dials served a banner, or failing that any of the public quorum hosts "
-            "on port 22. UNKNOWN while the internet facet is down, which leaves port 22 untested."
+            "endpoints it dials served a banner, or failing that what Imbue's SSH check host serves on "
+            "its two ports, with the public quorum on port 22 deciding only when the check host answers "
+            "on neither. UNKNOWN while the internet facet is down, which leaves SSH untested."
         )
     )
     observed_at: datetime | None = Field(description="When this reading was taken; None if none has been taken")
@@ -682,12 +726,16 @@ class ConnectivityDetector(MutableModel):
     probe_hosts: tuple[str, ...] = Field(
         default=_PROBE_HOSTS, description="Independent public hosts forming the quorum for both facets."
     )
+    ssh_check_host: str = Field(
+        default=_SSH_CHECK_HOST,
+        description="Imbue's SSH check host, asked on two ports once none of the workspace endpoints answer.",
+    )
     workspace_ssh_endpoints_fn: Callable[[], tuple[SshEndpoint, ...]] = Field(
         default=lambda: (),
         description=(
             "The SSH endpoints Imbue Studio actually dials, sampled fresh at probe time. Supplied as a "
             "callable so this module stays a leaf: the endpoints come from discovery, which knows "
-            "them per machine. Empty leaves the SSH facet on the public quorum alone. Order "
+            "them per machine. Empty leaves the SSH facet on the tie-break round alone. Order "
             "matters: only the first few are measured, so the ones most likely to answer come first."
         ),
     )
@@ -880,7 +928,7 @@ class ConnectivityDetector(MutableModel):
         """Whether any public quorum host answers on ``port``, asking them all at once.
 
         Concurrent for the same reason the SSH round is (see
-        :meth:`_does_any_ssh_endpoint_answer`) and with the same trade: "one of
+        :meth:`_find_ssh_endpoints_that_answer`) and with the same trade: "one of
         them answered" could stop at the first, but "none of them did" -- the
         reading that declares this device offline -- has to hear from every
         host, and asking them one at a time makes that the sum of every budget
@@ -902,7 +950,9 @@ class ConnectivityDetector(MutableModel):
             max_workers=len(self.probe_hosts),
         ) as executor:
             futures = [executor.submit(self._ask_probe_host, host, port) for host in self.probe_hosts]
-            # Resolved into a list first, for the reason the SSH round gives.
+            # Resolved into a list first: `any` over a generator would return on
+            # the first True and leave the rest of the round unread, and the
+            # executor's own drain would wait for them anyway.
             return any([future.result() for future in futures])
 
     def _ask_ssh_endpoint(self, endpoint: SshEndpoint) -> bool:
@@ -916,11 +966,11 @@ class ConnectivityDetector(MutableModel):
             return False
         return self.prober.is_ssh_server(endpoint.host, endpoint.port)
 
-    def _does_any_ssh_endpoint_answer(self, endpoints: tuple[SshEndpoint, ...]) -> bool:
-        """Whether any of ``endpoints`` serves an SSH banner, asking them all at once.
+    def _find_ssh_endpoints_that_answer(self, endpoints: tuple[SshEndpoint, ...]) -> frozenset[SshEndpoint]:
+        """Which of ``endpoints`` serve an SSH banner, asking them all at once.
 
         Concurrent because of which answer costs the most. "One of them answered"
-        can stop at the first, but "none of them did" -- the verdict that
+        could stop at the first, but "none of them did" -- the verdict that
         withholds a dispatch -- has to hear from every endpoint, and asking them
         one at a time makes that the sum of every budget. A round of one
         workspace endpoint and the three public hosts was measured at 9.25s
@@ -940,17 +990,14 @@ class ConnectivityDetector(MutableModel):
         :meth:`is_shutting_down` before believing it.
         """
         if not endpoints:
-            return False
+            return frozenset()
         with ConcurrencyGroupExecutor(
             parent_cg=self.concurrency_group,
             name="connectivity-ssh-probe",
             max_workers=len(endpoints),
         ) as executor:
-            futures = [executor.submit(self._ask_ssh_endpoint, endpoint) for endpoint in endpoints]
-            # Resolved into a list first: `any` over a generator would return on
-            # the first True and leave the rest of the round unread, and the
-            # executor's own drain would wait for them anyway.
-            return any([future.result() for future in futures])
+            futures = [(endpoint, executor.submit(self._ask_ssh_endpoint, endpoint)) for endpoint in endpoints]
+            return frozenset(endpoint for endpoint, future in futures if future.result())
 
     def _read_ssh_facet(self) -> ConnectivityFacet:
         """Whether this device can open the SSH connections Imbue Studio needs. Assumes the internet is up.
@@ -961,46 +1008,90 @@ class ConnectivityDetector(MutableModel):
         the 22000-32000 range rather than 22. One of them answering settles it --
         the network passes what Imbue Studio needs, whatever it does to port 22.
 
-        When none of them answer, the public quorum breaks the tie that the
-        endpoints alone cannot. Every one of Imbue Studio's machines failing has two
-        explanations, and only one of them is the network: if a public host
-        still serves an SSH banner, SSH leaves this device fine and those
-        machines are simply unreachable for reasons of their own -- so the facet
-        stays ONLINE and the recovery paths go on treating it as a machine
-        problem, which is what it is. Only when the public quorum fails too is
-        this network blocking SSH.
+        When none of them answer, every one of Imbue Studio's machines failing has
+        two explanations, and only one of them is the network. One more round
+        breaks the tie, asking Imbue's SSH check host on a port inside that range
+        and on 22, and the public quorum on 22, all at once, and
+        :func:`classify_ssh_tie_break` reads it. A network that carries the
+        workspace ports keeps the facet ONLINE, so the recovery paths go on
+        treating the failures as a machine problem, which is what they are.
 
-        With no endpoints known the quorum answers alone, which is all there is
-        to go on. It still speaks either way: the facet feeds the app-level
-        notice, so a network that blocks :22 is named on a device that may have
-        nothing on the far side of it. What it gates depends on why the
-        endpoints are missing. With no remote machines there is no dispatch to
-        withhold. With discovery not yet reporting there can be -- a machine
-        whose coordinate discovery has not supplied is probed as failing and can
-        reach STUCK, and counts as network-dependent -- so its start is withheld
-        on a quorum-only verdict. That is the conservative direction this module
-        takes everywhere: it costs a wait that the network returning ends,
-        against dispatching over a network that cannot carry it.
+        With no endpoints known the tie-break round answers alone, which is all
+        there is to go on. It still speaks either way: the facet feeds the
+        app-level notice, so a network that blocks the ports workspaces use is
+        named on a device that may have nothing on the far side of it. What it
+        gates depends on why the endpoints are missing. With no remote machines
+        there is no dispatch to withhold. With discovery not yet reporting there
+        can be -- a machine whose coordinate discovery has not supplied is probed
+        as failing and can reach STUCK, and counts as network-dependent -- so its
+        start is withheld on a tie-break-only verdict. That is the conservative
+        direction this module takes everywhere: it costs a wait that the network
+        returning ends, against dispatching over a network that cannot carry it.
         """
         endpoints = tuple(dict.fromkeys(self.workspace_ssh_endpoints_fn()))[:_MAX_SAMPLED_WORKSPACE_SSH_ENDPOINTS]
         if self.is_shutting_down():
             return ConnectivityFacet.OFFLINE
-        if self._does_any_ssh_endpoint_answer(endpoints):
+        if self._find_ssh_endpoints_that_answer(endpoints):
             return ConnectivityFacet.ONLINE
         if self.is_shutting_down():
             return ConnectivityFacet.OFFLINE
-        is_public_ssh_up = self._does_any_ssh_endpoint_answer(
-            tuple(SshEndpoint(host=host, port=_PUBLIC_SSH_PORT) for host in self.probe_hosts)
+        check_host_workspace_port = SshEndpoint(host=self.ssh_check_host, port=SSH_CHECK_WORKSPACE_PORT)
+        check_host_control_port = SshEndpoint(host=self.ssh_check_host, port=SSH_CHECK_CONTROL_PORT)
+        public_endpoints = tuple(SshEndpoint(host=host, port=_PUBLIC_SSH_PORT) for host in self.probe_hosts)
+        answering_endpoints = self._find_ssh_endpoints_that_answer(
+            (check_host_workspace_port, check_host_control_port) + public_endpoints
         )
-        if is_public_ssh_up:
-            if endpoints:
-                logger.info(
-                    "None of {} of this device's own SSH endpoints answered, but public SSH does: "
-                    "treating the machines as unreachable rather than the network as blocking SSH",
-                    len(endpoints),
+        tie_break = classify_ssh_tie_break(
+            is_check_host_answering_on_workspace_port=check_host_workspace_port in answering_endpoints,
+            is_check_host_answering_on_control_port=check_host_control_port in answering_endpoints,
+            is_public_ssh_answering=not answering_endpoints.isdisjoint(public_endpoints),
+        )
+        return self._log_and_settle_ssh_tie_break(tie_break=tie_break, sampled_endpoint_count=len(endpoints))
+
+    def _log_and_settle_ssh_tie_break(self, tie_break: SshTieBreak, sampled_endpoint_count: int) -> ConnectivityFacet:
+        """The SSH facet a tie-break settles on, logged with its reason.
+
+        The two OFFLINE readings log at debug: the background loop re-probes
+        every few seconds while one is outstanding, and the move to it is
+        already logged once by :meth:`_store_reading`.
+        """
+        match tie_break:
+            case SshTieBreak.NETWORK_PASSES_WORKSPACE_PORTS:
+                if sampled_endpoint_count > 0:
+                    logger.info(
+                        "Read the machines as unreachable rather than the network as blocking SSH: none of {} of "
+                        "this device's own SSH endpoints answered, but {} does on port {}",
+                        sampled_endpoint_count,
+                        self.ssh_check_host,
+                        SSH_CHECK_WORKSPACE_PORT,
+                    )
+                return ConnectivityFacet.ONLINE
+            case SshTieBreak.NETWORK_FILTERS_WORKSPACE_PORTS:
+                logger.debug(
+                    "Read this network as blocking the ports workspaces are reached on: {} answers SSH on port {} "
+                    "but not on port {}",
+                    self.ssh_check_host,
+                    SSH_CHECK_CONTROL_PORT,
+                    SSH_CHECK_WORKSPACE_PORT,
                 )
-            return ConnectivityFacet.ONLINE
-        return ConnectivityFacet.OFFLINE
+                return ConnectivityFacet.OFFLINE
+            case SshTieBreak.CHECK_HOST_UNREACHABLE:
+                logger.warning(
+                    "Fell back on public SSH to read the machines as unreachable: {} served no SSH banner on port "
+                    "{} or {}, so a network that filters the ports workspaces use would read the same",
+                    self.ssh_check_host,
+                    SSH_CHECK_WORKSPACE_PORT,
+                    SSH_CHECK_CONTROL_PORT,
+                )
+                return ConnectivityFacet.ONLINE
+            case SshTieBreak.NETWORK_BLOCKS_SSH:
+                logger.debug(
+                    "Read this network as blocking SSH: neither {} nor any public host served a banner",
+                    self.ssh_check_host,
+                )
+                return ConnectivityFacet.OFFLINE
+            case _ as unreachable:
+                assert_never(unreachable)
 
     def invalidate_after_wake(self, wake_at: datetime) -> None:
         """Drop the cached reading to ``UNKNOWN`` (registered as the sleep tracker's wake callback).

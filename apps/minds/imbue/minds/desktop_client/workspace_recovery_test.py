@@ -40,12 +40,12 @@ from imbue.minds.desktop_client.system_interface_health import HostRecoveryKind
 from imbue.minds.desktop_client.system_interface_health import RecoveryFailureCause
 from imbue.minds.desktop_client.system_interface_health import SystemInterfaceHealthTracker
 from imbue.minds.desktop_client.testing import ManualClock
-from imbue.minds.desktop_client.testing import PUBLIC_SSH_ENDPOINTS
 from imbue.minds.desktop_client.testing import STUB_CONNECTIVITY_HOSTS
 from imbue.minds.desktop_client.testing import SYSTEM_SERVICES_PROVIDER_NAME
 from imbue.minds.desktop_client.testing import SeededAgent
 from imbue.minds.desktop_client.testing import SideEffectingStubNetworkProber
 from imbue.minds.desktop_client.testing import StubNetworkProber
+from imbue.minds.desktop_client.testing import WORKING_SSH_ENDPOINTS
 from imbue.minds.desktop_client.testing import bring_stub_network_back
 from imbue.minds.desktop_client.testing import bring_stub_network_up
 from imbue.minds.desktop_client.testing import build_connectivity_detector_over
@@ -3413,7 +3413,7 @@ def test_a_machine_stopped_while_the_gate_probes_is_not_started_anyway(
     # A perfectly healthy network, so nothing but the stop can withhold the start.
     prober = SideEffectingStubNetworkProber(
         reachable_hosts=set(STUB_CONNECTIVITY_HOSTS),
-        ssh_endpoints=set(PUBLIC_SSH_ENDPOINTS),
+        ssh_endpoints=set(WORKING_SSH_ENDPOINTS),
         on_first_question=lambda: tracker.suppress_unattended_recovery(workspace_agent, is_stop_in_flight=True),
     )
     detector = build_connectivity_detector_over(prober, root_concurrency_group)
@@ -3677,7 +3677,7 @@ def test_a_provider_error_that_never_clears_is_measured_once_not_forever(
     """
     resolver = _resolver_with_errored_provider("imbue_cloud_someone", backend="imbue_cloud")
     clock = ManualClock(datetime.now(timezone.utc))
-    prober = StubNetworkProber(reachable_hosts=set(STUB_CONNECTIVITY_HOSTS), ssh_endpoints=set(PUBLIC_SSH_ENDPOINTS))
+    prober = StubNetworkProber(reachable_hosts=set(STUB_CONNECTIVITY_HOSTS), ssh_endpoints=set(WORKING_SSH_ENDPOINTS))
     detector = build_connectivity_detector_over(prober, root_concurrency_group, now_fn=clock)
 
     with ConcurrencyGroup(name="test-provider-error-trigger-persistent") as cg:
@@ -3707,7 +3707,7 @@ def test_a_second_provider_going_dark_is_new_evidence_and_is_measured(
     """A network dying under an already-broken provider takes the others with it."""
     resolver = _resolver_with_errored_provider("imbue_cloud_someone", backend="imbue_cloud")
     clock = ManualClock(datetime.now(timezone.utc))
-    prober = StubNetworkProber(reachable_hosts=set(STUB_CONNECTIVITY_HOSTS), ssh_endpoints=set(PUBLIC_SSH_ENDPOINTS))
+    prober = StubNetworkProber(reachable_hosts=set(STUB_CONNECTIVITY_HOSTS), ssh_endpoints=set(WORKING_SSH_ENDPOINTS))
     detector = build_connectivity_detector_over(prober, root_concurrency_group, now_fn=clock)
 
     with ConcurrencyGroup(name="test-provider-error-trigger-second-provider") as cg:

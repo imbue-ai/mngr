@@ -216,9 +216,10 @@ class WorkspaceSshEndpointSource(MutableModel):
     facet. A host that is stopped, crashed, or in a state discovery has not
     reported cannot answer whatever the network is doing, so sampling it spends
     part of a bounded sample on a question it cannot resolve -- and every
-    sampled endpoint failing is what sends the facet to the public quorum, where
-    a network that blocks port 22 in particular then reads as blocking SSH
-    outright and withholds a start the machine may genuinely need. Ordering
+    sampled endpoint failing is what sends the facet to a tie-break round,
+    which costs another round of connections and, whenever Imbue's SSH check
+    host cannot be reached, leaves the verdict to a public port-22 check that
+    cannot tell a network filtering the workspace ports from dead machines. Ordering
     rather than filtering: on a dead network discovery goes stale too, so a
     reading taken when nothing is known to be running must still be able to ask
     about something.

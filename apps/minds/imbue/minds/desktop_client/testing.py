@@ -79,6 +79,8 @@ from imbue.minds.desktop_client.discovery_health import ProducerRemediator
 from imbue.minds.desktop_client.environment_signals import ConnectivityDetector
 from imbue.minds.desktop_client.environment_signals import EnvironmentCondition
 from imbue.minds.desktop_client.environment_signals import NetworkProber
+from imbue.minds.desktop_client.environment_signals import SSH_CHECK_CONTROL_PORT
+from imbue.minds.desktop_client.environment_signals import SSH_CHECK_WORKSPACE_PORT
 from imbue.minds.desktop_client.environment_signals import SleepTracker
 from imbue.minds.desktop_client.environment_signals import SshEndpoint
 from imbue.minds.desktop_client.folder_sync import FolderSyncManager
@@ -236,6 +238,23 @@ PUBLIC_SSH_ENDPOINTS: Final[tuple[SshEndpoint, ...]] = tuple(
     SshEndpoint(host=host, port=22) for host in STUB_CONNECTIVITY_HOSTS
 )
 
+# Stand-in for Imbue's SSH check host, unresolvable for the same reason as the
+# probe hosts, and the two ports the detector asks it on.
+STUB_SSH_CHECK_HOST: Final[str] = "ssh-check.example"
+STUB_SSH_CHECK_WORKSPACE_PORT_ENDPOINT: Final[SshEndpoint] = SshEndpoint(
+    host=STUB_SSH_CHECK_HOST, port=SSH_CHECK_WORKSPACE_PORT
+)
+STUB_SSH_CHECK_CONTROL_ENDPOINT: Final[SshEndpoint] = SshEndpoint(
+    host=STUB_SSH_CHECK_HOST, port=SSH_CHECK_CONTROL_PORT
+)
+
+# Every endpoint the SSH facet falls back on once the workspace endpoints fail,
+# all answering. A test that wants a network where SSH works spells it with these.
+WORKING_SSH_ENDPOINTS: Final[tuple[SshEndpoint, ...]] = PUBLIC_SSH_ENDPOINTS + (
+    STUB_SSH_CHECK_WORKSPACE_PORT_ENDPOINT,
+    STUB_SSH_CHECK_CONTROL_ENDPOINT,
+)
+
 
 class StubNetworkProber(NetworkProber):
     """Answers the detector's two endpoint questions from settable sets of hosts.
@@ -323,9 +342,10 @@ def build_connectivity_detector_over(
     wake, a stop, a raise -- which is why they cannot go through
     :func:`build_stub_connectivity_detector`, which builds its own.
 
-    ``probe_hosts`` is not a parameter: every test wants
-    :data:`STUB_CONNECTIVITY_HOSTS`, and a site that spelled its own could dial
-    the real quorum and measure the machine running the suite instead.
+    ``probe_hosts`` and ``ssh_check_host`` are not parameters: every test wants
+    :data:`STUB_CONNECTIVITY_HOSTS` and :data:`STUB_SSH_CHECK_HOST`, and a site
+    that spelled its own could dial the real hosts and measure the machine
+    running the suite instead.
 
     ``concurrency_group`` is the one both of the probe's rounds fan out under,
     the same way production hands it the app's root group -- so a test measures
@@ -335,6 +355,7 @@ def build_connectivity_detector_over(
     return ConnectivityDetector(
         prober=prober,
         probe_hosts=STUB_CONNECTIVITY_HOSTS,
+        ssh_check_host=STUB_SSH_CHECK_HOST,
         poll_interval_seconds=poll_interval_seconds,
         workspace_ssh_endpoints_fn=lambda: workspace_ssh_endpoints,
         now_fn=now_fn,
@@ -361,13 +382,13 @@ def build_stub_connectivity_detector(
 
     ``workspace_ssh_endpoints`` are the endpoints Imbue Studio itself would dial -- the
     ones the SSH facet asks about first. Empty (the default) leaves that facet on
-    the public quorum alone, which is what an app with no remote machines has.
+    the check host and the public quorum alone, which is what an app with no
+    remote machines has.
 
-    ``is_ssh_up`` only has effect while ``is_internet_up``. A host that answers
-    nothing on 443 cannot serve a banner on 22 either -- both facets dial the
-    same three hosts -- so the two spelled independently would describe a network
-    ``SocketNetworkProber`` cannot produce, and a test that reached the SSH facet
-    over it would be measuring nothing real.
+    ``is_ssh_up`` only has effect while ``is_internet_up``. A network that answers
+    nothing on 443 serves no SSH banner either, so the two spelled independently
+    would describe a network ``SocketNetworkProber`` cannot produce, and a test
+    that reached the SSH facet over it would be measuring nothing real.
 
     ``shutdown_event`` is the app going down, for the tests about what a probe
     is allowed to do on the way out. Passed to the constructor rather than
@@ -380,7 +401,7 @@ def build_stub_connectivity_detector(
     """
     prober = StubNetworkProber(
         reachable_hosts=set(STUB_CONNECTIVITY_HOSTS) if is_internet_up else set(),
-        ssh_endpoints=set(PUBLIC_SSH_ENDPOINTS) if is_internet_up and is_ssh_up else set(),
+        ssh_endpoints=set(WORKING_SSH_ENDPOINTS) if is_internet_up and is_ssh_up else set(),
     )
     detector = build_connectivity_detector_over(
         prober,
@@ -393,7 +414,7 @@ def build_stub_connectivity_detector(
 
 
 def bring_stub_network_up(prober: StubNetworkProber) -> None:
-    """Put the stub network back up: every probe host answers, on HTTPS and on SSH.
+    """Put the stub network back up: every probe host answers on HTTPS, and every SSH endpoint answers.
 
     The counterpart to ``build_stub_connectivity_detector``'s ``is_internet_up`` /
     ``is_ssh_up``, for the tests that take the network down and then restore it
@@ -402,7 +423,7 @@ def bring_stub_network_up(prober: StubNetworkProber) -> None:
     ``probe_now`` where the number of probes is what it is measuring.
     """
     prober.reachable_hosts = set(STUB_CONNECTIVITY_HOSTS)
-    prober.ssh_endpoints = set(PUBLIC_SSH_ENDPOINTS)
+    prober.ssh_endpoints = set(WORKING_SSH_ENDPOINTS)
 
 
 def bring_stub_network_back(detector: ConnectivityDetector, prober: StubNetworkProber) -> None:

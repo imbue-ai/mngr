@@ -31,12 +31,17 @@ from imbue.minds.desktop_client.environment_signals import EnvironmentBlock
 from imbue.minds.desktop_client.environment_signals import SleepTracker
 from imbue.minds.desktop_client.environment_signals import SocketNetworkProber
 from imbue.minds.desktop_client.environment_signals import SshEndpoint
+from imbue.minds.desktop_client.environment_signals import SshTieBreak
 from imbue.minds.desktop_client.environment_signals import _MAX_SAMPLED_WORKSPACE_SSH_ENDPOINTS
 from imbue.minds.desktop_client.environment_signals import _address_attempt_seconds
+from imbue.minds.desktop_client.environment_signals import classify_ssh_tie_break
 from imbue.minds.desktop_client.testing import PUBLIC_SSH_ENDPOINTS
 from imbue.minds.desktop_client.testing import STUB_CONNECTIVITY_HOSTS
+from imbue.minds.desktop_client.testing import STUB_SSH_CHECK_CONTROL_ENDPOINT
+from imbue.minds.desktop_client.testing import STUB_SSH_CHECK_WORKSPACE_PORT_ENDPOINT
 from imbue.minds.desktop_client.testing import SideEffectingStubNetworkProber
 from imbue.minds.desktop_client.testing import StubNetworkProber
+from imbue.minds.desktop_client.testing import WORKING_SSH_ENDPOINTS
 from imbue.minds.desktop_client.testing import bring_stub_network_up
 from imbue.minds.desktop_client.testing import build_connectivity_detector_over
 from imbue.minds.desktop_client.testing import build_stub_connectivity_detector
@@ -317,16 +322,16 @@ def test_a_working_network_reads_online_and_blocks_nothing(root_concurrency_grou
     assert reading.internet is ConnectivityFacet.ONLINE
     assert reading.ssh is ConnectivityFacet.ONLINE
     assert reading.environment_block is EnvironmentBlock.NONE
-    # Both rounds ask their whole quorum at once, which is what buys the verdicts
-    # that have to hear from every host -- so a good network costs three
-    # connections in each rather than one. Sorted because the rounds ask on
-    # threads of their own, so which host records itself first is a scheduling
-    # accident rather than anything promised.
+    # Both rounds ask everything they ask at once, which is what buys the
+    # verdicts that have to hear from every endpoint -- so even a good network
+    # costs a connection per endpoint rather than one per round. Sorted because
+    # the rounds ask on threads of their own, so which endpoint records itself
+    # first is a scheduling accident rather than anything promised.
     assert sorted(call for call in prober.probed_endpoints if not call.startswith("ssh://")) == sorted(
         f"{host}:443" for host in STUB_CONNECTIVITY_HOSTS
     )
     assert sorted(call for call in prober.probed_endpoints if call.startswith("ssh://")) == sorted(
-        f"ssh://{host}:22" for host in STUB_CONNECTIVITY_HOSTS
+        f"ssh://{endpoint.host}:{endpoint.port}" for endpoint in WORKING_SSH_ENDPOINTS
     )
 
 
@@ -357,12 +362,15 @@ def test_every_ssh_endpoint_failing_on_a_working_internet_reads_ssh_blocked(
     # because the round asks them on threads of its own, so which one records
     # itself first is a scheduling accident rather than anything promised.
     assert sorted(call for call in prober.probed_endpoints if call.startswith("ssh://")) == sorted(
-        f"ssh://{host}:22" for host in STUB_CONNECTIVITY_HOSTS
+        f"ssh://{endpoint.host}:{endpoint.port}" for endpoint in WORKING_SSH_ENDPOINTS
     )
 
 
 def test_one_reachable_ssh_endpoint_clears_the_ssh_verdict(root_concurrency_group: ConcurrencyGroup) -> None:
-    """A single site blocking us, or being down, is not this network blocking port 22."""
+    """With the check host silent on both ports, the public quorum decides, and one host answering is enough.
+
+    A single site blocking us, or being down, is not this network blocking port 22.
+    """
     detector, prober, _recoveries = _make_detector(root_concurrency_group, is_internet_up=True)
     prober.ssh_endpoints = {SshEndpoint(host="gamma.example", port=22)}
 
@@ -577,7 +585,7 @@ class _ProberThatRendezvousesOnEveryInternetQuestion(_ProberThatRendezvouses):
 
 
 # Ceiling on "the whole round has arrived": a concurrent round fills the barrier
-# as fast as three threads can be scheduled, so this only bounds a failing run.
+# as fast as its threads can be scheduled, so this only bounds a failing run.
 # Kept well inside the suite's own ``--timeout=10`` per-test budget, so a round
 # that went serial again fails on the assertion that says so rather than on
 # pytest's opaque timeout.
@@ -585,12 +593,15 @@ _RENDEZVOUS_WAIT_SECONDS: Final[float] = 2.0
 
 
 @pytest.mark.parametrize(
-    ("prober_type", "is_ssh_round"),
-    [(_ProberThatRendezvousesOnEverySshQuestion, True), (_ProberThatRendezvousesOnEveryInternetQuestion, False)],
+    ("prober_type", "is_ssh_round", "endpoint_count"),
+    [
+        (_ProberThatRendezvousesOnEverySshQuestion, True, len(WORKING_SSH_ENDPOINTS)),
+        (_ProberThatRendezvousesOnEveryInternetQuestion, False, len(STUB_CONNECTIVITY_HOSTS)),
+    ],
     ids=["ssh", "internet"],
 )
 def test_a_round_asks_every_one_of_its_endpoints_at_once(
-    prober_type: type[_ProberThatRendezvouses], is_ssh_round: bool
+    prober_type: type[_ProberThatRendezvouses], is_ssh_round: bool, endpoint_count: int
 ) -> None:
     """A round's endpoints are dialled concurrently, not one after another.
 
@@ -603,7 +614,6 @@ def test_a_round_asks_every_one_of_its_endpoints_at_once(
     mid-round. A first answer still settles the facet either way; what changed
     is that the rest were already being asked.
     """
-    endpoint_count = len(STUB_CONNECTIVITY_HOSTS)
     barrier = threading.Barrier(endpoint_count, timeout=_RENDEZVOUS_WAIT_SECONDS)
 
     def rendezvous() -> None:
@@ -618,7 +628,7 @@ def test_a_round_asks_every_one_of_its_endpoints_at_once(
 
     prober = prober_type(
         reachable_hosts=set(STUB_CONNECTIVITY_HOSTS),
-        ssh_endpoints=set(PUBLIC_SSH_ENDPOINTS),
+        ssh_endpoints=set(WORKING_SSH_ENDPOINTS),
         rendezvous=rendezvous,
     )
 
@@ -735,7 +745,7 @@ def test_a_reading_older_than_the_caller_will_accept_is_taken_again(root_concurr
 _WORKSPACE_ENDPOINT = SshEndpoint(host="box.example", port=22131)
 
 
-def test_a_reachable_workspace_endpoint_settles_the_ssh_facet_without_the_public_quorum(
+def test_a_reachable_workspace_endpoint_settles_the_ssh_facet_without_a_tie_break(
     root_concurrency_group: ConcurrencyGroup,
 ) -> None:
     """The endpoints Imbue Studio dials are the only ones whose answer is the question.
@@ -754,20 +764,20 @@ def test_a_reachable_workspace_endpoint_settles_the_ssh_facet_without_the_public
 
     assert reading.ssh is ConnectivityFacet.ONLINE
     assert reading.environment_block is EnvironmentBlock.NONE
-    # Settled by Imbue Studio's own endpoint; the public hosts were never asked on SSH.
     assert [call for call in prober.probed_endpoints if call.startswith("ssh://")] == [
         f"ssh://{_WORKSPACE_ENDPOINT.host}:22131"
     ]
 
 
-def test_the_public_quorum_keeps_dead_machines_from_being_blamed_on_the_network(
+def test_the_check_host_keeps_dead_machines_from_being_blamed_on_the_network(
     root_concurrency_group: ConcurrencyGroup,
 ) -> None:
     """Every machine failing has two explanations, and only one of them is the network.
 
-    With public SSH still answering, SSH leaves this device fine, so the
-    machines are unreachable for reasons of their own -- and the recovery paths
-    must go on treating that as a machine problem, which is what it is.
+    With the check host answering on the workspace port, SSH leaves this device
+    fine, so the machines are unreachable for reasons of their own -- and the
+    recovery paths must go on treating that as a machine problem, which is what
+    it is.
     """
     detector, _prober = build_stub_connectivity_detector(
         root_concurrency_group, is_internet_up=True, is_ssh_up=True, workspace_ssh_endpoints=(_WORKSPACE_ENDPOINT,)
@@ -789,6 +799,93 @@ def test_a_network_that_blocks_ssh_outright_is_still_reported(root_concurrency_g
 
     assert reading.ssh is ConnectivityFacet.OFFLINE
     assert reading.environment_block is EnvironmentBlock.SSH_BLOCKED
+
+
+def test_a_network_that_filters_the_workspace_ports_but_passes_port_22_reads_ssh_blocked(
+    root_concurrency_group: ConcurrencyGroup,
+) -> None:
+    """A gateway that accepts every non-standard port itself, while passing 22 and 443.
+
+    Public SSH answers through it, so public SSH alone reads it as the machines
+    being down and sends a start over a network that cannot carry it. The check
+    host answering on 22 but not on the workspace port can only be the network.
+    """
+    detector, prober = build_stub_connectivity_detector(
+        root_concurrency_group, is_internet_up=True, is_ssh_up=True, workspace_ssh_endpoints=(_WORKSPACE_ENDPOINT,)
+    )
+    prober.ssh_endpoints = set(PUBLIC_SSH_ENDPOINTS) | {STUB_SSH_CHECK_CONTROL_ENDPOINT}
+
+    reading = detector.probe_now()
+
+    assert reading.ssh is ConnectivityFacet.OFFLINE
+    assert reading.environment_block is EnvironmentBlock.SSH_BLOCKED
+
+
+def test_a_network_that_blocks_port_22_but_passes_the_workspace_ports_reads_online(
+    root_concurrency_group: ConcurrencyGroup,
+) -> None:
+    """An ordinary anti-tunnelling policy blocks 22 and nothing else, so the machines are what is down.
+
+    Asked on 22 alone, this network reads as blocking SSH outright, and the
+    start a dead machine needs is withheld for as long as the user stays on it.
+    """
+    detector, prober = build_stub_connectivity_detector(
+        root_concurrency_group, is_internet_up=True, is_ssh_up=True, workspace_ssh_endpoints=(_WORKSPACE_ENDPOINT,)
+    )
+    prober.ssh_endpoints = {STUB_SSH_CHECK_WORKSPACE_PORT_ENDPOINT}
+
+    reading = detector.probe_now()
+
+    assert reading.ssh is ConnectivityFacet.ONLINE
+    assert reading.environment_block is EnvironmentBlock.NONE
+
+
+def test_the_public_quorum_decides_when_the_check_host_answers_on_neither_port(
+    root_concurrency_group: ConcurrencyGroup,
+) -> None:
+    """The check host being down must not read as every user's network blocking SSH.
+
+    Public SSH answering through a network that filters the workspace ports
+    looks the same as machines that are down, so this fallback can only ever
+    read as the machines.
+    """
+    detector, prober = build_stub_connectivity_detector(
+        root_concurrency_group, is_internet_up=True, is_ssh_up=True, workspace_ssh_endpoints=(_WORKSPACE_ENDPOINT,)
+    )
+    prober.ssh_endpoints = set(PUBLIC_SSH_ENDPOINTS)
+
+    reading = detector.probe_now()
+
+    assert reading.ssh is ConnectivityFacet.ONLINE
+    assert reading.environment_block is EnvironmentBlock.NONE
+
+
+@pytest.mark.parametrize(
+    ("is_workspace_port_answering", "is_control_port_answering", "is_public_ssh_answering", "expected_tie_break"),
+    [
+        (True, True, True, SshTieBreak.NETWORK_PASSES_WORKSPACE_PORTS),
+        (True, True, False, SshTieBreak.NETWORK_PASSES_WORKSPACE_PORTS),
+        (True, False, True, SshTieBreak.NETWORK_PASSES_WORKSPACE_PORTS),
+        (True, False, False, SshTieBreak.NETWORK_PASSES_WORKSPACE_PORTS),
+        (False, True, True, SshTieBreak.NETWORK_FILTERS_WORKSPACE_PORTS),
+        (False, True, False, SshTieBreak.NETWORK_FILTERS_WORKSPACE_PORTS),
+        (False, False, True, SshTieBreak.CHECK_HOST_UNREACHABLE),
+        (False, False, False, SshTieBreak.NETWORK_BLOCKS_SSH),
+    ],
+)
+def test_the_tie_break_reads_the_most_specific_answer_first(
+    is_workspace_port_answering: bool,
+    is_control_port_answering: bool,
+    is_public_ssh_answering: bool,
+    expected_tie_break: SshTieBreak,
+) -> None:
+    tie_break = classify_ssh_tie_break(
+        is_check_host_answering_on_workspace_port=is_workspace_port_answering,
+        is_check_host_answering_on_control_port=is_control_port_answering,
+        is_public_ssh_answering=is_public_ssh_answering,
+    )
+
+    assert tie_break is expected_tie_break
 
 
 def test_only_a_bounded_sample_of_this_device_s_endpoints_is_probed(root_concurrency_group: ConcurrencyGroup) -> None:
@@ -841,7 +938,7 @@ def _build_waking_detector(
         on_first_question=_no_wake,
         is_armed=False,
         reachable_hosts=set(STUB_CONNECTIVITY_HOSTS) if is_network_up else set(),
-        ssh_endpoints=set(PUBLIC_SSH_ENDPOINTS) if is_network_up else set(),
+        ssh_endpoints=set(WORKING_SSH_ENDPOINTS) if is_network_up else set(),
     )
     detector = build_connectivity_detector_over(prober, concurrency_group)
     prober.on_first_question = lambda: detector.invalidate_after_wake(_T0)
