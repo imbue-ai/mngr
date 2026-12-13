@@ -3,16 +3,21 @@ import socket
 import struct
 from collections.abc import Callable
 from collections.abc import Iterable
+from datetime import datetime
+from datetime import timezone
 from pathlib import Path
 
 import httpx2
 import pytest
 
+from imbue.minds.bootstrap import MindsPathRole
+from imbue.minds.bootstrap import minds_dir_for_role
 from imbue.minds.desktop_client.api_socket import API_SOCKET_ENV_VAR
 from imbue.minds.desktop_client.api_socket import ApiSocketError
 from imbue.minds.desktop_client.api_socket import ApiSocketInUseError
 from imbue.minds.desktop_client.api_socket import PeerCredentials
 from imbue.minds.desktop_client.api_socket import PeerCredentialsError
+from imbue.minds.desktop_client.api_socket import canonical_api_socket_path
 from imbue.minds.desktop_client.api_socket import create_local_socket_server
 from imbue.minds.desktop_client.api_socket import fallback_api_socket_path
 from imbue.minds.desktop_client.api_socket import is_peer_allowed
@@ -21,9 +26,13 @@ from imbue.minds.desktop_client.api_socket import parse_peer_credentials
 from imbue.minds.desktop_client.api_socket import prepare_socket_path
 from imbue.minds.desktop_client.api_socket import read_peer_credentials
 from imbue.minds.desktop_client.api_socket import resolve_api_socket_location
+from imbue.minds.desktop_client.api_socket import resolve_app_socket_path
 from imbue.minds.desktop_client.api_socket import restrict_socket_file
 from imbue.minds.desktop_client.api_transport import LOCAL_TRUSTED_ENVIRON_KEY
 from imbue.minds.desktop_client.api_transport import WsgiApplication
+from imbue.minds.desktop_client.app_record import app_record_path
+from imbue.minds.desktop_client.app_record import build_app_record
+from imbue.minds.desktop_client.app_record import write_app_record
 from imbue.minds.desktop_client.testing import serve_wsgi_server_in_thread
 
 _DARWIN = "darwin"
@@ -78,6 +87,27 @@ def test_fallback_path_names_the_tier_and_qualifies_the_shared_tmp_with_the_uid(
     # /tmp is shared between users on both platforms, so the name carries the uid there.
     assert fallback_api_socket_path("dev-josh-1", _DARWIN, {}, 501) == Path("/tmp/imbue-studio-501-dev-josh-1.sock")
     assert fallback_api_socket_path("dev-josh-1", _LINUX, {}, 1000) == Path("/tmp/imbue-studio-1000-dev-josh-1.sock")
+
+
+def test_app_socket_is_the_one_the_running_apps_record_names_else_the_canonical_path(tmp_path: Path) -> None:
+    root_name = "minds-dev-josh-1"
+    state_dir = minds_dir_for_role(MindsPathRole.STATE, root_name)
+    assert resolve_app_socket_path(root_name) == canonical_api_socket_path(state_dir)
+
+    fallback_socket = tmp_path / "imbue-studio-dev-josh-1.sock"
+    write_app_record(
+        app_record_path(state_dir),
+        build_app_record(
+            tier="dev-josh-1",
+            root_name=root_name,
+            version="0.8.6",
+            socket_path=fallback_socket,
+            http_url="http://127.0.0.1:52817",
+            launch=None,
+            started_at=datetime.now(timezone.utc),
+        ),
+    )
+    assert resolve_app_socket_path(root_name) == fallback_socket
 
 
 def test_parse_peer_credentials_decodes_both_platform_layouts() -> None:

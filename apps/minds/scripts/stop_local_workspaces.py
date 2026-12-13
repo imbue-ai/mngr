@@ -9,36 +9,23 @@ The routes are the ones that question's "Quit and stop workspaces" uses.
 Exits non-zero when a workspace is still running afterwards.
 """
 
-from pathlib import Path
 from typing import Final
 
 import click
 import httpx2
 
-from imbue.minds.bootstrap import MindsPathRole
-from imbue.minds.bootstrap import minds_dir_for_role
-from imbue.minds.desktop_client.api_socket import canonical_api_socket_path
 from imbue.minds.desktop_client.api_socket import is_socket_answering
-from imbue.minds.desktop_client.app_record import app_record_path
-from imbue.minds.desktop_client.app_record import read_app_record
+from imbue.minds.desktop_client.api_socket import resolve_app_socket_path
 from imbue.minds.utils.output import write_stdout_line
 
 # Matches WORKSPACE_COMMAND_TIMEOUT_MS, the wait the app gives the same requests at an interactive quit.
 _STOP_TIMEOUT_SECONDS: Final[float] = 150.0
 
 
-def _api_socket_path(root_name: str) -> Path:
-    state_dir = minds_dir_for_role(MindsPathRole.STATE, root_name)
-    record_path = app_record_path(state_dir)
-    if record_path.exists():
-        return read_app_record(record_path).socket_path
-    return canonical_api_socket_path(state_dir)
-
-
 @click.command()
 @click.argument("root_name")
 def main(root_name: str) -> None:
-    socket_path = _api_socket_path(root_name)
+    socket_path = resolve_app_socket_path(root_name)
     if not is_socket_answering(socket_path):
         write_stdout_line(
             f"No Imbue Studio is answering at {socket_path}, so there is nothing to ask to stop workspaces."

@@ -29,7 +29,11 @@ from loguru import logger
 from pydantic import Field
 
 from imbue.imbue_common.frozen_model import FrozenModel
+from imbue.minds.bootstrap import MindsPathRole
+from imbue.minds.bootstrap import minds_dir_for_role
 from imbue.minds.desktop_client.api_transport import mark_requests_local_trusted
+from imbue.minds.desktop_client.app_record import app_record_path
+from imbue.minds.desktop_client.app_record import read_app_record
 from imbue.minds.desktop_client.ws_gateway import WebSocketAwareGateway
 from imbue.minds.errors import MindError
 
@@ -102,6 +106,15 @@ def resolve_user_runtime_directory(platform: str, environ: Mapping[str, str]) ->
     """
     runtime_dir = environ.get("TMPDIR") if platform == _DARWIN_PLATFORM else environ.get("XDG_RUNTIME_DIR")
     return Path(runtime_dir) if runtime_dir else None
+
+
+def resolve_app_socket_path(root_name: str) -> Path:
+    """Where the env's app serves its same-machine API: the socket its record names, else the canonical path."""
+    state_dir = minds_dir_for_role(MindsPathRole.STATE, root_name)
+    record_path = app_record_path(state_dir)
+    if record_path.exists():
+        return read_app_record(record_path).socket_path
+    return canonical_api_socket_path(state_dir)
 
 
 def fallback_api_socket_path(tier: str, platform: str, environ: Mapping[str, str], uid: int) -> Path:
