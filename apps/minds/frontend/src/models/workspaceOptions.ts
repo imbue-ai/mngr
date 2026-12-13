@@ -267,8 +267,8 @@ export interface MachineSharingResponse {
   region?: string | null;
   last_tunnel_login_at?: string | null;
   cert_not_after?: string | null;
-  /** Whether the share stands on an address its tier has left, so that it
-   * has to be moved before its links work again. */
+  /** Whether the share stands on an address its tier no longer serves, so
+   * that it has to be moved before its links work again. */
   needs_reshare?: boolean;
   grants: SharingGrantsDocument | null;
   /** Public origin label per share target, as the backend currently knows

@@ -321,7 +321,7 @@ def test_origins_config_rejects_an_origin_with_a_path() -> None:
     ("tier", "apex", "content_domain"),
     [
         ("staging", "imbue-staging.com", "personal-imbue-staging.com"),
-        ("production", "imbue.com", "personal-imbue.com"),
+        ("production", "imbue.com", "imbue.space"),
     ],
 )
 def test_committed_browser_tier_deploy_tomls_name_the_studio_origins(
@@ -342,7 +342,7 @@ def test_committed_browser_tier_deploy_tomls_name_the_studio_origins(
 def test_every_committed_deploy_toml_names_the_tier_content_domain() -> None:
     """Every tier stamps its own user-content apex; the dev and ci tiers share one and set no origins."""
     expected_content_domain_by_tier = {
-        "production": "personal-imbue.com",
+        "production": "imbue.space",
         "staging": "personal-imbue-staging.com",
         "dev": "personal-imbue-dev.com",
         "ci": "personal-imbue-dev.com",
@@ -352,6 +352,13 @@ def test_every_committed_deploy_toml_names_the_tier_content_domain() -> None:
         assert config.content_domain == expected_content_domain_by_tier[tier], tier
         if tier in ("dev", "ci"):
             assert config.origins is None, tier
+
+
+def test_only_production_keeps_a_legacy_content_domain() -> None:
+    """Production's shares made before imbue.space keep their addresses; no other tier has any to keep."""
+    for tier in committed_deploy_config_tiers():
+        expected = (ContentDomain("personal-imbue.com"),) if tier == "production" else ()
+        assert load_deploy_config(tier).legacy_content_domains == expected, tier
 
 
 def _origins_with_every_field() -> OriginsConfig:
@@ -465,6 +472,38 @@ def test_deploy_env_config_validates_content_domain_at_load() -> None:
         DeployEnvConfig.model_validate(raw)
     loaded = DeployEnvConfig.model_validate(tomllib.loads(_minimal_deploy_toml('content_domain = "personal.com"')))
     assert loaded.content_domain == ContentDomain("personal.com")
+    assert loaded.legacy_content_domains == ()
+
+
+def test_deploy_env_config_loads_legacy_content_domains_beside_a_different_content_domain() -> None:
+    raw = tomllib.loads(
+        _minimal_deploy_toml(
+            'content_domain = "new.example"\nlegacy_content_domains = ["old.example", "older.example"]'
+        )
+    )
+    loaded = DeployEnvConfig.model_validate(raw)
+    assert loaded.legacy_content_domains == (ContentDomain("old.example"), ContentDomain("older.example"))
+
+
+@pytest.mark.parametrize(
+    ("top_level_lines", "message"),
+    [
+        ('legacy_content_domains = ["old.example"]', "needs content_domain to be set"),
+        (
+            'content_domain = "new.example"\nlegacy_content_domains = ["old.example", "new.example"]',
+            "names the current content_domain",
+        ),
+        (
+            'content_domain = "new.example"\nlegacy_content_domains = ["Old.example"]',
+            "dot-joined lowercase DNS labels",
+        ),
+    ],
+)
+def test_deploy_env_config_rejects_legacy_content_domains_that_cannot_stand(
+    top_level_lines: str, message: str
+) -> None:
+    with pytest.raises(ValidationError, match=message):
+        DeployEnvConfig.model_validate(tomllib.loads(_minimal_deploy_toml(top_level_lines)))
 
 
 def _minimal_deploy_toml(extra_top_level_line: str) -> str:

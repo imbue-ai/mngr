@@ -25,6 +25,7 @@ from imbue.imbue_common.primitives import PositiveInt
 from imbue.imbue_common.pure import pure
 from imbue.minds.errors import AuthSandboxPoolConfigError
 from imbue.minds.errors import DeployLifecycleConfigError
+from imbue.minds.errors import LegacyContentDomainsConfigError
 from imbue.minds.errors import MalformedMngrOutputError
 from imbue.minds.errors import ManagementPlaneConfigError
 from imbue.minds.errors import OriginsConfigError
@@ -1036,9 +1037,20 @@ class DeployEnvConfig(FrozenModel):
     content_domain: ContentDomain | None = Field(
         default=None,
         description=(
-            "The apex shared-workspace hostnames live under (e.g. ``personal-imbue.com``), stamped over "
+            "The apex new shared-workspace hostnames are minted under (e.g. ``imbue.space``), stamped over "
             "the Vault ``sharing`` entry's SHARE_CONTENT_DOMAIN at deploy time so git is the source of "
             "truth. Every committed tier sets it; None leaves the Vault value standing."
+        ),
+    )
+    legacy_content_domains: tuple[ContentDomain, ...] = Field(
+        default=(),
+        description=(
+            "Former content domains (e.g. ``personal-imbue.com``) whose shares keep working: a share that "
+            "is still on keeps the address it has under one, and the connector keeps that domain's relay "
+            "DNS records and certificate renewals going. New shares, and a share turned off and on again, "
+            "are minted under ``content_domain``. Pushed as SHARE_LEGACY_CONTENT_DOMAINS at deploy time. "
+            "Without an entry here, a share on a former domain is moved to the current one the next time "
+            "its owner opens its share panel, which breaks every link to it."
         ),
     )
     secrets: DeploySecretsConfig = Field(
@@ -1151,6 +1163,18 @@ class DeployEnvConfig(FrozenModel):
             "apps/minds/docs/deploy/reference/management-plane.md)."
         ),
     )
+
+    @model_validator(mode="after")
+    def _check_legacy_content_domains_stand_beside_a_different_content_domain(self) -> "DeployEnvConfig":
+        if not self.legacy_content_domains:
+            return self
+        if self.content_domain is None:
+            raise LegacyContentDomainsConfigError("legacy_content_domains needs content_domain to be set")
+        if self.content_domain in self.legacy_content_domains:
+            raise LegacyContentDomainsConfigError(
+                f"legacy_content_domains names the current content_domain {self.content_domain!r}"
+            )
+        return self
 
 
 def parse_agents_from_mngr_output(stdout: str) -> list[dict[str, object]]:

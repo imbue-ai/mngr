@@ -2792,7 +2792,7 @@
             "title": "Media Port"
           },
           "needs_reshare": {
-            "description": "Whether the share is active on a content domain the tier moved away from",
+            "description": "Whether the share is active on a content domain the tier no longer serves",
             "title": "Needs Reshare",
             "type": "boolean"
           },

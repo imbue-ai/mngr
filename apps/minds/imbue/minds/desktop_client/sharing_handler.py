@@ -1426,7 +1426,8 @@ def _create_share(
 
     The share create is where the connector mints the domain -- a fresh one
     for a first share, the stored one for a re-share, or a new one when the
-    stored domain sits on a content domain the tier moved away from.
+    stored domain sits on a content domain the tier no longer serves, or the
+    share was turned off under one of the tier's legacy content domains.
     """
     try:
         share = cli.create_share(
@@ -1716,7 +1717,7 @@ def get_sharing(
     share materials, one grants push is the only connector call, and it answers
     the share, the invitation outcomes, and the grantees' identities (spec P7:
     every load pushes). A share the connector flags ``needs_reshare`` (active on
-    a content domain the tier moved away from) is repaired here, on the read,
+    a content domain the tier no longer serves) is repaired here, on the read,
     so opening the share panel is what moves it; that read raises
     :class:`SharingError` when the move fails. ``publication_unknown_reason``
     is set when the share could not be told apart from no share (see
@@ -1754,8 +1755,8 @@ def get_sharing(
         # CLEANUP: this command goes once SECURITY_FLOOR_VERSION reaches the first template release that serves
         # the workspace routes (phase 4, P4-D14). The app's own page reads a workspace that serves them itself
         # (frontend/src/platform/workspace/sharingOperations.ts), and asks this read only for a workspace on an
-        # older template, or to move a share off an address its tier has left; a caller with the app's API
-        # token asks it for any workspace.
+        # older template, or to move a share off an address its tier no longer serves; a caller with the
+        # app's API token asks it for any workspace.
         try:
             probe = (
                 share_state_read_back

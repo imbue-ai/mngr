@@ -212,7 +212,7 @@ test-minds-js:
 # these onto the VPS; see apps/share_relay/README.md.
 # RELAY_ID comes from `just register-share-relay`
 # (or `minds-admin relays list`); CONTENT_DOMAIN is the env's content
-# apex (personal-imbue.com / personal-imbue-staging.com / personal-imbue-dev.com,
+# apex (imbue.space / personal-imbue-staging.com / personal-imbue-dev.com,
 # the tier deploy.toml's content_domain); PLUGIN_AUTH_URL is
 # the connector's /frps/auth endpoint for that env, WITHOUT any secret. The
 # plugin secret is read from FRPS_AUTH_SECRET in the environment

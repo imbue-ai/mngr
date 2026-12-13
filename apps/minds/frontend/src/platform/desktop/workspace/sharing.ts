@@ -40,7 +40,7 @@ export function createDesktopSharing(
       routeOrOlderPath(routes, subject.workspaceId, "sharing.read", {
         route: async () => {
           const result = await shared.read(subject);
-          // A share left on an address its tier has moved away from is moved
+          // A share left on an address its tier no longer serves is moved
           // by the backend, which writes the new share materials over SSH.
           return result.ok && result.body.needs_reshare === true
             ? readThroughBackend(subject.workspaceId)

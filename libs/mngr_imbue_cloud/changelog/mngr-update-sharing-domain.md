@@ -1,0 +1,1 @@
+The description of a share's `needs_reshare` field says what the connector now reports: the share is active on a content domain the tier no longer serves. A share that keeps its address under one of the tier's legacy content domains is not flagged.

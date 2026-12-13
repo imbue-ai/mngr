@@ -410,7 +410,7 @@ class ShareInfo(WireModel):
     needs_reshare: bool = Field(
         default=False,
         description=(
-            "True while the share is active on a content domain the tier has moved away from: the "
+            "True while the share is active on a content domain the tier no longer serves: the "
             "next re-share moves it to a fresh domain on the current apex. False from a connector "
             "that predates the field."
         ),

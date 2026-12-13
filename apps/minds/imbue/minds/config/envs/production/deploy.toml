@@ -11,7 +11,17 @@ vault_path_prefix = "secrets/minds/production"
 cloudflare_domain = "imbueminds.com"
 # The user-content apex shared workspaces are served under, stamped over the
 # Vault sharing entry's SHARE_CONTENT_DOMAIN at deploy time.
-content_domain = "personal-imbue.com"
+content_domain = "imbue.space"
+# The apex shares were served under before imbue.space. A share made there
+# that is still on keeps its address, so the links people hold keep working;
+# a new share, or one turned off and on again, lands on content_domain.
+# CLEANUP: remove this entry once no active share is left under it
+#   SELECT count(*) FROM shares WHERE state <> 'inactive'
+#     AND workspace_domain LIKE '%.personal-imbue.com';
+# then delete the zone's per-region wildcard and relay record sets. Removing
+# it earlier moves each remaining share to imbue.space the next time its
+# owner opens its share panel, which breaks every link to it.
+legacy_content_domains = ["personal-imbue.com"]
 
 # Every service named here must exist as `.minds/template/<service>.sh`
 # (the schema) AND have a corresponding Vault entry at
@@ -245,7 +255,7 @@ minimum_desktop_version = "0.11.0"
 # accounts surface and the web chrome are Modal custom domains on the
 # connector, sharing one browser session via a cookie scoped to the apex.
 # The apex is first-party only -- untrusted workspace content lives on the
-# separate content domain (personal-imbue.com); policy: user content never
+# separate content domain (imbue.space); policy: user content never
 # gets an imbue.com hostname. Every host named here must be registered and
 # verified in the minds-production Modal workspace (dashboard -> Domains)
 # BEFORE deploying with this block, or the deploy fails. The legacy chrome

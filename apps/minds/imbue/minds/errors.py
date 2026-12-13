@@ -271,6 +271,16 @@ class ContentDomainError(MindError, ValueError):
     ...
 
 
+class LegacyContentDomainsConfigError(MindError, ValueError):
+    """Raised when a deploy.toml ``legacy_content_domains`` cannot stand beside its ``content_domain``.
+
+    Subclasses ``ValueError`` so pydantic treats it as a validation failure
+    when raised inside a model validator.
+    """
+
+    ...
+
+
 class ManagementPlaneConfigError(MindError, ValueError):
     """Raised when a deploy.toml ``[management_plane]`` table is invalid.
 

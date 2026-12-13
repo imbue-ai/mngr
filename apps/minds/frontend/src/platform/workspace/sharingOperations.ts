@@ -822,8 +822,8 @@ export function createSharingOperations(
     return answered({
       ...document,
       publication_unknown_reason: publication.unknownReason,
-      // The share stands on an address its tier has left. Moving it writes
-      // the workspace's share materials, which only some platforms can.
+      // The share stands on an address its tier no longer serves. Moving it
+      // writes the workspace's share materials, which only some platforms can.
       ...(share?.needs_reshare === true ? { needs_reshare: true } : {}),
     });
   };
