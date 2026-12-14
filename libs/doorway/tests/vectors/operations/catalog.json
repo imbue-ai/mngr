@@ -3326,7 +3326,7 @@
                   },
                   {
                     "name": "granola-mcp-read-all",
-                    "description": "Run any read-only Granola MCP tool (list and read meeting notes, transcripts, shared-screen screenshots and folders, ask questions about meetings, see the connected account) plus the MCP session handshake.",
+                    "description": "Run any read-only Granola MCP tool (list, search and read meeting notes, transcripts, shared-screen screenshots and folders, ask questions about meetings, see the connected account) plus the MCP session handshake.",
                     "is_implicit": false
                   },
                   {
@@ -3336,12 +3336,12 @@
                   },
                   {
                     "name": "granola-mcp-read-meetings",
-                    "description": "View meeting notes: list meetings, read their notes and AI summaries, see screenshots of content shared during meetings, and ask questions about past meetings.",
+                    "description": "View meeting notes: list and search meetings, read their notes and AI summaries, see screenshots of content shared during meetings, and ask questions about past meetings.",
                     "is_implicit": false
                   },
                   {
                     "name": "granola-mcp-read-transcripts",
-                    "description": "Read the raw transcript of a meeting (paid plans only).",
+                    "description": "Read the raw transcript of a meeting and search what was said across meeting transcripts (paid plans only).",
                     "is_implicit": false
                   },
                   {

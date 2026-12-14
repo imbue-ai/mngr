@@ -201,10 +201,10 @@ PERMISSIONS_CONFIG_FILENAME: Final[str] = "permissions.json"
 # is how a sign-in to GitHub through the app is run
 # (:meth:`Latchkey.auth_browser_github_app`); an older CLI refuses the option,
 # and with it the sign-in. Nothing this package runs as a command needs
-# 3.33.1: the floor is there because the doorway (``libs/doorway``) loads that
+# 3.33.2: the floor is there because the doorway (``libs/doorway``) loads that
 # release as a library, and one computer is not left running two releases of
 # latchkey.
-LATCHKEY_MIN_VERSION: Final[str] = "3.33.1"
+LATCHKEY_MIN_VERSION: Final[str] = "3.33.2"
 
 # Fixed port at which every containerized/VM/VPS agent reaches the Latchkey
 # gateway. A desktop-gateway agent sees it on its own 127.0.0.1 (a per-agent
