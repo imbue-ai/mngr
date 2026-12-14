@@ -6,6 +6,11 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+## [minds-v0.11.6] - 2026-12-13
+
+Imbue Studio 0.11.6 is a patch release over 0.11.5. Creating a workspace from the web client is about three times faster, about 20 seconds from Create to the workspace's first page, and the creating page shows a checklist of its steps. The cover over a new workspace lowers as soon as its first page is on screen. Agents you invite to a workspace can have their access edited afterwards: the Sharing page lists each agent with what it reaches, adds or removes its apps without a new invite, and lists and cancels unused invites; an invite's code is valid for 24 hours, and an agent's join is signed by its own key. A network that blocks the workspace ports is now recognized even when it passes port 22. The bundled latchkey moves to 3.33.1.
+Workspace changes in this release: https://github.com/imbue-ai/default-workspace-template/blob/minds-v0.11.6/CHANGELOG.md
+
 ### Added
 
 - Added: Invited agents' access is editable: the "Full workspace" Sharing page lists each agent with what it reaches and can add or remove its apps without a new invite, an app's Sharing page can remove an agent from that app alone, and unused invites are listed with who created them, their expiry and a Cancel. Needs a workspace on a template with the matching default-workspace-template change.
