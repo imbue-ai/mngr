@@ -3937,7 +3937,7 @@
     },
     "/account/plan": {
       "post": {
-        "description": "Switch the caller's plan, resetting their entitlements to the plan's defaults.\n\nRe-selecting the current plan is a no-op (so idempotent client retries\nnever wipe operator-granted bumps). Switching to 'ally' requires a\n*verified*, paid-listed email -- eligibility is domain ownership, so an\nunverified email may never satisfy it. The signup-code waitlist's guest\nplan is never a target, and while the signup-code waitlist is on a guest\ncannot switch at all: only a signup code or an operator lifts an account\noff it.",
+        "description": "Switch the caller's plan, resetting their entitlements to the plan's defaults.\n\nRe-selecting the current plan is a no-op (so idempotent client retries\nnever wipe operator-granted bumps). Switching to 'ally' requires a\n*verified*, paid-listed email -- eligibility is domain ownership, so an\nunverified email may never satisfy it. The signup-code waitlist's guest\nplan is never a target, and while the signup-code waitlist is on a guest\ncannot switch at all: only a signup code or an operator lifts an account\noff it. With it off, a guest may switch once the referral waitlist gate\npasses it; one the gate refuses is answered as any guest is.",
         "operationId": "set_account_plan",
         "requestBody": {
           "content": {

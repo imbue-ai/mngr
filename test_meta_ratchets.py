@@ -381,6 +381,7 @@ _WORDMARK_COPIES: tuple[Path, ...] = (
     Path("apps/minds/electron/assets/studio-wordmark.svg"),
     Path("apps/minds/electron/intro-letters.js"),
     Path("apps/remote_service_connector/frontend/src/components.ts"),
+    Path("apps/remote_service_connector/frontend/src/journey/studioLetters.ts"),
     Path("libs/mngr_imbue_cloud/imbue/mngr_imbue_cloud/cli/auth.py"),
 )
 # A path's outline, in any of the forms the copies write it: an SVG `d`

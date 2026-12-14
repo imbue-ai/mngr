@@ -58,8 +58,9 @@ interface AccountCardAttrs {
   account: UiAccountEntry;
 }
 
-// Shared plan copy (mirrors the hosted signup page's plan selector -- keep in
-// sync with SIGNUP_PLANS in apps/remote_service_connector/frontend/src/plans.ts).
+// Plan copy. The explorer line's data-sharing sentence is the analytics consent
+// the hosted sign-up's plan step shows (CONTRIBUTOR_CONSENT_COPY in
+// apps/remote_service_connector/frontend/src/journey/plans.ts): keep them alike.
 const PLAN_DESCRIPTION_BY_NAME: Record<string, string> = {
   explorer:
     "2 free cloud workspaces. You agree to share product data from those workspaces with Imbue " +

@@ -3,8 +3,8 @@
 The app's web-login flow hands the user to the tier's hosted accounts page in
 the system browser, and a share link is opened by whoever received it. Both
 are driven here in a headless Chromium the suite launches itself, with the
-ids the hosted sign-in page carries (``AuthPage.ts`` in the connector's
-frontend). Playwright finds that Chromium under the home directory it was
+ids the hosted sign-in page carries (``journey/SignInPage.ts`` in the
+connector's frontend). Playwright finds that Chromium under the home directory it was
 installed to, which is why the browsers directory is resolved explicitly
 rather than left to the (test-redirected) ``HOME``.
 """
@@ -28,13 +28,16 @@ from imbue.minds.smoke_tests.primitives import SmokeConfigError
 PLAYWRIGHT_BROWSERS_PATH_ENV_VAR: Final[str] = "PLAYWRIGHT_BROWSERS_PATH"
 _DARWIN_PLATFORM_NAME: Final[str] = "darwin"
 
-# The hosted sign-in page (``AuthPage.ts``): the credentials form, the
-# "Continue as <email>" interstitial an existing session is offered, and the
-# reveal link a Google-enabled tier hides the form behind.
+# The hosted sign-in page (``journey/SignInPage.ts``): the credentials form and
+# the "Continue as <email>" interstitial an existing session is offered.
 _EMAIL_FIELD: Final[str] = "#email"
 _PASSWORD_FIELD: Final[str] = "#password"
 _SUBMIT_BUTTON: Final[str] = "#auth-submit-btn"
 _CONTINUE_AS_BUTTON: Final[str] = "#continue-as-btn"
+# CLEANUP: drop this button and its handling in complete_hosted_login once every
+# tier the smoke runs against has had a services deploy carrying the sign-up
+# journey: only the old sign-in page (AuthPage.ts) hid the form behind it on a
+# Google-enabled tier.
 _REVEAL_FORM_BUTTON: Final[str] = "#reveal-email-form-btn"
 _ANY_LOGIN_CONTROL: Final[str] = f"{_SUBMIT_BUTTON}, {_CONTINUE_AS_BUTTON}, {_REVEAL_FORM_BUTTON}"
 _LOGIN_PAGE_TIMEOUT_MS: Final[float] = 60_000.0
@@ -80,8 +83,8 @@ def complete_hosted_login(page: Page, credentials: SmokeAccountCredentials) -> N
     """Sign in on the hosted accounts page ``page`` is showing, whichever of its forms it offers.
 
     A browser already holding a session is offered "Continue as"; one without
-    is shown the credentials form (behind a reveal link on a tier that leads
-    with Google). Returns once the submit has been pressed; what the page
+    is shown the credentials form (behind a reveal link on the old page, on a
+    tier that leads with Google). Returns once the submit has been pressed; what the page
     navigates to next is the caller's to wait for.
     """
     page.wait_for_selector(_ANY_LOGIN_CONTROL, state="visible", timeout=_LOGIN_PAGE_TIMEOUT_MS)

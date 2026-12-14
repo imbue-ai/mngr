@@ -912,7 +912,7 @@ class SignupCodeCreated(WireModel):
 
     id: str = Field(description="The row id")
     code: SecretStr = Field(description="The plaintext code; shown once, never stored")
-    invite_url: str = Field(description="The invite link to email: <accounts origin>/invite/<code>")
+    invite_url: str = Field(description="The signup code's link to email: <accounts origin>/invite/<code>")
     email: str = Field(description="The address the code was issued to (lowercased)")
     plan_name: str | None = Field(default=None, description="Plan pinned for redemption, if any")
     expires_at: str | None = Field(default=None, description="When it stops redeeming; None never expires")
