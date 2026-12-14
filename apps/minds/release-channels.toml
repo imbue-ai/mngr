@@ -176,13 +176,13 @@ template_ref = "minds-v0.11.5"
 # template tag that names that version: the publish refuses the other order.
 
 [doorway_channels.stable]
-version = "0.1.3"
+version = "0.1.4"
 
 [doorway_channels.beta]
-version = "0.1.3"
+version = "0.1.4"
 
 [doorway_channels.alpha]
-version = "0.1.3"
+version = "0.1.4"
 
 [doorway_packages."0.1.0"]
 amd64 = "f9193e1d2c6848309e1adf868e0d2e09a93b8a54fc13e24301d44cd03410a8c6"
@@ -199,3 +199,7 @@ arm64 = "8d0fc9a657bbd11f76177dd20c4c0b1ec00cb5061969834febe843ee90839acd"
 [doorway_packages."0.1.3"]
 amd64 = "74b435d229873306c38e866c4f32e5f69ac601b8dae4fbfb80af1d4314b23d42"
 arm64 = "08ad9de2a4896ce13f18d50ffc100aae38e98f5a1aabd23fc6ec42ea2ba1f514"
+
+[doorway_packages."0.1.4"]
+amd64 = "9539ef91e764129e9d5b3c7b9f3fca300c1d88fa7cbf63db25a7d5494015ca17"
+arm64 = "9c2cf3403678b17edc64168a7055494b1448aec7d6814e033b8881d365837b34"
