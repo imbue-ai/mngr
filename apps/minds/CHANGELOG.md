@@ -6,6 +6,11 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+## [minds-v0.11.7] - 2026-12-14
+
+Imbue Studio 0.11.7 is a patch release over 0.11.6. A workspace's Color setting has a color picker, and color swatches keep a visible outline in dark mode. Signing up for an Imbue account on the web follows a new journey: a start screen, a plan step and an account step, then a download page that fits the device you are on. The share panel refuses a whole-domain grant at about 900 more domains where anyone can get an address, such as free email providers and private relay services. The bundled latchkey moves to 3.33.2, which fixes the browser sign-in to Linear.
+Workspace changes in this release: https://github.com/imbue-ai/default-workspace-template/blob/minds-v0.11.7/CHANGELOG.md
+
 ### Added
 
 - Added: A workspace's Color setting has a color picker (saturation square and hue bar) that opens when the hex field is focused; Enter saves a typed value and Escape closes without saving.
@@ -14,8 +19,9 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 - Changed: The share panel refuses a whole-domain grant at about 900 more domains where anyone can get an address: free email providers worldwide and private relay and alias services, including Apple Hide My Email (`privaterelay.appleid.com`, `private.icloud.com`), `duck.com` and `passmail.net`. A grant already saved at one of them no longer lists the workspace to the people it alone names.
 - Changed: The ops doc's "Share relays" section gives a four-step procedure for adding a relay to a region that keeps it out of DNS (beyond about a minute after registration) until workspaces have tunnelled to it, and the services runbook covers the ping cache's memory of rejected logins (its delay after an un-suspension, its environment variable and log counts).
-- Changed: `deploy.toml`'s `[waitlist]` block is renamed `[ff_signup_code_waitlist]` (the old name is refused), and a new `[ff_referral_waitlist]` block holds the referral waitlist flag and its `countries_allowlisted` (on in production and staging, off in dev and ci); no connector route applies the gate yet.
+- Changed: `deploy.toml`'s `[waitlist]` block is renamed `[ff_signup_code_waitlist]` (the old name is refused), and a new `[ff_referral_waitlist]` block holds the referral waitlist flag and its `countries_allowlisted` (on in production and staging, off in dev and ci).
 - Changed: The bundled latchkey moves to 3.33.2, fixing browser sign-in to Linear and streaming request bodies to `curl`; `release-channels.toml` promotes doorway 0.1.4 (same latchkey) on all three channels.
+- Changed: The hosted sign-up pages follow a new journey (a start screen, a plan step and an account step), and a full sign-up ends on `/downloads`; the deployment tests walk the new steps. The referral waitlist starts on production and staging with the first services deploy that carries these pages, and `docs/deploy/next_deploy.md` lists what that deploy must check.
 
 ### Fixed
 
