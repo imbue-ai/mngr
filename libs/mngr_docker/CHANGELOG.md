@@ -6,6 +6,8 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+## [v0.2.0] - 2026-12-14
+
 ### Added
 
 - Added: The docker provider publishes ports declared with `mngr create --publish`, recording them as `host.published_endpoints` and replaying them on snapshot restore (published-ports contract).

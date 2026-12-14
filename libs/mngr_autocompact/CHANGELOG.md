@@ -6,6 +6,8 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+## [v0.2.0] - 2026-12-14
+
 ### Added
 
 - Added: `compact_stale_agents_by_name` and `get_compaction_agents` take an optional `provider_names` that limits discovery to those providers, skipping the full discovery-event-log replay.

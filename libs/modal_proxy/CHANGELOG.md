@@ -6,6 +6,8 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+## [v0.3.0] - 2026-12-14
+
 ### Added
 
 - Added: `VolumeInterface.get_created_at()` returns a volume's creation time (known for `volume_list` results, `None` for `volume_from_name` handles).

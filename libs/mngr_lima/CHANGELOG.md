@@ -6,6 +6,8 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+## [v0.3.0] - 2026-12-14
+
 ### Added
 
 - Added: The lima provider forwards ports declared with `mngr create --publish`, recording their loopback endpoints and keeping the rules across stop/start/resize (published-ports contract).

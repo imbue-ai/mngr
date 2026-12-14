@@ -6,6 +6,8 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+## [v0.4.0] - 2026-12-14
+
 ## [v0.3.1] - 2026-10-28
 
 ## [v0.3.0] - 2026-10-22

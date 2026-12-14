@@ -6,6 +6,8 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+## [v0.1.23] - 2026-12-14
+
 ### Added
 
 - Added: `thread_utils.get_frame_code_name` and `get_frame_stack_code_names` return a frame's (or its whole stack's) `module.qualname` with no file paths or locals, safe to log.

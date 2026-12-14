@@ -6,6 +6,8 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+## [v0.4.0] - 2026-12-14
+
 ### Added
 
 - Added: The Modal provider publishes TCP ports declared with `mngr create --publish` as sandbox tunnels, reported as `host.published_endpoints` (UDP and port 22 refused).

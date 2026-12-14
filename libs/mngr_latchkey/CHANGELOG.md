@@ -6,6 +6,8 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+## [v0.3.0] - 2026-12-14
+
 ### Added
 
 - Added: `minds-workspaces-account-settings` verb in the workspace-permissions catalog, a target-scoped PUT on `/account-settings/keybindings` that lets a workspace save keybindings to its owning account once approved.

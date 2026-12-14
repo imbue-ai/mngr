@@ -6,6 +6,8 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+## [v0.4.0] - 2026-12-14
+
 ### Added
 
 - Added: Claude agents' Stop hook records each in-flight background task from the Stop payload's `background_tasks` under `background_tasks/`, with its `kind` and claude's own `native_type`, so they report `RUNNING_BACKGROUND` until that work wakes them; records carry no deadline and a restart drops them. Agents created before this change write under `leases/`, which mngr does not read, so they never report `RUNNING_BACKGROUND`.

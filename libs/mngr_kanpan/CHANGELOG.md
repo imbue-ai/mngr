@@ -6,6 +6,8 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+## [v0.4.0] - 2026-12-14
+
 ### Added
 
 - Added: The `PRS` column also lists PRs from repositories an agent checked out inside its work dir, grouped per repo (e.g. `+PR · default-workspace-template #970, #989`), each linked and state-colored; new `nested_repo_globs` setting (default `[".external_worktrees/*"]`, `[]` disables), local agents only, and `--format json` `additional_prs` entries gain `repo`.

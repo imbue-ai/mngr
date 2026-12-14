@@ -6,6 +6,8 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+## [v0.4.0] - 2026-12-14
+
 ### Added
 
 - Added: opencode agents record `turn_end`: `COMPLETED` on a final reply, `FAILED` on an opencode error, `INTERRUPTED` on an abort or a declined permission/question; existing agents need `mngr c <name> --reuse --update`.

@@ -6,6 +6,8 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+## [v0.3.0] - 2026-12-14
+
 ### Changed
 
 - Changed: Full verification counts `RUNNING_BACKGROUND` as still running rather than a failed run.

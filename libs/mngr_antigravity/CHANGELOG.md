@@ -6,6 +6,8 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+## [v0.3.0] - 2026-12-14
+
 ### Added
 
 - Added: An antigravity agent whose turn ended while agy still runs a background task or subagent reads `RUNNING_BACKGROUND`, from records its statusLine command writes (`agy-task-<n>`, `agy-subagent-<n>`); existing agents need `mngr c <name> --reuse --update`.

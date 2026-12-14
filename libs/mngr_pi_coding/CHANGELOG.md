@@ -6,6 +6,8 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+## [v0.3.0] - 2026-12-14
+
 ### Added
 
 - Added: The pi lifecycle extension streams pi's in-progress assistant message to `$MNGR_AGENT_STATE_DIR/pi_reply_draft` (updated from pi's `message_update` events, cleared when the turn ends or a new session starts), so Imbue Studio can show a pi reply while it is being written.

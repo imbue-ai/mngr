@@ -6,6 +6,8 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+## [v0.3.0] - 2026-12-14
+
 ### Added
 
 - Added: Codex common-transcript agent steps carry `extra.harness_session_id` and `extra.harness_turn_id`, joinable to an LLM proxy's per-request log.

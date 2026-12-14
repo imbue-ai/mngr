@@ -6,6 +6,8 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+## [v0.3.0] - 2026-12-14
+
 ### Added
 
 - Added: 502/503/504 responses the proxy generates itself carry `X-Mngr-Forward-Reason` (the cause) and `X-Mngr-Forward-Request-Sent` (`no` only when the request never reached the backend).

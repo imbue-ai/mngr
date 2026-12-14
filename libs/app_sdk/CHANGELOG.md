@@ -6,6 +6,8 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+## [v0.1.0] - 2026-12-14
+
 ### Added
 
 - Added: New library `imbue-app-sdk` (`imbue.app_sdk`) for Imbue Studio workspace apps, moved from the default workspace template: the request guard and identity-header rules, route helpers, the OpenAPI document built from an app's routes, and test assertions (`imbue.app_sdk.app_testing`, `testing` extra). Depends only on `flask` and `pydantic`.

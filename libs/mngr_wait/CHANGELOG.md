@@ -6,6 +6,8 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+## [v0.3.0] - 2026-12-14
+
 ### Changed
 
 - Changed: `mngr wait <agent>` with no states waits through `RUNNING_BACKGROUND` until nothing but the user will move the agent.

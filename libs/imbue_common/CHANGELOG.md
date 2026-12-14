@@ -6,6 +6,8 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+## [v0.1.23] - 2026-12-14
+
 ### Added
 
 - Added: `testing.assert_model_is_frozen`, which asserts a pydantic model is declared frozen.

@@ -6,6 +6,8 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+## [v0.3.0] - 2026-12-14
+
 ### Changed
 
 - Changed: `mngr notify` also notifies when an agent goes from `RUNNING_BACKGROUND` to `WAITING`.

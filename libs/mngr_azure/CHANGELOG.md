@@ -6,6 +6,8 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+## [v0.3.0] - 2026-12-14
+
 ### Added
 
 - Added: `mngr azure prepare` opens the config's `firewall_published_ports` on the NSG; a `create --publish` must name only listed ports (published-ports contract).

@@ -6,6 +6,8 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+## [v0.3.0] - 2026-12-14
+
 ### Added
 
 - Added: `mngr gcp prepare` creates a published-ports firewall rule for the config's `firewall_published_ports` (removed by `cleanup`); a `create --publish` must name only listed ports.
