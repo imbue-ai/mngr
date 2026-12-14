@@ -74,7 +74,13 @@ The workspace admits only its owner there, and the desktop leaves the row out of
 A coding agent running outside the workspace can be invited in the way a person is.
 Each Sharing page's "Invite an agent" section mints a one-time code (publishing the workspace first when it is not published) and shows the instruction block to paste to the agent; the agent installs the helper the workspace serves, joins with the code, and from then on works through the workspace's share gateway, orienting itself from a primer and skills index the workspace renders live.
 An agent granted the whole workspace runs commands and reads and writes files there with exactly the workspace's access; one granted named apps reaches those apps alone.
-Agents are a grant kind of their own, kept inside the workspace beside the human grants; the same section lists them and revokes them.
+A code is valid for twenty-four hours and works once; the section lists the invites not used yet, each with what it reaches, who created it and when it expires, and cancels one.
+An agent that joins with a second invite, from the computer it joined on before, keeps what it had and gains what the invite gives: two sets of apps become both, and the whole workspace stays the whole workspace.
+Agents are a grant kind of their own, kept inside the workspace beside the human grants.
+The "Full workspace" page lists every agent with what it reaches and removes any agent's access; for an agent with named apps it also adds and removes apps in place, and the agent needs no new invite (removing its last app removes it).
+An app's page lists the agents that reach the app, with "Remove from this app" for those named for it, and shows an agent with the whole workspace as that, with no control there.
+Giving an agent the whole workspace is done by inviting it to the whole workspace, never by editing it.
+A workspace names what its agent access can do in its list of agents, and a page offers changing an agent's apps, the list of unused invites, and cancelling one only for a workspace that names them: one on an older template lists, invites and removes, as before.
 The design is `specs/studio-agent-access/spec.md`; the gateway side is documented in the default-workspace-template's `system/services/share_gateway/README.md`.
 
 ## Workspace sharing

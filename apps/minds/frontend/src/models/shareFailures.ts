@@ -34,13 +34,17 @@ export type SharingOperation =
   | "agents_load"
   | "agent_invite"
   | "agent_revoke"
+  | "agent_edit"
+  | "agent_invites_load"
+  | "agent_invite_cancel"
   | "shares_load"
   | "share_remove";
 
 /** The button that reads again after a failed read; none for a write. */
 function rereadRemedies(operation: SharingOperation): readonly ShareRemedy[] {
   if (operation === "load" || operation === "shares_load") return ["retry"];
-  if (operation === "agents_load") return ["reload_visiting_agents"];
+  if (operation === "agents_load" || operation === "agent_invites_load")
+    return ["reload_visiting_agents"];
   return [];
 }
 
@@ -52,7 +56,10 @@ function isAgentOperation(operation: SharingOperation): boolean {
   return (
     operation === "agents_load" ||
     operation === "agent_invite" ||
-    operation === "agent_revoke"
+    operation === "agent_revoke" ||
+    operation === "agent_edit" ||
+    operation === "agent_invites_load" ||
+    operation === "agent_invite_cancel"
   );
 }
 
@@ -338,6 +345,12 @@ function wordingForReason(
       };
     case "AGENT_INVITE_REFUSED":
       return { message: "Agents can't be invited to this app." };
+    case "AGENT_EDIT_REFUSED":
+      return {
+        message:
+          "The workspace didn't accept this change to the agent's access. " +
+          "Its access may have changed since this page was loaded.",
+      };
     case "SHARE_NOT_SET_UP":
       return {
         message:
@@ -418,7 +431,25 @@ function fallbackWording(
       };
     case "agent_revoke":
       return {
-        message: fallbackErrorSentence("Couldn't revoke this agent's access"),
+        message: fallbackErrorSentence("Couldn't remove this agent's access"),
+        isBugReportOffered: true,
+      };
+    case "agent_edit":
+      return {
+        message: fallbackErrorSentence("Couldn't change this agent's access"),
+        isBugReportOffered: true,
+      };
+    case "agent_invites_load":
+      return {
+        message: fallbackErrorSentence(
+          "Couldn't load the invitations that haven't been used yet",
+        ),
+        remedies: ["reload_visiting_agents"],
+        isBugReportOffered: true,
+      };
+    case "agent_invite_cancel":
+      return {
+        message: fallbackErrorSentence("Couldn't cancel this invitation"),
         isBugReportOffered: true,
       };
     case "shares_load":

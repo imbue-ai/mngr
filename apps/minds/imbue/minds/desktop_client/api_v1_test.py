@@ -9242,7 +9242,8 @@ def test_visiting_agents_list_runs_the_workspaces_cli_and_reports_its_agents(tmp
                 "expires_at": None,
                 "last_seen_at": None,
             }
-        ]
+        ],
+        "operations": [],
     }
     assert _agent_access_exec_commands(caller) == ["uv run --no-sync agent-access list --json"]
 
@@ -9400,6 +9401,130 @@ def test_visiting_agents_revoke_runs_the_cli_as_the_owner_and_maps_an_unknown_ag
     malformed = client.delete(f"/api/v1/workspace-sharing/{agent_id}/agents/--json", headers=_auth_header())
     assert malformed.status_code == 400
     assert len(_agent_access_exec_commands(caller)) == 2
+
+
+def test_visiting_agents_list_passes_on_the_operations_the_workspace_names_and_none_for_an_older_one(
+    tmp_path: Path,
+) -> None:
+    agent_id = AgentId()
+    caller = _visiting_agents_caller(
+        tmp_path,
+        is_share_env_present=True,
+        agent_access_answer=json.dumps(
+            {"agents": [], "operations": ["grants.apps.write", "invites.read", "invites.cancel", "a.later.one", 7]}
+        ),
+    )
+    client = _visiting_agents_client(tmp_path, agent_id, caller)
+
+    named = client.get(f"/api/v1/workspace-sharing/{agent_id}/agents", headers=_auth_header())
+
+    assert named.status_code == 200, named.data
+    assert json.loads(named.data) == {
+        "agents": [],
+        "operations": ["grants.apps.write", "invites.read", "invites.cancel", "a.later.one"],
+    }
+    # A template from before the list names nothing, so nothing beyond invite, list and revoke is offered.
+    caller.agent_access_answer = json.dumps({"agents": []})
+    older = client.get(f"/api/v1/workspace-sharing/{agent_id}/agents", headers=_auth_header())
+    assert json.loads(older.data) == {"agents": [], "operations": []}
+
+
+def test_visiting_agent_edit_runs_the_cli_as_the_owner_and_answers_the_grant_as_it_stands(tmp_path: Path) -> None:
+    agent_id = AgentId()
+    visiting_id = "va-" + "1" * 32
+    edited_grant = {
+        "agent_id": visiting_id,
+        "name": "Ada Codex",
+        "fingerprint": "SHA256:def",
+        "scope": ["chat", "files"],
+        "granter": "user:owner",
+        "created_at": "2026-10-16T09:00:00+00:00",
+        "expires_at": None,
+        "last_seen_at": None,
+    }
+    caller = _visiting_agents_caller(
+        tmp_path, is_share_env_present=True, agent_access_answer=json.dumps({"agent": edited_grant, "revoked": None})
+    )
+    client = _visiting_agents_client(tmp_path, agent_id, caller)
+    route = f"/api/v1/workspace-sharing/{agent_id}/agents/{visiting_id}"
+
+    added = client.patch(route, headers=_auth_header(), json={"add_apps": ["files"], "remove_apps": ["notes", "web"]})
+
+    assert added.status_code == 200, added.data
+    assert json.loads(added.data) == {"agent": edited_grant, "revoked": None}
+    assert _agent_access_exec_commands(caller) == [
+        f"uv run --no-sync agent-access edit {visiting_id} --editor user:33333333-3333-3333-3333-333333333333 "
+        "--owner --add-apps files --remove-apps notes,web --json"
+    ]
+
+    # Removing the last app removes the agent, which the workspace answers as a revoke.
+    caller.agent_access_answer = json.dumps({"agent": None, "revoked": visiting_id})
+    last = client.patch(route, headers=_auth_header(), json={"remove_apps": ["chat", "files"]})
+    assert json.loads(last.data) == {"agent": None, "revoked": visiting_id}
+
+    caller.agent_access_returncode = 2
+    caller.agent_access_stderr = (
+        json.dumps({"error": f"agent {visiting_id} has access to the whole workspace", "kind": "refused"}) + "\n"
+    )
+    refused = client.patch(route, headers=_auth_header(), json={"remove_apps": ["chat"]})
+    assert refused.status_code == 409
+    assert json.loads(refused.data)["reason"] == "AGENT_EDIT_REFUSED"
+    assert "whole workspace" in json.loads(refused.data)["error"]
+
+    # A value that is not an agent id is refused before anything runs in the workspace.
+    malformed = client.patch(
+        f"/api/v1/workspace-sharing/{agent_id}/agents/--owner", headers=_auth_header(), json={"add_apps": ["files"]}
+    )
+    assert malformed.status_code == 400
+    assert len(_agent_access_exec_commands(caller)) == 3
+
+
+def test_visiting_agent_invites_are_listed_and_cancelled_through_the_workspaces_cli(tmp_path: Path) -> None:
+    agent_id = AgentId()
+    invite_id = "vi-" + "2" * 32
+    waiting = {
+        "invite_id": invite_id,
+        "scope": ["chat"],
+        "granter": "user:owner",
+        "name_hint": "Ada",
+        "created_at": "2026-10-15T18:00:00+00:00",
+        "expires_at": "2026-10-16T18:00:00+00:00",
+        "grant_expires_at": None,
+        "a_later_field": "ignored",
+    }
+    caller = _visiting_agents_caller(
+        tmp_path, is_share_env_present=True, agent_access_answer=json.dumps({"invites": [waiting]})
+    )
+    client = _visiting_agents_client(tmp_path, agent_id, caller)
+
+    listed = client.get(f"/api/v1/workspace-sharing/{agent_id}/agents/invites", headers=_auth_header())
+
+    assert listed.status_code == 200, listed.data
+    assert json.loads(listed.data) == {
+        "invites": [{key: value for key, value in waiting.items() if key != "a_later_field"}]
+    }
+
+    caller.agent_access_answer = json.dumps({"cancelled": invite_id})
+    cancelled = client.delete(
+        f"/api/v1/workspace-sharing/{agent_id}/agents/invites/{invite_id}", headers=_auth_header()
+    )
+    assert cancelled.status_code == 200, cancelled.data
+    assert json.loads(cancelled.data) == {"cancelled": invite_id}
+    assert _agent_access_exec_commands(caller) == [
+        "uv run --no-sync agent-access invites --json",
+        f"uv run --no-sync agent-access cancel-invite {invite_id} --canceller "
+        "user:33333333-3333-3333-3333-333333333333 --owner --json",
+    ]
+
+    caller.agent_access_returncode = 2
+    caller.agent_access_stderr = json.dumps({"error": f"no invite {invite_id} is waiting", "kind": "refused"}) + "\n"
+    gone = client.delete(f"/api/v1/workspace-sharing/{agent_id}/agents/invites/{invite_id}", headers=_auth_header())
+    assert gone.status_code == 404
+    assert json.loads(gone.data)["reason"] == "AGENT_INVITE_GONE"
+
+    malformed = client.delete(f"/api/v1/workspace-sharing/{agent_id}/agents/invites/--json", headers=_auth_header())
+    assert malformed.status_code == 400
+    assert len(_agent_access_exec_commands(caller)) == 3
 
 
 def test_visiting_agents_on_a_workspace_without_the_cli_answer_409_with_the_update_hint(tmp_path: Path) -> None:
@@ -9767,6 +9892,9 @@ def test_a_route_that_would_run_something_inside_a_workspace_that_is_too_new_ref
         ("PUT", "/grants", {"grants": {"workspace": {"emails": ["friend@example.com"]}, "services": {}}}),
         ("GET", "/agents", None),
         ("POST", "/agents/invites", {"scope": "workspace"}),
+        ("GET", "/agents/invites", None),
+        ("DELETE", "/agents/invites/vi-" + "1" * 32, None),
+        ("PATCH", "/agents/va-" + "1" * 32, {"add_apps": ["files"]}),
         ("DELETE", "/agents/va-" + "1" * 32, None),
     ],
 )

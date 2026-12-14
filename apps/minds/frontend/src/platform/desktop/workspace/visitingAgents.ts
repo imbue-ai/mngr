@@ -34,5 +34,30 @@ export function createDesktopVisitingAgents(
           { method: "DELETE" },
         ),
       ),
+    editApps: (workspaceId, agentId, change) =>
+      unlessNewerWorkspace(routes, workspaceId, () =>
+        transport.json(
+          `${workspaceSharingPath(workspaceId)}/agents/${segment(agentId)}`,
+          {
+            method: "PATCH",
+            headers: JSON_HEADERS,
+            body: JSON.stringify({
+              add_apps: change.addApps,
+              remove_apps: change.removeApps,
+            }),
+          },
+        ),
+      ),
+    listInvites: (workspaceId) =>
+      unlessNewerWorkspace(routes, workspaceId, () =>
+        transport.json(`${workspaceSharingPath(workspaceId)}/agents/invites`),
+      ),
+    cancelInvite: (workspaceId, inviteId) =>
+      unlessNewerWorkspace(routes, workspaceId, () =>
+        transport.json(
+          `${workspaceSharingPath(workspaceId)}/agents/invites/${segment(inviteId)}`,
+          { method: "DELETE" },
+        ),
+      ),
   };
 }

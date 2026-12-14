@@ -156,6 +156,18 @@ export function createWebWorkspaceClient(
         unlessNewerWorkspace(routes, workspaceId, () =>
           gatewayAgents.revoke(workspaceId, agentId),
         ),
+      editApps: (workspaceId, agentId, change) =>
+        unlessNewerWorkspace(routes, workspaceId, () =>
+          gatewayAgents.editApps(workspaceId, agentId, change),
+        ),
+      listInvites: (workspaceId) =>
+        unlessNewerWorkspace(routes, workspaceId, () =>
+          gatewayAgents.listInvites(workspaceId),
+        ),
+      cancelInvite: (workspaceId, inviteId) =>
+        unlessNewerWorkspace(routes, workspaceId, () =>
+          gatewayAgents.cancelInvite(workspaceId, inviteId),
+        ),
     },
     // What the desktop records of the cover lifting is kept by its backend.
     welcomeChat: {

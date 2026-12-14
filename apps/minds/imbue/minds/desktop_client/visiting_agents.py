@@ -34,6 +34,8 @@ _REFUSAL_KIND_UNSUPPORTED: Final[str] = "unsupported"
 _REFUSAL_KIND_REFUSED: Final[str] = "refused"
 # The id shape the template mints (spec section 5.2): "va-" and 32 hex characters.
 _VISITING_AGENT_ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"^va-[0-9a-f]{32}$")
+# The id the template gives a waiting invite (spec section 5.4): "vi-" and 32 hex characters.
+_VISITING_AGENT_INVITE_ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"^vi-[0-9a-f]{32}$")
 
 
 class VisitingAgentsError(MindError):
@@ -61,10 +63,42 @@ class VisitingAgent(FrozenModel):
     last_seen_at: str | None = Field(default=None, description="When the agent last made a request, if ever")
 
 
+class VisitingAgentsListing(FrozenModel):
+    """The workspace's visiting agents, and what its template's agent access can do."""
+
+    agents: tuple[VisitingAgent, ...] = Field(description="Every unexpired grant")
+    operations: tuple[str, ...] = Field(
+        description="The operations the workspace's agent access names beyond inviting, listing and revoking; "
+        "empty for a template from before it named any"
+    )
+
+
+class VisitingAgentAppsEdit(FrozenModel):
+    """What changing a visiting agent's apps came to."""
+
+    agent: VisitingAgent | None = Field(description="The grant as it now stands; None when its last app was removed")
+    revoked: str | None = Field(description="The id of the grant that was removed with its last app, else None")
+
+
+class PendingVisitingAgentInvite(FrozenModel):
+    """One invite still waiting to be joined with, as the workspace reports it (never its code)."""
+
+    invite_id: str = Field(description="The invite's id (vi-<hex>), which names it without being its code")
+    scope: str | tuple[str, ...] = Field(description="'workspace', or the app names the grant will admit")
+    granter: str = Field(description="Who minted it: user:<id> or agent:<id>")
+    name_hint: str = Field(default="", description="The name the inviter suggested for the agent, if any")
+    created_at: str = Field(description="When the invite was minted (ISO 8601)")
+    expires_at: str = Field(description="When the code stops working (ISO 8601)")
+    grant_expires_at: str | None = Field(default=None, description="When the grant it makes will expire, if ever")
+
+
 class VisitingAgentInvite(FrozenModel):
     """A freshly minted one-time code and the instruction block an inviter copies."""
 
-    code: str = Field(description="The one-time code (valid fifteen minutes, consumed by one join)")
+    invite_id: str = Field(
+        default="", description="The id the invite is listed and cancelled by; '' from a template that gives none"
+    )
+    code: str = Field(description="The one-time code (consumed by one join, valid until expires_at)")
     expires_at: str = Field(description="When the code expires (ISO 8601)")
     scope: str | tuple[str, ...] = Field(description="'workspace', or the app names the grant will admit")
     granter: str = Field(description="The granter recorded on the invite")
@@ -79,6 +113,12 @@ class VisitingAgentInvite(FrozenModel):
 def is_visiting_agent_id(value: str) -> bool:
     """Whether ``value`` has the shape of a visiting agent id, so a route can refuse junk before an exec."""
     return _VISITING_AGENT_ID_PATTERN.match(value) is not None
+
+
+@pure
+def is_visiting_agent_invite_id(value: str) -> bool:
+    """Whether ``value`` has the shape of a waiting invite's id, so a route can refuse junk before an exec."""
+    return _VISITING_AGENT_INVITE_ID_PATTERN.match(value) is not None
 
 
 @pure
@@ -183,30 +223,108 @@ def _run_agent_access(
     return parsed
 
 
-def list_visiting_agents(agent_address: str, mngr_caller: MngrCaller) -> list[VisitingAgent]:
-    """The workspace's visiting agents, as its CLI lists them. Raises VisitingAgentsError."""
+@pure
+def _visiting_agent_from_answer(raw_entry: object) -> VisitingAgent:
+    entry = _json_object(raw_entry)
+    if entry is None:
+        raise VisitingAgentsError("agent-access answered a malformed agent")
+    return VisitingAgent(
+        agent_id=str(entry.get("agent_id", "")),
+        name=str(entry.get("name", "")),
+        fingerprint=str(entry.get("fingerprint", "")),
+        scope=_scope_from_answer(entry.get("scope")),
+        granter=str(entry.get("granter", "")),
+        created_at=str(entry.get("created_at", "")),
+        expires_at=_optional_text(entry.get("expires_at")),
+        last_seen_at=_optional_text(entry.get("last_seen_at")),
+    )
+
+
+def list_visiting_agents(agent_address: str, mngr_caller: MngrCaller) -> VisitingAgentsListing:
+    """The workspace's visiting agents, as its CLI lists them, with the operations it names.
+
+    A template from before the CLI named its operations answers none, which
+    reads as a workspace that can invite, list and revoke and nothing more.
+    Raises VisitingAgentsError.
+    """
     answer = _run_agent_access(agent_address, mngr_caller, ["list"], is_start_allowed=False)
     raw_agents = answer.get("agents")
     if not isinstance(raw_agents, list):
         raise VisitingAgentsError("agent-access list answered no agents array")
-    agents: list[VisitingAgent] = []
-    for raw_entry in raw_agents:
+    raw_operations = answer.get("operations")
+    operations = raw_operations if isinstance(raw_operations, list) else []
+    return VisitingAgentsListing(
+        agents=tuple(_visiting_agent_from_answer(raw_entry) for raw_entry in raw_agents),
+        operations=tuple(operation for operation in operations if isinstance(operation, str)),
+    )
+
+
+def edit_visiting_agent_apps(
+    agent_address: str,
+    mngr_caller: MngrCaller,
+    agent_id: str,
+    editor_user_id: str,
+    add_apps: Sequence[str],
+    remove_apps: Sequence[str],
+) -> VisitingAgentAppsEdit:
+    """Add apps to and remove apps from one visiting agent as the workspace's owner.
+
+    Removing its last app removes the agent. Raises VisitingAgentsRefusedError
+    when the workspace refuses (no such agent, an agent of the whole workspace,
+    an app agents cannot be given), and VisitingAgentsError for an answer that
+    says neither how the grant now stands nor that it was removed.
+    """
+    arguments = ["edit", agent_id, "--editor", f"user:{editor_user_id}", "--owner"]
+    if add_apps:
+        arguments.extend(["--add-apps", ",".join(add_apps)])
+    if remove_apps:
+        arguments.extend(["--remove-apps", ",".join(remove_apps)])
+    answer = _run_agent_access(agent_address, mngr_caller, arguments, is_start_allowed=True)
+    raw_agent = answer.get("agent")
+    if raw_agent is not None:
+        return VisitingAgentAppsEdit(agent=_visiting_agent_from_answer(raw_agent), revoked=None)
+    revoked = _optional_text(answer.get("revoked"))
+    if revoked is None:
+        raise VisitingAgentsError("agent-access edit answered neither the agent nor the id of a removed one")
+    return VisitingAgentAppsEdit(agent=None, revoked=revoked)
+
+
+def list_visiting_agent_invites(agent_address: str, mngr_caller: MngrCaller) -> list[PendingVisitingAgentInvite]:
+    """The invites still waiting to be joined with, as the workspace's CLI lists them. Raises VisitingAgentsError."""
+    answer = _run_agent_access(agent_address, mngr_caller, ["invites"], is_start_allowed=False)
+    raw_invites = answer.get("invites")
+    if not isinstance(raw_invites, list):
+        raise VisitingAgentsError("agent-access invites answered no invites array")
+    invites: list[PendingVisitingAgentInvite] = []
+    for raw_entry in raw_invites:
         entry = _json_object(raw_entry)
         if entry is None:
-            raise VisitingAgentsError("agent-access list answered a malformed entry")
-        agents.append(
-            VisitingAgent(
-                agent_id=str(entry.get("agent_id", "")),
-                name=str(entry.get("name", "")),
-                fingerprint=str(entry.get("fingerprint", "")),
+            raise VisitingAgentsError("agent-access invites answered a malformed entry")
+        invites.append(
+            PendingVisitingAgentInvite(
+                invite_id=str(entry.get("invite_id", "")),
                 scope=_scope_from_answer(entry.get("scope")),
                 granter=str(entry.get("granter", "")),
+                name_hint=str(entry.get("name_hint", "")),
                 created_at=str(entry.get("created_at", "")),
-                expires_at=_optional_text(entry.get("expires_at")),
-                last_seen_at=_optional_text(entry.get("last_seen_at")),
+                expires_at=str(entry.get("expires_at", "")),
+                grant_expires_at=_optional_text(entry.get("grant_expires_at")),
             )
         )
-    return agents
+    return invites
+
+
+def cancel_visiting_agent_invite(
+    agent_address: str, mngr_caller: MngrCaller, invite_id: str, canceller_user_id: str
+) -> str:
+    """Cancel one waiting invite as the workspace's owner; answers its id. Raises VisitingAgentsRefusedError."""
+    answer = _run_agent_access(
+        agent_address,
+        mngr_caller,
+        ["cancel-invite", invite_id, "--canceller", f"user:{canceller_user_id}", "--owner"],
+        is_start_allowed=True,
+    )
+    return str(answer.get("cancelled", invite_id))
 
 
 def mint_visiting_agent_invite(
@@ -225,6 +343,7 @@ def mint_visiting_agent_invite(
         arguments.extend(["--name-hint", name_hint])
     answer = _run_agent_access(agent_address, mngr_caller, arguments, is_start_allowed=True)
     return VisitingAgentInvite(
+        invite_id=str(answer.get("invite_id", "")),
         code=str(answer.get("code", "")),
         expires_at=str(answer.get("expires_at", "")),
         scope=_scope_from_answer(answer.get("scope")),

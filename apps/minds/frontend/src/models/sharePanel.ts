@@ -60,10 +60,19 @@ import type {
   SharingGrantList,
   SharingGrantsDocument,
   SharingReadinessResponse,
+  VisitingAgentEditResponse,
   VisitingAgentEntry,
   VisitingAgentInviteResponse,
+  VisitingAgentPendingInvite,
+  VisitingAgentPendingInvitesResponse,
   VisitingAgentsResponse,
 } from "./workspaceOptions";
+import {
+  AGENT_OPERATION_APPS_WRITE,
+  AGENT_OPERATION_INVITES_CANCEL,
+  AGENT_OPERATION_INVITES_READ,
+} from "../platform/workspace/visitingAgents";
+import type { VisitingAgentAppsChange } from "../platform/workspace/visitingAgents";
 import type { RequestOutcome, RequestResult, ResponseBody } from "./errors";
 import { TextResponseBody, reasonFromBody, responseDetails } from "./errors";
 import type { ShareFailure, SharingOperation } from "./shareFailures";
@@ -522,6 +531,16 @@ export class SharePanelModel {
   private visitingAgentInvite: VisitingAgentInviteState = { state: "idle" };
   private readonly revokingVisitingAgentIds = new Set<string>();
   private visitingAgentRevokeProblem: ShareFailure | null = null;
+  // What the workspace's agent access can do beyond inviting, listing and
+  // revoking, as its list of agents named it. Empty until that list is read,
+  // and for a workspace whose template is from before the names.
+  private visitingAgentOperations: ReadonlySet<string> = new Set();
+  private readonly editingVisitingAgentIds = new Set<string>();
+  private visitingAgentEditProblem: ShareFailure | null = null;
+  private pendingAgentInvites: VisitingAgentPendingInvite[] = [];
+  private pendingAgentInvitesProblem: ShareFailure | null = null;
+  private readonly cancellingAgentInviteIds = new Set<string>();
+  private agentInviteCancelProblem: ShareFailure | null = null;
   // A person is auto-invited once, when their grant first settles and the document has reached
   // Imbue Cloud; a later re-invite is the granter's own doing.
   private readonly autoInvitedKeys = new Set<GrantKey>();
@@ -650,6 +669,60 @@ export class SharePanelModel {
     return this.revokingVisitingAgentIds.has(agentId);
   }
 
+  /** Whether the workspace can change an agent's apps in place. One that
+   * cannot offers only removing an agent's access altogether. */
+  get canEditVisitingAgentApps(): boolean {
+    return this.visitingAgentOperations.has(AGENT_OPERATION_APPS_WRITE);
+  }
+
+  get isPendingVisitingAgentInvitesListed(): boolean {
+    return this.visitingAgentOperations.has(AGENT_OPERATION_INVITES_READ);
+  }
+
+  get canCancelVisitingAgentInvites(): boolean {
+    return this.visitingAgentOperations.has(AGENT_OPERATION_INVITES_CANCEL);
+  }
+
+  get visitingAgentEditFailure(): ShareFailure | null {
+    return this.visitingAgentEditProblem;
+  }
+
+  isEditingVisitingAgent(agentId: string): boolean {
+    return this.editingVisitingAgentIds.has(agentId);
+  }
+
+  /** Whether a write to the agent is under way. Its controls wait for it,
+   * and a second write asked for meanwhile is not sent. */
+  isVisitingAgentBusy(agentId: string): boolean {
+    return (
+      this.revokingVisitingAgentIds.has(agentId) ||
+      this.editingVisitingAgentIds.has(agentId)
+    );
+  }
+
+  get pendingVisitingAgentInvites(): readonly VisitingAgentPendingInvite[] {
+    return this.pendingAgentInvites;
+  }
+
+  get pendingVisitingAgentInvitesFailure(): ShareFailure | null {
+    return this.pendingAgentInvitesProblem;
+  }
+
+  get visitingAgentInviteCancelFailure(): ShareFailure | null {
+    return this.agentInviteCancelProblem;
+  }
+
+  isCancellingVisitingAgentInvite(inviteId: string): boolean {
+    return this.cancellingAgentInviteIds.has(inviteId);
+  }
+
+  /** The apps an agent that has named apps could be given as well. */
+  appsAddableToVisitingAgent(agent: VisitingAgentEntry): string[] {
+    if (!Array.isArray(agent.scope)) return [];
+    const held = new Set(agent.scope);
+    return this.perAppTargets.filter((target) => !held.has(target));
+  }
+
   /** The scope an invite minted from `target` carries: the whole workspace, or that one app. */
   visitingAgentScopeFor(target: string): string | string[] {
     return target === this.options.wholeService ? "workspace" : [target];
@@ -668,8 +741,12 @@ export class SharePanelModel {
     const result = await this.workspace.visitingAgents.list(this.coordinate);
     if (this.isDisposed) return;
     if (result.ok) {
-      this.visitingAgents = (result.body as VisitingAgentsResponse).agents;
+      const listed = result.body as VisitingAgentsResponse;
+      this.visitingAgents = listed.agents;
+      this.visitingAgentOperations = new Set(listed.operations ?? []);
       this.visitingAgentsLoad = "ready";
+      if (this.isPendingVisitingAgentInvitesListed)
+        void this.reloadPendingVisitingAgentInvites();
     } else {
       this.visitingAgentsLoad = "failed";
       this.visitingAgentsFailure = shareFailureFrom(
@@ -704,6 +781,8 @@ export class SharePanelModel {
       };
       // Publishing may have happened on the way; the switch should say so.
       void this.statusQuery.refetch();
+      if (this.isPendingVisitingAgentInvitesListed)
+        void this.reloadPendingVisitingAgentInvites();
     } else {
       this.visitingAgentInvite = {
         state: "refused",
@@ -725,7 +804,7 @@ export class SharePanelModel {
   }
 
   async revokeVisitingAgent(agentId: string): Promise<void> {
-    if (this.revokingVisitingAgentIds.has(agentId)) return;
+    if (this.isVisitingAgentBusy(agentId)) return;
     this.revokingVisitingAgentIds.add(agentId);
     this.visitingAgentRevokeProblem = null;
     this.redraw();
@@ -747,6 +826,104 @@ export class SharePanelModel {
         result,
         this.failureContext(),
       );
+    }
+    this.redraw();
+  }
+
+  async reloadPendingVisitingAgentInvites(): Promise<void> {
+    const result = await this.workspace.visitingAgents.listInvites(
+      this.coordinate,
+    );
+    if (this.isDisposed) return;
+    if (result.ok) {
+      this.pendingAgentInvites = (
+        result.body as VisitingAgentPendingInvitesResponse
+      ).invites;
+      this.pendingAgentInvitesProblem = null;
+    } else {
+      this.pendingAgentInvitesProblem = shareFailureFrom(
+        "agent_invites_load",
+        result,
+        this.failureContext(),
+      );
+    }
+    this.redraw();
+  }
+
+  /** Cancel an invite that has not been used, so its code no longer joins. */
+  async cancelVisitingAgentInvite(inviteId: string): Promise<void> {
+    if (this.cancellingAgentInviteIds.has(inviteId)) return;
+    this.cancellingAgentInviteIds.add(inviteId);
+    this.agentInviteCancelProblem = null;
+    this.redraw();
+    const result = await this.workspace.visitingAgents.cancelInvite(
+      this.coordinate,
+      inviteId,
+    );
+    if (this.isDisposed) return;
+    this.cancellingAgentInviteIds.delete(inviteId);
+    // An invite the workspace no longer holds joins nobody, which is what the
+    // cancel asked for.
+    if (result.ok || reasonFromBody(result.body) === "AGENT_INVITE_GONE") {
+      this.pendingAgentInvites = this.pendingAgentInvites.filter(
+        (invite) => invite.invite_id !== inviteId,
+      );
+      // A minted code still on screen that was this invite's joins nobody now.
+      if (
+        this.visitingAgentInvite.state === "minted" &&
+        this.visitingAgentInvite.invite.invite_id === inviteId
+      )
+        this.visitingAgentInvite = { state: "idle" };
+    } else {
+      this.agentInviteCancelProblem = shareFailureFrom(
+        "agent_invite_cancel",
+        result,
+        this.failureContext(),
+      );
+    }
+    this.redraw();
+  }
+
+  /**
+   * Give apps to, and take apps from, an agent that has named apps. Its
+   * access changes in place: the agent needs no new invite. Taking its last
+   * app removes the agent.
+   */
+  async editVisitingAgentApps(
+    agentId: string,
+    change: VisitingAgentAppsChange,
+  ): Promise<void> {
+    if (this.isVisitingAgentBusy(agentId)) return;
+    this.editingVisitingAgentIds.add(agentId);
+    this.visitingAgentEditProblem = null;
+    this.redraw();
+    const result = await this.workspace.visitingAgents.editApps(
+      this.coordinate,
+      agentId,
+      change,
+    );
+    if (this.isDisposed) return;
+    this.editingVisitingAgentIds.delete(agentId);
+    if (result.ok) {
+      const edited = (result.body as VisitingAgentEditResponse).agent;
+      this.visitingAgents =
+        edited === null
+          ? this.visitingAgents.filter((agent) => agent.agent_id !== agentId)
+          : this.visitingAgents.map((agent) =>
+              agent.agent_id === agentId ? edited : agent,
+            );
+    } else if (reasonFromBody(result.body) === "AGENT_GONE") {
+      this.visitingAgents = this.visitingAgents.filter(
+        (agent) => agent.agent_id !== agentId,
+      );
+    } else {
+      this.visitingAgentEditProblem = shareFailureFrom(
+        "agent_edit",
+        result,
+        this.failureContext(),
+      );
+      // What the page shows of the agent may be what the workspace refused.
+      void this.reloadVisitingAgents();
     }
     this.redraw();
   }
@@ -878,6 +1055,11 @@ export class SharePanelModel {
   /** The workspace this panel shares, by its stable id. */
   get workspaceAgentId(): string {
     return this.options.agentId ?? this.options.hostId;
+  }
+
+  /** The account the workspace is shared from; null when it has none. */
+  get ownerAccountId(): string | null {
+    return this.options.ownerAccountId ?? null;
   }
 
   get appTargets(): string[] {

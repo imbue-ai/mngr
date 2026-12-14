@@ -153,9 +153,14 @@ from imbue.minds.desktop_client.api_models import SshConnectionResponse
 from imbue.minds.desktop_client.api_models import StopStateContainerResponse
 from imbue.minds.desktop_client.api_models import TimezoneResponse
 from imbue.minds.desktop_client.api_models import UpgradeMergeSummary
+from imbue.minds.desktop_client.api_models import VisitingAgentEditRequest
+from imbue.minds.desktop_client.api_models import VisitingAgentEditResponse
 from imbue.minds.desktop_client.api_models import VisitingAgentEntryResponse
+from imbue.minds.desktop_client.api_models import VisitingAgentInviteCancelResponse
 from imbue.minds.desktop_client.api_models import VisitingAgentInviteRequest
 from imbue.minds.desktop_client.api_models import VisitingAgentInviteResponse
+from imbue.minds.desktop_client.api_models import VisitingAgentPendingInviteResponse
+from imbue.minds.desktop_client.api_models import VisitingAgentPendingInvitesResponse
 from imbue.minds.desktop_client.api_models import VisitingAgentRevokeResponse
 from imbue.minds.desktop_client.api_models import VisitingAgentsResponse
 from imbue.minds.desktop_client.api_models import WorkspaceBackupCheckResponse
@@ -308,11 +313,16 @@ from imbue.minds.desktop_client.ui_models import BackupOperationStatusResponse
 from imbue.minds.desktop_client.ui_models import UiFolderSyncRow
 from imbue.minds.desktop_client.ui_models import UiOpenHelpMessage
 from imbue.minds.desktop_client.ui_models import UiWorkspaceRefreshMessage
+from imbue.minds.desktop_client.visiting_agents import PendingVisitingAgentInvite
 from imbue.minds.desktop_client.visiting_agents import VisitingAgent
 from imbue.minds.desktop_client.visiting_agents import VisitingAgentsError
 from imbue.minds.desktop_client.visiting_agents import VisitingAgentsRefusedError
 from imbue.minds.desktop_client.visiting_agents import VisitingAgentsUnsupportedError
+from imbue.minds.desktop_client.visiting_agents import cancel_visiting_agent_invite
+from imbue.minds.desktop_client.visiting_agents import edit_visiting_agent_apps
 from imbue.minds.desktop_client.visiting_agents import is_visiting_agent_id
+from imbue.minds.desktop_client.visiting_agents import is_visiting_agent_invite_id
+from imbue.minds.desktop_client.visiting_agents import list_visiting_agent_invites
 from imbue.minds.desktop_client.visiting_agents import list_visiting_agents
 from imbue.minds.desktop_client.visiting_agents import mint_visiting_agent_invite
 from imbue.minds.desktop_client.visiting_agents import revoke_visiting_agent
@@ -4644,6 +4654,10 @@ def _visiting_agent_entry(agent: VisitingAgent) -> VisitingAgentEntryResponse:
     return VisitingAgentEntryResponse.model_validate(agent, from_attributes=True)
 
 
+def _visiting_agent_pending_invite(invite: PendingVisitingAgentInvite) -> VisitingAgentPendingInviteResponse:
+    return VisitingAgentPendingInviteResponse.model_validate(invite, from_attributes=True)
+
+
 def _visiting_agents_workspace(workspace_id: str) -> tuple[str, AgentId] | Response:
     """The ``(host id, agent id)`` a visiting-agent route acts on, or the 404 for a coordinate nothing resolves.
 
@@ -4673,12 +4687,14 @@ def _handle_workspace_visiting_agents_get(workspace_id: str) -> VisitingAgentsRe
         return resolved
     _, parsed_id = resolved
     try:
-        agents = list_visiting_agents(
+        listing = list_visiting_agents(
             build_agent_address(parsed_id, get_state().backend_resolver), _visiting_agents_mngr_caller()
         )
     except VisitingAgentsError as exc:
         return _visiting_agents_failure(exc)
-    return VisitingAgentsResponse(agents=tuple(_visiting_agent_entry(agent) for agent in agents))
+    return VisitingAgentsResponse(
+        agents=tuple(_visiting_agent_entry(agent) for agent in listing.agents), operations=listing.operations
+    )
 
 
 @require_api_or_cookie_auth
@@ -4730,11 +4746,112 @@ def _handle_workspace_visiting_agents_invite(workspace_id: str) -> VisitingAgent
             VISITING_AGENT_SHARE_NOT_SET_UP_MESSAGE, SharingFailureReason.SHARE_NOT_SET_UP, 502
         )
     return VisitingAgentInviteResponse(
+        invite_id=invite.invite_id,
         code=invite.code,
         expires_at=invite.expires_at,
         scope=invite.scope if isinstance(invite.scope, str) else list(invite.scope),
         auth_origin=invite.auth_origin,
         instructions=invite.instructions,
+    )
+
+
+def _visiting_agents_owner_workspace(workspace_id: str) -> tuple[AgentId, str] | Response:
+    """The ``(agent id, owner's user id)`` a route that acts as the workspace's owner needs, or its refusal."""
+    resolved = _visiting_agents_workspace(workspace_id)
+    if isinstance(resolved, Response):
+        return resolved
+    _, parsed_id = resolved
+    owner = owner_account_for_workspace(get_state().session_store, parsed_id)
+    if owner is None:
+        return _sharing_refusal_response(
+            "This workspace is not associated with a signed-in account", SharingFailureReason.NOT_LINKED, 409
+        )
+    return parsed_id, str(owner.user_id)
+
+
+@require_api_or_cookie_auth
+@API_SPEC.validate(resp=json_response_model(VisitingAgentPendingInvitesResponse))
+def _handle_workspace_visiting_agent_invites_get(workspace_id: str) -> VisitingAgentPendingInvitesResponse | Response:
+    """List the invites still waiting to be joined with, as the workspace's agent-access CLI reports them.
+
+    Offered for a workspace whose agent list names ``invites.read``.
+    """
+    resolved = _visiting_agents_workspace(workspace_id)
+    if isinstance(resolved, Response):
+        return resolved
+    _, parsed_id = resolved
+    try:
+        invites = list_visiting_agent_invites(
+            build_agent_address(parsed_id, get_state().backend_resolver), _visiting_agents_mngr_caller()
+        )
+    except VisitingAgentsError as exc:
+        return _visiting_agents_failure(exc)
+    return VisitingAgentPendingInvitesResponse(
+        invites=tuple(_visiting_agent_pending_invite(invite) for invite in invites)
+    )
+
+
+@require_api_or_cookie_auth
+@API_SPEC.validate(resp=json_response_model(VisitingAgentInviteCancelResponse))
+def _handle_workspace_visiting_agent_invite_delete(
+    workspace_id: str, invite_id: str
+) -> VisitingAgentInviteCancelResponse | Response:
+    """Cancel one waiting invite as the workspace's owner, so its code no longer joins.
+
+    Offered for a workspace whose agent list names ``invites.cancel``.
+    """
+    resolved = _visiting_agents_owner_workspace(workspace_id)
+    if isinstance(resolved, Response):
+        return resolved
+    parsed_id, owner_user_id = resolved
+    if not is_visiting_agent_invite_id(invite_id):
+        return _json_error(f"Not a visiting agent invite id: {invite_id}", 400)
+    try:
+        cancelled = cancel_visiting_agent_invite(
+            build_agent_address(parsed_id, get_state().backend_resolver),
+            _visiting_agents_mngr_caller(),
+            invite_id=invite_id,
+            canceller_user_id=owner_user_id,
+        )
+    except VisitingAgentsRefusedError as exc:
+        return _sharing_refusal_response(str(exc), SharingFailureReason.AGENT_INVITE_GONE, 404)
+    except VisitingAgentsError as exc:
+        return _visiting_agents_failure(exc)
+    return VisitingAgentInviteCancelResponse(cancelled=cancelled)
+
+
+@require_api_or_cookie_auth
+@API_SPEC.validate(json=VisitingAgentEditRequest, resp=json_response_model(VisitingAgentEditResponse))
+def _handle_workspace_visiting_agent_patch(workspace_id: str, agent_id: str) -> VisitingAgentEditResponse | Response:
+    """Add apps to and remove apps from a visiting agent that has named apps, as the workspace's owner.
+
+    The agent keeps its access token, and the change holds from its next
+    request. Removing its last app removes the agent. An agent with the whole
+    workspace is refused: it can only be revoked. Offered for a workspace whose
+    agent list names ``grants.apps.write``.
+    """
+    resolved = _visiting_agents_owner_workspace(workspace_id)
+    if isinstance(resolved, Response):
+        return resolved
+    parsed_id, owner_user_id = resolved
+    if not is_visiting_agent_id(agent_id):
+        return _json_error(f"Not a visiting agent id: {agent_id}", 400)
+    body = VisitingAgentEditRequest.model_validate(request.get_json(silent=True, force=True) or {})
+    try:
+        edited = edit_visiting_agent_apps(
+            build_agent_address(parsed_id, get_state().backend_resolver),
+            _visiting_agents_mngr_caller(),
+            agent_id=agent_id,
+            editor_user_id=owner_user_id,
+            add_apps=body.add_apps,
+            remove_apps=body.remove_apps,
+        )
+    except VisitingAgentsRefusedError as exc:
+        return _sharing_refusal_response(str(exc), SharingFailureReason.AGENT_EDIT_REFUSED, 409)
+    except VisitingAgentsError as exc:
+        return _visiting_agents_failure(exc)
+    return VisitingAgentEditResponse(
+        agent=None if edited.agent is None else _visiting_agent_entry(edited.agent), revoked=edited.revoked
     )
 
 
@@ -4744,24 +4861,18 @@ def _handle_workspace_visiting_agent_delete(
     workspace_id: str, agent_id: str
 ) -> VisitingAgentRevokeResponse | Response:
     """Revoke one visiting agent as the workspace's owner (the owner may revoke any)."""
-    resolved = _visiting_agents_workspace(workspace_id)
+    resolved = _visiting_agents_owner_workspace(workspace_id)
     if isinstance(resolved, Response):
         return resolved
-    _, parsed_id = resolved
+    parsed_id, owner_user_id = resolved
     if not is_visiting_agent_id(agent_id):
         return _json_error(f"Not a visiting agent id: {agent_id}", 400)
-    state = get_state()
-    owner = owner_account_for_workspace(state.session_store, parsed_id)
-    if owner is None:
-        return _sharing_refusal_response(
-            "This workspace is not associated with a signed-in account", SharingFailureReason.NOT_LINKED, 409
-        )
     try:
         revoked = revoke_visiting_agent(
-            build_agent_address(parsed_id, state.backend_resolver),
+            build_agent_address(parsed_id, get_state().backend_resolver),
             _visiting_agents_mngr_caller(),
             agent_id=agent_id,
-            revoker_user_id=str(owner.user_id),
+            revoker_user_id=owner_user_id,
         )
     except VisitingAgentsRefusedError as exc:
         return _sharing_refusal_response(str(exc), SharingFailureReason.AGENT_GONE, 404)
@@ -6622,6 +6733,24 @@ def create_api_v1_blueprint() -> Blueprint:
         view_func=_handle_workspace_visiting_agents_invite,
         endpoint="workspace_visiting_agents_invite",
         methods=["POST"],
+    )
+    blueprint.add_url_rule(
+        "/workspace-sharing/<workspace_id>/agents/invites",
+        view_func=_handle_workspace_visiting_agent_invites_get,
+        endpoint="workspace_visiting_agent_invites_get",
+        methods=["GET"],
+    )
+    blueprint.add_url_rule(
+        "/workspace-sharing/<workspace_id>/agents/invites/<invite_id>",
+        view_func=_handle_workspace_visiting_agent_invite_delete,
+        endpoint="workspace_visiting_agent_invite_delete",
+        methods=["DELETE"],
+    )
+    blueprint.add_url_rule(
+        "/workspace-sharing/<workspace_id>/agents/<agent_id>",
+        view_func=_handle_workspace_visiting_agent_patch,
+        endpoint="workspace_visiting_agent_patch",
+        methods=["PATCH"],
     )
     blueprint.add_url_rule(
         "/workspace-sharing/<workspace_id>/agents/<agent_id>",

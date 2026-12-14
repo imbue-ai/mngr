@@ -14,6 +14,7 @@ import {
   renderRoot,
   required,
   settle,
+  SHARE_PANEL_OWNER_ACCOUNT_ID,
   SHARING_LOCAL_READ_SUFFIX,
   UNVERIFIED_REFUSAL,
   sharePanelOptions,
@@ -29,6 +30,7 @@ import { createAppQueryClient } from "../../../models/queryClient";
 import type {
   MachineSharingResponse,
   VisitingAgentEntry,
+  VisitingAgentPendingInvite,
 } from "../../../models/workspaceOptions";
 import { isResolveUserRequest, UNVERIFIED_REFUSAL_STATUS } from "../../../testing";
 import type { Grant } from "../../../models/sharePanel";
@@ -46,6 +48,7 @@ import {
   fallbackErrorSentence,
 } from "../../../models/errors";
 import { CoachBubble } from "../../components/CoachBubble";
+import { Select } from "../../components/FormControls";
 import { Modal } from "../../components/Modal";
 import { Skeleton, SkeletonRegion } from "../../components/Skeleton";
 import { Spinner } from "../../components/Spinner";
@@ -3498,7 +3501,27 @@ describe("ShareTab visiting agents", () => {
     last_seen_at: null,
   };
 
-  /** A published panel whose agent routes answer `agents` and mint `invite`. */
+  const WEB_AGENT: VisitingAgentEntry = {
+    ...AGENT,
+    agent_id: "va-" + "2".repeat(32),
+    name: "Web helper",
+    scope: ["web"],
+  };
+  const ALL_OPERATIONS = ["grants.apps.write", "invites.read", "invites.cancel"];
+  const WAITING: VisitingAgentPendingInvite = {
+    invite_id: "vi-" + "3".repeat(32),
+    scope: ["web"],
+    granter: `user:${SHARE_PANEL_OWNER_ACCOUNT_ID}`,
+    name_hint: "",
+    created_at: "2026-10-15T18:00:00+00:00",
+    expires_at: "2026-10-16T18:00:00+00:00",
+    grant_expires_at: null,
+  };
+
+  /** A published panel whose agent routes answer `agents` and mint `invite`.
+   * Its workspace names `operations` (none, as one on an older template),
+   * lists `waiting` as the invites not used yet, and answers a change to an
+   * agent's apps with `edit`; `urls` gathers what the panel asked for. */
   async function agentsPanel(
     agents: VisitingAgentEntry[],
     invite: Record<string, unknown> = {
@@ -3508,15 +3531,35 @@ describe("ShareTab visiting agents", () => {
       auth_origin: "https://auth-x.alpha.example.com",
       instructions: "Join with 7K3M-QX9A-2PFH",
     },
+    workspace: {
+      operations?: string[];
+      waiting?: VisitingAgentPendingInvite[];
+      edit?: RequestResult;
+      urls?: string[];
+    } = {},
   ): Promise<SharePanelModel> {
     return publishedPanel(
       {},
       {
-        fetchJson: (url: string) => {
+        fetchJson: (url: string, init?: RequestInit) => {
+          workspace.urls?.push(`${init?.method ?? "GET"} ${url}`);
+          if (init?.method === "PATCH" && workspace.edit !== undefined)
+            return Promise.resolve(workspace.edit);
           if (url.endsWith("/agents/invites"))
-            return Promise.resolve({ ok: true, status: 200, body: invite });
+            return Promise.resolve({
+              ok: true,
+              status: 200,
+              body:
+                init?.method === "POST"
+                  ? invite
+                  : { invites: workspace.waiting ?? [] },
+            });
           if (url.endsWith("/agents"))
-            return Promise.resolve({ ok: true, status: 200, body: { agents } });
+            return Promise.resolve({
+              ok: true,
+              status: 200,
+              body: { agents, operations: workspace.operations ?? [] },
+            });
           if (url.endsWith("/invitation-outcomes"))
             return Promise.resolve({
               ok: true,
@@ -3552,10 +3595,11 @@ describe("ShareTab visiting agents", () => {
     expect(allText(byId(section, "ws-share-agents-invite"))).toBe(
       "Create invite",
     );
+    expect(text).toContain("Agents with access");
     expect(text).toContain("Josh Claude");
     expect(text).toContain("whole workspace");
     expect(text).toContain("invited by a person, never connected");
-    expect(text).toContain("Revoke");
+    expect(text).toContain("Remove access");
     // A section of its own, after the people: not a kind in the invite row.
     expect(byId(byId(root, "ws-share-invite"), "ws-share-agents")).toBeUndefined();
   });
@@ -3578,18 +3622,171 @@ describe("ShareTab visiting agents", () => {
     expect(invite.mock.calls).toEqual([[WHOLE], ["web"]]);
   });
 
-  it("revokes the agent its Revoke is pressed on", async () => {
+  /** The control with this accessible name, anywhere under `root`. */
+  function labelled(root: unknown, label: string): AnyVnode | undefined {
+    return collectVnodes(root).find(
+      (vnode) => attrsOf(vnode)["aria-label"] === label,
+    );
+  }
+
+  function press(control: AnyVnode | undefined): void {
+    (attrsOf(required(control)).onclick as () => void)();
+  }
+
+  it("removes the access of the agent its Remove access is pressed on", async () => {
     const share = await agentsPanel([AGENT]);
     await share.ensureVisitingAgentsLoaded();
     const revoke = vi.spyOn(share, "revokeVisitingAgent").mockResolvedValue();
 
     const row = withAttr(renderTab(share), "data-agent-id")[0];
-    const button = collectVnodes(row).find(
-      (vnode) => attrsOf(vnode)["aria-label"] === "Revoke Josh Claude",
-    );
-    (attrsOf(button as AnyVnode).onclick as () => void)();
+    press(labelled(row, "Remove Josh Claude's access"));
 
     expect(revoke).toHaveBeenCalledWith(AGENT.agent_id);
+  });
+
+  it("lets an agent with named apps be given an app and lose one on the workspace's page, and one with the whole workspace only be removed", async () => {
+    const share = await agentsPanel([AGENT, WEB_AGENT], undefined, {
+      operations: ALL_OPERATIONS,
+    });
+    await share.ensureVisitingAgentsLoaded();
+    const edit = vi.spyOn(share, "editVisitingAgentApps").mockResolvedValue();
+    const [wholeRow, appRow] = withAttr(renderTab(share), "data-agent-id");
+
+    expect(allText(wholeRow)).toContain("whole workspace");
+    expect(labelled(wholeRow, "Remove Josh Claude's access")).toBeDefined();
+    expect(withAttr(wholeRow, "data-agent-app")).toEqual([]);
+    expect(collectVnodes(wholeRow).some((vnode) => vnode.tag === Select)).toBe(false);
+
+    expect(withAttr(appRow, "data-agent-app").map((app) => attrsOf(app)["data-agent-app"])).toEqual(["web"]);
+    expect(labelled(appRow, "Remove Web helper's access")).toBeDefined();
+    press(labelled(appRow, "Remove Web helper from web"));
+    const add = required(labelled(appRow, "Give Web helper another app"));
+    const options = collectVnodes(add.children).filter((vnode) => vnode.tag === "option");
+    expect(options.map((option) => attrsOf(option).value)).toEqual(["", "docs"]);
+    (attrsOf(add).onchange as (event: unknown) => void)({ target: { value: "docs" } });
+    (attrsOf(add).onchange as (event: unknown) => void)({ target: { value: "" } });
+
+    expect(edit.mock.calls).toEqual([
+      [WEB_AGENT.agent_id, { addApps: [], removeApps: ["web"] }],
+      [WEB_AGENT.agent_id, { addApps: ["docs"], removeApps: [] }],
+    ]);
+  });
+
+  it("offers no change to an agent's apps in a workspace that cannot make one, and still removes its access", async () => {
+    const share = await agentsPanel([{ ...WEB_AGENT, scope: ["docs", "web"] }]);
+    await share.ensureVisitingAgentsLoaded();
+
+    const [row] = withAttr(renderTab(share), "data-agent-id");
+
+    expect(allText(row)).toContain("docs");
+    expect(allText(row)).toContain("web");
+    expect(labelled(row, "Remove Web helper from web")).toBeUndefined();
+    expect(collectVnodes(row).some((vnode) => vnode.tag === Select)).toBe(false);
+    expect(labelled(row, "Remove Web helper's access")).toBeDefined();
+    // On the app's page there is nothing that would take only this app away.
+    share.selectTarget("web");
+    const [appRow] = withAttr(renderTab(share), "data-agent-id");
+    expect(collectVnodes(appRow).filter((vnode) => attrsOf(vnode).onclick !== undefined)).toEqual([]);
+  });
+
+  it("takes an agent off the app whose page Remove from this app is pressed on", async () => {
+    const share = await agentsPanel([WEB_AGENT], undefined, { operations: ALL_OPERATIONS });
+    await share.ensureVisitingAgentsLoaded();
+    const edit = vi.spyOn(share, "editVisitingAgentApps").mockResolvedValue();
+    share.selectTarget("web");
+
+    const [row] = withAttr(renderTab(share), "data-agent-id");
+    expect(allText(row)).toContain("Remove from this app");
+    press(labelled(row, "Remove Web helper from web"));
+
+    expect(edit.mock.calls).toEqual([[WEB_AGENT.agent_id, { addApps: [], removeApps: ["web"] }]]);
+  });
+
+  it("removes an agent whose only app the page is for, in a workspace that cannot change an agent's apps", async () => {
+    const share = await agentsPanel([WEB_AGENT]);
+    await share.ensureVisitingAgentsLoaded();
+    const revoke = vi.spyOn(share, "revokeVisitingAgent").mockResolvedValue();
+    share.selectTarget("web");
+
+    press(labelled(withAttr(renderTab(share), "data-agent-id")[0], "Remove Web helper's access"));
+
+    expect(revoke).toHaveBeenCalledWith(WEB_AGENT.agent_id);
+  });
+
+  it("says why an agent's apps could not be changed", async () => {
+    const share = await agentsPanel([WEB_AGENT], undefined, {
+      operations: ALL_OPERATIONS,
+      edit: {
+        ok: false,
+        status: 409,
+        body: { error: "agent has access to the whole workspace", reason: "AGENT_EDIT_REFUSED" },
+      },
+    });
+    await share.ensureVisitingAgentsLoaded();
+    await share.editVisitingAgentApps(WEB_AGENT.agent_id, { addApps: ["docs"], removeApps: [] });
+    await settle();
+
+    const root = renderTab(share);
+    expect(errorOf(root, "ws-share-agents-edit-error")?.message).toBe(
+      "The workspace didn't accept this change to the agent's access. " +
+        "Its access may have changed since this page was loaded.",
+    );
+    // The list was read again, and still shows the agent as the workspace has it.
+    expect(allText(byId(root, "ws-share-agents-list"))).toContain("Web helper");
+  });
+
+  it("lists the invitations not used yet with what each reaches, who made it and when it expires, and cancels one", async () => {
+    const byAgent: VisitingAgentPendingInvite = {
+      ...WAITING,
+      invite_id: "vi-" + "4".repeat(32),
+      scope: "workspace",
+      granter: `agent:${AGENT.agent_id}`,
+    };
+    const share = await agentsPanel([AGENT], undefined, {
+      operations: ALL_OPERATIONS,
+      waiting: [WAITING, byAgent],
+    });
+    await share.ensureVisitingAgentsLoaded();
+    await settle();
+    const cancel = vi.spyOn(share, "cancelVisitingAgentInvite").mockResolvedValue();
+
+    const pending = byId(renderTab(share), "ws-share-agents-pending");
+    const rows = withAttr(pending, "data-invite-id");
+
+    expect(allText(pending)).toContain("Invitations not used yet");
+    expect(allText(rows[0])).toBe(
+      `web created by you, expires ${new Date(WAITING.expires_at).toLocaleString()} Cancel`,
+    );
+    expect(allText(rows[1])).toContain("whole workspace created by the agent Josh Claude, expires");
+    press(labelled(rows[0], "Cancel the invitation to web"));
+    expect(cancel).toHaveBeenCalledWith(WAITING.invite_id);
+
+    // An app's page lists the invitations that reach the app, and no other app's.
+    share.selectTarget("docs");
+    const onDocs = withAttr(byId(renderTab(share), "ws-share-agents-pending"), "data-invite-id");
+    expect(onDocs.map((row) => attrsOf(row)["data-invite-id"])).toEqual([byAgent.invite_id]);
+  });
+
+  it("neither asks for nor draws the invitations not used yet in a workspace that does not list them", async () => {
+    const urls: string[] = [];
+    const share = await agentsPanel([AGENT], undefined, { waiting: [WAITING], urls });
+    await share.ensureVisitingAgentsLoaded();
+    await share.inviteVisitingAgent(share.wholeService);
+    await settle();
+
+    expect(byId(renderTab(share), "ws-share-agents-pending")).toBeUndefined();
+    expect(urls.filter((line) => line.startsWith("GET") && line.endsWith("/agents/invites"))).toEqual([]);
+  });
+
+  it("lists the invitations without a Cancel in a workspace that lists them and cannot cancel one", async () => {
+    const share = await agentsPanel([], undefined, { operations: ["invites.read"], waiting: [WAITING] });
+    await share.ensureVisitingAgentsLoaded();
+    await settle();
+
+    const [row] = withAttr(byId(renderTab(share), "ws-share-agents-pending"), "data-invite-id");
+
+    expect(allText(row)).toContain("web created by you");
+    expect(allText(row)).not.toContain("Cancel");
   });
 
   it("leaves the agents out of the count of who has access, which is people only", async () => {
@@ -3748,6 +3945,14 @@ describe("ShareTab visiting agents", () => {
     );
     expect(allText(instructions)).toContain("Copy the instructions");
     expect(allText(instructions)).toContain("7K3M-QX9A-2PFH");
+    // How long the code lasts is the workspace's to say: only the time it answered is shown.
+    expect(allText(instructions)).toContain(
+      "Paste these instructions to the agent. The code works once.",
+    );
+    expect(allText(instructions)).toContain(
+      `expires ${new Date("2026-10-15T18:15:00+00:00").toLocaleString()}`,
+    );
+    expect(allText(instructions)).not.toContain("minutes");
     expect(byId(root, "ws-share-agents-done")).toBeDefined();
 
     // The code carries the whole workspace's scope, which an app pane does not
@@ -3762,19 +3967,26 @@ describe("ShareTab visiting agents", () => {
     ).toBeDefined();
   });
 
-  it("scopes the invite to the app pane it is pressed on", async () => {
-    const share = await agentsPanel([
-      { ...AGENT, scope: ["web"], name: "Web helper" },
-      AGENT,
-    ]);
+  it("scopes the invite to the app pane it is pressed on, and lists the agents that reach the app", async () => {
+    const share = await agentsPanel(
+      [WEB_AGENT, AGENT, { ...WEB_AGENT, agent_id: "va-" + "5".repeat(32), name: "Docs helper", scope: ["docs"] }],
+      undefined,
+      { operations: ALL_OPERATIONS },
+    );
     await share.ensureVisitingAgentsLoaded();
     share.selectTarget("web");
-    const text = allText(byId(renderTab(share), "ws-share-agents"));
+    const root = renderTab(share);
+    const text = allText(byId(root, "ws-share-agents"));
     expect(text).toContain("to use only this app");
-    expect(text).toContain("Web helper");
-    expect(text).toContain("web");
-    expect(text).not.toContain("Josh Claude");
+    expect(text).not.toContain("Docs helper");
     expect(share.visitingAgentScopeFor("web")).toEqual(["web"]);
+    // An agent with the whole workspace reaches the app too: it is listed as that, and is changed on the
+    // workspace's own page.
+    const [named, whole] = withAttr(root, "data-agent-id");
+    expect(allText(named)).toContain("Web helper");
+    expect(allText(named)).toContain("Remove from this app");
+    expect(allText(whole)).toBe("JC Josh Claude whole workspace invited by a person, never connected");
+    expect(collectVnodes(whole).filter((vnode) => attrsOf(vnode).onclick !== undefined)).toEqual([]);
   });
 });
 

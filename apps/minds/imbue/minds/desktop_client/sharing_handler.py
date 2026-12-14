@@ -216,6 +216,10 @@ class SharingFailureReason(UpperCaseStrEnum):
     AGENT_INVITE_REFUSED = auto()
     # The visiting agent to revoke is not known to the workspace any more.
     AGENT_GONE = auto()
+    # The workspace refused to change a visiting agent's apps as asked.
+    AGENT_EDIT_REFUSED = auto()
+    # The invite to cancel is not waiting any more: it was used, cancelled, or has expired.
+    AGENT_INVITE_GONE = auto()
     # The share is of a workspace this device does not run for the account, so it has nothing to unpublish.
     NOT_HOSTED_HERE = auto()
     # The workspace is published, but its share was never set up inside it.

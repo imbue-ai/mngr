@@ -136,10 +136,22 @@ const VISITING_AGENTS_APP_SENTENCE =
 const VISITING_AGENT_INVITE_LABEL = "Create invite";
 const VISITING_AGENT_COPY_LABEL = "Copy the instructions";
 const VISITING_AGENT_DONE_LABEL = "Done";
-const VISITING_AGENT_REVOKE_LABEL = "Revoke";
+const VISITING_AGENT_REVOKE_LABEL = "Remove access";
+const VISITING_AGENT_REMOVE_APP_LABEL = "Remove from this app";
+const VISITING_AGENT_ADD_APP_LABEL = "Add an app";
+const VISITING_AGENT_WHOLE_WORKSPACE = "whole workspace";
 const VISITING_AGENTS_EMPTY = "No agents have been invited.";
+const VISITING_AGENTS_LIST_HEADING = "Agents with access";
+// The name keeps its place on a narrow page, and what is said beside it is
+// what gets cut short.
+const VISITING_AGENT_NAME_CLASS =
+  "max-w-[50%] flex-none truncate type-body text-primary";
+const VISITING_AGENT_META_CLASS =
+  "min-w-0 flex-1 truncate text-right type-helper text-tertiary";
 const VISITING_AGENT_INSTRUCTIONS_LEAD =
-  "Paste these instructions to the agent. The code works once and expires in fifteen minutes.";
+  "Paste these instructions to the agent. The code works once.";
+const VISITING_AGENT_PENDING_HEADING = "Invitations not used yet";
+const VISITING_AGENT_CANCEL_LABEL = "Cancel";
 
 const MOBILE_LINK_OFF_TOOLTIP =
   "Enable sharing and web access to access this link on mobile";
@@ -1961,7 +1973,130 @@ function renderVisitingAgentsSection(
       inviteState.state === "minted" && inviteState.target === target
         ? renderVisitingAgentInstructions(share, local, inviteState)
         : null,
-      renderVisitingAgentList(share, local, isWhole),
+      renderPendingVisitingAgentInvites(share, local, target),
+      renderVisitingAgentList(share, local, target),
+    ],
+  );
+}
+
+/** Whether a scope reaches `target`: the whole workspace reaches every app. */
+function scopeReaches(
+  share: SharePanelModel,
+  scope: string | string[],
+  target: string,
+): boolean {
+  if (target === share.wholeService) return true;
+  return Array.isArray(scope) ? scope.includes(target) : scope === "workspace";
+}
+
+function visitingAgentScopeLabel(
+  share: SharePanelModel,
+  scope: string | string[],
+): string {
+  if (Array.isArray(scope))
+    return scope.map((name) => targetTitle(share, name)).join(", ");
+  return scope === "workspace" ? VISITING_AGENT_WHOLE_WORKSPACE : scope;
+}
+
+/** Who minted an invite, as far as this page can name them. */
+function visitingAgentInviterText(
+  share: SharePanelModel,
+  granter: string,
+): string {
+  if (granter.startsWith("agent:")) {
+    const inviter = share.visitingAgentList.find(
+      (agent) => `agent:${agent.agent_id}` === granter,
+    );
+    return inviter === undefined
+      ? "created by another agent"
+      : `created by the agent ${inviter.name}`;
+  }
+  const userId = granter.replace(/^user:/, "");
+  if (userId === share.ownerAccountId) return "created by you";
+  const identity = share.identityFor(userId);
+  const name = identity?.display_name || identity?.email || "";
+  return name === "" ? "created by another person" : `created by ${name}`;
+}
+
+/** The invites that have not been used yet and reach the target, each with
+ * its scope, who made it and when its code stops working. Drawn only for a
+ * workspace that lists them. */
+function renderPendingVisitingAgentInvites(
+  share: SharePanelModel,
+  local: ShareTabLocalState,
+  target: string,
+): m.Children {
+  if (!share.isPendingVisitingAgentInvitesListed) return null;
+  const invites = share.pendingVisitingAgentInvites.filter((invite) =>
+    scopeReaches(share, invite.scope, target),
+  );
+  const loadFailure = share.pendingVisitingAgentInvitesFailure;
+  const cancelFailure = share.visitingAgentInviteCancelFailure;
+  if (invites.length === 0 && loadFailure === null && cancelFailure === null)
+    return null;
+  return m(
+    "div",
+    { id: "ws-share-agents-pending", class: "mt-3 flex flex-col gap-2" },
+    [
+      invites.length === 0
+        ? null
+        : m(
+            "p",
+            { class: "type-helper text-secondary" },
+            VISITING_AGENT_PENDING_HEADING,
+          ),
+      invites.map((invite) => {
+        const isCancelling = share.isCancellingVisitingAgentInvite(
+          invite.invite_id,
+        );
+        const scopeLabel = visitingAgentScopeLabel(share, invite.scope);
+        return m(
+          "div",
+          {
+            class: `${ROW_CLASS} ${ROW_PERSON_CLASS}`,
+            "data-invite-id": invite.invite_id,
+          },
+          [
+            m("span", { class: COUNT_BADGE_CLASS }, scopeLabel),
+            m(
+              "span",
+              { class: "min-w-0 flex-1 truncate type-helper text-tertiary" },
+              `${visitingAgentInviterText(share, invite.granter)}, expires ${localeTime(invite.expires_at)}`,
+            ),
+            share.canCancelVisitingAgentInvites
+              ? m(
+                  Button,
+                  {
+                    variant: "secondary",
+                    "aria-label": `Cancel the invitation to ${scopeLabel}`,
+                    "aria-disabled": isCancelling ? "true" : undefined,
+                    onclick: () =>
+                      void share.cancelVisitingAgentInvite(invite.invite_id),
+                  },
+                  isCancelling
+                    ? m(Spinner, { size: "sm", extra: "shrink-0" })
+                    : VISITING_AGENT_CANCEL_LABEL,
+                )
+              : null,
+          ],
+        );
+      }),
+      loadFailure === null
+        ? null
+        : renderShareFailure(
+            share,
+            local,
+            "ws-share-agents-pending-error",
+            loadFailure,
+          ),
+      cancelFailure === null
+        ? null
+        : renderShareFailure(
+            share,
+            local,
+            "ws-share-agents-cancel-error",
+            cancelFailure,
+          ),
     ],
   );
 }
@@ -2033,7 +2168,7 @@ function renderVisitingAgentInstructions(
 function renderVisitingAgentList(
   share: SharePanelModel,
   local: ShareTabLocalState,
-  isWhole: boolean,
+  target: string,
 ): m.Children {
   const loadState = share.visitingAgentsLoadState;
   if (loadState === "idle" || loadState === "loading") {
@@ -2057,35 +2192,40 @@ function renderVisitingAgentList(
       renderShareFailure(share, local, "ws-share-agents-error", loadFailure),
     );
   }
-  // The whole-workspace pane lists every agent; an app pane only those scoped to that app.
-  const agents = share.visitingAgentList.filter(
-    (agent) =>
-      isWhole ||
-      (Array.isArray(agent.scope) && agent.scope.includes(share.currentTarget)),
+  // The whole workspace's page lists every agent. An app's page lists the
+  // agents that reach the app: those it is named for, and those that have
+  // the whole workspace.
+  const isWhole = target === share.wholeService;
+  const agents = share.visitingAgentList.filter((agent) =>
+    scopeReaches(share, agent.scope, target),
   );
-  const revokeFailure = share.visitingAgentRevokeFailure;
+  const failures: [string, ShareFailure | null][] = [
+    ["ws-share-agents-revoke-error", share.visitingAgentRevokeFailure],
+    ["ws-share-agents-edit-error", share.visitingAgentEditFailure],
+  ];
   return m(
     "div",
     { id: "ws-share-agents-list", class: "mt-3 flex flex-col gap-2" },
     [
       agents.length === 0
         ? m("p", { class: "type-helper text-tertiary" }, VISITING_AGENTS_EMPTY)
-        : agents.map((agent) => renderVisitingAgentRow(share, agent)),
-      revokeFailure === null
-        ? null
-        : renderShareFailure(
-            share,
-            local,
-            "ws-share-agents-revoke-error",
-            revokeFailure,
-          ),
+        : [
+            m(
+              "p",
+              { class: "type-helper text-secondary" },
+              VISITING_AGENTS_LIST_HEADING,
+            ),
+            agents.map((agent) =>
+              isWhole
+                ? renderVisitingAgentCard(share, agent)
+                : renderVisitingAgentAppRow(share, agent, target),
+            ),
+          ],
+      failures.map(([id, failure]) =>
+        failure === null ? null : renderShareFailure(share, local, id, failure),
+      ),
     ],
   );
-}
-
-function visitingAgentScopeText(agent: VisitingAgentEntry): string {
-  if (Array.isArray(agent.scope)) return agent.scope.join(", ");
-  return agent.scope === "workspace" ? "whole workspace" : agent.scope;
 }
 
 function visitingAgentGranterText(agent: VisitingAgentEntry): string {
@@ -2094,15 +2234,210 @@ function visitingAgentGranterText(agent: VisitingAgentEntry): string {
     : "invited by a person";
 }
 
-function renderVisitingAgentRow(
+function visitingAgentLastSeenText(
+  share: SharePanelModel,
+  agent: VisitingAgentEntry,
+): string {
+  return agent.last_seen_at === null
+    ? "never connected"
+    : `seen ${formatRelativeAgo(agent.last_seen_at, share.nowMs())}`;
+}
+
+function visitingAgentLead(agent: VisitingAgentEntry): m.Children {
+  return [
+    m(
+      "span",
+      {
+        class: `${ROW_LEAD_CLASS} bg-fill-subtle type-helper font-semibold text-secondary`,
+      },
+      monogramLetters(agent.name),
+    ),
+    m("span", { class: VISITING_AGENT_NAME_CLASS }, agent.name),
+  ];
+}
+
+function visitingAgentRemoveAccessButton(
   share: SharePanelModel,
   agent: VisitingAgentEntry,
 ): m.Children {
-  const isRevoking = share.isRevokingVisitingAgent(agent.agent_id);
-  const lastSeen =
-    agent.last_seen_at === null
-      ? "never connected"
-      : `seen ${formatRelativeAgo(agent.last_seen_at, share.nowMs())}`;
+  return m(
+    Button,
+    {
+      variant: "secondary",
+      "aria-label": `Remove ${agent.name}'s access`,
+      "aria-disabled": share.isVisitingAgentBusy(agent.agent_id)
+        ? "true"
+        : undefined,
+      onclick: () => void share.revokeVisitingAgent(agent.agent_id),
+    },
+    share.isRevokingVisitingAgent(agent.agent_id)
+      ? m(Spinner, { size: "sm", extra: "shrink-0" })
+      : VISITING_AGENT_REVOKE_LABEL,
+  );
+}
+
+/** An agent on the whole workspace's page: what it reaches, and every change
+ * to it. An agent with the whole workspace can only have its access removed;
+ * one with named apps can also be given apps and have apps taken away, where
+ * the workspace can change them in place. */
+function renderVisitingAgentCard(
+  share: SharePanelModel,
+  agent: VisitingAgentEntry,
+): m.Children {
+  const nameLine = [
+    visitingAgentLead(agent),
+    Array.isArray(agent.scope)
+      ? null
+      : m(
+          "span",
+          { class: COUNT_BADGE_CLASS },
+          visitingAgentScopeLabel(share, agent.scope),
+        ),
+    m(
+      "span",
+      { class: VISITING_AGENT_META_CLASS },
+      `${visitingAgentGranterText(agent)}, ${visitingAgentLastSeenText(share, agent)}`,
+    ),
+    visitingAgentRemoveAccessButton(share, agent),
+  ];
+  if (!Array.isArray(agent.scope))
+    return m(
+      "div",
+      {
+        class: `${ROW_CLASS} ${ROW_PERSON_CLASS}`,
+        "data-agent-id": agent.agent_id,
+      },
+      nameLine,
+    );
+  return m(
+    "div",
+    {
+      class: `${CARD_CLASS} ${ROW_PERSON_CLASS}`,
+      "data-agent-id": agent.agent_id,
+    },
+    [
+      m("div", { class: "flex h-8 items-center gap-2" }, nameLine),
+      m(
+        "div",
+        {
+          class: `${CARD_DETAIL_CLASS} flex flex-wrap items-center gap-1.5`,
+          "data-agent-apps": agent.agent_id,
+        },
+        [
+          agent.scope.map((app) => renderVisitingAgentApp(share, agent, app)),
+          renderVisitingAgentAddApp(share, agent),
+        ],
+      ),
+    ],
+  );
+}
+
+/** One app an agent has, with the control that takes it away. */
+function renderVisitingAgentApp(
+  share: SharePanelModel,
+  agent: VisitingAgentEntry,
+  app: string,
+): m.Children {
+  const title = targetTitle(share, app);
+  return m(
+    "span",
+    { class: `${COUNT_BADGE_CLASS} gap-1`, "data-agent-app": app },
+    [
+      title,
+      share.canEditVisitingAgentApps
+        ? m(
+            "button",
+            {
+              type: "button",
+              class:
+                "inline-flex cursor-pointer items-center border-0 bg-transparent p-0 text-tertiary " +
+                "hover:text-primary focus-visible:outline-2 focus-visible:outline-accent",
+              "aria-label": `Remove ${agent.name} from ${title}`,
+              "aria-disabled": share.isVisitingAgentBusy(agent.agent_id)
+                ? "true"
+                : undefined,
+              onclick: () =>
+                void share.editVisitingAgentApps(agent.agent_id, {
+                  addApps: [],
+                  removeApps: [app],
+                }),
+            },
+            m(Icon16, { name: "close" }),
+          )
+        : null,
+    ],
+  );
+}
+
+/** The apps an agent could be given as well, where there are any. */
+function renderVisitingAgentAddApp(
+  share: SharePanelModel,
+  agent: VisitingAgentEntry,
+): m.Children {
+  const addable = share.appsAddableToVisitingAgent(agent);
+  if (!share.canEditVisitingAgentApps || addable.length === 0) return null;
+  if (share.isEditingVisitingAgent(agent.agent_id))
+    return m(Spinner, { size: "sm", extra: "shrink-0" });
+  return m(
+    Select,
+    {
+      "aria-label": `Give ${agent.name} another app`,
+      name: `ws_share_agent_add_app_${agent.agent_id}`,
+      width: "w-40",
+      value: "",
+      onchange: (event: Event) => {
+        const app = (event.target as HTMLSelectElement).value;
+        if (app === "") return;
+        void share.editVisitingAgentApps(agent.agent_id, {
+          addApps: [app],
+          removeApps: [],
+        });
+      },
+    },
+    [
+      m("option", { value: "" }, VISITING_AGENT_ADD_APP_LABEL),
+      addable.map((app) =>
+        m("option", { value: app }, targetTitle(share, app)),
+      ),
+    ],
+  );
+}
+
+/** An agent on an app's page. One with the whole workspace is listed as
+ * that, and is changed on the whole workspace's page. One named for the app
+ * can be taken off it, which removes the agent when the app was its last. */
+function renderVisitingAgentAppRow(
+  share: SharePanelModel,
+  agent: VisitingAgentEntry,
+  target: string,
+): m.Children {
+  const isNamedForApp = Array.isArray(agent.scope);
+  const isOnlyThisApp = isNamedForApp && agent.scope.length === 1;
+  const isBusy = share.isVisitingAgentBusy(agent.agent_id);
+  // A workspace that cannot change an agent's apps can still remove an agent
+  // whose only app this is, which comes to the same thing.
+  const removal = !isNamedForApp
+    ? null
+    : share.canEditVisitingAgentApps
+      ? m(
+          Button,
+          {
+            variant: "secondary",
+            "aria-label": `Remove ${agent.name} from ${targetTitle(share, target)}`,
+            "aria-disabled": isBusy ? "true" : undefined,
+            onclick: () =>
+              void share.editVisitingAgentApps(agent.agent_id, {
+                addApps: [],
+                removeApps: [target],
+              }),
+          },
+          share.isEditingVisitingAgent(agent.agent_id)
+            ? m(Spinner, { size: "sm", extra: "shrink-0" })
+            : VISITING_AGENT_REMOVE_APP_LABEL,
+        )
+      : isOnlyThisApp
+        ? visitingAgentRemoveAccessButton(share, agent)
+        : null;
   return m(
     "div",
     {
@@ -2110,36 +2445,18 @@ function renderVisitingAgentRow(
       "data-agent-id": agent.agent_id,
     },
     [
+      visitingAgentLead(agent),
       m(
         "span",
-        {
-          class: `${ROW_LEAD_CLASS} bg-fill-subtle type-helper font-semibold text-secondary`,
-        },
-        monogramLetters(agent.name),
+        { class: COUNT_BADGE_CLASS },
+        visitingAgentScopeLabel(share, agent.scope),
       ),
       m(
         "span",
-        { class: "min-w-0 flex-1 truncate type-body text-primary" },
-        agent.name,
+        { class: VISITING_AGENT_META_CLASS },
+        `${visitingAgentGranterText(agent)}, ${visitingAgentLastSeenText(share, agent)}`,
       ),
-      m("span", { class: COUNT_BADGE_CLASS }, visitingAgentScopeText(agent)),
-      m(
-        "span",
-        { class: "shrink-0 type-helper text-tertiary" },
-        `${visitingAgentGranterText(agent)}, ${lastSeen}`,
-      ),
-      m(
-        Button,
-        {
-          variant: "secondary",
-          "aria-label": `Revoke ${agent.name}`,
-          "aria-disabled": isRevoking ? "true" : undefined,
-          onclick: () => void share.revokeVisitingAgent(agent.agent_id),
-        },
-        isRevoking
-          ? m(Spinner, { size: "sm", extra: "shrink-0" })
-          : VISITING_AGENT_REVOKE_LABEL,
-      ),
+      removal,
     ],
   );
 }

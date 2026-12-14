@@ -47,7 +47,7 @@ Feature: Reaching and reading the Sharing pages
     When the user chooses a target under the Sharing entry
     Then the whole workspace's page is titled "Share" followed by the workspace's name
     And an app's page is titled "Share the", the app's name, and "app"
-    And it holds that target's own link with a code to scan, the people invited to that target, and the agents invited to it
+    And it holds that target's own link with a code to scan, the people invited to that target, and the agents that reach it
 
   @sharing-page-does-not-wait-for-imbue-cloud
   Scenario: A Sharing page draws at once and fills in as each answer arrives
@@ -110,8 +110,64 @@ Feature: Reaching and reading the Sharing pages
   Scenario: Inviting an agent is a section of its own
     Given Settings is open on a Sharing page
     Then after "Invite others" a section headed "Invite an agent" offers "Create invite"
-    And it lists the agents invited to this target, or reads "No agents have been invited."
+    And it lists the agents that reach this target, or reads "No agents have been invited."
     And the count of who has access covers people only
+
+  @agent-invite-instructions
+  Scenario: A new invite shows the instructions to paste, and when its code expires
+    Given Settings is open on a Sharing page
+    When the user chooses "Create invite"
+    Then the page shows the instructions to paste to the agent, a control that copies them, and "Done"
+    And it reads that the code works once, with the code and the date and time it expires
+    And it names no length of time the code lasts for
+
+  @agent-invites-not-used-yet
+  Scenario: The invites not used yet are listed, and can be cancelled
+    Given Settings is open on the "Full workspace" Sharing page of a workspace with two invites nobody has joined with
+    Then under "Create invite" a list headed "Invitations not used yet" shows each one
+    And each reads what it reaches, who created it, and the date and time it expires
+    When the user chooses "Cancel" on one
+    Then it leaves the list, and an agent that joins with its code is refused
+    And an app's page lists the invites that reach that app: the ones made for it, and the ones for the whole workspace
+
+  @agents-on-the-full-workspace-page
+  Scenario: The "Full workspace" page lists every agent with what it reaches, and holds every change to one
+    Given Settings is open on the "Full workspace" Sharing page of a workspace with one agent invited to the whole workspace and one invited to an app
+    Then both agents are listed, each with "Remove access"
+    And the agent with the whole workspace reads "whole workspace", and has no other control
+    And the agent invited to an app shows each app it has with a control that removes it from that app, and "Add an app" naming the apps it does not have
+    When the user chooses an app under "Add an app"
+    Then the agent has that app as well, at its next request, with no new invite
+    When the user removes the agent from the only app it has left
+    Then the agent leaves the list, and has no access to the workspace
+
+  @agents-on-an-app-page
+  Scenario: An app's page lists the agents that reach the app
+    Given Settings is open on an app's Sharing page, in a workspace with an agent invited to that app, an agent invited to another app, and an agent invited to the whole workspace
+    Then the agent invited to that app is listed with "Remove from this app"
+    And the agent invited to the whole workspace is listed as "whole workspace", with no control
+    And the agent invited to another app is not listed
+    When the user chooses "Remove from this app"
+    Then the agent no longer reaches that app, and keeps every other app it has
+
+  @second-invite-adds-access
+  Scenario Outline: An agent that joins with a second invite keeps what it had and gains what the invite gives
+    Given an agent that joined a workspace with an invite to <first>
+    When the same agent, on the same computer, joins with an invite to <second>
+    Then the Sharing pages list it once, under the name it first joined with, reaching <result>
+
+    Examples:
+      | first               | second              | result               |
+      | one app             | another app         | both apps            |
+      | one app             | the whole workspace | the whole workspace  |
+      | the whole workspace | one app             | the whole workspace  |
+
+  @agent-controls-need-a-workspace-that-has-them
+  Scenario: A workspace that cannot change an agent's apps or list its invites offers neither
+    Given Settings is open on the Sharing of a workspace that has not been updated to change an agent's apps in place or to list its invites
+    Then the "Full workspace" page lists each agent with what it reaches and "Remove access", and no control that adds or removes an app
+    And no page lists the invites not used yet
+    And an app's page offers "Remove access" for an agent whose only app that is, and no control for an agent that has other apps too
 
   @sharing-tiles-lead-on
   Scenario Outline: The reminders on a Sharing page open what they name

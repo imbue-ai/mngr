@@ -92,8 +92,12 @@ from imbue.minds.desktop_client.api_models import RestartWorkspaceRequest
 from imbue.minds.desktop_client.api_models import SharingReadinessResponse
 from imbue.minds.desktop_client.api_models import SshConnectionResponse
 from imbue.minds.desktop_client.api_models import TimezoneResponse
+from imbue.minds.desktop_client.api_models import VisitingAgentEditRequest
+from imbue.minds.desktop_client.api_models import VisitingAgentEditResponse
+from imbue.minds.desktop_client.api_models import VisitingAgentInviteCancelResponse
 from imbue.minds.desktop_client.api_models import VisitingAgentInviteRequest
 from imbue.minds.desktop_client.api_models import VisitingAgentInviteResponse
+from imbue.minds.desktop_client.api_models import VisitingAgentPendingInvitesResponse
 from imbue.minds.desktop_client.api_models import VisitingAgentRevokeResponse
 from imbue.minds.desktop_client.api_models import VisitingAgentsResponse
 from imbue.minds.desktop_client.api_models import WorkspaceBackupCheckResponse
@@ -257,6 +261,15 @@ _ROUTE_MODELS: Final[Mapping[tuple[str, str], _RouteModels]] = {
     ("GET", "/api/v1/workspace-sharing/{workspace_id}/agents"): _RouteModels(response_model=VisitingAgentsResponse),
     ("POST", "/api/v1/workspace-sharing/{workspace_id}/agents/invites"): _RouteModels(
         request_model=VisitingAgentInviteRequest, response_model=VisitingAgentInviteResponse
+    ),
+    ("GET", "/api/v1/workspace-sharing/{workspace_id}/agents/invites"): _RouteModels(
+        response_model=VisitingAgentPendingInvitesResponse
+    ),
+    ("DELETE", "/api/v1/workspace-sharing/{workspace_id}/agents/invites/{invite_id}"): _RouteModels(
+        response_model=VisitingAgentInviteCancelResponse
+    ),
+    ("PATCH", "/api/v1/workspace-sharing/{workspace_id}/agents/{agent_id}"): _RouteModels(
+        request_model=VisitingAgentEditRequest, response_model=VisitingAgentEditResponse
     ),
     ("DELETE", "/api/v1/workspace-sharing/{workspace_id}/agents/{agent_id}"): _RouteModels(
         response_model=VisitingAgentRevokeResponse

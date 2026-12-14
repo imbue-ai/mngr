@@ -670,7 +670,12 @@ class VisitingAgentInviteRequest(ApiRequestModel):
 class VisitingAgentInviteResponse(FrozenModel):
     """The minted code and the instruction block the inviter hands the agent."""
 
-    code: str = Field(description="The one-time code (valid fifteen minutes, consumed by one join)")
+    invite_id: str = Field(
+        default="",
+        description="The id the invite is listed and cancelled by (vi-<hex>); '' from a workspace whose template "
+        "gives invites none",
+    )
+    code: str = Field(description="The one-time code (consumed by one join, valid until expires_at)")
     expires_at: str = Field(description="When the code expires (ISO 8601)")
     scope: str | list[str] = Field(description="'workspace', or the app names the grant will admit")
     auth_origin: str = Field(description="The workspace's auth origin the agent joins at")
@@ -694,12 +699,63 @@ class VisitingAgentsResponse(FrozenModel):
     """The workspace's visiting agents."""
 
     agents: tuple[VisitingAgentEntryResponse, ...] = Field(description="Every unexpired grant")
+    operations: tuple[str, ...] = Field(
+        default=(),
+        description="What the workspace's agent access can do beyond inviting, listing and revoking, by the name "
+        "its template gives each ('grants.apps.write', 'invites.read', 'invites.cancel'); empty for a workspace "
+        "whose template is from before them. A route below is offered only for an operation named here",
+    )
 
 
 class VisitingAgentRevokeResponse(FrozenModel):
     """Which visiting agent was revoked."""
 
     revoked: str = Field(description="The revoked grant's id")
+
+
+class VisitingAgentEditRequest(ApiRequestModel):
+    """Body for changing the apps of a visiting agent that has named apps."""
+
+    add_apps: list[str] = Field(default_factory=list, description="The app names to give the agent")
+    remove_apps: list[str] = Field(
+        default_factory=list,
+        description="The app names to take from the agent; taking its last app removes the agent",
+    )
+
+
+class VisitingAgentEditResponse(FrozenModel):
+    """What changing a visiting agent's apps came to."""
+
+    agent: VisitingAgentEntryResponse | None = Field(
+        description="The grant as it now stands; null when its last app was removed, and the grant with it"
+    )
+    revoked: str | None = Field(description="The id of the grant removed with its last app; null otherwise")
+
+
+class VisitingAgentPendingInviteResponse(FrozenModel):
+    """One invite still waiting to be joined with (never its code)."""
+
+    invite_id: str = Field(description="The invite's id (vi-<hex>)")
+    scope: str | list[str] = Field(description="'workspace', or the app names the grant will admit")
+    granter: str = Field(description="Who minted it: user:<id> or agent:<id>")
+    name_hint: str = Field(default="", description="The name the inviter suggested for the agent, if any")
+    created_at: str = Field(description="When the invite was minted (ISO 8601)")
+    expires_at: str = Field(description="When the code stops working (ISO 8601)")
+    grant_expires_at: str | None = Field(default=None, description="When the grant it makes will expire, if ever")
+
+
+class VisitingAgentPendingInvitesResponse(FrozenModel):
+    """The invites still waiting to be joined with."""
+
+    invites: tuple[VisitingAgentPendingInviteResponse, ...] = Field(
+        description="Every invite not yet used, cancelled or expired"
+    )
+
+
+class VisitingAgentInviteCancelResponse(FrozenModel):
+    """Which waiting invite was cancelled."""
+
+    cancelled: str = Field(description="The cancelled invite's id")
 
 
 class BugReportRequest(ApiRequestModel):

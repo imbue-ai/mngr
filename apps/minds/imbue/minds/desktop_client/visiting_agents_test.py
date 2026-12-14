@@ -10,7 +10,11 @@ from imbue.minds.desktop_client.visiting_agents import VisitingAgentsError
 from imbue.minds.desktop_client.visiting_agents import VisitingAgentsRefusedError
 from imbue.minds.desktop_client.visiting_agents import VisitingAgentsUnsupportedError
 from imbue.minds.desktop_client.visiting_agents import agent_access_command
+from imbue.minds.desktop_client.visiting_agents import cancel_visiting_agent_invite
+from imbue.minds.desktop_client.visiting_agents import edit_visiting_agent_apps
 from imbue.minds.desktop_client.visiting_agents import is_visiting_agent_id
+from imbue.minds.desktop_client.visiting_agents import is_visiting_agent_invite_id
+from imbue.minds.desktop_client.visiting_agents import list_visiting_agent_invites
 from imbue.minds.desktop_client.visiting_agents import list_visiting_agents
 from imbue.minds.desktop_client.visiting_agents import mint_visiting_agent_invite
 from imbue.minds.desktop_client.visiting_agents import parse_refusal
@@ -108,13 +112,119 @@ def test_list_visiting_agents_runs_the_cli_without_starting_the_workspace_and_pa
         )
     )
 
-    agents = list_visiting_agents(_ADDRESS, caller)
+    listing = list_visiting_agents(_ADDRESS, caller)
+    agents = listing.agents
 
     assert caller.calls == [["exec", _ADDRESS, agent_access_command(["list"]), "--format", "json", "--no-start"]]
+    assert listing.operations == ()
     assert [agent.name for agent in agents] == ["Josh Claude", "Ada Codex"]
     assert agents[0].scope == "workspace" and agents[0].last_seen_at == "2026-10-15T19:00:00+00:00"
     assert agents[1].scope == ("chat",) and agents[1].expires_at == "2026-10-23T09:00:00+00:00"
     assert agents[1].last_seen_at is None
+
+
+def test_list_visiting_agents_reads_the_operations_the_workspace_names_and_ignores_what_is_not_a_name() -> None:
+    caller = AgentAccessCaller(
+        answer=exec_envelope(json.dumps({"agents": [], "operations": ["grants.apps.write", 3, "a.later.one"]}))
+    )
+    assert list_visiting_agents(_ADDRESS, caller).operations == ("grants.apps.write", "a.later.one")
+    caller.answer = exec_envelope(json.dumps({"agents": [], "operations": "grants.apps.write"}))
+    assert list_visiting_agents(_ADDRESS, caller).operations == ()
+
+
+def test_is_visiting_agent_invite_id_accepts_only_the_minted_shape() -> None:
+    assert is_visiting_agent_invite_id("vi-" + "0123456789abcdef" * 2)
+    assert not is_visiting_agent_invite_id("va-" + "0" * 32)
+    assert not is_visiting_agent_invite_id("--owner")
+    assert not is_visiting_agent_invite_id("")
+
+
+def test_edit_visiting_agent_apps_names_the_owner_and_only_the_changes_asked_for() -> None:
+    visiting_id = "va-" + "1" * 32
+    grant = {"agent_id": visiting_id, "name": "Ada", "scope": ["chat", "files"], "granter": "user:owner"}
+    caller = AgentAccessCaller(answer=exec_envelope(json.dumps({"agent": grant, "revoked": None})))
+
+    added = edit_visiting_agent_apps(_ADDRESS, caller, visiting_id, "8c0f", ["files"], [])
+
+    assert added.revoked is None and added.agent is not None
+    assert added.agent.scope == ("chat", "files") and added.agent.name == "Ada"
+    assert caller.calls == [
+        [
+            "exec",
+            _ADDRESS,
+            agent_access_command(["edit", visiting_id, "--editor", "user:8c0f", "--owner", "--add-apps", "files"]),
+            "--format",
+            "json",
+        ]
+    ]
+
+    caller.answer = exec_envelope(json.dumps({"agent": None, "revoked": visiting_id}))
+    removed = edit_visiting_agent_apps(_ADDRESS, caller, visiting_id, "8c0f", [], ["chat", "files"])
+    assert removed.agent is None and removed.revoked == visiting_id
+    assert caller.calls[-1][2] == agent_access_command(
+        ["edit", visiting_id, "--editor", "user:8c0f", "--owner", "--remove-apps", "chat,files"]
+    )
+
+    caller.answer = exec_envelope(
+        "", returncode=2, stderr=json.dumps({"error": "not a grantable app: terminal-pty", "kind": "refused"})
+    )
+    with pytest.raises(VisitingAgentsRefusedError, match="not a grantable app"):
+        edit_visiting_agent_apps(_ADDRESS, caller, visiting_id, "8c0f", ["terminal-pty"], [])
+
+
+@pytest.mark.parametrize("answer", [{}, {"agent": None, "revoked": None}, {"agent": None, "revoked": ""}])
+def test_edit_visiting_agent_apps_does_not_read_an_answer_that_says_nothing_as_a_removed_agent(
+    answer: dict[str, object],
+) -> None:
+    caller = AgentAccessCaller(answer=exec_envelope(json.dumps(answer)))
+
+    with pytest.raises(VisitingAgentsError, match="neither the agent nor the id of a removed one") as failed:
+        edit_visiting_agent_apps(_ADDRESS, caller, "va-" + "1" * 32, "8c0f", [], ["chat"])
+
+    assert not isinstance(failed.value, VisitingAgentsRefusedError)
+
+
+def test_waiting_invites_are_listed_without_starting_the_workspace_and_cancelled_as_the_owner() -> None:
+    invite_id = "vi-" + "2" * 32
+    caller = AgentAccessCaller(
+        answer=exec_envelope(
+            json.dumps(
+                {
+                    "invites": [
+                        {
+                            "invite_id": invite_id,
+                            "scope": "workspace",
+                            "granter": "agent:va-" + "1" * 32,
+                            "created_at": "2026-10-15T18:00:00+00:00",
+                            "expires_at": "2026-10-16T18:00:00+00:00",
+                            "grant_expires_at": "2026-10-23T18:00:00+00:00",
+                        }
+                    ]
+                }
+            )
+        )
+    )
+
+    (invite,) = list_visiting_agent_invites(_ADDRESS, caller)
+
+    assert caller.calls == [["exec", _ADDRESS, agent_access_command(["invites"]), "--format", "json", "--no-start"]]
+    assert invite.invite_id == invite_id and invite.scope == "workspace" and invite.name_hint == ""
+    assert invite.expires_at == "2026-10-16T18:00:00+00:00"
+    assert invite.grant_expires_at == "2026-10-23T18:00:00+00:00"
+
+    caller.answer = exec_envelope(json.dumps({"agents": []}))
+    with pytest.raises(VisitingAgentsError, match="no invites array"):
+        list_visiting_agent_invites(_ADDRESS, caller)
+
+    caller.answer = exec_envelope(json.dumps({"cancelled": invite_id}))
+    assert cancel_visiting_agent_invite(_ADDRESS, caller, invite_id, "8c0f") == invite_id
+    assert caller.calls[-1] == [
+        "exec",
+        _ADDRESS,
+        agent_access_command(["cancel-invite", invite_id, "--canceller", "user:8c0f", "--owner"]),
+        "--format",
+        "json",
+    ]
 
 
 def test_mint_visiting_agent_invite_passes_the_granter_scope_expiry_and_hint_quoted() -> None:

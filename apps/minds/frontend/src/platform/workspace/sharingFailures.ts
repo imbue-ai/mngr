@@ -56,7 +56,12 @@ export type SharingFailureReason =
   // The workspace refused to invite an agent to what was asked.
   | "AGENT_INVITE_REFUSED"
   // The visiting agent to revoke is not known to the workspace any more.
-  | "AGENT_GONE";
+  | "AGENT_GONE"
+  // The workspace refused to change a visiting agent's apps as asked.
+  | "AGENT_EDIT_REFUSED"
+  // The invite to cancel is not waiting any more: it was used, cancelled, or
+  // has expired.
+  | "AGENT_INVITE_GONE";
 
 /** The status of a sharing failure whose cause is a server behind the one
  * that was asked. */

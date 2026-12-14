@@ -85,6 +85,26 @@ const BACKEND_ACTIONS: ReadonlyArray<
     (platform) => platform.workspace.visitingAgents.revoke(WORKSPACE, "va-1"),
     `DELETE ${BACKEND}/agents/va-1`,
   ],
+  [
+    "change a visiting agent's apps",
+    (platform) =>
+      platform.workspace.visitingAgents.editApps(WORKSPACE, "va-1", {
+        addApps: ["web"],
+        removeApps: [],
+      }),
+    `PATCH ${BACKEND}/agents/va-1`,
+  ],
+  [
+    "list the agent invites not used yet",
+    (platform) => platform.workspace.visitingAgents.listInvites(WORKSPACE),
+    `GET ${BACKEND}/agents/invites`,
+  ],
+  [
+    "cancel an agent invite",
+    (platform) =>
+      platform.workspace.visitingAgents.cancelInvite(WORKSPACE, "vi-1"),
+    `DELETE ${BACKEND}/agents/invites/vi-1`,
+  ],
 ];
 
 const SERVED_STATE = (): Response =>
@@ -225,6 +245,14 @@ describe("a workspace on a template this build is too old for", () => {
     expect(await agents.list(WORKSPACE)).toEqual(REFUSAL);
     expect(await agents.invite(WORKSPACE, "workspace")).toEqual(REFUSAL);
     expect(await agents.revoke(WORKSPACE, "va-1")).toEqual(REFUSAL);
+    expect(
+      await agents.editApps(WORKSPACE, "va-1", {
+        addApps: ["web"],
+        removeApps: [],
+      }),
+    ).toEqual(REFUSAL);
+    expect(await agents.listInvites(WORKSPACE)).toEqual(REFUSAL);
+    expect(await agents.cancelInvite(WORKSPACE, "vi-1")).toEqual(REFUSAL);
 
     expect(backend.lines()).toEqual([STATUS]);
   });
@@ -363,6 +391,12 @@ describe("what only the desktop does to a workspace's sharing", () => {
     await agents.list(WORKSPACE);
     await agents.invite(WORKSPACE, ["web"]);
     await agents.revoke(WORKSPACE, "va-1");
+    await agents.editApps(WORKSPACE, "va-1", {
+      addApps: ["web"],
+      removeApps: ["docs"],
+    });
+    await agents.listInvites(WORKSPACE);
+    await agents.cancelInvite(WORKSPACE, "vi-1");
 
     expect(backend.lines()).toEqual([
       STATUS,
@@ -372,7 +406,14 @@ describe("what only the desktop does to a workspace's sharing", () => {
       `GET ${BACKEND}/agents`,
       `POST ${BACKEND}/agents/invites`,
       `DELETE ${BACKEND}/agents/va-1`,
+      `PATCH ${BACKEND}/agents/va-1`,
+      `GET ${BACKEND}/agents/invites`,
+      `DELETE ${BACKEND}/agents/invites/vi-1`,
     ]);
     expect(backend.sent[5].body).toEqual({ scope: ["web"] });
+    expect(backend.sent[7].body).toEqual({
+      add_apps: ["web"],
+      remove_apps: ["docs"],
+    });
   });
 });

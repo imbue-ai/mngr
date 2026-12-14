@@ -47,7 +47,193 @@ describe("a workspace's visiting agents through its share gateway", () => {
     expect(sent).toEqual([
       { line: `${WORKSPACE} GET /_agent/grants`, body: null },
     ]);
-    expect(result).toEqual({ ok: true, status: 200, body: { agents: [GRANT] } });
+    expect(result).toEqual({
+      ok: true,
+      status: 200,
+      body: { agents: [GRANT], operations: [] },
+    });
+  });
+
+  it("passes on the operations a gateway names, and reads a gateway that names none as one from before them", async () => {
+    const named = harness(() =>
+      jsonResponse({
+        agents: [],
+        operations: ["grants.apps.write", "invites.read", "a.later.one", 7],
+        a_later_member: true,
+      }),
+    );
+    expect(await named.agents.list(WORKSPACE)).toEqual({
+      ok: true,
+      status: 200,
+      body: {
+        agents: [],
+        operations: ["grants.apps.write", "invites.read", "a.later.one"],
+      },
+    });
+
+    const unreadable = harness(() =>
+      jsonResponse({ agents: [], operations: "grants.apps.write" }),
+    );
+    expect(await unreadable.agents.list(WORKSPACE)).toMatchObject({
+      body: { operations: [] },
+    });
+  });
+
+  it("changes an agent's apps with one request, and answers the grant as it then stands", async () => {
+    const edited = { ...GRANT, scope: ["docs", "web"] };
+    const { agents, sent } = harness(() =>
+      jsonResponse({ agent: edited, revoked: null, a_later_member: 1 }),
+    );
+
+    const result = await agents.editApps(WORKSPACE, GRANT.agent_id, {
+      addApps: ["docs"],
+      removeApps: ["notes"],
+    });
+
+    expect(sent).toEqual([
+      {
+        line: `${WORKSPACE} PATCH /_agent/grants/${GRANT.agent_id}`,
+        body: { add_apps: ["docs"], remove_apps: ["notes"] },
+      },
+    ]);
+    expect(result).toEqual({
+      ok: true,
+      status: 200,
+      body: { agent: edited, revoked: null },
+    });
+  });
+
+  it("answers the grant that went with its last app, and fails an answer that says neither", async () => {
+    const removed = harness(() =>
+      jsonResponse({ agent: null, revoked: GRANT.agent_id }),
+    );
+    expect(
+      await removed.agents.editApps(WORKSPACE, GRANT.agent_id, {
+        addApps: [],
+        removeApps: ["web"],
+      }),
+    ).toEqual({
+      ok: true,
+      status: 200,
+      body: { agent: null, revoked: GRANT.agent_id },
+    });
+
+    const unreadable = harness(() => jsonResponse({ ok: true }));
+    expect(
+      await unreadable.agents.editApps(WORKSPACE, GRANT.agent_id, {
+        addApps: ["web"],
+        removeApps: [],
+      }),
+    ).toMatchObject({ ok: false, status: 502 });
+  });
+
+  it.each([
+    [404, "no agent", "AGENT_GONE"],
+    [409, "agent has access to the whole workspace", "AGENT_EDIT_REFUSED"],
+    [400, "not a grantable app: terminal", "AGENT_EDIT_REFUSED"],
+  ])(
+    "names a refused change to an agent's apps (%i) by what the gateway refused",
+    async (status, error, reason) => {
+      const { agents } = harness(() => jsonResponse({ error }, status));
+
+      expect(
+        await agents.editApps(WORKSPACE, GRANT.agent_id, {
+          addApps: ["web"],
+          removeApps: [],
+        }),
+      ).toEqual({ ok: false, status, body: { error, reason } });
+    },
+  );
+
+  const WAITING = {
+    invite_id: "vi-" + "2".repeat(32),
+    scope: ["web"],
+    granter: "user:owner",
+    name_hint: "Ada",
+    created_at: "2026-11-25T12:00:00+00:00",
+    expires_at: "2026-11-26T12:00:00+00:00",
+    grant_expires_at: null,
+  };
+
+  it("lists the waiting invites, without what this build does not know and with what an entry leaves out", async () => {
+    const { agents, sent } = harness(() =>
+      jsonResponse({
+        invites: [
+          { ...WAITING, a_later_member: "ignored" },
+          { invite_id: "vi-" + "3".repeat(32), scope: "workspace" },
+          { scope: ["web"] },
+        ],
+      }),
+    );
+
+    const result = await agents.listInvites(WORKSPACE);
+
+    expect(sent.map((request) => request.line)).toEqual([
+      `${WORKSPACE} GET /_agent/invites`,
+    ]);
+    expect(result).toEqual({
+      ok: true,
+      status: 200,
+      body: {
+        invites: [
+          WAITING,
+          {
+            invite_id: "vi-" + "3".repeat(32),
+            scope: "workspace",
+            granter: "",
+            name_hint: "",
+            created_at: "",
+            expires_at: "",
+            grant_expires_at: null,
+          },
+        ],
+      },
+    });
+  });
+
+  it("does not read a list of invites it cannot read as an empty one", async () => {
+    const noList = harness(() => jsonResponse({ agents: [] }));
+    expect(await noList.agents.listInvites(WORKSPACE)).toMatchObject({
+      ok: false,
+      status: 502,
+    });
+
+    const noEntry = harness(() =>
+      jsonResponse({ invites: [{ code: "x" }, "vi-1"] }),
+    );
+    expect(await noEntry.agents.listInvites(WORKSPACE)).toMatchObject({
+      ok: false,
+      status: 502,
+    });
+
+    const empty = harness(() => jsonResponse({ invites: [] }));
+    expect(await empty.agents.listInvites(WORKSPACE)).toEqual({
+      ok: true,
+      status: 200,
+      body: { invites: [] },
+    });
+  });
+
+  it("cancels one waiting invite by its id, and says one that no longer waits is gone", async () => {
+    const { agents, sent } = harness(() =>
+      jsonResponse({ cancelled: WAITING.invite_id }),
+    );
+
+    expect(
+      await agents.cancelInvite(WORKSPACE, WAITING.invite_id),
+    ).toMatchObject({ ok: true, body: { cancelled: WAITING.invite_id } });
+    expect(sent.map((request) => request.line)).toEqual([
+      `${WORKSPACE} DELETE /_agent/invites/${WAITING.invite_id}`,
+    ]);
+
+    const gone = harness(() =>
+      jsonResponse({ error: "no invite is waiting" }, 404),
+    );
+    expect(await gone.agents.cancelInvite(WORKSPACE, WAITING.invite_id)).toEqual({
+      ok: false,
+      status: 404,
+      body: { error: "no invite is waiting", reason: "AGENT_INVITE_GONE" },
+    });
   });
 
   it("mints an invite for the scope asked, and names the origin the agent joins at", async () => {
@@ -73,6 +259,7 @@ describe("a workspace's visiting agents through its share gateway", () => {
       ok: true,
       status: 200,
       body: {
+        invite_id: "",
         code: "one-time",
         expires_at: "2026-11-25T12:15:00+00:00",
         scope: ["web"],

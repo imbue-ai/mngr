@@ -1242,7 +1242,9 @@ An invitation, its outcome, the mobile access link and an account's record are m
 Three things are behind `hasPublishing`, which a platform with the user's computer has: giving a workspace an address on the web, taking it away, and following the address as it comes up.
 The Sharing page and the titlebar's Share are on every platform; without the capability the page says where sharing is turned on and offers the rest.
 
-Visiting agents are listed, invited and revoked through the share gateway's own routes, which answer at the workspace's share address alone.
+Visiting agents are listed, invited, revoked and given or taken apps, and the invites not used yet are listed and cancelled, through the share gateway's own routes, which answer at the workspace's share address alone.
+The list of agents names the operations the workspace's template has beyond the first three (`operations`: `grants.apps.write`, `invites.read`, `invites.cancel`), and the share panel offers a control only for one the workspace names, so a workspace on an older template is asked for nothing it lacks.
+What the gateway answers is read as another template version's: a member this build does not know is ignored, one that is missing reads as its empty value, and a list of invites that cannot be read is a failure, never an empty list.
 `createGatewayVisitingAgents` in `workspace/visitingAgents.ts` is that method, over a fetcher a platform that reaches the share address supplies.
 The desktop's local forward does not reach the gateway, so the desktop runs the workspace's own program through the backend.
 

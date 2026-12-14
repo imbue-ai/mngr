@@ -2183,6 +2183,45 @@ describe("a workspace the web can act on", () => {
     ]);
   });
 
+  it("changes an agent's apps, and lists and cancels the invites not used yet, at the gateway's own origin", async () => {
+    const { world, browser, workspaceId } = await created();
+    const answers: Record<string, unknown> = {
+      PATCH: { agent: { agent_id: "visitor-1", scope: ["web"] }, revoked: null },
+      GET: { invites: [{ invite_id: "invite-1", scope: ["web"] }] },
+      DELETE: { cancelled: "invite-1" },
+    };
+    world.gateway.gatewayAnswer = (request) =>
+      new Response(JSON.stringify(answers[request.method]), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    const agents = browser.platform.workspace.visitingAgents;
+
+    expect(
+      await agents.editApps(workspaceId, "visitor-1", {
+        addApps: ["web"],
+        removeApps: [],
+      }),
+    ).toMatchObject({
+      ok: true,
+      body: { agent: { agent_id: "visitor-1", scope: ["web"] }, revoked: null },
+    });
+    expect(await agents.listInvites(workspaceId)).toMatchObject({
+      ok: true,
+      body: { invites: [{ invite_id: "invite-1", scope: ["web"] }] },
+    });
+    expect(await agents.cancelInvite(workspaceId, "invite-1")).toMatchObject({
+      ok: true,
+    });
+    expect(
+      world.gateway.lines().filter((line) => line.includes("/_agent/")),
+    ).toEqual([
+      `PATCH ${GATEWAY_ORIGIN}/_agent/grants/visitor-1`,
+      `GET ${GATEWAY_ORIGIN}/_agent/invites`,
+      `DELETE ${GATEWAY_ORIGIN}/_agent/invites/invite-1`,
+    ]);
+  });
+
   it("asks the gateway of a workspace that is too new for this build nothing about its visiting agents", async () => {
     const { world, browser, workspaceId } = await created();
     world.shell.compatibility = 99;
@@ -2195,6 +2234,16 @@ describe("a workspace the web can act on", () => {
       refusal,
     );
     expect(await agents.revoke(workspaceId, "visitor-1")).toMatchObject(
+      refusal,
+    );
+    expect(
+      await agents.editApps(workspaceId, "visitor-1", {
+        addApps: ["web"],
+        removeApps: [],
+      }),
+    ).toMatchObject(refusal);
+    expect(await agents.listInvites(workspaceId)).toMatchObject(refusal);
+    expect(await agents.cancelInvite(workspaceId, "invite-1")).toMatchObject(
       refusal,
     );
     expect(

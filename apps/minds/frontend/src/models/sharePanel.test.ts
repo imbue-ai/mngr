@@ -17,6 +17,7 @@ import type {
   SharingGrantList,
   SharingGrantsDocument,
   VisitingAgentEntry,
+  VisitingAgentPendingInvite,
 } from "./workspaceOptions";
 import {
   connectorRefusal,
@@ -4317,7 +4318,8 @@ describe("SharePanelModel visiting agents", () => {
       if (
         url.endsWith(AGENTS_SUFFIX) ||
         url.endsWith(INVITES_SUFFIX) ||
-        url.includes("/agents/va-")
+        url.includes("/agents/va-") ||
+        url.includes("/agents/invites/vi-")
       )
         return respond(url, init);
       if (url.endsWith("/invitation-outcomes"))
@@ -4532,9 +4534,217 @@ describe("SharePanelModel visiting agents", () => {
     await model.revokeVisitingAgent(kept.agent_id);
     expect(model.visitingAgentList.map((agent) => agent.name)).toEqual(["Ada"]);
     expect(model.visitingAgentRevokeFailure?.error).toEqual({
-      message: "Couldn't revoke this agent's access. Try again. If this persists, report a bug.",
+      message: "Couldn't remove this agent's access. Try again. If this persists, report a bug.",
       details: expect.stringContaining("Could not run agent-access"),
     });
+  });
+
+  const ALL_OPERATIONS = ["grants.apps.write", "invites.read", "invites.cancel"];
+
+  function waitingInvite(
+    overrides: Partial<VisitingAgentPendingInvite> = {},
+  ): VisitingAgentPendingInvite {
+    return {
+      invite_id: "vi-" + "1".repeat(32),
+      scope: ["web"],
+      granter: "user:owner",
+      name_hint: "",
+      created_at: "2026-10-15T18:00:00+00:00",
+      expires_at: "2026-10-16T18:00:00+00:00",
+      grant_expires_at: null,
+      ...overrides,
+    };
+  }
+
+  it("offers what the workspace names in its list of agents, and nothing more from one that names nothing", async () => {
+    const older = agentsPanel();
+    await older.model.ensureVisitingAgentsLoaded();
+    expect(older.model.canEditVisitingAgentApps).toBe(false);
+    expect(older.model.isPendingVisitingAgentInvitesListed).toBe(false);
+    expect(older.model.canCancelVisitingAgentInvites).toBe(false);
+    expect(
+      older.requests.filter((request) => request.url.endsWith(INVITES_SUFFIX)),
+    ).toEqual([]);
+
+    const newer = agentsPanel((url) =>
+      url.endsWith(AGENTS_SUFFIX)
+        ? okResult({ agents: [], operations: [...ALL_OPERATIONS, "a.later.one"] })
+        : okResult({ invites: [waitingInvite()] }),
+    );
+    await newer.model.ensureVisitingAgentsLoaded();
+    await settle();
+    expect(newer.model.canEditVisitingAgentApps).toBe(true);
+    expect(newer.model.canCancelVisitingAgentInvites).toBe(true);
+    // The invitations not used yet are read as soon as the workspace says it lists them.
+    expect(newer.model.pendingVisitingAgentInvites).toEqual([waitingInvite()]);
+  });
+
+  it("changes an agent's apps in place, and drops an agent whose last app went", async () => {
+    const named = agentEntry({ agent_id: "va-" + "2".repeat(32), name: "Ada", scope: ["web"] });
+    const { model, requests } = agentsPanel((url, init) => {
+      if (url.endsWith(AGENTS_SUFFIX))
+        return okResult({ agents: [agentEntry(), named], operations: ALL_OPERATIONS });
+      if (url.endsWith(INVITES_SUFFIX)) return okResult({ invites: [] });
+      const change = JSON.parse(String(init?.body)) as { add_apps: string[]; remove_apps: string[] };
+      return change.remove_apps.length > 0
+        ? okResult({ agent: null, revoked: named.agent_id })
+        : okResult({ agent: { ...named, scope: ["docs", "web"] }, revoked: null });
+    });
+    await model.ensureVisitingAgentsLoaded();
+    expect(model.appsAddableToVisitingAgent(named)).toEqual(["docs"]);
+    expect(model.appsAddableToVisitingAgent(agentEntry())).toEqual([]);
+
+    await model.editVisitingAgentApps(named.agent_id, { addApps: ["docs"], removeApps: [] });
+
+    const sent = requests.find((request) => request.method === "PATCH");
+    expect(sent?.url).toContain(`/agents/${named.agent_id}`);
+    expect(model.visitingAgentList.map((agent) => agent.scope)).toEqual(["workspace", ["docs", "web"]]);
+    expect(model.isEditingVisitingAgent(named.agent_id)).toBe(false);
+    expect(model.visitingAgentEditFailure).toBeNull();
+
+    await model.editVisitingAgentApps(named.agent_id, { addApps: [], removeApps: ["docs", "web"] });
+    expect(model.visitingAgentList.map((agent) => agent.name)).toEqual(["Josh Claude"]);
+  });
+
+  it("drops an agent the workspace no longer knows, and says a refused change and reads the agents again", async () => {
+    const gone = agentEntry({ agent_id: "va-" + "3".repeat(32), name: "Bo", scope: ["web"] });
+    const refused = agentEntry({ agent_id: "va-" + "4".repeat(32), name: "Cy", scope: ["web"] });
+    const { model, requests } = agentsPanel((url, init) => {
+      if (url.endsWith(AGENTS_SUFFIX)) return okResult({ agents: [gone, refused], operations: ALL_OPERATIONS });
+      if (url.endsWith(INVITES_SUFFIX)) return okResult({ invites: [] });
+      if (init?.method === "PATCH" && url.endsWith(gone.agent_id))
+        return { ok: false, status: 404, body: { error: "no agent", reason: "AGENT_GONE" } };
+      return {
+        ok: false,
+        status: 409,
+        body: { error: "agent has access to the whole workspace", reason: "AGENT_EDIT_REFUSED" },
+      };
+    });
+    await model.ensureVisitingAgentsLoaded();
+
+    await model.editVisitingAgentApps(gone.agent_id, { addApps: [], removeApps: ["web"] });
+    expect(model.visitingAgentList.map((agent) => agent.name)).toEqual(["Cy"]);
+    expect(model.visitingAgentEditFailure).toBeNull();
+
+    const listReadsBefore = requests.filter((request) => request.url.endsWith(AGENTS_SUFFIX)).length;
+    await model.editVisitingAgentApps(refused.agent_id, { addApps: ["docs"], removeApps: [] });
+    await settle();
+    expect(model.visitingAgentEditFailure?.error).toEqual({
+      message:
+        "The workspace didn't accept this change to the agent's access. " +
+        "Its access may have changed since this page was loaded.",
+      details: expect.stringContaining("whole workspace"),
+    });
+    expect(requests.filter((request) => request.url.endsWith(AGENTS_SUFFIX))).toHaveLength(listReadsBefore + 1);
+  });
+
+  it("sends an agent one write at a time: a removal asked for during a change, or a change during a removal, is not sent", async () => {
+    const changing = agentEntry({ agent_id: "va-" + "5".repeat(32), name: "Di", scope: ["web"] });
+    const leaving = agentEntry({ agent_id: "va-" + "6".repeat(32), name: "Ed", scope: ["web"] });
+    const writes: Record<string, Deferred> = { PATCH: deferred(), DELETE: deferred() };
+    const { model, requests } = agentsPanel((url, init) => {
+      if (url.endsWith(AGENTS_SUFFIX)) return okResult({ agents: [changing, leaving], operations: ALL_OPERATIONS });
+      if (url.endsWith(INVITES_SUFFIX)) return okResult({ invites: [] });
+      return writes[init?.method ?? ""].promise;
+    });
+    await model.ensureVisitingAgentsLoaded();
+
+    const change = model.editVisitingAgentApps(changing.agent_id, { addApps: ["docs"], removeApps: [] });
+    const removal = model.revokeVisitingAgent(leaving.agent_id);
+    expect(model.isVisitingAgentBusy(changing.agent_id)).toBe(true);
+    expect(model.isVisitingAgentBusy(leaving.agent_id)).toBe(true);
+
+    await model.revokeVisitingAgent(changing.agent_id);
+    await model.editVisitingAgentApps(leaving.agent_id, { addApps: [], removeApps: ["web"] });
+    await settle();
+
+    const sent = (): string[] =>
+      requests.filter((request) => request.method !== "GET").map((request) => `${request.method} ${request.url.slice(-35)}`);
+    expect(sent()).toEqual([`PATCH ${changing.agent_id}`, `DELETE ${leaving.agent_id}`]);
+
+    writes.PATCH.resolve(okResult({ agent: { ...changing, scope: ["docs", "web"] }, revoked: null }));
+    writes.DELETE.resolve(okResult({ revoked: leaving.agent_id }));
+    await Promise.all([change, removal]);
+    expect(model.isVisitingAgentBusy(changing.agent_id)).toBe(false);
+    expect(model.visitingAgentList.map((agent) => agent.scope)).toEqual([["docs", "web"]]);
+    // With the change landed, the agent's controls answer again.
+    await model.revokeVisitingAgent(changing.agent_id);
+    expect(sent()).toHaveLength(3);
+  });
+
+  it("cancels an invitation and drops it, with the minted code it was for, or keeps it with the refusal", async () => {
+    const minted = waitingInvite();
+    const kept = waitingInvite({ invite_id: "vi-" + "2".repeat(32) });
+    const used = waitingInvite({ invite_id: "vi-" + "3".repeat(32) });
+    const { model, requests } = agentsPanel((url, init) => {
+      if (url.endsWith(AGENTS_SUFFIX)) return okResult({ agents: [], operations: ALL_OPERATIONS });
+      if (init?.method === "POST")
+        return okResult({
+          invite_id: minted.invite_id,
+          code: "7K3M-QX9A-2PFH",
+          expires_at: minted.expires_at,
+          scope: ["web"],
+          auth_origin: "https://auth-x.alpha.example.com",
+          instructions: "Join with 7K3M-QX9A-2PFH",
+        });
+      if (init?.method === "DELETE" && url.endsWith(kept.invite_id))
+        return { ok: false, status: 502, body: { error: "Could not run agent-access" } };
+      if (init?.method === "DELETE" && url.endsWith(used.invite_id))
+        return { ok: false, status: 404, body: { error: "no invite is waiting", reason: "AGENT_INVITE_GONE" } };
+      if (init?.method === "DELETE") return okResult({ cancelled: minted.invite_id });
+      return okResult({ invites: [minted, kept, used] });
+    });
+    await model.ensureVisitingAgentsLoaded();
+    await model.inviteVisitingAgent("web");
+    await settle();
+    expect(model.visitingAgentInviteState.state).toBe("minted");
+    expect(model.pendingVisitingAgentInvites).toHaveLength(3);
+
+    // An invitation that was used or has expired joins nobody: that is the cancel done.
+    await model.cancelVisitingAgentInvite(used.invite_id);
+    expect(model.pendingVisitingAgentInvites.map((invite) => invite.invite_id)).toEqual([
+      minted.invite_id,
+      kept.invite_id,
+    ]);
+    expect(model.visitingAgentInviteState.state).toBe("minted");
+
+    await model.cancelVisitingAgentInvite(minted.invite_id);
+    expect(requests.filter((request) => request.method === "DELETE").map((request) => request.url)).toEqual([
+      expect.stringContaining(`/agents/invites/${used.invite_id}`),
+      expect.stringContaining(`/agents/invites/${minted.invite_id}`),
+    ]);
+    expect(model.pendingVisitingAgentInvites.map((invite) => invite.invite_id)).toEqual([kept.invite_id]);
+    // The code on screen was the cancelled invitation's, so it is put away.
+    expect(model.visitingAgentInviteState).toEqual({ state: "idle" });
+
+    await model.cancelVisitingAgentInvite(kept.invite_id);
+    expect(model.pendingVisitingAgentInvites.map((invite) => invite.invite_id)).toEqual([kept.invite_id]);
+    expect(model.visitingAgentInviteCancelFailure?.error).toEqual({
+      message: "Couldn't cancel this invitation. Try again. If this persists, report a bug.",
+      details: expect.stringContaining("Could not run agent-access"),
+    });
+  });
+
+  it("says the invitations not used yet could not be read, and reads them again with the agents", async () => {
+    let isBroken = true;
+    const { model } = agentsPanel((url) => {
+      if (url.endsWith(AGENTS_SUFFIX)) return okResult({ agents: [], operations: ALL_OPERATIONS });
+      return isBroken
+        ? { ok: false, status: 502, body: { error: "Could not run agent-access" } }
+        : okResult({ invites: [waitingInvite()] });
+    });
+    await model.ensureVisitingAgentsLoaded();
+    await settle();
+    expect(model.pendingVisitingAgentInvitesFailure?.error.message).toBe(
+      "Couldn't load the invitations that haven't been used yet. Try again. If this persists, report a bug.",
+    );
+    expect(model.pendingVisitingAgentInvitesFailure?.remedies).toEqual(["reload_visiting_agents"]);
+
+    isBroken = false;
+    await model.reloadVisitingAgents();
+    await settle();
+    expect(model.pendingVisitingAgentInvitesFailure).toBeNull();
+    expect(model.pendingVisitingAgentInvites).toEqual([waitingInvite()]);
   });
 });
 

@@ -351,10 +351,40 @@ export interface VisitingAgentEntry {
 
 export interface VisitingAgentsResponse {
   agents: VisitingAgentEntry[];
+  /** What the workspace's agent access can do beyond inviting, listing and
+   * revoking, by the name its template gives each. A workspace whose
+   * template is from before the list names none. */
+  operations?: string[];
+}
+
+/** What changing an agent's apps came to: the grant as it now stands, or the
+ * id of the grant that went with its last app. */
+export interface VisitingAgentEditResponse {
+  agent: VisitingAgentEntry | null;
+  revoked: string | null;
+}
+
+/** One invite still waiting to be joined with (never its code). */
+export interface VisitingAgentPendingInvite {
+  invite_id: string;
+  scope: string | string[];
+  /** Who minted it: `user:<id>` or `agent:<id>`. */
+  granter: string;
+  name_hint: string;
+  created_at: string;
+  expires_at: string;
+  grant_expires_at: string | null;
+}
+
+export interface VisitingAgentPendingInvitesResponse {
+  invites: VisitingAgentPendingInvite[];
 }
 
 /** A minted one-time code and the instruction block to hand the agent. */
 export interface VisitingAgentInviteResponse {
+  /** The id the invite is listed and cancelled by; absent from a workspace
+   * whose template gives invites none. */
+  invite_id?: string;
   code: string;
   expires_at: string;
   scope: string | string[];
