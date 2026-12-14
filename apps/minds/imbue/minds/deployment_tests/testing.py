@@ -64,6 +64,22 @@ def require_pool_info(config: DeploymentEnvsConfig) -> PoolProvisionInfo:
     return config.pool
 
 
+def services_lease_region_or_none(config: DeploymentEnvsConfig) -> str | None:
+    """The region a services test names when it leases from the pool.
+
+    The region of the slices the bake stage baked apart for those tests. None
+    when it baked none: the run then has one pool, and a lease takes any of its
+    slices.
+    """
+    return str(config.services_pool.region) if config.services_pool is not None else None
+
+
+def services_lease_region_build_args(config: DeploymentEnvsConfig) -> list[str]:
+    """The ``mngr create`` arguments that hold an imbue_cloud create to the services tests' region, if it has one."""
+    region = services_lease_region_or_none(config)
+    return [] if region is None else ["-b", f"region={region}"]
+
+
 def run_command(
     command: list[str],
     *,

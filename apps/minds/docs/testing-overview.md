@@ -64,7 +64,7 @@ driven only by `just minds-test-deployment` and siblings (orchestrator
 `apps/minds_admin/scripts/test_deployments.py`). Every test here carries
 `@pytest.mark.release` (so it is part of the shared release suite, discoverable
 by tag) in addition to its capability mark; all Imbue Studio release tests run from
-the Imbue Studio jobs (`test-minds-release`), never from the mngr release workflow, which
+the Imbue Studio jobs of `ci.yml` (1.5), never from the mngr release workflow, which
 excludes the whole `apps/minds` tree by path.
 
 - `@pytest.mark.minds_deployment` (each mints its own ephemeral CI env):
@@ -74,15 +74,48 @@ excludes the whole `apps/minds` tree by path.
   `test_logged_in_routes`, `test_litellm_spend_tracking_via_local_workspace`
   (currently `skip`), plus the remote-workspace pool tests
   (`test_pool_lease`, `test_pool_fast_path_create`,
+  `test_pool_slow_path_create`, `test_machine_resize`,
   `test_workspace_stop_start`), which lease real pre-baked bare-metal
   slices -- the release dispatch pre-bakes them onto the standing CI boxes
   (see `specs/remote-workspaces-in-ci.md`). `test_web_workspace_e2e.py`
   creates a workspace from the hosted web client (`<connector>/web`) on one
   of those slices, checks its shell answers through the page, and destroys
   it from its settings. It needs the run's baked pool, `ANTHROPIC_API_KEY`
-  and Playwright's Chromium, and runs here, where tests run one at a time,
-  so that its create boots with nothing beside it (1.6, "How long a web
-  create takes").
+  and Playwright's Chromium.
+
+  A release dispatch runs these tests in the `test-minds-services` job, beside
+  the snapshot stage, as four shards that run at once. Each shard has a runner
+  of its own and runs its tests one at a time:
+
+  - `litellm`: `test_litellm_via_workspace.py`, which builds a local Docker
+    workspace on the runner.
+  - `pool-create`: `test_pool_slow_path_create.py`,
+    `test_pool_fast_path_create.py` and `test_pool_lease.py`.
+  - `stop-start`: `test_machine_resize.py` and `test_workspace_stop_start.py`.
+  - `rest`: every other `minds_services` test file in
+    `apps/minds/deployment_tests/` but the two the final job runs (below), so
+    a new test file lands there by default. Only this shard installs Chromium
+    and mints the per-run mail.tm mailbox.
+
+  A `minds_release_test_filter` that selects no test of a shard leaves that
+  shard green. The shards are there to keep a full release run well under an
+  hour: one at a time on one runner, these tests took 37 to 43 minutes of a
+  run of about 80.
+
+  No shard runs `test_web_workspace_e2e.py` or `test_backup_retention.py`. The
+  `test-minds-web-create` job runs them after the snapshot stage and every
+  shard have ended, each in a step of its own. The web create comes first, so
+  that it boots with nothing beside it (1.6, "How long a web create takes").
+  `test_backup_retention.py` follows it because its reap test asks the
+  connector for a reap of the whole env with no waiting window
+  (`POST /admin/sweep/backup-retention?window_seconds=0`), which purges every
+  account's fresh tombstones, so it must not run while another test is in
+  flight.
+
+  The five pool tests lease from slices the dispatch bakes for them on the
+  second CI box, and the snapshot stage's tests and every web create lease
+  from the first box's (`deployment_tests/README.md`, "Remote-workspace (pool)
+  tests").
 
 ### 1.4 JS / Electron tests (`apps/minds/test/`, `apps/minds/frontend/src/`)
 
@@ -158,6 +191,17 @@ is the only thing that runs them. It does not run the Playwright specs.
   tests run here, including the Electron create+chat test (which reuses the
   snapshot image's baked Electron toolchain) -- there is no longer a separate
   `test-docker-electron` job.
+- **`test-minds-services`** (manual only -- `workflow_dispatch` +
+  `run_minds_release_tests`) -- the `minds_services` tests, against the
+  per-run env and pool `build-minds-ci-env` stood up, in four shards that run
+  at once beside the snapshot stage: `litellm`, `pool-create`, `stop-start`
+  and `rest` (1.3).
+- **`test-minds-web-create`** (manual only, on the same dispatch) -- starts
+  once `test-minds-snapshot` and `test-minds-services` have ended. Runs
+  `deployment_tests/test_web_workspace_e2e.py` by itself, then
+  `deployment_tests/test_backup_retention.py`, which no other test may run
+  beside (1.3), then checks how long every web create of the run took (1.6,
+  "How long a web create takes").
 - **`cleanup-modal-environments`** -- sweeps old Modal test envs + leaked
   snapshot images.
 - **`cleanup-minds-ci-envs`** (manual only, with `test-minds-release`) --
@@ -165,10 +209,11 @@ is the only thing that runs them. It does not run the Playwright specs.
   Modal environment, a Neon project or a SuperTokens app: the envs a failed
   or cancelled run left behind. It fails when it cannot destroy one, since
   nothing else will.
-- **`test-minds-release`** (manual only -- `workflow_dispatch` +
-  `run_minds_release_tests`) -- the home for **all** Imbue Studio release tests. Runs
-  the `minds_deployment` group via the deployment orchestrator (each mints +
-  destroys its own ephemeral ci env), then the plain Imbue Studio `@release` tests that
+- **`test-minds-deployment`** (manual only -- `workflow_dispatch` +
+  `run_minds_release_tests`) -- the `minds_deployment` group via the
+  deployment orchestrator (each mints + destroys its own ephemeral ci env).
+- **`test-minds-release`** (manual only, on the same dispatch, beside
+  `test-minds-deployment`) -- the plain Imbue Studio `@release` tests that
   need no ci env, selected by tag: `-m 'release and not minds_deployment and not
   minds_services and not minds_snapshot_resume and not smoke'`. That is where
   `test_claude_version_alignment.py`, `test_sse_redirect.py` (Chromium installed
@@ -177,7 +222,7 @@ is the only thing that runs them. It does not run the Playwright specs.
 `.github/workflows/release-tests.yml` (`workflow_dispatch`, and called by the mngr
 release pipeline in `publish.yml`) -- the *mngr* release suite only. Its jobs
 exclude the whole `apps/minds` tree by path (`--ignore apps/minds`); all Imbue
-Studio release tests run from `test-minds-release` above:
+Studio release tests run from the `ci.yml` jobs above:
 
 - **`test-mngr-release-docker`** -- `(docker or docker_sdk) and release`, with
   `--ignore apps/minds`.
@@ -250,18 +295,22 @@ and no workspace is created for the measurement.
 Two of the three creates are made in this stage (the web update and the web's
 Settings journey), within a second or two of each other and while other tests
 lease workspaces on the same CI box. The third, the web create and destroy
-(`deployment_tests/test_web_workspace_e2e.py`), is made by the job's services
-step, which follows this stage and runs one test at a time, so that one create
-of every run boots with nothing beside it.
+(`deployment_tests/test_web_workspace_e2e.py`), is made by the
+`test-minds-web-create` job, which starts once this stage and every shard of
+the services tests (1.3) have ended and runs that test before anything else,
+so that one create of every run boots with nothing beside it.
 
 No test can judge the run, since each sees only its own create. Each create
 writes its time to a file of its own (`web_create_timing_<id>.json`): in its
-sandbox's `.test_output/`, which offload downloads under `test-results/`, or,
-for the services step's create, in the directory the job names with
-`MINDS_WEB_CREATE_TIMINGS_DIRECTORY`, which is under `test-results/` too. The
-job's "Check how long the web creates took" step
-(`scripts/check_web_create_timings.py`), which follows the services tests,
-reads them all. It fails the run unless **at least one create took under 25 seconds**
+sandbox's `.test_output/`, which offload downloads under `test-results/` and
+this stage uploads in its `test-results-minds-snapshot` artifact, or, for the
+create made alone, in the directory `test-minds-web-create` names with
+`MINDS_WEB_CREATE_TIMINGS_DIRECTORY` (`test-results/services/.test_output/`),
+which that job uploads as `test-results-minds-web-create`. That job downloads
+this stage's artifact into `test-results/` before it runs the create's test,
+and fails if that test was skipped and left no time. Its "Check how long the
+web creates took" step (`scripts/check_web_create_timings.py`), which follows
+the job's tests, reads them all. It fails the run unless **at least one create took under 25 seconds**
 and **their average is under 30 seconds**, and it adds every create's time and
 those two figures to the job's summary page whether it passes or fails. The
 limits are in `imbue/minds/utils/web_create_timings_testing.py`. A run that
@@ -273,7 +322,9 @@ The limits date from December 2026 and from what release runs measured then.
 Two things decide a create's time on a release run's env, whose connector
 answered as fast as a dev env's in every run:
 
-- **What boots beside it.** A run packs its slices onto one CI box (8 cores).
+- **What boots beside it.** The slices this stage's tests and the web creates
+  lease are all on one CI box (8 cores); the services tests that lease one
+  lease on the other box (1.3).
   While all three creates were made in this stage, a workspace that booted
   beside the others reached its share gateway about four seconds later than
   one that booted alone, and two such runs took 22.4, 25.9 and 34.1 seconds,
@@ -305,7 +356,7 @@ alone.
   harder to pass.
 - A time that cannot be read fails the run, naming its file.
 - To judge a finished run by hand, download its `test-results-minds-snapshot`
-  artifact and run
+  and `test-results-minds-web-create` artifacts into one directory and run
   `uv run python -m scripts.check_web_create_timings --results-dir <directory>`.
 
 ### 1.7 Fixtures available for new tests
@@ -342,8 +393,8 @@ alone.
   the create took, which the run is then held to (1.6, "How long a web create takes"). A test that
   uses these runs only on a `run_minds_release_tests` dispatch, which is what forwards the env
   into the sandboxes; add its file to `[framework].paths` in `offload-modal-minds-snapshot.toml`.
-  The services step's `test_web_workspace_e2e.py` (1.3) uses them too, on the runner, where the
-  same dispatch has exported the same variables.
+  `test_web_workspace_e2e.py` (1.3) uses them too, on the runner of `test-minds-web-create`, which
+  exports the same variables.
 - **The Settings pages** (`apps/minds/test_settings_e2e.py`): three journeys of that kind, each on a
   workspace of its own, that change one setting after another and read where each is kept: the
   desktop app on a local Docker workspace (read through its container), the desktop app on an Imbue
@@ -351,8 +402,8 @@ alone.
   client on a web-created workspace (read from the workspace's own routes, through the page that
   frames it, since such a workspace gives a test no shell). Every setting is a subtest, so a new
   setting is one more step of the journey whose client and workspace it needs, not a new test with
-  a workspace of its own. The two Imbue Cloud journeys each lease a slice, which
-  `minds_pool_slice_count` counts. A fourth test in the file is about what the web leaves out: a
+  a workspace of its own. The two Imbue Cloud journeys each lease a slice of the first CI box's pool,
+  which `minds_pool_slice_count` counts. A fourth test in the file is about what the web leaves out: a
   local Docker workspace created under an account, which the web client lists as one it can open
   and offers no restart, resize or removal on.
 - **Deployment/services** (`deployment_tests/conftest.py`): `shared_env(role)`,

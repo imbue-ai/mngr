@@ -7,12 +7,12 @@ A release test that creates a workspace from the web client times the create
 from the click on Create to the workspace's first page
 (``create_workspace_from_web`` in ``imbue/minds/testing.py``). The tests run in
 pytest processes of their own, one for each batch of an offload sandbox and one
-for the services step on the runner, so no test sees another's timing. Each
+on a runner for the create made alone, so no test sees another's timing. Each
 create therefore writes a file of its own: into its sandbox's ``.test_output/``,
-which offload hands back to the runner, or, on the runner, into the directory
-the job names. Both are under ``test-results/``, where
-``scripts/check_web_create_timings.py`` judges them all once the tests have
-ended.
+which offload hands back to its runner, or, on a runner, into the directory the
+job names. The job that makes the create alone gathers both under
+``test-results/``, where ``scripts/check_web_create_timings.py`` judges them
+all once the tests have ended.
 """
 
 from collections.abc import Sequence

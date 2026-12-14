@@ -122,6 +122,13 @@ class DeploymentEnvsConfig(FrozenModel):
         default=None,
         description="Pre-baked pool-slice info when the pool bake stage ran for this run; None otherwise.",
     )
+    services_pool: PoolProvisionInfo | None = Field(
+        default=None,
+        description=(
+            "The slices the bake stage baked apart for the services tests, in a region and on a box of their "
+            "own; None when it baked none, and those tests then lease from ``pool``."
+        ),
+    )
     template_sha: NonEmptyStr | None = Field(
         default=None,
         description=(
