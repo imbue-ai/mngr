@@ -1,0 +1,1 @@
+`management-plane.md` says that the connector functions that can reach a box carry the Modal Proxy, and names the four that go without it, none of which reaches a box. It said every connector function carried it, which was not so.
