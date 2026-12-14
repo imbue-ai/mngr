@@ -251,7 +251,8 @@ deregister-share-relay connector_url relay_id:
 # touches frps unless the ping cache has carried a call to the connector, so
 # the connector must be reachable and accept the secret. SHARE_RELAY_PING_CACHE_TTL_SECONDS
 # and SHARE_RELAY_PING_CACHE_STALE_LIMIT_SECONDS in the environment change the
-# cache's 60 and 600 seconds. relay_id comes from `just register-share-relay` (or `minds-admin relays
+# cache's 60 and 600 seconds, and SHARE_RELAY_PING_CACHE_REFUSED_LOGIN_TTL_SECONDS
+# the 60 it keeps a rejected login for. relay_id comes from `just register-share-relay` (or `minds-admin relays
 # list`); plugin_auth_url is the secret-free connector endpoint
 # (https://<connector>/frps/auth); the plugin secret is read from
 # FRPS_AUTH_SECRET and the connector admin key from MINDS_ADMIN_KEY in the
