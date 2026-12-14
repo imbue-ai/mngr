@@ -207,7 +207,7 @@ test-minds-js:
   cd apps/minds/frontend && pnpm install --frozen-lockfile && pnpm run generate && pnpm run check && pnpm test
 
 # Render one relay's on-disk config (frps.toml, frps.env -- the one file that
-# holds the plugin secret -- with the systemd drop-in that loads it,
+# holds the plugin secret -- with the unit of the ping cache that reads it,
 # nftables.conf, the :80 redirector) into OUT_DIR. The deploy recipe copies
 # these onto the VPS; see apps/share_relay/README.md.
 # RELAY_ID comes from `just register-share-relay`
@@ -244,10 +244,14 @@ register-share-relay connector_url region tunnel_endpoint ip instance_name="":
 deregister-share-relay connector_url relay_id:
   uv run share-relay deregister --connector-url {{connector_url}} --relay-id {{relay_id}}
 
-# Install/refresh a relay host's software + config (pinned frps, nftables,
-# :80 redirector, healthcheck, the control-port certificate), restart its
-# services, and publish the certificate to the connector for workspaces to
-# pin. relay_id comes from `just register-share-relay` (or `minds-admin relays
+# Install/refresh a relay host's software + config (pinned frps, the ping
+# cache between frps and the connector, nftables, :80 redirector, healthcheck,
+# the control-port certificate), restart its services, and publish the
+# certificate to the connector for workspaces to pin. It stops before it
+# touches frps unless the ping cache has carried a call to the connector, so
+# the connector must be reachable and accept the secret. SHARE_RELAY_PING_CACHE_TTL_SECONDS
+# and SHARE_RELAY_PING_CACHE_STALE_LIMIT_SECONDS in the environment change the
+# cache's 60 and 600 seconds. relay_id comes from `just register-share-relay` (or `minds-admin relays
 # list`); plugin_auth_url is the secret-free connector endpoint
 # (https://<connector>/frps/auth); the plugin secret is read from
 # FRPS_AUTH_SECRET and the connector admin key from MINDS_ADMIN_KEY in the
