@@ -39,6 +39,7 @@ import {
   workspacesMessage,
 } from "../../testing";
 import type { AnyVnode } from "../../testing";
+import { ColorHexField } from "../components/ColorHexField";
 import { Modal, isAnyModalOpen } from "../components/Modal";
 import { REMOTE_DESKTOP_HELP_DIALOG_ID } from "./SignInLayer";
 import type { WaitingRequestList } from "./shell-state";
@@ -3199,6 +3200,47 @@ describe("ShellState.handleEscape", () => {
     expect(shell.handleEscape()).toBe(true);
     expect(closes).toBe(1);
     expect(routeSet.mock.calls).toEqual([[`/workspace/${AGENT}`, undefined, { replace: true }]]);
+  });
+
+  it("closes a color picker open in Settings first, and Settings second", () => {
+    vi.spyOn(m.route, "get").mockReturnValue(`/settings?tab=workspace&group=general&workspace=${AGENT}`);
+    displayingRoute(shell, "/settings", `tab=workspace&group=general&workspace=${AGENT}`);
+    const routeSet = vi.spyOn(m.route, "set").mockImplementation(() => undefined);
+    // This file has no document: the field's hooks need just enough of one, and the picker's element defined.
+    vi.stubGlobal("document", {
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      getElementById: () => null,
+    });
+    vi.stubGlobal("customElements", { get: () => class {} });
+    let cancels = 0;
+    const field = ColorHexField();
+    const vnode = m(field, {
+      id: "color-hex-input",
+      label: "Workspace color hex",
+      value: "#336699",
+      color: "#336699",
+      isSelected: false,
+      oninput: () => undefined,
+      oncommit: () => undefined,
+      oncancel: () => (cancels += 1),
+    }) as unknown as m.VnodeDOM<Parameters<typeof field.view>[0]["attrs"]>;
+    field.oncreate?.call(field, vnode);
+    try {
+      const drawn = field.view.call(field, vnode) as unknown as AnyVnode;
+      const input = (drawn.children as AnyVnode[])[0];
+      (attrsOf(input).onfocus as () => void)();
+
+      expect(shell.handleEscape()).toBe(true);
+      expect(cancels).toBe(1);
+      expect(routeSet).not.toHaveBeenCalled();
+
+      expect(shell.handleEscape()).toBe(true);
+      expect(cancels).toBe(1);
+      expect(routeSet.mock.calls).toEqual([[`/workspace/${AGENT}`, undefined, { replace: true }]]);
+    } finally {
+      field.onremove?.call(field, vnode);
+    }
   });
 
   it("lets a Modal that cannot be dismissed swallow the key, leaving what is under it alone", () => {

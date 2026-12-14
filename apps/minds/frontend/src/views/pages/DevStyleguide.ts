@@ -3,6 +3,7 @@ import { Badge } from "../components/Badge";
 import { Button, ButtonLink, ButtonSubmit } from "../components/Button";
 import { Card } from "../components/Card";
 import { CoachBubble } from "../components/CoachBubble";
+import { ColorHexField } from "../components/ColorHexField";
 import { ColorSwatch } from "../components/ColorSwatch";
 import { CopyField, SectionHeader } from "../components/Layout";
 import {
@@ -20,6 +21,7 @@ import { Notice, type NoticeVariant } from "../components/Notice";
 import { ErrorNotice } from "../components/ErrorDisplay";
 import { InlineError } from "../components/errorDesign";
 import { showErrorDialog } from "../../models/errorDialog";
+import { normalizeWorkspaceColorHex } from "../../models/workspaceOptions";
 import { PresetCard } from "../components/PresetCard";
 import { Spinner } from "../components/Spinner";
 import {
@@ -146,6 +148,8 @@ export function DevStyleguide(): m.Component {
   let isModalOpen = false;
   let isCoachBubbleShown = true;
   let isDark = false;
+  let demoHex = "#3f6fd9";
+  let demoHexDraft: string | null = null;
   // Scrollspy: the TOC entry whose section is nearest the top of the scroll
   // viewport reads at full strength (styleguide-toc-link[aria-current]). We
   // drive it through Mithril state (not raw DOM writes) so a redraw can't wipe
@@ -505,6 +509,32 @@ export function DevStyleguide(): m.Component {
                   hex: "#3b8c56",
                   name: "meadow",
                   disabled: true,
+                }),
+              ]),
+            },
+            {
+              id: "color-hex-field",
+              toc: "Color hex field",
+              title: "Color hex field (with picker)",
+              desc: "Focus the field to open the picker; a drag saves when it is let go, Escape drops an unsaved draft.",
+              body: m("div", { class: "flex items-center gap-2 pb-56" }, [
+                m(ColorSwatch, { hex: demoHex, name: "saved color", selected: true }),
+                m(ColorHexField, {
+                  id: "styleguide-color-hex",
+                  label: "Color hex",
+                  value: demoHexDraft ?? demoHex,
+                  color: normalizeWorkspaceColorHex(demoHexDraft ?? "") ?? demoHex,
+                  isSelected: false,
+                  oninput: (text: string) => {
+                    demoHexDraft = text;
+                  },
+                  oncommit: () => {
+                    demoHex = normalizeWorkspaceColorHex(demoHexDraft ?? "") ?? demoHex;
+                    demoHexDraft = null;
+                  },
+                  oncancel: () => {
+                    demoHexDraft = null;
+                  },
                 }),
               ]),
             },

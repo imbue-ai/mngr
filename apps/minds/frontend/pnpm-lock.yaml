@@ -44,6 +44,9 @@ importers:
       qrcode-generator:
         specifier: 2.0.4
         version: 2.0.4
+      vanilla-colorful:
+        specifier: 0.7.2
+        version: 0.7.2
     devDependencies:
       '@eslint/js':
         specifier: ^10.0.1
@@ -1411,6 +1414,9 @@ packages:
   uri-js@4.4.1:
     resolution: {integrity: sha512-7rKUyy33Q1yc98pQ1DAmLtwX109F7TIfWlW1Ydo8Wl1ii1SeHieeh0HHfPeL2fMXK6z0s8ecKs9frCuLJvndBg==}
 
+  vanilla-colorful@0.7.2:
+    resolution: {integrity: sha512-z2YZusTFC6KnLERx1cgoIRX2CjPRP0W75N+3CC6gbvdX5Ch47rZkEMGO2Xnf+IEmi3RiFLxS18gayMA27iU7Kg==}
+
   vite@8.3.8:
     resolution: {integrity: sha512-LzOn3h9rG/0vhLdXrV4yJ4QFA9eEoqCl+Yx+kGJd7aB9w6nfNgVHKSYwLPZUHrz4ZGa+t+kXjV9itvcHDLQouA==}
     engines: {node: ^20.19.0 || >=22.12.0}
@@ -2727,6 +2733,8 @@ snapshots:
   uri-js@4.4.1:
     dependencies:
       punycode: 2.3.1
+
+  vanilla-colorful@0.7.2: {}
 
   vite@8.3.8(@types/node@25.9.5)(jiti@2.7.0):
     dependencies:

@@ -6,6 +6,7 @@
 import m from "mithril";
 import { getAppContext } from "../../../app-context";
 import { Button } from "../../components/Button";
+import { ColorHexField } from "../../components/ColorHexField";
 import { ColorSwatch } from "../../components/ColorSwatch";
 import { ErrorNotice, restartAppActions } from "../../components/ErrorDisplay";
 import { InlineError, richErrorText } from "../../components/errorDesign";
@@ -255,30 +256,19 @@ function renderGeneralGroup(
               },
             }),
           ),
-          m("input", {
+          m(ColorHexField, {
             id: "color-hex-input",
-            type: "text",
-            class:
-              "color-hex-pill h-[34px] px-3 rounded-full type-body font-mono text-primary " +
-              "placeholder:text-tertiary disabled:opacity-40" +
-              (isCustomColor ? " is-selected" : ""),
+            label: "Workspace color hex",
             value: colorValue,
-            placeholder: "#a1b2c3",
-            maxlength: 9,
-            spellcheck: false,
-            autocomplete: "off",
-            "aria-label": "Workspace color hex",
-            size: 8,
+            color: normalizedDraft ?? shownColor,
+            isSelected: isCustomColor,
             disabled: data.is_stale,
-            oninput: (event: InputEvent) => {
-              local.colorDraft = (event.target as HTMLInputElement).value;
+            oninput: (text: string) => {
+              local.colorDraft = text;
             },
-            onblur: () => commitHexDraft(model, local),
-            onkeydown: (event: KeyboardEvent) => {
-              if (event.key === "Enter") {
-                event.preventDefault();
-                (event.target as HTMLInputElement).blur();
-              }
+            oncommit: () => commitHexDraft(model, local),
+            oncancel: () => {
+              local.colorDraft = null;
             },
           }),
         ],

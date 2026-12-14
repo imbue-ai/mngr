@@ -26,7 +26,8 @@
     "hash-wasm": "^4.13.0",
     "mithril": "^2.2.7",
     "openapi-fetch": "^0.17.0",
-    "qrcode-generator": "2.0.4"
+    "qrcode-generator": "2.0.4",
+    "vanilla-colorful": "0.7.2"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

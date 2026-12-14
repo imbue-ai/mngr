@@ -43,6 +43,7 @@ import type {
 } from "../../platform/feed/messages";
 import type { PopoutReattachAsk, TearOutReport } from "../../electron-bridge";
 import { electronBridge } from "../../electron-bridge";
+import { dismissOpenColorPicker } from "../components/ColorHexField";
 import { dismissTopmostModal, isAnyModalOpen } from "../components/Modal";
 import { dismissSignInHelpDialog } from "./SignInLayer";
 import { recoveryRoute } from "../../models/create";
@@ -1467,7 +1468,7 @@ export class ShellState {
    * surface but those two, so it sits over the Settings that opened it, and
    * over the recovery card too.
    * Then a dialog the page on screen raised, which is drawn over the flyouts
-   * and the routed overlays.
+   * and the routed overlays, then a color picker open in that page.
    * Next the notification feed, which can also open over the recovery card.
    * The card comes before the route-based overlays because it is not one,
    * and it is never raised over one, so this never has to choose between
@@ -1503,6 +1504,8 @@ export class ShellState {
     // A dialog raised by whatever is on screen (a confirmation inside Settings, a page's own): it is drawn over
     // the flyouts and the routed overlays, so it goes first and they stay.
     if (dismissTopmostModal()) return true;
+    // A color picker open in the page (ColorHexField): it sits over the Settings it is drawn in.
+    if (dismissOpenColorPicker()) return true;
     if (this.isNotificationsOpen) {
       this.closeNotifications();
       return true;

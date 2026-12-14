@@ -953,19 +953,20 @@ body:has(#notice-band) .workspace-surface {
 }
 
 /*
- * Workspace color picker (workspace settings page + create form).
+ * Workspace color swatches (workspace settings page).
  * The swatch's selected state is conveyed via aria-checked="true" so
  * screen readers see the radio role correctly; the visual ring uses
  * the same attribute selector so the two stay in lockstep. The 2px
- * black-25% inset shadow gives every swatch a thin dark rim that's
- * legible against any background -- including the lightest palette
- * entry (clarity, #fcefd4) over the page surface.
+ * inset rim in the strong border token keeps every swatch's edge
+ * legible on the surface in either mode: dark ink in light mode for
+ * the lightest entry (clarity, #fcefd4), white in dark mode for the
+ * darkest.
  */
 .color-swatch {
-  box-shadow: inset 0 0 0 2px rgba(0, 0, 0, 0.25);
+  box-shadow: inset 0 0 0 2px var(--c-border-strong);
 }
 .color-swatch[aria-checked="true"] {
-  box-shadow: inset 0 0 0 2px rgba(0, 0, 0, 0.25);
+  box-shadow: inset 0 0 0 2px var(--c-border-strong);
   /* Accent selection ring floated off the swatch by a real, transparent gap:
      outline-offset leaves the gap unpainted so the page background shows
      through it in every mode -- never a hardcoded white rim (which read as a
@@ -975,63 +976,70 @@ body:has(#notice-band) .workspace-surface {
 }
 
 /*
- * Create-form swatches are smaller (w-6 h-6 = 24px) than the
- * workspace-settings ones (34px); the same 2px rim eats too much of
- * the visible color area at that size, so override to a 1px rim there.
- */
-#create-color-picker .color-swatch {
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25);
-}
-#create-color-picker .color-swatch[aria-checked="true"] {
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25);
-  outline: 2px solid var(--c-accent);
-  outline-offset: 2px;
-}
-
-/*
  * Hex-input pill (workspace settings page). Sits inline with the
  * color swatches and mimics one visually: same height + the same 2px
- * black-25% inset shadow as a "rim", pill-shaped via rounded-full on
- * the element. Focus ring matches the swatch selection ring shape so
- * the picker feels coherent under keyboard navigation.
+ * inset rim, pill-shaped via rounded-full on the element. Focus ring
+ * matches the swatch selection ring shape so the picker feels coherent
+ * under keyboard navigation.
  */
 .color-hex-pill {
   background: var(--c-surface-primary);
-  box-shadow: inset 0 0 0 2px rgba(0, 0, 0, 0.25);
+  box-shadow: inset 0 0 0 2px var(--c-border-strong);
 }
 .color-hex-pill:focus {
   outline: none;
   box-shadow:
-    inset 0 0 0 2px rgba(0, 0, 0, 0.25),
-    0 0 0 2px #fff,
+    inset 0 0 0 2px var(--c-border-strong),
+    0 0 0 2px var(--c-surface-primary),
     0 0 0 4px rgb(from var(--c-accent) r g b / 0.5); /* accent at half alpha: lighter than the solid selected ring */
 }
 /*
  * When the active color is a custom hex (no palette swatch matches),
  * the pill carries the same blue selection ring the swatches show via
- * aria-checked. Toggled by workspace_settings.js in
- * syncSwatchSelection; declared after :focus so the full-strength
- * selected ring wins over the focus tint while both apply.
+ * aria-checked; ColorHexField adds is-selected from its isSelected.
+ * Declared after :focus so the full-strength selected ring wins over
+ * the focus tint while both apply.
  */
 .color-hex-pill.is-selected {
   box-shadow:
-    inset 0 0 0 2px rgba(0, 0, 0, 0.25),
-    0 0 0 2px #fff,
+    inset 0 0 0 2px var(--c-border-strong),
+    0 0 0 2px var(--c-surface-primary),
     0 0 0 4px var(--c-accent); /* matches .color-swatch[aria-checked="true"] */
 }
 
 /*
- * "Saving" cursor while a settings color POST is in flight. The
- * workspace_settings.js handler toggles ``is-saving`` on
- * ``#color-section`` during the save; CSS scopes the progress
- * cursor to disabled controls inside that scope so the stale-
- * workspace case (controls disabled at render time, no
- * ``is-saving``) keeps the default cursor instead of looking
- * mid-save.
+ * The hex pill's picker (ColorHexField): vanilla-colorful's hex-color-picker,
+ * restyled through its parts. The rims use the border token so their edge
+ * shows on a light or dark surface; white pointer rings read on any color.
  */
-#color-section.is-saving .color-swatch:disabled,
-#color-section.is-saving .color-hex-pill:disabled {
-  cursor: progress;
+.color-picker-popover hex-color-picker {
+  width: 216px;
+  height: 188px;
+  gap: 12px;
+}
+.color-picker-popover hex-color-picker::part(saturation) {
+  border-bottom: 0;
+  border-radius: var(--radius-md);
+  box-shadow: inset 0 0 0 1px var(--c-border-default);
+}
+.color-picker-popover hex-color-picker::part(hue) {
+  flex: 0 0 12px;
+  border-radius: 9999px;
+  box-shadow: inset 0 0 0 1px var(--c-border-default);
+}
+.color-picker-popover hex-color-picker::part(saturation-pointer),
+.color-picker-popover hex-color-picker::part(hue-pointer) {
+  width: 18px;
+  height: 18px;
+  border: 2px solid #fff;
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.25),
+    0 1px 3px rgba(0, 0, 0, 0.2);
+}
+.color-picker-popover hex-color-picker::part(saturation):focus-visible,
+.color-picker-popover hex-color-picker::part(hue):focus-visible {
+  outline: 2px solid rgb(from var(--c-accent) r g b / 0.5);
+  outline-offset: 2px;
 }
 
 /*

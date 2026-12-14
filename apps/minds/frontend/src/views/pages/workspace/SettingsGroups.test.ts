@@ -636,9 +636,7 @@ describe("the General settings group's color picker", () => {
     expect(attrsOf(swatch(whileSaving, "#aabbcc")).disabled).toBe(false);
     expect(allText(whileSaving)).not.toContain("Saving");
 
-    (attrsOf(hexInput(whileSaving)).oninput as (event: unknown) => void)({
-      target: { value: "#12" },
-    });
+    (attrsOf(hexInput(whileSaving)).oninput as (text: string) => void)("#12");
     expect(attrsOf(swatch(draw(UNBACKED, "general"), "#e8a7a8")).selected).toBe(
       true,
     );
@@ -656,20 +654,29 @@ describe("the General settings group's color picker", () => {
     );
   });
 
-  it("saves a valid hex draft on blur and then shows the normalized pick", () => {
+  it("saves a valid hex draft on commit and then shows the normalized pick", () => {
     const { draw, sentColors } = heldSaveHarness();
 
-    (
-      attrsOf(hexInput(draw(UNBACKED, "general"))).oninput as (
-        event: unknown,
-      ) => void
-    )({ target: { value: "#123" } });
-    (attrsOf(hexInput(draw(UNBACKED, "general"))).onblur as () => void)();
-    const afterBlur = draw(UNBACKED, "general");
+    (attrsOf(hexInput(draw(UNBACKED, "general"))).oninput as (text: string) => void)("#123");
+    (attrsOf(hexInput(draw(UNBACKED, "general"))).oncommit as () => void)();
+    const afterCommit = draw(UNBACKED, "general");
 
     expect(sentColors).toEqual(["#112233"]);
-    expect(attrsOf(hexInput(afterBlur)).value).toBe("#112233");
-    expect(allText(afterBlur)).not.toContain("not valid");
+    expect(attrsOf(hexInput(afterCommit)).value).toBe("#112233");
+    expect(allText(afterCommit)).not.toContain("not valid");
+  });
+
+  it("drops an unsaved draft on cancel and shows the color in effect again", () => {
+    const { draw, sentColors } = heldSaveHarness();
+    const shown = attrsOf(hexInput(draw(UNBACKED, "general"))).value;
+
+    (attrsOf(hexInput(draw(UNBACKED, "general"))).oninput as (text: string) => void)("#123456");
+    expect(attrsOf(hexInput(draw(UNBACKED, "general"))).color).toBe("#123456");
+    (attrsOf(hexInput(draw(UNBACKED, "general"))).oncancel as () => void)();
+    (attrsOf(hexInput(draw(UNBACKED, "general"))).oncommit as () => void)();
+
+    expect(sentColors).toEqual([]);
+    expect(attrsOf(hexInput(draw(UNBACKED, "general"))).value).toBe(shown);
   });
 });
 
