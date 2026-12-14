@@ -325,6 +325,24 @@ sync-litellm-prices *args:
 sync-create-progress-defaults *args:
     uv run python -m scripts.sync_create_progress_defaults {{args}}
 
+# Run after any change to imbue_common's PUBLIC_EMAIL_DOMAINS, such as a domain
+# added to the ones kept by hand; test_public_email_domains_alignment.py fails
+# until the two match.
+# Restate the web build's copy of the public email domains (apps/minds/frontend/public-email-domains.json).
+[group("minds dev")]
+export-public-email-domains:
+    uv run python -c "import json; from pathlib import Path; from imbue.imbue_common.public_email_domains import PUBLIC_EMAIL_DOMAINS; Path('apps/minds/frontend/public-email-domains.json').write_text(json.dumps(sorted(PUBLIC_EMAIL_DOMAINS), indent=2) + '\n')"
+
+# Rewrites libs/imbue_common/imbue/imbue_common/public_email_domain_snapshot.py.
+# To take newer upstream lists, first move the commits
+# scripts/refresh_public_email_domains.py pins. Reaches the network and downloads
+# an 80 MB site ranking, so a run takes minutes, and neither CI nor a schedule
+# runs it: run it when a widely used provider turns out to be missing.
+# Restate the public email domains copied from open-source lists, then the web build's copy.
+[group("minds dev")]
+refresh-public-email-domains: && export-public-email-domains
+    uv run python -m scripts.refresh_public_email_domains
+
 # Diffs against the real base branch, so it must run on a real checkout
 # (locally or the GitHub Actions runner), NOT inside an offload sandbox -- the
 # sandbox has no base ref and the check would pass vacuously. Bare `python`
