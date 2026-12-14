@@ -319,6 +319,16 @@ class WebDesktopGateConfigError(MindError, ValueError):
     ...
 
 
+class ReferralWaitlistConfigError(MindError, ValueError):
+    """Raised when a deploy.toml ``[ff_referral_waitlist] countries_allowlisted`` entry is not two uppercase letters.
+
+    Subclasses ``ValueError`` so pydantic treats it as a validation failure
+    when raised while validating the field.
+    """
+
+    ...
+
+
 class WebTemplateRefRequiredError(MindError):
     """Raised when a dev-tier deploy with web workspaces enabled has no explicit ``MINDS_WEB_TEMPLATE_REF``."""
 

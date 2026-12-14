@@ -194,6 +194,15 @@ max_turn_relay_gb_per_month = 0
 [ff_signup_code_waitlist]
 is_enabled = true
 
+# Whether an account that does not pass the referral waitlist gate is put on
+# the referral waitlist, and the countries whose requests pass it
+# (specs/referral-waitlist/spec.md). Pushed to the connector as
+# MINDS_FF_REFERRAL_WAITLIST_ENABLED and
+# MINDS_FF_REFERRAL_WAITLIST_COUNTRIES_ALLOWLISTED.
+[ff_referral_waitlist]
+is_enabled = true
+countries_allowlisted = ["US"]
+
 # Enable web workspace creation (the hosted chrome's POST /hosts/claim).
 # Deliberately unadvertised for now: only people who know the /web URL use it.
 # No explicit pins: the template repo defaults to the canonical

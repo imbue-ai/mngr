@@ -140,6 +140,15 @@ max_turn_relay_gb_per_month = 0
 [ff_signup_code_waitlist]
 is_enabled = false
 
+# Whether an account that does not pass the referral waitlist gate is put on
+# the referral waitlist, and the countries whose requests pass it
+# (specs/referral-waitlist/spec.md). Pushed to the connector as
+# MINDS_FF_REFERRAL_WAITLIST_ENABLED and
+# MINDS_FF_REFERRAL_WAITLIST_COUNTRIES_ALLOWLISTED.
+[ff_referral_waitlist]
+is_enabled = false
+countries_allowlisted = ["US"]
+
 # Enables browser-driven workspace creation (the connector's POST
 # /hosts/claim), so a release test can create a workspace from the web client.
 # No ref is committed: a web create leases only a slice stamped with exactly

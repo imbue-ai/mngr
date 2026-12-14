@@ -20,6 +20,7 @@ from imbue.minds.config.data_types import MANAGEMENT_OVERLAY_SUPERNET_CIDR
 from imbue.minds.config.data_types import ManagementPlaneConfig
 from imbue.minds.config.data_types import OriginsConfig
 from imbue.minds.config.data_types import PlanQuotasConfig
+from imbue.minds.config.data_types import ReferralWaitlistDeployConfig
 from imbue.minds.config.data_types import WebWorkspacesConfig
 from imbue.minds.config.data_types import management_overlay_for_tier
 from imbue.minds.config.data_types import parse_agents_from_mngr_output
@@ -208,6 +209,54 @@ def test_committed_deploy_tomls_signup_code_waitlist_only_the_shared_tiers() -> 
         "production": True,
         "staging": True,
     }
+
+
+def test_committed_deploy_tomls_carry_the_referral_waitlist_flag_and_allowlist() -> None:
+    """Production and staging commit the referral waitlist on, dev and ci off, each allowlisting the US alone."""
+    envs_dir = Path(__file__).parent / "envs"
+    referral_waitlist_by_tier = {
+        path.parent.name: DeployEnvConfig.model_validate(tomllib.loads(path.read_text())).ff_referral_waitlist
+        for path in sorted(envs_dir.glob("*/deploy.toml"))
+    }
+    assert referral_waitlist_by_tier == {
+        "ci": ReferralWaitlistDeployConfig(is_enabled=False, countries_allowlisted=("US",)),
+        "dev": ReferralWaitlistDeployConfig(is_enabled=False, countries_allowlisted=("US",)),
+        "production": ReferralWaitlistDeployConfig(is_enabled=True, countries_allowlisted=("US",)),
+        "staging": ReferralWaitlistDeployConfig(is_enabled=True, countries_allowlisted=("US",)),
+    }
+
+
+@pytest.mark.parametrize(
+    ("allowlist_line", "expected_countries"),
+    [
+        ('countries_allowlisted = ["US", "ZZ"]', ("US", "ZZ")),
+        ("countries_allowlisted = []", ()),
+    ],
+)
+def test_deploy_env_config_parses_the_referral_waitlist_block(
+    allowlist_line: str, expected_countries: tuple[str, ...]
+) -> None:
+    raw = tomllib.loads(_minimal_deploy_toml(f"[ff_referral_waitlist]\nis_enabled = true\n{allowlist_line}"))
+    loaded = DeployEnvConfig.model_validate(raw)
+    assert loaded.ff_referral_waitlist == ReferralWaitlistDeployConfig(
+        is_enabled=True, countries_allowlisted=expected_countries
+    )
+
+
+def test_deploy_env_config_without_a_referral_waitlist_block_has_none() -> None:
+    assert DeployEnvConfig.model_validate(tomllib.loads(_minimal_deploy_toml(""))).ff_referral_waitlist is None
+
+
+def test_deploy_env_config_requires_the_allowlist_whenever_the_referral_waitlist_block_is_present() -> None:
+    raw = tomllib.loads(_minimal_deploy_toml("[ff_referral_waitlist]\nis_enabled = false"))
+    with pytest.raises(ValidationError, match="countries_allowlisted"):
+        DeployEnvConfig.model_validate(raw)
+
+
+@pytest.mark.parametrize("entry", ["us", "USA", "U", "", "U1", "Us"])
+def test_referral_waitlist_block_refuses_an_entry_that_is_not_two_uppercase_letters(entry: str) -> None:
+    with pytest.raises(ValidationError, match=f"must be two uppercase letters like 'US', got '{entry}'"):
+        ReferralWaitlistDeployConfig.model_validate({"is_enabled": True, "countries_allowlisted": ["US", entry]})
 
 
 def test_committed_deploy_tomls_pool_two_auth_sandboxes_on_every_tier() -> None:

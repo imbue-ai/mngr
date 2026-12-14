@@ -29,6 +29,7 @@ from imbue.minds.errors import LegacyContentDomainsConfigError
 from imbue.minds.errors import MalformedMngrOutputError
 from imbue.minds.errors import ManagementPlaneConfigError
 from imbue.minds.errors import OriginsConfigError
+from imbue.minds.errors import ReferralWaitlistConfigError
 from imbue.minds.errors import SshCaConfigError
 from imbue.minds.errors import WebDesktopGateConfigError
 from imbue.minds.primitives import ContentDomain
@@ -475,6 +476,41 @@ class SignupCodeWaitlistDeployConfig(FrozenModel):
     is_enabled: bool = Field(
         description="Whether new accounts without a signup code join the signup-code waitlist on this tier"
     )
+
+
+# A country code as the connector's signup_ip_checks.country_code holds one.
+# Nothing checks it against the ISO 3166-1 list.
+_COUNTRY_CODE_PATTERN: Final[re.Pattern[str]] = re.compile(r"[A-Z]{2}")
+
+
+class ReferralWaitlistDeployConfig(FrozenModel):
+    """The ``[ff_referral_waitlist]`` block of a ``deploy.toml`` (specs/referral-waitlist/spec.md).
+
+    Pushed into the connector's per-deploy Modal Secret as
+    ``MINDS_FF_REFERRAL_WAITLIST_ENABLED`` and
+    ``MINDS_FF_REFERRAL_WAITLIST_COUNTRIES_ALLOWLISTED``. On, an account that
+    does not pass the referral waitlist gate is put on the referral waitlist;
+    off (and an absent block) puts no new account on it.
+    """
+
+    is_enabled: bool = Field(description="Whether the referral waitlist gate puts accounts on the referral waitlist")
+    countries_allowlisted: tuple[str, ...] = Field(
+        description=(
+            "The country codes, each two uppercase letters, whose requests pass the referral waitlist gate. "
+            "Empty lets no country pass."
+        )
+    )
+
+    @field_validator("countries_allowlisted")
+    @classmethod
+    def _check_countries_are_two_uppercase_letters(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        for country in value:
+            if _COUNTRY_CODE_PATTERN.fullmatch(country) is None:
+                raise ReferralWaitlistConfigError(
+                    f"[ff_referral_waitlist] countries_allowlisted entries must be two uppercase letters like 'US', "
+                    f"got {country!r}"
+                )
+        return value
 
 
 class LegacyBackupBucketsDeployConfig(FrozenModel):
@@ -1141,6 +1177,13 @@ class DeployEnvConfig(FrozenModel):
         description=(
             "Whether new accounts without a signup code join the signup-code waitlist (the guest plan). "
             "None (the default) means off."
+        ),
+    )
+    ff_referral_waitlist: ReferralWaitlistDeployConfig | None = Field(
+        default=None,
+        description=(
+            "Whether accounts that do not pass the referral waitlist gate join the referral waitlist, and the "
+            "countries whose requests pass it. None (the default) means off with an empty allowlist."
         ),
     )
     observability: ObservabilityDeployConfig | None = Field(
