@@ -19,6 +19,9 @@ pip install imbue-app-sdk
 | `imbue.app_sdk.routes` | `parse_request_body`, `model_response`, and `error_response`, which check every parse and every answer against the route table, so the document cannot drift from the routes. |
 | `imbue.app_sdk.shell_modules` | `register_shell_module_routes(app)`: serves the shell's two browser modules, `app_contract.js` and `context_menu.js`, from the app's own origin. |
 | `imbue.app_sdk.apps` | `resolve_app_url(name)`: the URL of another app in the same workspace, found by name. |
+| `imbue.app_sdk.shell_client` | `shell_base_url()` and `fetch_from_shell(path)`: where the workspace shell is (`MINDS_WORKSPACE_SERVER_URL`) and one bounded GET to it. |
+| `imbue.app_sdk.primitives` | `UserId` and `ParticipantKey`, the validated strings the identity header carries. |
+| `imbue.app_sdk.errors` | `AppSdkError`, the base of every error the library raises, and its subclasses. |
 | `imbue.app_sdk.app_testing` | Assertions for an app's own test suite. Needs the `testing` extra. |
 
 ## A minimal app
