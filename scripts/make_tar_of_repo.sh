@@ -10,16 +10,25 @@ DEST="$2"
 
 mkdir -p "$DEST";
 
+# A partial clone lacks blobs that a --no-local clone would have to pack, so it is copied whole.
+if git config --get-regexp '^(extensions\.partialclone|remote\..*\.promisor)$' > /dev/null; then
+  clone_mode=--no-hardlinks
+else
+  clone_mode=--no-local
+fi
 
 # current.tar.gz holds $HASH's tree only while $HASH.checkpoint is the sole checkpoint.
 checkpoints=("$DEST"/*.checkpoint)
 [ "${checkpoints[*]}" = "$DEST/$HASH.checkpoint" ] || ( \
+  commit=$(git rev-parse --verify "$HASH^{commit}"); \
   tmp=$(mktemp -d); \
   rm -rf "$tmp"; \
   real_origin="https://github.com/$(git remote get-url origin | sed 's|.*github.com[:/]||')"; \
-  git clone --no-hardlinks . "$tmp"; \
+  git clone "$clone_mode" . "$tmp"; \
+  git -C "$tmp" cat-file -e "$commit" 2>/dev/null \
+    || git -C "$tmp" fetch --upload-pack='git -c uploadpack.allowAnySHA1InWant=true upload-pack' "$PWD" "$commit"; \
   git -C "$tmp" remote set-url origin "$real_origin"; \
-  git -C "$tmp" checkout "$HASH"; \
+  git -C "$tmp" checkout "$commit"; \
   mv "$tmp" "$DEST/$HASH"; \
   rm -f "$DEST"/*.checkpoint; \
   COPYFILE_DISABLE=1 tar --no-xattrs -czf "$DEST/current.tar.gz" -C "$DEST/$HASH" .; \
