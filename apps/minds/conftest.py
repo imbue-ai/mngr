@@ -466,7 +466,9 @@ def web_session(sync_e2e_env: SyncE2EEnv, sync_e2e_account: SyncE2EAccount) -> I
 
 
 @pytest.fixture
-def web_workspace(web_session: WebSession, release_e2e_pool: ReleaseE2EPool) -> Iterator[WebWorkspace]:
+def web_workspace(
+    request: pytest.FixtureRequest, web_session: WebSession, release_e2e_pool: ReleaseE2EPool
+) -> Iterator[WebWorkspace]:
     """A workspace created from the web client on a slice of the run's pool, with its AI account connected.
 
     Destroyed afterwards from its own settings, unless the test already destroyed it. A destroy that fails
@@ -480,6 +482,7 @@ def web_workspace(web_session: WebSession, release_e2e_pool: ReleaseE2EPool) -> 
         f"web-{get_short_random_string()}",
         str(release_e2e_pool.region),
         SignInOnFirstRunProviderPage(api_key=SecretStr(api_key)),
+        test_id=request.node.nodeid,
     )
     yield workspace
     destroy_web_workspace_best_effort(workspace)

@@ -694,6 +694,12 @@ class SnapshotContainerStatesError(MindError):
     ...
 
 
+class WebCreateTimingsError(MindError):
+    """Raised when a release run's record of how long a web create took cannot be read."""
+
+    ...
+
+
 class ProgressSeedError(MindError, ValueError):
     """Raised when the shipped create-progress seed table is malformed."""
 

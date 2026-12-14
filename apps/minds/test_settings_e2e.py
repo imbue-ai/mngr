@@ -21,7 +21,7 @@ the desktop app and given web access, is one the web client can open and cannot 
 
 Left out, because another suite covers it or it needs more than one workspace: applying an Imbue Cloud resize
 (``deployment_tests/test_machine_resize.py``), a workspace's update (``test_workspace_update_e2e.py``),
-creating and destroying from the web (``test_web_workspace_e2e.py``), minting an AI key, backups to storage
+creating and destroying from the web (``deployment_tests/test_web_workspace_e2e.py``), minting an AI key, backups to storage
 of the user's own, and the providers of an account and of this computer.
 """
 
@@ -1184,6 +1184,7 @@ def test_the_desktop_changes_the_settings_of_an_imbue_cloud_workspace_and_of_its
 @pytest.mark.minds_snapshot_resume
 @pytest.mark.timeout(1700, func_only=False)
 def test_the_web_changes_the_settings_of_an_imbue_cloud_workspace_and_of_its_account(
+    request: pytest.FixtureRequest,
     subtests: pytest.Subtests,
     tmp_path: Path,
     web_session: WebSession,
@@ -1197,6 +1198,7 @@ def test_the_web_changes_the_settings_of_an_imbue_cloud_workspace_and_of_its_acc
         f"settings-{get_short_random_string()}",
         str(release_e2e_pool.region),
         LeaveFirstRunProviderPageSignedOut(),
+        test_id=request.node.nodeid,
     )
     agent_id = str(workspace.agent_id)
 

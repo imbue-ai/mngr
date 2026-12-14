@@ -52,7 +52,6 @@ run. By area:
 | `test_aws_workspace_release.py::test_aws_workspace_runs_in_runsc_container_on_ec2` | `release`, `timeout(900)`, skip unless AWS creds + `MNGR_AWS_RELEASE_TESTS=1` | Provisions a real EC2 instance, asserts the agent runs in a runsc/gVisor container. Costs money. |
 | `test_snapshot_resume.py` (17 tests) | each `minds_snapshot_resume` + `docker` (+ `rsync` on the two Electron tests) + per-test `timeout` | Most assert against a Modal-snapshot sandbox (pre-baked, stopped DEFAULT_WORKSPACE_TEMPLATE workspace container): resume sanity checks, the backup-update chat gate against a stand-in agent held RUNNING, the backup-service check/update/force-update converge loop (real supervisord + `official`-remote tag fetch from GitHub), the backup enable / env-repair / destination-change flow (real minds-side restic provisioning + `mngr exec` injection; installs a pinned restic on the sandbox host when the image lacks the bundled one), and the in-place backup restore (the real restore worker + workspace script: pinned-restic install, safety snapshot, sync restore, services back). `test_create_workspace_and_sign_in_via_modal_then_chat_via_electron` reuses the snapshot image's warm Electron/Playwright/Xvfb toolchain to drive the real Electron app: it creates a fresh local Docker DEFAULT_WORKSPACE_TEMPLATE workspace (which boots with no AI credentials, under the app's cover and then its own first-run provider page), waits for the cover to lower itself, signs in from the provider page's Anthropic tile (the API-key path of the chooser the tile opens) with a raw API key (needs `ANTHROPIC_API_KEY`), presses Next, moves the chat the desktop opens on to Haiku (the cheapest model its picker offers) through the endpoint the picker posts to, sends the chat a message, and asserts Haiku answers it. It runs under a minds root of its own, so its containers never share the snapshot workspace's name prefix, and removes them in `finally`. `test_workspace_stops_and_starts_from_the_home_page_via_electron` creates one more fresh local Docker workspace the same way, under a root of its own, leaves its provider page with Skip, and stops and starts it from the home page: it presses the row's Stop control (agreeing to the question it asks) and then its Start control, compares what the page shows with what Docker runs at each turn, and requires the desktop and a chat's page to come back when it presses the row again. It sends no message, so it needs no AI key. Both share their driver with `desktop_client/e2e_workspace_runner.py`. Only via `just test-offload-minds-snapshot`; locally, `just minds-test-electron` runs the create and chat test and `just minds-test-electron-stop-start` the stop and start one. See 1.5. |
 | `test_workspace_programs_e2e.py` | `minds_snapshot_resume` + `docker` + `timeout(600)` | Runs workspace programs inside the snapshot's real DEFAULT_WORKSPACE_TEMPLATE workspace container, through the same zip-application command the app ships them with: the backup gate probe answers without a `gate_error`, and the update program's refreshing `read` installs its own archive as `dispatcher.pyz` and the cron line, whose `tick` then runs from that archive. Only via `just test-offload-minds-snapshot`. |
-| `test_web_workspace_e2e.py` | `minds_snapshot_resume` + `timeout(1100)` | Creates a workspace from the hosted web client (`<connector>/web`) on a slice of a release run's own pool, checks its shell answers through the page, and destroys it from its settings. Needs the per-run CI env, the run's baked pool and `ANTHROPIC_API_KEY`, all of which only a `run_minds_release_tests` dispatch forwards into the sandbox; it skips on every other run. Only via `just test-offload-minds-snapshot`. |
 | `test_workspace_update_e2e.py` (4 tests) | `minds_snapshot_resume` + `timeout` (+ `docker` and `rsync` where the test uses them) | A workspace's update, run by its own agent from start to finish: started from the Updates tab on a local Docker workspace, on an Imbue Cloud workspace through the desktop app (also scheduled and left to run with the app closed), and on a workspace created from the web client, each to a release that exists only inside the workspace (`ci-update-target`, which a release run's pool bake plants in every slice). The desktop Imbue Cloud test first presses Schedule with no AI account, requires the tab's sign-in answer, and connects the account from it. Each update is an agent run of five to ten minutes, so the file runs on `run_minds_release_tests` dispatches alone and skips on every other run. Only via `just test-offload-minds-snapshot`. |
 | `test_files_e2e.py::test_files_shows_a_file_of_each_type_its_behaviors_name` | `minds_snapshot_resume` + `docker` + `rsync` + `timeout(1700)`; skips unless a release run (`release_e2e_run`) | Witnesses the `files/` behaviors, one scenario per file type Files shows. Creates a fresh local Docker workspace through the real Electron app (no AI key), writes a sample of each file type into its container, opens the file's view page in a Files window, and waits until the page shows the content. Each type is a subtest named for the behavior it witnesses. Runs via `just test-offload-minds-snapshot` on `run_minds_release_tests` dispatches; locally, `just minds-test-electron-files`. See 1.11. |
 | `test_sse_redirect.py::test_sse_redirect_on_done` | `release` | Werkzeug server + Playwright; verifies the creating-page SSE stream delivers `done` and the JS redirects. No Docker/agent. |
@@ -77,7 +76,13 @@ excludes the whole `apps/minds` tree by path.
   (`test_pool_lease`, `test_pool_fast_path_create`,
   `test_workspace_stop_start`), which lease real pre-baked bare-metal
   slices -- the release dispatch pre-bakes them onto the standing CI boxes
-  (see `specs/remote-workspaces-in-ci.md`).
+  (see `specs/remote-workspaces-in-ci.md`). `test_web_workspace_e2e.py`
+  creates a workspace from the hosted web client (`<connector>/web`) on one
+  of those slices, checks its shell answers through the page, and destroys
+  it from its settings. It needs the run's baked pool, `ANTHROPIC_API_KEY`
+  and Playwright's Chromium, and runs here, where tests run one at a time,
+  so that its create boots with nothing beside it (1.6, "How long a web
+  create takes").
 
 ### 1.4 JS / Electron tests (`apps/minds/test/`, `apps/minds/frontend/src/`)
 
@@ -233,6 +238,76 @@ then cheap test sandboxes fan out from the baked image.
 The `ANTHROPIC_API_KEY` is pulled from Vault for the test job (so the agent can
 actually run), but these tests do **not** require an imbue_cloud login.
 
+**How long a web create takes.** A release run holds its creates from the web
+client to a time. Three of its tests create a workspace there, all through
+`create_workspace_from_web` (`imbue/minds/testing.py`), which times each create
+from the click on Create to the workspace's first page: its provider page
+drawn, with the client's cover gone, the cover's fade included. The wait looks
+for the workspace twice a second, so a time is late by half a second at most.
+Connecting the AI provider afterwards is the test's own work and is not timed,
+and no workspace is created for the measurement.
+
+Two of the three creates are made in this stage (the web update and the web's
+Settings journey), within a second or two of each other and while other tests
+lease workspaces on the same CI box. The third, the web create and destroy
+(`deployment_tests/test_web_workspace_e2e.py`), is made by the job's services
+step, which follows this stage and runs one test at a time, so that one create
+of every run boots with nothing beside it.
+
+No test can judge the run, since each sees only its own create. Each create
+writes its time to a file of its own (`web_create_timing_<id>.json`): in its
+sandbox's `.test_output/`, which offload downloads under `test-results/`, or,
+for the services step's create, in the directory the job names with
+`MINDS_WEB_CREATE_TIMINGS_DIRECTORY`, which is under `test-results/` too. The
+job's "Check how long the web creates took" step
+(`scripts/check_web_create_timings.py`), which follows the services tests,
+reads them all. It fails the run unless **at least one create took under 25 seconds**
+and **their average is under 30 seconds**, and it adds every create's time and
+those two figures to the job's summary page whether it passes or fails. The
+limits are in `imbue/minds/utils/web_create_timings_testing.py`. A run that
+misses them with every test green means web creates have become slower, and
+the summary says by how much; raising a limit is a decision about how slow a
+create may get, not a fix for that run.
+
+The limits date from December 2026 and from what release runs measured then.
+Two things decide a create's time on a release run's env, whose connector
+answered as fast as a dev env's in every run:
+
+- **What boots beside it.** A run packs its slices onto one CI box (8 cores).
+  While all three creates were made in this stage, a workspace that booted
+  beside the others reached its share gateway about four seconds later than
+  one that booted alone, and two such runs took 22.4, 25.9 and 34.1 seconds,
+  and 22.4, 23.4 and 26.4. That is why one create is made alone.
+- **Its certificate.** A claim proves the workspace's domain to a certificate
+  authority through a DNS record, and waits for the record to be published in
+  steps of three seconds. A create made alone took 18.4 seconds when the
+  record was out after one step and 23.5 when it took two; across seven
+  creates it was out after one step three times, after two three times, and
+  after three once.
+
+So the first limit, 25 seconds, is what a create made alone takes when its
+record needs one step more than the least, and with that step no slower boot
+fits under it. A limit of 22 seconds, which a create with a prompt certificate
+meets with room, would fail about every other healthy run on the certificate
+alone.
+
+- Only a create that reached its first page is counted. A create that failed
+  has no time, and its test's failure already fails the run. A test that runs
+  more than once counts once for each create that got there.
+- A create counts once however often its file comes back. A sandbox keeps its
+  `.test_output/` from one batch to the next and offload downloads all of it
+  after each batch, so `test-results/` can hold a create's file several times;
+  the check reads each file name once.
+- A run that recorded no create fails, since it measured nothing. A dispatch
+  narrowed with `minds_snapshot_test_filter` or `minds_release_test_filter` is
+  the exception: one that made no web create passes, and one that made some is
+  judged on those, which a filter that leaves out the create made alone makes
+  harder to pass.
+- A time that cannot be read fails the run, naming its file.
+- To judge a finished run by hand, download its `test-results-minds-snapshot`
+  artifact and run
+  `uv run python -m scripts.check_web_create_timings --results-dir <directory>`.
+
 ### 1.7 Fixtures available for new tests
 
 - **Modal snapshot** (`apps/minds/conftest.py`): the session-scoped
@@ -262,9 +337,13 @@ actually run), but these tests do **not** require an imbue_cloud login.
   test), `release_e2e_pool` (what the run's bake stamped on its slices, or skip), `web_session` (a
   browser signed in to the env's web client as that account) and `web_workspace` (a workspace
   created from the web on a slice of the run's pool, with its AI account connected, destroyed
-  afterwards). The web client is driven through `imbue/minds/testing.py`. A test that
+  afterwards). The web client is driven through `imbue/minds/testing.py`, whose
+  `create_workspace_from_web` is the one way a test creates a workspace there: it records how long
+  the create took, which the run is then held to (1.6, "How long a web create takes"). A test that
   uses these runs only on a `run_minds_release_tests` dispatch, which is what forwards the env
   into the sandboxes; add its file to `[framework].paths` in `offload-modal-minds-snapshot.toml`.
+  The services step's `test_web_workspace_e2e.py` (1.3) uses them too, on the runner, where the
+  same dispatch has exported the same variables.
 - **The Settings pages** (`apps/minds/test_settings_e2e.py`): three journeys of that kind, each on a
   workspace of its own, that change one setting after another and read where each is kept: the
   desktop app on a local Docker workspace (read through its container), the desktop app on an Imbue

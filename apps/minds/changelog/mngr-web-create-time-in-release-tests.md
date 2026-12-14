@@ -1,0 +1,7 @@
+The release tests now hold creates from the web client to a time. Every release test that creates a workspace from the web times the create from the click on Create to the workspace's first page (its provider page drawn, the cover gone) and records it, and a release run fails unless at least one of its creates took under 25 seconds and their average is under 30. A run that recorded no web create fails too, unless it was narrowed to some of its tests. `apps/minds/docs/testing-overview.md` (1.6, "How long a web create takes") describes the measurement and the check.
+
+One of a run's three web creates is now made alone. The web create and destroy test moved from the snapshot stage to the services tests (`deployment_tests/test_web_workspace_e2e.py`), which run one at a time, so its workspace boots with nothing beside it on the run's CI box; made beside the others, a create took about four seconds longer.
+
+`create_workspace_from_web` (`imbue/minds/testing.py`) takes the id of the test it creates for, looks for the new workspace twice a second, where it looked once, and writes its time to the directory `MINDS_WEB_CREATE_TIMINGS_DIRECTORY` names when it is set.
+
+The Files release test (`test_files_e2e.py`) waits for Files to be registered before it opens its first file. A new workspace now registers Files a few seconds after its first page, and the test, which leaves that page at once, failed its first file type on the first release run since.

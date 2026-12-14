@@ -11,6 +11,8 @@ from collections.abc import Generator
 from collections.abc import Mapping
 from collections.abc import Sequence
 from contextlib import contextmanager
+from datetime import datetime
+from datetime import timezone
 from http import HTTPMethod
 from importlib import metadata as importlib_metadata
 from pathlib import Path
@@ -37,6 +39,7 @@ from pydantic import SecretStr
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
 from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.primitives import NonEmptyStr
+from imbue.imbue_common.primitives import PositiveFloat
 from imbue.imbue_common.pure import pure
 from imbue.minds.bootstrap import CI_SNAPSHOT_MINDS_ROOT_NAME
 from imbue.minds.bootstrap import MindsPathRole
@@ -46,6 +49,7 @@ from imbue.minds.bootstrap import mngr_host_dir_for
 from imbue.minds.bootstrap import mngr_prefix_for
 from imbue.minds.config.loader import repo_tier_client_config_path
 from imbue.minds.desktop_client.connections.primitives import imbue_cloud_provider_name_for_user
+from imbue.minds.desktop_client.e2e_workspace_runner import FIRST_RUN_PROVIDERS_TIMEOUT_SECONDS
 from imbue.minds.desktop_client.e2e_workspace_runner import FirstRunProviderChoice
 from imbue.minds.desktop_client.e2e_workspace_runner import WorkspaceCreateAttemptFailedError
 from imbue.minds.desktop_client.e2e_workspace_runner import backend_origin_from_page
@@ -53,6 +57,7 @@ from imbue.minds.desktop_client.e2e_workspace_runner import complete_first_run
 from imbue.minds.desktop_client.e2e_workspace_runner import configure_logging
 from imbue.minds.desktop_client.e2e_workspace_runner import ensure_minds_env_defaults
 from imbue.minds.desktop_client.e2e_workspace_runner import fetch_from_page
+from imbue.minds.desktop_client.e2e_workspace_runner import first_run_providers_frame
 from imbue.minds.desktop_client.e2e_workspace_runner import resolve_default_workspace_template_path
 from imbue.minds.desktop_client.e2e_workspace_runner import wait_out_first_run_cover
 from imbue.minds.desktop_client.latchkey.local_doorway import DOORWAY_MACHINE_PACKAGE_DIRECTORY_ENV_VAR
@@ -64,6 +69,8 @@ from imbue.minds.desktop_client.workspace_program_command import build_workspace
 from imbue.minds.errors import MindError
 from imbue.minds.mngr_settings.profile_paths import resolve_active_settings_path_in
 from imbue.minds.utils.snapshot_container_states_testing import DockerContainerState
+from imbue.minds.utils.web_create_timings_testing import WebCreateTiming
+from imbue.minds.utils.web_create_timings_testing import write_web_create_timing
 from imbue.mngr.primitives import PublishedPortDeclaration
 from imbue.mngr.primitives import parse_published_port_declarations
 from imbue.mngr.utils.testing import get_short_random_string
@@ -606,6 +613,7 @@ def assert_cloud_workspace_container_shape(
 
 
 MINDS_APP_DIR: Final[Path] = Path(__file__).resolve().parents[2]
+_REPO_ROOT: Final[Path] = MINDS_APP_DIR.parents[1]
 
 
 class MindsInstall(FrozenModel):
@@ -861,6 +869,15 @@ RELEASE_E2E_POOL_REGION_ENV: Final[str] = "MINDS_RELEASE_E2E_POOL_REGION"
 
 _PAGE_TIMEOUT_MS: Final[float] = 60_000.0
 _POLL_INTERVAL_MS: Final[float] = 1_000.0
+# A create is timed to its first page, so the wait for its workspace looks twice a second: the time it
+# reports is then late by half a second at most.
+_WEB_CREATE_POLL_INTERVAL_MS: Final[float] = 500.0
+# Where a create leaves how long it took, unless the environment names another place. The default is the
+# checkout's ``.test_output``, which offload downloads from every sandbox; a test's own working directory is
+# elsewhere. A release run's job names a directory for the create its runner makes itself, which no download
+# would bring to the others.
+WEB_CREATE_TIMINGS_DIRECTORY_ENV: Final[str] = "MINDS_WEB_CREATE_TIMINGS_DIRECTORY"
+_DEFAULT_WEB_CREATE_TIMINGS_DIRECTORY: Final[Path] = _REPO_ROOT / ".test_output"
 # A claim leases a slice, adopts it, starts its services and brings its share up before it answers.
 _WEB_CREATE_TIMEOUT_SECONDS: Final[float] = 600.0
 # The client keeps its cover over a web create's workspace until the create has ended. It gives a create three
@@ -1010,7 +1027,7 @@ def wait_for_web_create(page: Page, name: str) -> tuple[Frame, NonEmptyStr]:
             raise WorkspaceCreateAttemptFailedError(
                 f"The web create of {name} failed: {page.inner_text(_FAILURE_VIEW_SELECTOR)[:1000]}"
             )
-        page.wait_for_timeout(_POLL_INTERVAL_MS)
+        page.wait_for_timeout(_WEB_CREATE_POLL_INTERVAL_MS)
     agent_id = _agent_id_of_workspace_route(page.url)
     if workspace_frame is None or agent_id is None:
         raise WebClientError(
@@ -1038,15 +1055,42 @@ def wait_for_web_create_to_end(page: Page, name: str) -> tuple[Frame, NonEmptySt
 
 
 def create_workspace_from_web(
-    session: WebSession, name: str, region: str, provider_choice: FirstRunProviderChoice
+    session: WebSession,
+    name: str,
+    region: str,
+    provider_choice: FirstRunProviderChoice,
+    # The test the create is made for, which its timing is recorded under.
+    test_id: str,
 ) -> WebWorkspace:
     """Create a workspace from the web client's create form and go through its first run.
 
     Returns once the workspace's desktop has rendered, on the page that is showing it. A create the client
     reports as failed raises with the sentence the client showed.
+
+    The create is timed from the click on Create to its first page: the provider page drawn, with the client's
+    cover gone. A create that gets there leaves that time in ``.test_output`` (or the directory the environment
+    names), for the check a release run makes of all its web creates once its tests have ended
+    (``utils/web_create_timings_testing.py``). A create that fails before then leaves none.
     """
     page = submit_web_create_form(session, name, region)
+    submitted_at = datetime.now(timezone.utc)
+    submitted_at_monotonic = time.monotonic()
     workspace_frame, agent_id = wait_for_web_create_to_end(page, name)
+    first_run_providers_frame(workspace_frame, FIRST_RUN_PROVIDERS_TIMEOUT_SECONDS)
+    seconds_to_first_page = time.monotonic() - submitted_at_monotonic
+    logger.info(
+        "The web create of {} reached its first page {:.1f}s after its form was submitted", name, seconds_to_first_page
+    )
+    write_web_create_timing(
+        Path(os.environ.get(WEB_CREATE_TIMINGS_DIRECTORY_ENV) or _DEFAULT_WEB_CREATE_TIMINGS_DIRECTORY),
+        WebCreateTiming(
+            test_id=NonEmptyStr(test_id),
+            workspace_name=NonEmptyStr(name),
+            agent_id=agent_id,
+            submitted_at=submitted_at,
+            seconds_to_first_page=PositiveFloat(seconds_to_first_page),
+        ),
+    )
     complete_first_run(page, workspace_frame, provider_choice, label="web")
     return WebWorkspace(session=session, page=page, agent_id=agent_id)
 
@@ -1342,8 +1386,6 @@ def wait_for_update_outcome(read_state: UpdateStateReader, timeout_seconds: floa
 # A test that launches this checkout's Electron in the minds-snapshot offload sandbox and points it at the
 # per-run CI env gets a minds root of its own, an mngr project config that opts into the pytest config guard,
 # and an Imbue account signed in the way the app's own ``mngr imbue_cloud`` subprocesses read it.
-
-_REPO_ROOT: Final[Path] = MINDS_APP_DIR.parents[1]
 
 # Headless `auth signin` + the app's account poll showing it on Settings' Account tab.
 SIGN_IN_TIMEOUT_SECONDS: Final[int] = 90

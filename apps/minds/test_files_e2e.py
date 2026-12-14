@@ -47,6 +47,17 @@ from imbue.mngr.utils.testing import get_short_random_string
 _VIEW_TIMEOUT_SECONDS: Final[float] = 180.0
 _VIEW_TIMEOUT_MS: Final[float] = _VIEW_TIMEOUT_SECONDS * 1000
 _WORKSPACE_COMMAND_TIMEOUT_SECONDS: Final[int] = 120
+# On the boot of its create a workspace registers Files only once its first page has been served
+# (``oom_priority.first_page_hold`` in default-workspace-template), and the test leaves that page at once.
+# ``workspace-layout open`` gives an app five seconds to be registered, so the test waits for Files first.
+_FILES_REGISTRATION_TIMEOUT_SECONDS: Final[int] = 90
+_WAIT_FOR_FILES_REGISTRATION_COMMAND: Final[str] = (
+    f"for attempt in $(seq {_FILES_REGISTRATION_TIMEOUT_SECONDS}); do "
+    "grep -Eqs '^name *= *\"files\"' data/.state/apps.toml && exit 0; sleep 1; "
+    "done; "
+    f"echo 'Files was not registered in data/.state/apps.toml within {_FILES_REGISTRATION_TIMEOUT_SECONDS}s' >&2; "
+    "exit 1"
+)
 _FRAME_EVENTS_PAUSE_MS: Final[float] = 500.0
 # Outside the workspace's checkout, so its tree stays clean.
 _SAMPLES_IN_WORKSPACE: Final[PurePosixPath] = PurePosixPath("/var/tmp/files-viewing-e2e")
@@ -353,6 +364,7 @@ def test_files_shows_a_file_of_each_type_its_behaviors_name(
         container_names = running_workspace_container_names(container_name_prefix)
         assert len(container_names) == 1, f"Expected one running workspace container: {container_names}"
         run = _run_in_container(container_names[0])
+        run(_WAIT_FOR_FILES_REGISTRATION_COMMAND)
 
         with subtests.test(msg="files.view-pdf"):
             _view_a_pdf(run, workspace)
