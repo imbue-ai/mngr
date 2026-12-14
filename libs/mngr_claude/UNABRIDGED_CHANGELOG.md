@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-14
+
+Removed the release test that read claude's background-task label table out of the installed binary. Claude Code 2.1.341 and later ship without their JavaScript source, so the table can no longer be read and the latest-Claude release job failed on every run. The live release tests still check that a backgrounded command and a backgrounded subagent are recorded as SHELL and SUBAGENT work.
+
 ## 2026-12-08
 
 A claude agent whose session file does not exist no longer spends a share of a core searching for it. This happens when a chat has never been messaged, or when Claude Code deleted an old session. `stream_transcript.sh` used to search every project under the config dir's `projects/` once a second. It now checks the work dir's project every second, and searches the rest of `projects/` only after each miss's delay, which runs 5 seconds after the first miss and doubles to a minute. The delay is shared with the turn-end flush. On a workspace with 3,216 projects, one such chat had been costing about a quarter of a core. An existing agent picks up the fix with `mngr upgrade`.

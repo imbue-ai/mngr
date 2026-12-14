@@ -6,6 +6,10 @@ For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
 ## 2026-12-14
 
+Nothing changes for users: the README and the `invite_url` field's description call the `/invite/<code>` link a signup code's link, the name the connector's specs use.
+
+## 2026-12-14
+
 Nothing changes for users: the plugin still reads the connector's 403 `waitlisted` refusal and its message. Its comments and one test name say "guest" where they meant a guest account, ahead of a second, referral waitlist in the connector.
 
 ## 2026-12-12

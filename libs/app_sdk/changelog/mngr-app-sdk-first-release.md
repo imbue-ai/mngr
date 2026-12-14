@@ -1,1 +1,0 @@
-The package now ships its own `py.typed` marker, so type checkers treat `imbue.app_sdk` as typed even when `imbue-common` is not installed. The README lists the `shell_client`, `primitives` and `errors` modules.

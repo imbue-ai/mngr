@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-14
+
+The package now ships its own `py.typed` marker, so type checkers treat `imbue.app_sdk` as typed even when `imbue-common` is not installed. The README lists the `shell_client`, `primitives` and `errors` modules.
+
 ## 2026-12-02
 
 An integration branch for testing the web-only arc by hand. It combines `mngr/web-only-phase-9`, `mngr/web-only-phase-10`, `mngr/web-only-phase-11`, `mngr/master-password` and `mngr/web-backups-and-passwords`, and is not meant to merge as it is: each of those branches lands by its own pull request. What changes in this project is where those branches meet `main`, which moved the request guard and the identity header's rules here from the default workspace template:
