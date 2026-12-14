@@ -6,6 +6,11 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+### Changed
+
+- Changed: The share panel refuses a whole-domain grant at about 900 more domains where anyone can get an address: free email providers worldwide and private relay and alias services, including Apple Hide My Email (`privaterelay.appleid.com`, `private.icloud.com`), `duck.com` and `passmail.net`. A grant already saved at one of them no longer lists the workspace to the people it alone names.
+- Changed: The ops doc's "Share relays" section gives a four-step procedure for adding a relay to a region that keeps it out of DNS (beyond about a minute after registration) until workspaces have tunnelled to it, and the services runbook covers the ping cache's memory of rejected logins (its delay after an un-suspension, its environment variable and log counts).
+
 ## [minds-v0.11.6] - 2026-12-13
 
 Imbue Studio 0.11.6 is a patch release over 0.11.5. Creating a workspace from the web client is about three times faster, about 20 seconds from Create to the workspace's first page, and the creating page shows a checklist of its steps. The cover over a new workspace lowers as soon as its first page is on screen. Agents you invite to a workspace can have their access edited afterwards: the Sharing page lists each agent with what it reaches, adds or removes its apps without a new invite, and lists and cancels unused invites; an invite's code is valid for 24 hours, and an agent's join is signed by its own key. A network that blocks the workspace ports is now recognized even when it passes port 22. The bundled latchkey moves to 3.33.1.

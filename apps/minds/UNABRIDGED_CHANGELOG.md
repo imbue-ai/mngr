@@ -6,6 +6,22 @@ For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
 ## 2026-12-13
 
+The share panel refuses a grant to everyone at `privaterelay.appleid.com` or `private.icloud.com`, the same way it refuses one to everyone at a public email provider such as gmail.com. These are the domains of the relay addresses Apple gives people who choose Hide My Email when they sign in with Apple, so everyone on a relay address shares one of them, and such a grant by one of them would admit all the others. The desktop app takes the two domains from the shared list in `imbue_common`, and the web from its copy of that list, `frontend/public-email-domains.json`.
+
+- The share panel refuses a grant to everyone at about 900 more domains where anyone can get an address: widely used free email providers around the world (`hotmail.co.uk`, `mail.ru`, `seznam.cz`, `docomo.ne.jp`) and private relay and alias services (`duck.com`, `mozmail.com`, `simplelogin.com`, `passmail.net`). The list comes from two open-source projects. A person at one of these domains can still be granted by their own address.
+
+- A domain grant already saved at one of these domains stays in the workspace's grants, but the workspace is no longer listed to the people that grant alone names.
+
+- The web's copy of the list (`frontend/public-email-domains.json`) grows from under 1 KB to 16 KB, 4 KB gzipped, and the desktop's workspace options carry the same list.
+
+`docs/deploy/next_deploy.md` records what staging runs since 2026-12-14: the `minds-v0.11.6` release commit, which was rehearsed there and is not going to production, doorway 0.1.3 on every channel, OpenObserve v1.2.0 on a replaced instance, and its four share relays on the ping cache. The OpenObserve and relay items now name production alone, with what staging's run of each showed.
+
+The deploy docs cover the relay ping cache's memory of rejected logins: the services runbook says what it costs a workspace whose account is un-suspended, which environment variable changes or turns it off, and how to read its two counts in the cache's log line; and the running checklist has the relay redeploy check that the line names them. The runbook also says that such a workspace's own share gateway stops its tunnels at its next assignment poll, and can take up to about 15 minutes to bring them back after the un-suspension.
+
+The ops doc's "Share relays" section gives adding a relay to a region as four steps that keep it out of DNS until the workspaces have tunnelled to it, with the timings a rehearsal on a dev env measured. It replaces a paragraph that described the lever as untried. The rehearsal found that a newly registered relay is in the region's DNS for about a minute whatever the operator does, so the steps have the relay registered first and deployed only once it shows as unhealthy.
+
+## 2026-12-13
+
 The release tests that lease a pool slice from the services suite (the pool lease, the fast-path and slow-path creates, the machine resize, and the stop and start) name the region of the slices a release run bakes for them, when it bakes any, so they lease on the second CI box. The run's state file records those slices as `services_pool`. `docs/testing-overview.md`, `deployment_tests/README.md` and the release runbook describe the release run's parallel jobs, and the runbook says how to remove a CI box's image build lock by hand after a cancelled run.
 
 ## 2026-12-13

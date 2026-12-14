@@ -4,6 +4,12 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-13
+
+`PUBLIC_EMAIL_DOMAINS` gains `privaterelay.appleid.com` and `private.icloud.com`, the domains of the relay addresses Apple gives people who choose Hide My Email when they sign in with Apple (the second is the one Apple has announced for new addresses). Everyone on a relay address shares one of the two domains, so a whole-domain share grant on either would admit them all: the desktop and the connector now refuse such a grant, and the connector never lists a share to a recipient through one.
+
+`PUBLIC_EMAIL_DOMAINS` grows from 54 domains to 963. Beside the domains kept by hand, now exported as `HAND_KEPT_PUBLIC_EMAIL_DOMAINS`, it holds two lists copied from MIT-licensed open-source projects into the new `imbue_common.public_email_domain_snapshot`: the 933 widely used free email providers of microlinkhq/free-email-domains (those the Majestic Million site ranking names, with the other domains of the same brand) and 28 private relay services from fnando/email_data. A whole-domain share grant on any of them is refused, and the connector never lists a share to a recipient through one. A domain kept by hand stays refused whatever the copied lists drop, and `passmail.net`, Proton Pass's alias domain, joins them because neither copied list keeps it.
+
 ## 2026-12-08
 
 `ErrorAttachmentsS3Uploader.upload_reserved_report_file` and `upload_reserved_text` now upload on the calling thread and return an `UploadOutcome` (`WRITTEN`, `RETRYABLE_FAILURE` for network errors and 5xx/408/429 answers, `FAILED` for a refusal, `NOTHING_TO_UPLOAD` for a missing staged file), so a caller can retry only what may still land; previously they queued the upload and a failure was only logged. The new `upload_to_s3_with_key_now` does the same for any key. `recording_s3_bucket(failing_uploads=N, refused_uploads=N)` lets a test make the first uploads fail either way.
