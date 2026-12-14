@@ -42,6 +42,14 @@ def _greeter(route_table: RouteTable) -> Flask:
             return model_response(Queued(position=3), 202)
         if body.name == "nobody":
             return error_response("nobody to greet", 404)
+        if body.name == "tonight":
+            return error_response(
+                "greeter closed",
+                409,
+                user_facing_message="The greeter is closed for the night.",
+                routine=True,
+                kind="closed",
+            )
         return model_response(Greeted(text=f"hello {body.name}"))
 
     @app.get("/whoami")
@@ -88,6 +96,22 @@ def test_a_route_parses_and_answers_the_models_its_table_names() -> None:
     assert (refused.status_code, refused.get_json()) == (
         404,
         {"detail": "nobody to greet"},
+    )
+
+
+def test_a_refusal_carries_the_sentence_routine_and_kind_it_was_given() -> None:
+    client = _greeter(_TABLE).test_client()
+
+    refused = client.post("/greet", json={"name": "tonight"})
+
+    assert (refused.status_code, refused.get_json()) == (
+        409,
+        {
+            "detail": "greeter closed",
+            "user_facing_message": "The greeter is closed for the night.",
+            "routine": True,
+            "kind": "closed",
+        },
     )
 
 
