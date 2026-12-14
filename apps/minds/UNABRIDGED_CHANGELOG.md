@@ -6,6 +6,10 @@ For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
 ## 2026-12-13
 
+The release tests that lease a pool slice from the services suite (the pool lease, the fast-path and slow-path creates, the machine resize, and the stop and start) name the region of the slices a release run bakes for them, when it bakes any, so they lease on the second CI box. The run's state file records those slices as `services_pool`. `docs/testing-overview.md`, `deployment_tests/README.md` and the release runbook describe the release run's parallel jobs, and the runbook says how to remove a CI box's image build lock by hand after a cancelled run.
+
+## 2026-12-13
+
 - The observability runbook (`docs/deploy/setup/observability.md`) gains a *Replacing an instance* drill for OpenObserve upgrades: a Neon branch as the way back, `just quiesce-observability-instance`, `just provision-observability`, what to check before the old host is destroyed, and the few minutes of Modal telemetry the switch loses. The next-deploy checklist's OpenObserve item now names v1.2.0 and the `sslmode=verify-full` change each tier's Vault entry needs first.
 
 - Each tier's `deploy.toml` names the machine its OpenObserve instance runs on (`[observability] instance_flavor`): `d2-4` for dev and staging, and `b3-16` (4 vCPU, 16 GB) for production, which its instance moves to when it is next replaced.
