@@ -7,6 +7,7 @@ import shlex
 import subprocess
 from collections.abc import Callable
 from collections.abc import Mapping
+from collections.abc import Sequence
 from datetime import datetime
 from datetime import timezone
 from pathlib import Path
@@ -18,6 +19,7 @@ from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
 from imbue.imbue_common.model_update import to_update
 from imbue.mngr.agents.tui_agent import InteractiveTuiAgent
 from imbue.mngr.agents.tui_utils import SubmissionConfirmationPolicy
+from imbue.mngr.agents.tui_utils import SubmissionEvidenceProbe
 from imbue.mngr.agents.tui_utils import build_unsubmitted_message_retry_gate
 from imbue.mngr.agents.update_policy import AgentUpdatePolicy
 from imbue.mngr.api.preservation import get_local_preserved_agent_dir
@@ -73,6 +75,7 @@ from imbue.mngr_antigravity.plugin import register_agent_aliases
 from imbue.mngr_antigravity.plugin import register_agent_type
 from imbue.mngr_antigravity.resources.testing import agent_env
 from imbue.mngr_antigravity.resources.testing import run_statusline
+from imbue.mngr_antigravity.resources.testing import transcript_event
 
 
 def test_antigravity_agent_config_has_correct_defaults() -> None:
@@ -157,27 +160,205 @@ def _probe_agent(local_provider: LocalProviderInstance, tmp_path: Path) -> Antig
     )
 
 
-def test_submission_evidence_probes_watch_the_active_marker(
+def _run_shell_probe(
+    command: str, state_dir: Path, *, baseline: str | None = None
+) -> subprocess.CompletedProcess[str]:
+    script = command if baseline is None else f"base={shlex.quote(baseline)}; {command}"
+    return subprocess.run(["bash", "-c", script], env=agent_env(state_dir), capture_output=True, text=True, check=True)
+
+
+def _raw_transcript_line(
+    content: str,
+    *,
+    step_type: str = "USER_INPUT",
+    source: str = "USER_EXPLICIT",
+    is_sidechain: bool = False,
+) -> str:
+    record = transcript_event(
+        conv_id="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+        step_index=0,
+        source=source,
+        type_=step_type,
+        content=content,
+        is_sidechain=is_sidechain,
+    )
+    return json.dumps(record, separators=(",", ":")) + "\n"
+
+
+def _raw_transcript_path(state_dir: Path) -> Path:
+    return state_dir / "logs" / "antigravity_transcript" / "events.jsonl"
+
+
+def _append_raw_transcript(transcript_path: Path, *lines: str) -> None:
+    with transcript_path.open("a") as transcript_file:
+        transcript_file.writelines(lines)
+
+
+def _build_raw_transcript_probe(
+    local_provider: LocalProviderInstance, tmp_path: Path, message: str
+) -> SubmissionEvidenceProbe:
+    probes = _probe_agent(local_provider, tmp_path)._build_submission_evidence_probes(
+        message, SubmissionConfirmationPolicy.STRICT
+    )
+    return next(p for p in probes if p.name == "raw-transcript")
+
+
+def _poll_raw_transcript_probe(probe: SubmissionEvidenceProbe, state_dir: Path, baseline: str) -> str:
+    return _run_shell_probe(probe.poll_command, state_dir, baseline=baseline).stdout.strip()
+
+
+def _start_raw_transcript_probe(
+    local_provider: LocalProviderInstance, tmp_path: Path, message: str, *, initial_lines: Sequence[str] = ()
+) -> tuple[SubmissionEvidenceProbe, Path, Path, str]:
+    """Seed a raw transcript with ``initial_lines``, build the probe for ``message``, and capture its baseline.
+
+    Returns the probe, the state dir, the transcript path, and the baseline.
+    """
+    state_dir = tmp_path / "state"
+    transcript_path = _raw_transcript_path(state_dir)
+    transcript_path.parent.mkdir(parents=True)
+    transcript_path.write_text("".join(initial_lines))
+    probe = _build_raw_transcript_probe(local_provider, tmp_path, message)
+    baseline = _run_shell_probe(probe.baseline_command, state_dir).stdout.strip()
+    return probe, state_dir, transcript_path, baseline
+
+
+def test_submission_evidence_probes_watch_the_active_marker_and_raw_transcript(
     local_provider: LocalProviderInstance, tmp_path: Path
 ) -> None:
-    """agy's submission evidence is the ``active`` marker its statusLine maintains.
+    """agy's submission evidence is the ``active`` marker and the raw transcript's root ``USER_INPUT`` records.
 
-    The probe must watch the marker file's mtime (portably, via both GNU and
-    BSD stat forms) and must NOT rely on the tmux wait-for channel: tmux
-    latches a signal fired with no waiter, which is exactly the false-confirm
-    mechanism the durable-evidence design removed.
+    Neither policy relies on tmux ``wait-for`` (signals latch with no waiter) or ``turn_end``
+    (which carries no message identity and is absent on a fresh agent's immediately-refused first turn).
     """
     agent = _probe_agent(local_provider, tmp_path)
     probes = agent._build_submission_evidence_probes("hello", SubmissionConfirmationPolicy.STRICT)
-    assert len(probes) == 1
-    probe = probes[0]
-    assert probe.name == "active-marker"
-    assert "$MNGR_AGENT_STATE_DIR/active" in probe.poll_command
-    assert "stat -c %y" in probe.poll_command
-    assert "stat -f %Fm" in probe.poll_command
-    assert "wait-for" not in probe.poll_command
+    assert [p.name for p in probes] == ["active-marker", "raw-transcript"]
+    active_probe, transcript_probe = probes
+    assert "$MNGR_AGENT_STATE_DIR/active" in active_probe.poll_command
+    assert "stat -c %y" in active_probe.poll_command
+    assert "stat -f %Fm" in active_probe.poll_command
+    assert "$MNGR_AGENT_STATE_DIR/logs/antigravity_transcript/events.jsonl" in transcript_probe.poll_command
+    for probe in probes:
+        assert "wait-for" not in probe.poll_command
     relaxed_probes = agent._build_submission_evidence_probes("/model", SubmissionConfirmationPolicy.RELAXED)
-    assert [p.name for p in relaxed_probes] == ["active-marker", "model-state"]
+    assert [p.name for p in relaxed_probes] == ["active-marker", "raw-transcript", "model-state"]
+
+
+def test_raw_transcript_probe_confirms_only_on_post_baseline_matching_root_user_input(
+    local_provider: LocalProviderInstance, tmp_path: Path
+) -> None:
+    """Only a post-baseline root ``USER_EXPLICIT``/``USER_INPUT`` matching the message confirms; earlier turns and subagents do not."""
+    message = "check quota status"
+    # Pre-baseline duplicate of the same message must not confirm.
+    probe, state_dir, transcript_path, baseline = _start_raw_transcript_probe(
+        local_provider, tmp_path, message, initial_lines=[_raw_transcript_line(message)]
+    )
+    assert baseline.isdigit()
+    assert _poll_raw_transcript_probe(probe, state_dir, baseline) == ""
+
+    # An earlier turn finishing (planner reply, error, turn_end), another user prompt,
+    # an implicit step, or a subagent step with identical text must not confirm.
+    (state_dir / "turn_end").write_text("ended:1797271938 kind:FAILED native_type:ERROR\n")
+    _append_raw_transcript(
+        transcript_path,
+        _raw_transcript_line("agent reply", step_type="PLANNER_RESPONSE", source="MODEL"),
+        _raw_transcript_line("HTTP 429", step_type="ERROR_MESSAGE", source="SYSTEM"),
+        _raw_transcript_line("unrelated prompt"),
+        _raw_transcript_line(message, source="USER_IMPLICIT"),
+        _raw_transcript_line(message, is_sidechain=True),
+        "{partial-line\n",
+    )
+    assert _poll_raw_transcript_probe(probe, state_dir, baseline) == ""
+
+    # This send's own root USER_INPUT record (followed by an immediate error) confirms.
+    _append_raw_transcript(
+        transcript_path,
+        _raw_transcript_line(message),
+        _raw_transcript_line("HTTP 429", step_type="ERROR_MESSAGE", source="SYSTEM"),
+    )
+    assert _poll_raw_transcript_probe(probe, state_dir, baseline) == "found"
+
+
+def test_raw_transcript_probe_handles_missing_transcript_at_baseline_without_stderr(
+    local_provider: LocalProviderInstance, tmp_path: Path
+) -> None:
+    """On a fresh agent with no transcript yet, baseline and early polls stay quiet and confirm once the file appears."""
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    message = "first refused turn"
+    probe = _build_raw_transcript_probe(local_provider, tmp_path, message)
+
+    baseline_result = _run_shell_probe(probe.baseline_command, state_dir)
+    assert baseline_result.stdout.strip() == ""
+    assert baseline_result.stderr == ""
+
+    poll_before = _run_shell_probe(probe.poll_command, state_dir, baseline="")
+    assert poll_before.stdout.strip() == ""
+    assert poll_before.stderr == ""
+
+    transcript_path = _raw_transcript_path(state_dir)
+    transcript_path.parent.mkdir(parents=True)
+    _append_raw_transcript(
+        transcript_path,
+        _raw_transcript_line(message),
+        _raw_transcript_line("HTTP 400", step_type="ERROR_MESSAGE", source="SYSTEM"),
+    )
+    assert _poll_raw_transcript_probe(probe, state_dir, "") == "found"
+
+
+@pytest.mark.parametrize(
+    ("message", "recorded_content", "non_matching_content"),
+    [
+        pytest.param(
+            'Please fix "foo"\nright now', 'Please fix "foo"\nright now', "something else", id="quotes-multiline"
+        ),
+        pytest.param("follow-up", "leftover draft follow-up", "follow-up earlier", id="appended-to-draft"),
+        pytest.param("x" * 100 + "TAIL-MARKER", "x" * 100 + "TAIL-MARKER", "x" * 100 + "OTHER", id="long-message"),
+    ],
+)
+def test_raw_transcript_probe_matches_decoded_message_tail(
+    local_provider: LocalProviderInstance,
+    tmp_path: Path,
+    message: str,
+    recorded_content: str,
+    non_matching_content: str,
+) -> None:
+    """The probe decodes JSON escapes (quotes, newlines) and matches the normalized ASCII-alphanumeric tail."""
+    probe, state_dir, transcript_path, baseline = _start_raw_transcript_probe(local_provider, tmp_path, message)
+
+    _append_raw_transcript(transcript_path, _raw_transcript_line(non_matching_content))
+    assert _poll_raw_transcript_probe(probe, state_dir, baseline) == ""
+
+    _append_raw_transcript(transcript_path, _raw_transcript_line(recorded_content))
+    assert _poll_raw_transcript_probe(probe, state_dir, baseline) == "found"
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        pytest.param("?", id="punctuation-only"),
+        pytest.param("ok", id="two-chars"),
+        pytest.param("日本語のテスト", id="unicode-only"),
+    ],
+)
+def test_raw_transcript_probe_falls_back_to_any_root_user_input_for_short_normalized_messages(
+    local_provider: LocalProviderInstance, tmp_path: Path, message: str
+) -> None:
+    """Messages with fewer than three ASCII alphanumerics confirm on any non-blank root ``USER_INPUT`` past baseline."""
+    probe, state_dir, transcript_path, baseline = _start_raw_transcript_probe(local_provider, tmp_path, message)
+
+    # Non-user steps, sidechain inputs, and blank user inputs must still not confirm.
+    _append_raw_transcript(
+        transcript_path,
+        _raw_transcript_line("HTTP 400", step_type="ERROR_MESSAGE", source="SYSTEM"),
+        _raw_transcript_line(message, is_sidechain=True),
+        _raw_transcript_line("   "),
+    )
+    assert _poll_raw_transcript_probe(probe, state_dir, baseline) == ""
+
+    _append_raw_transcript(transcript_path, _raw_transcript_line(message))
+    assert _poll_raw_transcript_probe(probe, state_dir, baseline) == "found"
 
 
 def test_slash_command_is_confirmed_by_statusline_rewriting_model_state(

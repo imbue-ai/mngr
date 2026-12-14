@@ -121,6 +121,7 @@ from imbue.mngr.agents.tui_utils import SubmissionConfirmationPolicy
 from imbue.mngr.agents.tui_utils import SubmissionEvidenceProbe
 from imbue.mngr.agents.tui_utils import build_changed_token_probe
 from imbue.mngr.agents.tui_utils import build_file_mtime_token_command
+from imbue.mngr.agents.tui_utils import build_normalized_message_probe
 from imbue.mngr.agents.tui_utils import build_unsubmitted_message_retry_gate
 from imbue.mngr.agents.update_policy import AgentUpdatePolicy
 from imbue.mngr.agents.update_policy import is_self_update_disabled
@@ -323,6 +324,45 @@ _READY_POLL_INTERVAL_SECONDS: Final[float] = 0.2
 # The model mirror statusline.sh rewrites on every run whose payload reports a model, idle or busy.
 _MODEL_STATE_FILENAME: Final[str] = "model_state.json"
 
+# Raw transcript stream written by stream_transcript.sh (always enabled, even when common_transcript is off).
+_RAW_TRANSCRIPT_RELATIVE_PATH: Final[str] = "logs/antigravity_transcript/events.jsonl"
+
+# Normalized probes shorter than this (e.g. punctuation- or non-ASCII-only messages) carry too little
+# identity to content-match, so the raw-transcript probe falls back to any non-blank root USER_INPUT.
+_MIN_CONTENT_PROBE_LENGTH: Final[int] = 3
+
+# Runs once events.jsonl grows past the pre-Enter byte offset. Prints "found" if a newly appended
+# root USER_EXPLICIT/USER_INPUT record ends with the normalized ASCII-alphanumeric needle in argv[1]
+# (or has any non-blank content when argv[1] is empty). Kept inline under python3 rather than jq or
+# a provisioned resource script: agy hosts do not assume jq (stream_transcript.sh already requires
+# python3), and probes must work on already-created agents without reprovisioning.
+_RAW_TRANSCRIPT_USER_INPUT_MATCH_SCRIPT: Final[str] = (
+    "import json, re, sys\n"
+    "needle = sys.argv[1]\n"
+    "for line in sys.stdin.buffer.read().decode('utf-8', errors='replace').splitlines():\n"
+    "    if not line.strip():\n"
+    "        continue\n"
+    "    try:\n"
+    "        record = json.loads(line)\n"
+    "    except ValueError:\n"
+    "        continue\n"
+    "    if (\n"
+    "        isinstance(record, dict)\n"
+    "        and record.get('type') == 'USER_INPUT'\n"
+    "        and record.get('source') == 'USER_EXPLICIT'\n"
+    "        and record.get('_mngr_is_sidechain') is not True\n"
+    "        and isinstance(record.get('content'), str)\n"
+    "    ):\n"
+    "        content = record['content']\n"
+    "        if needle:\n"
+    "            if re.sub(r'[^a-z0-9]', '', content.lower()).endswith(needle):\n"
+    "                sys.stdout.write('found\\n')\n"
+    "                break\n"
+    "        elif content.strip():\n"
+    "            sys.stdout.write('found\\n')\n"
+    "            break\n"
+)
+
 # OS-specific subpath (under ``$HOME``) of agy's ms-playwright-go cache. agy
 # downloads heavy playwright + browser binaries there on first real use; a fully
 # isolated per-agent ``$HOME`` would make every agent re-download them, so each
@@ -387,6 +427,30 @@ def _state_file_changed_probe(name: str, env_command_prefix: str, file_name: str
         f"{env_command_prefix} {{ " + build_file_mtime_token_command(f'"$MNGR_AGENT_STATE_DIR/{file_name}"') + " ; }"
     )
     return build_changed_token_probe(name, token_command)
+
+
+@pure
+def _raw_transcript_user_input_probe(env_command_prefix: str, message: str) -> SubmissionEvidenceProbe:
+    """Confirm once the raw transcript gains a post-baseline root ``USER_INPUT`` for ``message``."""
+    file_expression = f'"$MNGR_AGENT_STATE_DIR/{_RAW_TRANSCRIPT_RELATIVE_PATH}"'
+    size_command = f"wc -c 2>/dev/null < {file_expression} | tr -d '[:space:]'"
+    baseline_command = f"{env_command_prefix}{{ {size_command}; }}"
+    normalized_probe = build_normalized_message_probe(message)
+    needle = normalized_probe if len(normalized_probe) >= _MIN_CONTENT_PROBE_LENGTH else ""
+    poll_command = (
+        f"{env_command_prefix}{{ "
+        '_b="${base:-0}"; '
+        f'_s="$( {size_command} )"; '
+        'if [ -n "$_s" ] && [ "$_s" -gt "$_b" ]; then '
+        f'tail -c +"$(( _b + 1 ))" {file_expression} 2>/dev/null '
+        f"| python3 -c {shlex.quote(_RAW_TRANSCRIPT_USER_INPUT_MATCH_SCRIPT)} {shlex.quote(needle)} 2>/dev/null || true; "
+        "fi; }"
+    )
+    return SubmissionEvidenceProbe(
+        name="raw-transcript",
+        baseline_command=baseline_command,
+        poll_command=poll_command,
+    )
 
 
 # An mngr agent's per-agent agy conversation store lives at
@@ -684,33 +748,45 @@ class AntigravityAgent(
     def _build_submission_evidence_probes(
         self, message: str, policy: SubmissionConfirmationPolicy
     ) -> Sequence[SubmissionEvidenceProbe]:
-        """Confirm submission via the ``active`` marker, or for a slash command also ``model_state.json``, advancing.
+        """Confirm submission via ``active`` or the raw transcript (plus ``model_state.json`` when relaxed).
 
         agy's ``statusLine`` command touches the ``active`` marker on every
-        busy-state sample -- i.e. once it starts processing the just-submitted
-        message (see statusline.sh) -- so the marker appearing (or its mtime
-        advancing) is durable evidence with the same timing as the tmux
-        wait-for signal the statusline also fires (which mngr no longer
-        trusts: an unconsumed signal latches on the tmux server and would
-        instantly false-confirm a later send). agy records no per-message
-        acceptance event, so the marker is the evidence for a normal message; it
-        exists on agents created by older mngr versions too. A slash command such
-        as ``/model`` runs without agy ever going busy, so the marker never moves;
-        agy does re-run the statusLine once it has handled the command, which
-        rewrites ``model_state.json``, so that file's mtime advancing also
-        confirms a slash command. (Known edge, unchanged from the signal era: a
-        model that *refuses* the prompt -- e.g. quota exhausted -- never
-        enters a busy state, so a strict send times out even though the prompt
-        was enqueued.)
+        busy-state sample (see ``statusline.sh``), so the marker appearing or
+        advancing confirms normal turns quickly (mngr never trusts the tmux
+        ``wait-for`` signal: an unconsumed signal latches on the tmux server
+        and would false-confirm a later send). When a model refuses a prompt at
+        once (e.g. quota exhausted or invalid API key), agy either never enters
+        a busy state or returns to ``idle`` before the poll observes ``active``,
+        but it still persists a root ``USER_INPUT`` step that
+        ``stream_transcript.sh`` decodes into the raw transcript. The
+        ``raw-transcript`` probe checks for a post-baseline root
+        ``USER_EXPLICIT``/``USER_INPUT`` record whose content ends with this
+        message's normalized tail (falling back to any non-blank root
+        ``USER_INPUT`` when the tail is shorter than ``_MIN_CONTENT_PROBE_LENGTH``),
+        so an immediate refusal confirms promptly while an earlier turn ending
+        (or a subagent step) cannot false-confirm a later send. Both artifacts
+        exist on agents created by older mngr versions. ``turn_end`` is
+        deliberately not probed: it carries no
+        message identity (so an earlier turn finishing mid-send would
+        false-confirm) and is not written on a fresh agent's first turn if
+        ``Stop`` fires before ``statusline.sh`` records ``root_conversation``.
+
+        A slash command such as ``/model`` runs without agy going busy or
+        writing a ``USER_INPUT`` step; agy re-runs ``statusLine`` afterwards,
+        which rewrites ``model_state.json``, so RELAXED adds that probe
+        alongside ``active-marker`` and ``raw-transcript`` (which also catches
+        slash commands that submit a prompt to a refusing model).
         """
         env_command_prefix = self.host.build_source_env_prefix(self)
         active_marker_probe = _state_file_changed_probe("active-marker", env_command_prefix, ACTIVE_MARKER_FILENAME)
+        raw_transcript_probe = _raw_transcript_user_input_probe(env_command_prefix, message)
         match policy:
             case SubmissionConfirmationPolicy.STRICT:
-                return [active_marker_probe]
+                return [active_marker_probe, raw_transcript_probe]
             case SubmissionConfirmationPolicy.RELAXED:
                 return [
                     active_marker_probe,
+                    raw_transcript_probe,
                     _state_file_changed_probe("model-state", env_command_prefix, _MODEL_STATE_FILENAME),
                 ]
             case _ as unreachable:

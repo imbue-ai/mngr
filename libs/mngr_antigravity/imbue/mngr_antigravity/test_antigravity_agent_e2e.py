@@ -22,17 +22,28 @@ default Gemini model can hit per-account usage limits, whereas a Claude model is
 Requires the ``agy`` binary on PATH and a signed-in agy: ``~/.gemini/oauth_creds.json``, or
 ``MNGR_AGY_TEST_SIGNED_IN=1`` where agy keeps its sign-in in the OS keyring and writes no file (macOS);
 skipped otherwise. Not run in CI.
+
+The immediate-refusal test is the exception: it runs offline in agy's Gemini API-key mode against a
+local HTTP stub that rejects every request, so it needs only the ``agy`` binary on PATH (no sign-in,
+no pinned model).
 """
 
 from __future__ import annotations
 
+import http.server
 import json
 import os
 import shutil
+import socketserver
 import subprocess
+import threading
+import time
+from collections.abc import Generator
 from collections.abc import Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+from typing import ClassVar
 from typing import Final
 
 import psutil
@@ -108,6 +119,30 @@ _LIST_TIMEOUT_SECONDS: Final[float] = 120.0
 _UPGRADE_TIMEOUT_SECONDS: Final[float] = 300.0
 
 
+def _build_release_test_env(tmp_path: Path) -> dict[str, str]:
+    """A subprocess env for a release test, with a project config that allows pytest and disables remote providers."""
+    env = get_subprocess_test_env(root_name="mngr-antigravity-release-test")
+    project_config_dir = tmp_path / ".mngr-antigravity-test"
+    project_config_dir.mkdir(parents=True, exist_ok=True)
+    (project_config_dir / "settings.local.toml").write_text(
+        "is_allowed_in_pytest = true\n\n[providers.modal]\nis_enabled = false\n\n[providers.docker]\nis_enabled = false\n"
+    )
+    env["MNGR_PROJECT_CONFIG_DIR"] = str(project_config_dir)
+    return env
+
+
+def _seed_macos_keychains(home: Path) -> None:
+    """Symlink the real login keychain dir into a redirected ``home`` (macOS only; see ``_REAL_MACOS_KEYCHAINS``).
+
+    The plugin's _provision_macos_keychain symlinks the per-agent home's Library/Keychains to
+    ``home``'s, so without this agy's os_crypt finds no keychain and blocks on a modal dialog.
+    """
+    if is_macos() and _REAL_MACOS_KEYCHAINS.exists():
+        seeded_keychains = home / "Library" / "Keychains"
+        seeded_keychains.parent.mkdir(parents=True, exist_ok=True)
+        seeded_keychains.symlink_to(_REAL_MACOS_KEYCHAINS)
+
+
 class _AntigravityReleaseProfile(AgentReleaseProfile):
     agent_type = "antigravity"
     common_transcript_subdir = "antigravity"
@@ -146,13 +181,7 @@ class _AntigravityReleaseProfile(AgentReleaseProfile):
         return None
 
     def setup(self, tmp_path: Path) -> AgentReleaseContext:
-        env = get_subprocess_test_env(root_name="mngr-antigravity-release-test")
-        project_config_dir = tmp_path / ".mngr-antigravity-test"
-        project_config_dir.mkdir(parents=True, exist_ok=True)
-        (project_config_dir / "settings.local.toml").write_text(
-            "is_allowed_in_pytest = true\n\n[providers.modal]\nis_enabled = false\n\n[providers.docker]\nis_enabled = false\n"
-        )
-        env["MNGR_PROJECT_CONFIG_DIR"] = str(project_config_dir)
+        env = _build_release_test_env(tmp_path)
 
         # Seed the real ~/.gemini auth + a settings.json (pinning a Claude model) into the
         # autouse-redirected $HOME, where the plugin reads them to authenticate and share:
@@ -173,14 +202,7 @@ class _AntigravityReleaseProfile(AgentReleaseProfile):
         settings["model"] = _MODEL
         get_antigravity_settings_path(Path(env["HOME"])).write_text(json.dumps(settings))
 
-        # macOS only: seed Library/Keychains into the redirected HOME so the plugin's
-        # _provision_macos_keychain (which symlinks host_home's Library/Keychains into the
-        # per-agent home) resolves to the user's real login keychain. Without this, agy's
-        # os_crypt finds no keychain and blocks on a modal dialog (see _REAL_MACOS_KEYCHAINS).
-        if is_macos() and _REAL_MACOS_KEYCHAINS.exists():
-            seeded_keychains = Path(env["HOME"]) / "Library" / "Keychains"
-            seeded_keychains.parent.mkdir(parents=True, exist_ok=True)
-            seeded_keychains.symlink_to(_REAL_MACOS_KEYCHAINS)
+        _seed_macos_keychains(Path(env["HOME"]))
 
         work_dir = tmp_path / "work"
         init_git_repo(work_dir, initial_commit=True)
@@ -531,3 +553,164 @@ def test_antigravity_waiting_reason_reports_permissions_while_a_confirmation_dia
             "while agy's confirmation dialog was open the agent never read WAITING on PERMISSIONS; mngr list reports "
             f"{_read_state_and_antigravity_waiting_reason(profile, ctx, agent_name)} {drift}"
         )
+
+
+_REFUSED_ERROR_BODY: Final[bytes] = json.dumps(
+    {
+        "error": {
+            "code": 400,
+            "message": "API key not valid. Please pass a valid API key.",
+            "status": "INVALID_ARGUMENT",
+        }
+    }
+).encode()
+_REFUSED_SEND_TIMEOUT_SECONDS: Final[float] = 30.0
+_REFUSED_SEND_MAX_ELAPSED_SECONDS: Final[float] = 20.0
+
+
+class _RefusingGeminiApiHandler(http.server.BaseHTTPRequestHandler):
+    """HTTP handler that rejects every Gemini generateContent call immediately with HTTP 400."""
+
+    _STATUS_CODE: ClassVar[int] = 400
+
+    def do_POST(self) -> None:
+        content_length = int(self.headers.get("Content-Length", "0"))
+        if content_length > 0:
+            self.rfile.read(content_length)
+        self.send_response(self._STATUS_CODE)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(_REFUSED_ERROR_BODY)))
+        self.end_headers()
+        self.wfile.write(_REFUSED_ERROR_BODY)
+
+    def log_message(self, format: str, *args: object) -> None:
+        pass
+
+
+class _ThreadedLocalHttpServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    """Local threaded HTTP server for offline Gemini API refusal tests."""
+
+    daemon_threads = True
+
+
+@contextmanager
+def _refusing_gemini_api_server() -> Generator[str, None, None]:
+    """Run a local HTTP stub that rejects every Gemini API request immediately and yield its base URL."""
+    server = _ThreadedLocalHttpServer(("127.0.0.1", 0), _RefusingGeminiApiHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _read_raw_antigravity_records(state_dir: Path) -> list[dict[str, Any]]:
+    raw_path = state_dir / "logs" / "antigravity_transcript" / "events.jsonl"
+    if not raw_path.exists():
+        return []
+    return [json.loads(line) for line in raw_path.read_text().splitlines() if line.strip()]
+
+
+@pytest.mark.release
+@pytest.mark.harness_internals(harness="antigravity")
+@pytest.mark.tmux
+@pytest.mark.rsync
+@pytest.mark.timeout(180)
+def test_antigravity_message_confirms_promptly_when_model_refuses_immediately(tmp_path: Path) -> None:
+    """A prompt refused at once by the model confirms promptly via the raw transcript's ``USER_INPUT`` record.
+
+    Offline: points agy's Gemini API-key mode at a local HTTP stub returning HTTP 400 so agy never
+    opens a browser sign-in or enters retry backoff. Sends three turns (plain ASCII on a fresh agent
+    before ``root_conversation`` exists, a quoted multiline prompt with Unicode, and a Unicode-only
+    prompt that exercises the short-needle fallback) and asserts each confirms well under the 90s
+    timeout and lands in the raw transcript alongside its error.
+    """
+    if shutil.which("agy") is None:
+        pytest.skip("Release test requires the `agy` binary on PATH.")
+
+    env = _build_release_test_env(tmp_path)
+
+    settings_path = get_antigravity_settings_path(Path(env["HOME"]))
+    settings_path.parent.mkdir(parents=True, exist_ok=True)
+    settings_path.write_text(json.dumps({"modelProvider": "gemini"}))
+
+    _seed_macos_keychains(Path(env["HOME"]))
+
+    work_dir = tmp_path / "work"
+    init_git_repo(work_dir, initial_commit=True)
+    host_dir = Path(env["MNGR_HOST_DIR"])
+    agent_name = f"antigravity-refused-{get_short_random_string()}"
+    drift = (
+        f"(agy version: {read_installed_agy_version()}; consumer: AntigravityAgent._build_submission_evidence_probes "
+        "raw-transcript USER_INPUT probe + decode_agy_transcript.py)"
+    )
+
+    with _refusing_gemini_api_server() as base_url, mngr_agent_cleanup(agent_name, env=dict(env)):
+        create = run_mngr_subprocess(
+            "create",
+            agent_name,
+            "antigravity",
+            "--no-connect",
+            "--yes",
+            "--no-ensure-clean",
+            "--source",
+            str(work_dir),
+            "--env",
+            "GEMINI_API_KEY=fake-key-for-local-stub",
+            "--env",
+            f"GOOGLE_GEMINI_BASE_URL={base_url}",
+            env=dict(env),
+            timeout=_CREATE_TIMEOUT_SECONDS,
+        )
+        assert create.returncode == 0, f"create failed:\n{create.stdout}\n{create.stderr}"
+        state_dir = agent_state_dir(host_dir)
+
+        prompts = (
+            f"refused prompt turn 1 {get_short_random_string()}",
+            f'refused "quoted" turn 2\n日本語 {get_short_random_string()}',
+            "日本語のテスト",
+        )
+        for turn_index, prompt in enumerate(prompts, start=1):
+            started_at = time.monotonic()
+            result = run_mngr_subprocess(
+                "message",
+                agent_name,
+                "--message",
+                prompt,
+                env=dict(env),
+                timeout=_REFUSED_SEND_TIMEOUT_SECONDS,
+            )
+            elapsed = time.monotonic() - started_at
+            assert result.returncode == 0, (
+                f"turn {turn_index} failed to confirm on an immediately-refused prompt in {elapsed:.1f}s "
+                f"{drift}:\n{result.stdout}\n{result.stderr}"
+            )
+            assert elapsed < _REFUSED_SEND_MAX_ELAPSED_SECONDS, (
+                f"turn {turn_index} took {elapsed:.1f}s to confirm (expected < {_REFUSED_SEND_MAX_ELAPSED_SECONDS:.0f}s) "
+                f"{drift}"
+            )
+            raw_records = _read_raw_antigravity_records(state_dir)
+            assert any(
+                record.get("type") == "USER_INPUT"
+                and record.get("source") == "USER_EXPLICIT"
+                and record.get("content") == prompt
+                for record in raw_records
+            ), f"turn {turn_index} confirmed without a matching USER_INPUT record in raw transcript {drift}"
+            assert poll_until(
+                lambda expected=turn_index: sum(
+                    1 for record in _read_raw_antigravity_records(state_dir) if record.get("type") == "ERROR_MESSAGE"
+                )
+                >= expected,
+                timeout=10.0,
+                poll_interval=0.5,
+            ), f"turn {turn_index} produced no ERROR_MESSAGE step in raw transcript {drift}"
+
+        turn_end_path = state_dir / "turn_end"
+        assert poll_until(
+            lambda: turn_end_path.exists() and "kind:FAILED native_type:ERROR" in turn_end_path.read_text(),
+            timeout=10.0,
+            poll_interval=0.5,
+        ), f"final turn {len(prompts)} did not record kind:FAILED native_type:ERROR in turn_end {drift}"
