@@ -587,15 +587,15 @@ def _quota_refusal(limit: float | None, current: float | None) -> ImbueCloudQuot
     return refusal
 
 
-def test_connector_failure_error_reads_a_plan_refusal_as_the_waitlist_or_the_share_limit() -> None:
-    waitlisted = connector_failure_error("Could not publish this workspace", _quota_refusal(0, 0))
+def test_connector_failure_error_reads_a_plan_refusal_as_the_guest_refusal_or_the_share_limit() -> None:
+    guest_refusal = connector_failure_error("Could not publish this workspace", _quota_refusal(0, 0))
     capped = connector_failure_error("Could not publish this workspace", _quota_refusal(3, 3))
     # A refusal whose body carried no numbers is not a zero cap: the panel words it without them.
     uncounted = connector_failure_error("Could not publish this workspace", _quota_refusal(None, None))
 
-    assert waitlisted.reason == SharingFailureReason.WAITLISTED
-    # Freeing a slot does nothing for a waitlisted account, so it is not the quota refusal the routes link from.
-    assert not isinstance(waitlisted, ShareQuotaExceededError)
+    assert guest_refusal.reason == SharingFailureReason.WAITLISTED
+    # Freeing a slot does nothing for a guest, so it is not the quota refusal the routes link from.
+    assert not isinstance(guest_refusal, ShareQuotaExceededError)
     assert isinstance(uncounted, ShareQuotaExceededError)
     assert (uncounted.reason, uncounted.limit, uncounted.current) == (
         SharingFailureReason.SHARE_LIMIT_REACHED,

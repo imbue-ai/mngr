@@ -8,7 +8,7 @@ function fromConnector(status: number, detail: unknown): RequestOutcome {
 }
 
 describe("planSwitchRefusalReasonOf", () => {
-  it("reads a waitlisted account's refusal by the connector's own sentence", () => {
+  it("reads a guest's refusal by the connector's own sentence", () => {
     expect(
       planSwitchRefusalReasonOf(
         fromConnector(403, {

@@ -107,7 +107,8 @@ export const LINK_NOT_ANSWERING_ASSIST_DESCRIPTION =
   "This workspace is shared, but its link hasn't answered for over five " +
   "minutes. Find out why the link can't be reached from the web and fix it.";
 
-const WAITLISTED_SENTENCE =
+// 'waitlist' here is a legacy synonym for 'is a guest account'.
+const GUEST_REFUSAL_SENTENCE =
   "Your account is still on the waitlist, so this workspace can't be shared " +
   "yet. Open the invite link from your invitation email to unlock it.";
 
@@ -266,8 +267,9 @@ function wordingForReason(
           "Imbue Cloud hasn't verified your account's email address yet. " +
           "*Verify it, then try again.*",
       };
+    // 'WAITLISTED' here is a legacy synonym for 'is a guest account'.
     case "WAITLISTED":
-      return { message: WAITLISTED_SENTENCE };
+      return { message: GUEST_REFUSAL_SENTENCE };
     case "SHARE_LIMIT_REACHED": {
       // The shared-workspaces page is where a slot is freed, including one a
       // share left behind by a removed workspace still holds.

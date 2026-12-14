@@ -467,7 +467,7 @@ describe("a refused plan switch", () => {
       reason: "The 'ally' plan requires partner access",
     },
     {
-      name: "a waitlisted account's refusal",
+      name: "a guest's refusal",
       answer: () =>
         forwardedResponse(
           {

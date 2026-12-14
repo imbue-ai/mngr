@@ -607,9 +607,9 @@ def test_classify_create_attempt_error_names_each_provider_refusal_by_its_error_
     assert classify_create_attempt_error(url, unknown) is None
 
 
-def test_a_quota_refusal_carries_its_limit_and_a_zero_limit_reads_as_the_waitlist() -> None:
+def test_a_quota_refusal_carries_its_limit_and_a_zero_limit_reads_as_the_guest_refusal() -> None:
     """The limit rides mngr's JSONL error event as structured details; the guest
-    (waitlist) plan grants nothing, so its refusal is the one with a zero limit."""
+    plan grants nothing, so its refusal is the one with a zero limit."""
     url = "https://github.com/acme/repo.git"
     over_limit = _failed_mngr_create(
         json.dumps(
@@ -624,7 +624,7 @@ def test_a_quota_refusal_carries_its_limit_and_a_zero_limit_reads_as_the_waitlis
     assert classify_create_attempt_error(url, over_limit) is CreateAttemptErrorKind.QUOTA_EXCEEDED
     assert quota_refusal_of(over_limit) == CreateAttemptQuotaRefusal(entitlement="max_remote_workspaces", limit=2.0)
 
-    waitlisted = _failed_mngr_create(
+    guest_refusal = _failed_mngr_create(
         json.dumps(
             {
                 "event": "error",
@@ -634,7 +634,7 @@ def test_a_quota_refusal_carries_its_limit_and_a_zero_limit_reads_as_the_waitlis
             }
         )
     )
-    assert classify_create_attempt_error(url, waitlisted) is CreateAttemptErrorKind.WAITLISTED
+    assert classify_create_attempt_error(url, guest_refusal) is CreateAttemptErrorKind.WAITLISTED
 
     # An older mngr that sends no details leaves the refusal unclassified rather than guessing.
     without_details = _failed_mngr_create(
@@ -3282,10 +3282,10 @@ def test_a_create_clones_from_the_network_when_the_cached_copy_is_gone(
 def test_an_account_refused_create_fails_the_attempt_without_an_error_log(
     tmp_path: Path, monkeypatch, error_class: str, message: str
 ) -> None:
-    """A waitlisted or unverified account's refusal is a correct outcome shown on the creating page, not a fault.
+    """A guest's or unverified account's refusal is a correct outcome shown on the creating page, not a fault.
 
     ERROR records become error-tracker events, so logging this one there filed an
-    event for every waitlisted person who tried to create a workspace.
+    event for every guest who tried to create a workspace.
     """
     refusal = json.dumps({"event": "error", "error_class": error_class, "message": message})
     install_stub_mngr_on_path(

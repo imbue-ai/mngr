@@ -171,9 +171,10 @@ max_total_machine_disk_gb = 1400
 max_shared_workspaces = 50
 max_turn_relay_gb_per_month = 200
 
-# The waitlist plan (specs/minds-waitlist-signup-codes/spec.md): every quota at
-# zero. Accounts created without a signup code land here while [waitlist] is on;
-# a redeemed code promotes them to the plan they chose.
+# The signup-code waitlist's guest plan (specs/minds-waitlist-signup-codes/spec.md):
+# every quota at zero. Accounts created without a signup code land here while
+# [ff_signup_code_waitlist] is on; a redeemed code promotes them to the plan they
+# chose.
 [plans.guest]
 max_remote_workspaces = 0
 max_total_workspaces = 0
@@ -188,8 +189,9 @@ max_turn_relay_gb_per_month = 0
 
 # Whether accounts created without a signup code land on the guest plan (and
 # the download page requires a signed-in, invited account). Pushed to the
-# connector as MINDS_WAITLIST_ENABLED; off leaves signup and downloads open.
-[waitlist]
+# connector as MINDS_FF_SIGNUP_CODE_WAITLIST_ENABLED; off leaves signup and
+# downloads open.
+[ff_signup_code_waitlist]
 is_enabled = true
 
 # Enable web workspace creation (the hosted chrome's POST /hosts/claim).

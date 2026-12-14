@@ -183,7 +183,7 @@ def create_test_account(
 ) -> tuple[NonEmptyStr, SecretStr]:
     """Mint an account through ``POST /admin/test-signup``; return its user id and access token.
 
-    The operator-trust path past the signup form's Turnstile and waitlist,
+    The operator-trust path past the signup form's Turnstile and signup-code waitlist,
     which is why the suite can create accounts on a tier whose browser signup
     automation cannot drive. Raises :class:`SmokeAccountExistsError` when the
     address is already taken, which is the signal the persistent-account

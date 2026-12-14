@@ -90,7 +90,9 @@ def resolve_smoke_backend(env_name: DevEnvName, client_config_path: Path) -> Smo
         chrome_origin=origins.chrome_origin if origins is not None else None,
         legacy_chrome_origins=origins.legacy_chrome_origins if origins is not None else (),
         update_feed_base_url=client_config.update_feed_base_url,
-        is_waitlist_enabled=deploy_config.waitlist.is_enabled if deploy_config.waitlist is not None else False,
+        is_signup_code_waitlist_enabled=deploy_config.ff_signup_code_waitlist.is_enabled
+        if deploy_config.ff_signup_code_waitlist is not None
+        else False,
         stop_retention_seconds=storage.stop_retention_seconds if storage is not None else None,
     )
 

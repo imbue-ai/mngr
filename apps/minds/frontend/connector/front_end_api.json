@@ -127,7 +127,7 @@
         "description": "The caller's plan, entitlement values and live usage as ``GET /account`` sends them.\n\n``AccountInfoResponse`` with the tunnel-era fields the route adds to its\nentitlements and its usage. A subclass cannot narrow those two fields'\ntypes, so the fields are declared again here.",
         "properties": {
           "available_plans": {
-            "description": "Plan names for a plan selector: every seeded plan but the waitlist's guest plan",
+            "description": "Plan names for a plan selector: every seeded plan but the signup-code waitlist's guest plan",
             "items": {
               "type": "string"
             },
@@ -3937,7 +3937,7 @@
     },
     "/account/plan": {
       "post": {
-        "description": "Switch the caller's plan, resetting their entitlements to the plan's defaults.\n\nRe-selecting the current plan is a no-op (so idempotent client retries\nnever wipe operator-granted bumps). Switching to 'ally' requires a\n*verified*, paid-listed email -- eligibility is domain ownership, so an\nunverified email may never satisfy it. The waitlist's guest plan is never\na target, and while the waitlist is on a guest cannot switch at all: only\na signup code or an operator lifts an account off it.",
+        "description": "Switch the caller's plan, resetting their entitlements to the plan's defaults.\n\nRe-selecting the current plan is a no-op (so idempotent client retries\nnever wipe operator-granted bumps). Switching to 'ally' requires a\n*verified*, paid-listed email -- eligibility is domain ownership, so an\nunverified email may never satisfy it. The signup-code waitlist's guest\nplan is never a target, and while the signup-code waitlist is on a guest\ncannot switch at all: only a signup code or an operator lifts an account\noff it.",
         "operationId": "set_account_plan",
         "requestBody": {
           "content": {

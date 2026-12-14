@@ -174,7 +174,7 @@ def test_committed_deploy_tomls_all_define_the_launch_plans() -> None:
     assert plan_blocks_by_tier["dev"]["free"].monthly_llm_spend_usd == 0.0
     assert plan_blocks_by_tier["dev"]["explorer"].monthly_llm_spend_usd == 0.0
     assert plan_blocks_by_tier["dev"]["ally"].monthly_llm_spend_usd == 1000.0
-    # The waitlist plan holds nothing at all (specs/minds-waitlist-signup-codes/spec.md).
+    # The signup-code waitlist's guest plan holds nothing at all (specs/minds-waitlist-signup-codes/spec.md).
     assert all(value == 0 for value in plan_blocks_by_tier["dev"]["guest"].to_plan_row().values())
 
 
@@ -193,14 +193,16 @@ def test_committed_deploy_tomls_reap_legacy_buckets_only_where_one_env_owns_the_
     }
 
 
-def test_committed_deploy_tomls_waitlist_only_the_shared_tiers() -> None:
-    """Production and staging waitlist new accounts; dev and ci stay open so signup tests run unchanged."""
+def test_committed_deploy_tomls_signup_code_waitlist_only_the_shared_tiers() -> None:
+    """Production and staging put new accounts on the signup-code waitlist; dev and ci stay open so signup tests run unchanged."""
     envs_dir = Path(__file__).parent / "envs"
-    waitlist_by_tier = {
-        path.parent.name: DeployEnvConfig.model_validate(tomllib.loads(path.read_text())).waitlist
+    signup_code_waitlist_by_tier = {
+        path.parent.name: DeployEnvConfig.model_validate(tomllib.loads(path.read_text())).ff_signup_code_waitlist
         for path in sorted(envs_dir.glob("*/deploy.toml"))
     }
-    assert {tier: config is not None and config.is_enabled for tier, config in waitlist_by_tier.items()} == {
+    assert {
+        tier: config is not None and config.is_enabled for tier, config in signup_code_waitlist_by_tier.items()
+    } == {
         "ci": False,
         "dev": False,
         "production": True,

@@ -4782,10 +4782,10 @@ def test_workspace_sharing_put_answers_a_full_share_quota_with_a_structured_code
     assert "Shared workspace limit reached (50 of 50)" in body["error"]
 
 
-def test_workspace_sharing_put_answers_a_waitlisted_account_without_the_shared_workspaces_page(
+def test_workspace_sharing_put_answers_a_guest_account_without_the_shared_workspaces_page(
     tmp_path: Path,
 ) -> None:
-    """The waitlist is refused with the quota shape and a zero cap, but no freed slot would let it share."""
+    """A guest is refused with the quota shape and a zero cap, but no freed slot would let it share."""
     agent_id = AgentId()
     cli = _fake_sharing_cli(
         create_share_error_to_raise=_share_quota_refusal(

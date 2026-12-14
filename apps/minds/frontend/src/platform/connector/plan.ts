@@ -30,8 +30,9 @@ export function createPlan(api: ConnectorApi): ConnectorPlan {
 }
 
 const REFUSAL_STATUS = 403;
-const WAITLISTED_CODE = "waitlisted";
-const WAITLISTED_FALLBACK_REASON = "This account is on the waitlist.";
+// 'waitlisted' and 'waitlist' here are legacy synonyms for 'is a guest account'.
+const GUEST_REFUSAL_CODE = "waitlisted";
+const GUEST_REFUSAL_FALLBACK_REASON = "This account is on the waitlist.";
 
 /** The connector's own sentence for why it refused a plan switch, which
  * trying again does not change; null when the failure states none (any other
@@ -47,7 +48,7 @@ export function planSwitchRefusalReasonOf(
   if (typeof detail === "string") return detail === "" ? null : detail;
   if (detail === null || typeof detail !== "object") return null;
   const { code, message } = connectorFailureOf(outcome);
-  return code === WAITLISTED_CODE
-    ? message || WAITLISTED_FALLBACK_REASON
+  return code === GUEST_REFUSAL_CODE
+    ? message || GUEST_REFUSAL_FALLBACK_REASON
     : null;
 }

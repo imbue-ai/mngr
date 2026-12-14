@@ -445,7 +445,7 @@ describe("ShareTab publish widget", () => {
     return share;
   }
 
-  it("offers the shared-workspaces page for a full share quota, and nothing more for a waitlisted account", async () => {
+  it("offers the shared-workspaces page for a full share quota, and nothing more for a guest", async () => {
     const quota = await refusingPanel(403, {
       error: "Could not publish this workspace: Shared workspace limit reached (3 of 3).",
       reason: "SHARE_LIMIT_REACHED",
@@ -466,13 +466,13 @@ describe("ShareTab publish widget", () => {
     actions[0].onclick();
     expect(routeSet).toHaveBeenCalledWith("/workspaces/shared");
 
-    const waitlisted = await refusingPanel(502, {
+    const guestRefusal = await refusingPanel(502, {
       error: "Could not publish this workspace: waitlisted",
       reason: "WAITLISTED",
     });
-    const waitlistedError = attrsOf(byId(renderTab(waitlisted), "ws-share-publish-error") as AnyVnode);
-    expect((waitlistedError.error as { message: string }).message).toContain("still on the waitlist");
-    expect(waitlistedError.actions).toEqual([]);
+    const guestRefusalError = attrsOf(byId(renderTab(guestRefusal), "ws-share-publish-error") as AnyVnode);
+    expect((guestRefusalError.error as { message: string }).message).toContain("still on the waitlist");
+    expect(guestRefusalError.actions).toEqual([]);
   });
 
   it("spins the wait in the switch's knob while a toggle is in flight, without dimming it", async () => {

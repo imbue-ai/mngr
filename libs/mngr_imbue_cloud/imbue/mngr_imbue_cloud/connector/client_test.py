@@ -789,8 +789,8 @@ def test_set_account_plan_ineligible_403_surfaces_server_reason(monkeypatch: pyt
         client.set_account_plan(SecretStr("tok"), "ally")
 
 
-def test_set_account_plan_waitlisted_403_surfaces_server_reason(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A waitlisted guest's structured refusal is a plan refusal with the connector's message, not an auth error."""
+def test_set_account_plan_guest_refusal_403_surfaces_server_reason(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A guest's structured refusal is a plan refusal with the connector's message, not an auth error."""
     message = "This account is on the waitlist, so it cannot use Imbue Cloud resources yet."
 
     def handler(request: httpx2.Request) -> httpx2.Response:

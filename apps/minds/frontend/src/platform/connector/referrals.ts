@@ -5,8 +5,8 @@ import type { ConnectorApi } from "./api";
 
 export type MyReferrals = components["schemas"]["MyReferrals"];
 
-/** The account's referrals: the link it shares to let people skip the waitlist,
- * and its requests for more (specs/studio-referrals/spec.md). */
+/** The account's referrals: the link it shares to let people skip the
+ * signup-code waitlist, and its requests for more (specs/studio-referrals/spec.md). */
 export interface ConnectorReferrals {
   get(): Promise<ClientResult<MyReferrals>>;
   /** Record that the account opened its referrals, which ends the menu bar's notice. */

@@ -418,6 +418,7 @@ const COPY_FLASH_MS = 1200;
 const REQUESTED_REFERRALS_LINE = "You've requested Studio invites.";
 const REQUEST_NOTE_MAX_LENGTH = 1000;
 
+// 'waitlist' here is a legacy synonym for 'is a guest account'.
 const REQUEST_REFERRALS_EXPLANATION =
   "Ask the Imbue team for invites to give to people you know. " +
   "Each invite lets one person create an Imbue Studio account without joining the waitlist.";
@@ -426,9 +427,10 @@ function referralCountLine(used: number, remaining: number): string {
   return `${used} used, ${remaining} left`;
 }
 
-/** The account's referrals: the link that lets people skip the waitlist, how
- * many uses it has left, and the way to ask for more. "Invite" is this
- * section's word; sharing a workspace or an app is "share". */
+/** The account's referrals: the link that lets people skip the
+ * signup-code waitlist, how many uses it has left, and the way to ask for
+ * more. "Invite" is this section's word; sharing a workspace or an app is
+ * "share". */
 function referralsSection(
   referrals: ReferralsModel,
   userId: string,

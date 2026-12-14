@@ -1602,7 +1602,7 @@ describe("claimFailureOf", () => {
     answeredBy: "upstream" as const,
   });
 
-  it("words a plan that allows no machine as the waitlist", () => {
+  it("words a plan that allows no machine as the guest refusal", () => {
     expect(
       claimFailureOf(
         upstream(403, {

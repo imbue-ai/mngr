@@ -95,9 +95,9 @@ def test_accounts_surface_serves_its_pages_and_public_config(
     config_body = config.json()
     assert isinstance(config_body["google_enabled"], bool), config_body
     assert isinstance(config_body["turnstile_site_key"], str), config_body
-    # The deploy stamps the waitlist switch from the tier's deploy.toml; the
+    # The deploy stamps the signup-code waitlist switch from the tier's deploy.toml; the
     # live connector must report the value the checkout declares.
-    assert config_body["waitlist_enabled"] is backend.is_waitlist_enabled, config_body
+    assert config_body["signup_code_waitlist_enabled"] is backend.is_signup_code_waitlist_enabled, config_body
 
     signed_out = smoke_http_client.get(f"{accounts}/accounts/api/me")
     assert signed_out.status_code == 401, signed_out.text

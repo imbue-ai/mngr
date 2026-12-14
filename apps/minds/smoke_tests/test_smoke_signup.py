@@ -1,6 +1,6 @@
 """The half of signup production lets automation drive: a minted account verifies its email and is offered the installers.
 
-The signup form itself is behind Turnstile and the waitlist on production, so
+The signup form itself is behind Turnstile and the signup-code waitlist on production, so
 the setup job mints the account; this test is the user's half -- sign in on the
 accounts origin, verify the address through the real email path (mail.tm is the
 mailbox), and see the download page list installers.
@@ -72,8 +72,9 @@ def test_the_throwaway_account_verifies_its_email_and_is_offered_the_installers(
         assert me_after.status_code == 200, me_after.text
         assert me_after.json()["email_verified"] is True, me_after.text
 
-        # The account is on the free plan, not the waitlist's guest plan, so the
-        # download page answers it even while the waitlist is on.
+        # The account is on the free plan, not the signup-code waitlist's guest
+        # plan, so the download page answers it even while the
+        # signup-code waitlist is on.
         downloads = client.get(f"{accounts_origin}/accounts/api/downloads")
         assert downloads.status_code == 200, downloads.text
         platforms = downloads.json()["platforms"]

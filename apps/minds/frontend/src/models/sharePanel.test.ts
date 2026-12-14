@@ -1386,7 +1386,7 @@ describe("SharePanelModel publishing", () => {
     expect(failure?.isBugReportOffered).toBe(false);
   });
 
-  it("gives a waitlisted account its own sentence and no shared-workspaces page", async () => {
+  it("gives a guest its own sentence and no shared-workspaces page", async () => {
     const { model } = makeSharePanel((url, init) => {
       if (init?.method === "PUT")
         return {

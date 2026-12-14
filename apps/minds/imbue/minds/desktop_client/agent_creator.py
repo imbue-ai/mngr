@@ -369,8 +369,9 @@ class CreateAttemptErrorKind(UpperCaseStrEnum):
     # Imbue Cloud had no free machine to lease.
     NO_CLOUD_CAPACITY = auto()
 
-    # Imbue Cloud refused the create because the account is still on the
-    # waitlist (a quota refusal whose limit is zero: the guest plan grants nothing).
+    # Imbue Cloud refused the create because the account is a guest (a quota
+    # refusal whose limit is zero: the guest plan grants nothing).
+    # 'WAITLISTED' here is a legacy synonym for 'is a guest account'.
     WAITLISTED = auto()
 
     # Imbue Cloud refused the create because a plan limit is reached; the limit
@@ -652,8 +653,8 @@ def classify_create_attempt_error(repo_source: str, error: Exception) -> CreateA
       workspace that did not confirm its settings, and one too new for this
       build each have their own exception type.
     - a failed ``mngr create`` by the ``error_class`` of its JSONL error event;
-      a quota refusal with a zero limit is the waitlist (the guest plan grants
-      nothing).
+      a quota refusal with a zero limit is the guest refusal (the guest plan
+      grants nothing).
     - a failure caused by an Imbue Cloud session that can no longer be
       refreshed -> ``IMBUE_CLOUD_SIGN_IN_REQUIRED``, whatever the source: the
       plugin's session-expired error, raised by a ``mngr imbue_cloud`` call or
@@ -2154,7 +2155,7 @@ def _mngr_create_failure(
     """The error a failed ``mngr create`` surfaces: the subprocess transcript, or just the refusal it was told.
 
     A quota or email-verification refusal comes with the connector's own
-    sentence for the person (the waitlist message, "N of M used", where the
+    sentence for the person (the guest refusal message, "N of M used", where the
     verification link went), so that sentence is the whole message and the
     transcript moves to ``output_tail``; an expired Imbue Cloud session gets the
     sign-in-again sentence the same way. Every other failure keeps the
@@ -3728,7 +3729,7 @@ class AgentCreator(MutableModel):
             OSError,
         ) as e:
             if isinstance(e, MngrCommandError) and e.error_class in _ACCOUNT_REFUSAL_ERROR_CLASSES:
-                # A refusal of the account (the waitlist, an unverified email) is a
+                # A refusal of the account (a guest, an unverified email) is a
                 # correct outcome the creating page explains, not a fault to report.
                 logger.info("Create attempt {} was refused for the account: {}", create_attempt_id, e)
             elif is_imbue_cloud_session_expired(e):

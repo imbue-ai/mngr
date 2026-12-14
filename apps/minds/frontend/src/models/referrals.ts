@@ -1,5 +1,5 @@
 // An account's referrals (specs/studio-referrals/spec.md): the link it shares to
-// let people skip the waitlist, how many uses it has left, and whether it has
+// let people skip the signup-code waitlist, how many uses it has left, and whether it has
 // asked for more. One model serves the titlebar's new-referrals notice and the
 // Referrals section of Settings > Accounts, so opening either clears the notice
 // for both.

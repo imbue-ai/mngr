@@ -224,9 +224,10 @@ export function claimFailureOf(failed: RequestOutcome): CreateAttemptFailure {
     const entitlement = fields["entitlement"];
     if (typeof limit !== "number" || typeof entitlement !== "string")
       return failure;
-    // A plan that allows no machine at all is the waitlist's.
+    // A plan that allows no machine at all is the guest plan.
     return {
       ...failure,
+      // 'WAITLISTED' here is a legacy synonym for 'is a guest account'.
       errorKind: limit === 0 ? "WAITLISTED" : "QUOTA_EXCEEDED",
       quotaRefusal: { entitlement, limit },
     };

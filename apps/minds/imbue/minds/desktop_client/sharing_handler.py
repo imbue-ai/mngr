@@ -192,6 +192,7 @@ class SharingFailureReason(UpperCaseStrEnum):
     NOT_LINKED = auto()
     SIGN_IN_EXPIRED = auto()
     EMAIL_NOT_VERIFIED = auto()
+    # 'WAITLISTED' here is a legacy synonym for 'is a guest account'.
     WAITLISTED = auto()
     SHARE_LIMIT_REACHED = auto()
     # Imbue Cloud failed or refused in a way no other reason names.
@@ -318,7 +319,7 @@ def connector_failure_error(context: str, exc: ImbueCloudCliError) -> SharingErr
     """
     message = f"{context}: {exc}"
     if isinstance(exc, ImbueCloudQuotaExceededCliError):
-        # A waitlisted account is refused with the quota shape and a zero cap.
+        # A guest is refused with the quota shape and a zero cap.
         if exc.limit == 0:
             return SharingError(message, SharingFailureReason.WAITLISTED)
         return ShareQuotaExceededError(

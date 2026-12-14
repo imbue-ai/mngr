@@ -99,8 +99,10 @@ class SmokeBackend(FrozenModel):
     update_feed_base_url: AnyUrl | None = Field(
         description="Root URL of the release feed, or None on tiers that publish no channel manifests."
     )
-    is_waitlist_enabled: bool = Field(
-        description="Whether the tier's deploy config waitlists accounts created without a signup code."
+    is_signup_code_waitlist_enabled: bool = Field(
+        description=(
+            "Whether the tier's deploy config puts accounts created without a signup code on the signup-code waitlist."
+        )
     )
     stop_retention_seconds: NonNegativeInt | None = Field(
         description=(

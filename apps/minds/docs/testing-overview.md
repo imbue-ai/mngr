@@ -478,9 +478,9 @@ Beside the journey, two cheaper tests:
 - **Signup** -- completes the half of signup that production allows automation
   to drive: a throwaway account minted by the `setup` job verifies its email
   through mail.tm, and the download page then lists installers. Production's
-  signup form has Turnstile and the waitlist on, so automation does not drive
-  the form itself; the two accounts (one persistent, one throwaway) are the
-  accepted shortcut.
+  signup form has Turnstile and the signup-code waitlist on, so automation does
+  not drive the form itself; the two accounts (one persistent, one throwaway)
+  are the accepted shortcut.
 - **Read-only probes** of the deployed surfaces: connector and LLM-proxy
   liveness and version, the hosted accounts pages, the web chrome and its
   `/open` page, the redirects that send the web client and the sign-in pages

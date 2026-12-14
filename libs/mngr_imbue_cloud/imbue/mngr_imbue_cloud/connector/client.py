@@ -1913,8 +1913,9 @@ class ImbueCloudConnectorClient(MutableModel):
             timeout=self.timeout_seconds,
         )
         # A 403 here is a refusal with a stated reason (the ally plan requires
-        # a paid-listed email, as a plain-string detail; a waitlisted guest
-        # can't switch, as a structured ``waitlisted`` detail), not an
+        # a paid-listed email, as a plain-string detail; a guest can't switch
+        # while the signup-code waitlist is on, as a structured ``waitlisted``
+        # detail), not an
         # authentication failure, so surface the reason instead of letting
         # ``_check`` wrap it as "Unauthenticated". Structured quota 403s still
         # get the typed quota error first.
@@ -1922,6 +1923,7 @@ class ImbueCloudConnectorClient(MutableModel):
             self._raise_if_quota_exceeded(response)
             self._raise_if_email_not_verified(response)
             structured_detail = _detail_dict_from_response(response)
+            # 'waitlisted' and 'waitlist' here are legacy synonyms for 'is a guest account'.
             if structured_detail is not None and structured_detail.get("code") == "waitlisted":
                 raise ImbueCloudPlanRefusedError(
                     str(structured_detail.get("message", "This account is on the waitlist."))

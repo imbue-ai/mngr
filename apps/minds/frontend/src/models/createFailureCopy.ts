@@ -235,6 +235,7 @@ function causeCopy(
         { isRunHereOffered: isRunHere },
       );
     }
+    // 'WAITLISTED' and 'waitlist' here are legacy synonyms for 'is a guest account'.
     case "WAITLISTED":
       return copyOf(
         `${couldNot} Your account is still on the waitlist, so it can't run workspaces on Imbue Cloud yet. ` +

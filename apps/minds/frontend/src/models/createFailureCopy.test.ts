@@ -196,7 +196,7 @@ describe("failureCopy", () => {
       return rest;
     };
     // The account can't use Imbue Cloud at all: running here also turns its Imbue Cloud backups and sharing off.
-    // Accepting the invite takes the account off the waitlist, so Retry can then go through.
+    // Accepting the invite takes the account off the guest plan, so Retry can then go through.
     expect(ways("WAITLISTED")).toEqual({
       isRetryOffered: true,
       isRunHereOffered: true,

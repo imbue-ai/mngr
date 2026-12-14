@@ -462,17 +462,19 @@ class PlanQuotasConfig(FrozenModel):
         }
 
 
-class WaitlistDeployConfig(FrozenModel):
-    """The ``[waitlist]`` block of a ``deploy.toml`` (specs/minds-waitlist-signup-codes/spec.md).
+class SignupCodeWaitlistDeployConfig(FrozenModel):
+    """The ``[ff_signup_code_waitlist]`` block of a ``deploy.toml`` (specs/minds-waitlist-signup-codes/spec.md).
 
     Pushed into the connector's per-deploy Modal Secret as
-    ``MINDS_WAITLIST_ENABLED``. On, accounts created without a signup code
-    land on the zero-quota guest plan and the download page requires a
-    signed-in, invited account; off (and an absent block) leaves signup and
-    downloads open, which is what dev and ci tiers run.
+    ``MINDS_FF_SIGNUP_CODE_WAITLIST_ENABLED``. On, accounts created without a
+    signup code land on the zero-quota guest plan and the download page
+    requires a signed-in, invited account; off (and an absent block) leaves
+    signup and downloads open, which is what dev and ci tiers run.
     """
 
-    is_enabled: bool = Field(description="Whether new accounts without a signup code are waitlisted on this tier")
+    is_enabled: bool = Field(
+        description="Whether new accounts without a signup code join the signup-code waitlist on this tier"
+    )
 
 
 class LegacyBackupBucketsDeployConfig(FrozenModel):
@@ -1134,10 +1136,11 @@ class DeployEnvConfig(FrozenModel):
             "(the connector's POST /hosts/claim). None (the default) disables web creates on the tier."
         ),
     )
-    waitlist: WaitlistDeployConfig | None = Field(
+    ff_signup_code_waitlist: SignupCodeWaitlistDeployConfig | None = Field(
         default=None,
         description=(
-            "Whether new accounts without a signup code are waitlisted (the guest plan). None (the default) means off."
+            "Whether new accounts without a signup code join the signup-code waitlist (the guest plan). "
+            "None (the default) means off."
         ),
     )
     observability: ObservabilityDeployConfig | None = Field(

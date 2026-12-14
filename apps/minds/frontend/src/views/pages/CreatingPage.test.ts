@@ -744,7 +744,7 @@ describe("CreatingPage", () => {
     expect([...failureActions(view).keys()]).toEqual(["Retry", "Dismiss"]);
   });
 
-  it("offers a waitlisted account its own computer, and a Retry on Imbue Cloud for once it accepts its invite", async () => {
+  it("offers a guest its own computer, and a Retry on Imbue Cloud for once it accepts its invite", async () => {
     const { render } = await mountRecord(
       "create-attempt-w",
       recordWith("create-attempt-w", { error: "This account is on the waitlist.", error_kind: "WAITLISTED" }),

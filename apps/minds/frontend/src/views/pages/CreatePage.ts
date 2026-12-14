@@ -70,7 +70,7 @@ export interface CreatePageAttrs {
   retryId?: string;
   /** Create as soon as the retry prefill is in place: the user has already asked for this create. */
   isCreatedOnOpen?: boolean;
-  /** The window's account can't use Imbue Cloud (e.g. the waitlist, a suspended account): Imbue backups and sharing open off. */
+  /** The window's account can't use Imbue Cloud (e.g. a guest, a suspended account): Imbue backups and sharing open off. */
   isImbueCloudRefused?: boolean;
   /** Embedded mode's outcome: called with the new attempt's operation id instead of routing. */
   onSubmitted?: (operationId: string) => void;
