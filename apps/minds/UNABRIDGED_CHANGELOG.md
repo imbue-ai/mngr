@@ -4,6 +4,48 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-13
+
+- The observability runbook (`docs/deploy/setup/observability.md`) gains a *Replacing an instance* drill for OpenObserve upgrades: a Neon branch as the way back, `just quiesce-observability-instance`, `just provision-observability`, what to check before the old host is destroyed, and the few minutes of Modal telemetry the switch loses. The next-deploy checklist's OpenObserve item now names v1.2.0 and the `sslmode=verify-full` change each tier's Vault entry needs first.
+
+- Each tier's `deploy.toml` names the machine its OpenObserve instance runs on (`[observability] instance_flavor`): `d2-4` for dev and staging, and `b3-16` (4 vCPU, 16 GB) for production, which its instance moves to when it is next replaced.
+
+`management-plane.md` says that the connector functions that can reach a box carry the Modal Proxy, and names the four that go without it, none of which reaches a box. It said every connector function carried it, which was not so.
+
+Doorway 0.1.3 is promoted to the `stable`, `beta` and `alpha` channels in `apps/minds/release-channels.toml`, with the digests of its packages. It loads latchkey 3.33.1, with its google-chat service hidden, and takes request bodies of up to 32 MiB. A machine takes it when its workspace is updated to a template release that names it.
+
+The deploy docs cover the share relays' ping cache: the services runbook says what a relay deploy now checks before it touches frps, how to move relays onto the cache one at a time and back off it, and how to read the cache's health and its one log line a minute; the secret rotation runbook follows the plugin secret from frps into the cache; and the running checklist queues the redeploy of every relay.
+
+- Operator docs: "Share relays" in `docs/deploy/ops/services.md` says that workspaces now learn of a new or moved relay, or of a relay's replaced certificate, up to ten minutes after the connector does, what visitors see in that window, and the one lever against it (stopping the relay's healthcheck so the health sweep keeps it out of DNS). `docs/deploy/next_deploy.md` gains the checks for the connector deploy that carries the change, and the step to run after the deploy that makes `imbue.space` the sharing domain: the operator re-share sweep over the shares still on `imbueminds.com`, with what each of its outcomes means.
+
+Queues a manual check in the deploy checklist (`docs/deploy/next_deploy.md`): after the release that ships default-workspace-template PR #1568, which turns keyboard suggestions off in the workspace terminal, type in a workspace's Terminal on an Android device with Gboard and Samsung Keyboard, in Chrome and Samsung Internet, and confirm each keystroke reaches the terminal at once.
+
+- The "Sharing was not enabled" notification, raised when turning sharing on fails right after a workspace is created, now opens that workspace's Sharing settings (Settings over the workspace, Workspace & apps tab, Sharing) instead of its Backups page, and its text says to turn sharing on from there. A full share quota still opens the shared-workspaces page.
+
+- A notification that links into Settings over a workspace is routed like any other notification about that workspace: the click lands in the workspace's own window, or in a new window on the workspace's account, and never takes over a window showing another workspace.
+
+Inviting an agent: a second invite adds to what an agent has, its apps can be changed, and invites last a day and can be cancelled. Needs a workspace on a template with default-workspace-template's matching change; an older workspace keeps the invite, the list and Remove access, and is offered none of the new controls.
+
+- An agent that joins with a second invite, from the computer it joined on before, keeps what it had and gains what the invite gives. Before, the second invite replaced the first: an agent invited to one app and then another was left with only the second, and one with the whole workspace could be cut down to an app.
+
+- The "Full workspace" Sharing page lists every agent with what it reaches. An agent with named apps can be given apps and have apps taken away there, with no new invite; taking its last app removes it. An agent with the whole workspace can only have its access removed, and is given the whole workspace by an invite to it, never by editing.
+
+- An app's Sharing page lists the agents that reach the app. "Remove from this app" takes an agent off that app alone, where "Revoke" used to remove all its access, and an agent with the whole workspace is shown there as that.
+
+- An invite's code is valid for twenty-four hours instead of fifteen minutes. The "Invite an agent" section lists the invites not used yet, each with what it reaches, who created it and when it expires, with a Cancel on each, and no longer states a fixed length of time.
+
+- On a workspace with the matching template, an agent's join is signed by its own key, so nobody can join as another agent by presenting its public key. An agent whose helper was installed before this is told to install the current one when it next joins; the instructions a new invite shows already do. Agents that have joined are unaffected.
+
+- New routes for agents and scripts: `PATCH /api/v1/workspace-sharing/<id>/agents/<agent_id>` (`add_apps`, `remove_apps`), and `GET` and `DELETE` under `/api/v1/workspace-sharing/<id>/agents/invites`. `GET .../agents` answers `operations`, the names of what the workspace's template can do.
+
+The release tests now hold creates from the web client to a time. Every release test that creates a workspace from the web times the create from the click on Create to the workspace's first page (its provider page drawn, the cover gone) and records it, and a release run fails unless at least one of its creates took under 25 seconds and their average is under 30. A run that recorded no web create fails too, unless it was narrowed to some of its tests. `apps/minds/docs/testing-overview.md` (1.6, "How long a web create takes") describes the measurement and the check.
+
+One of a run's three web creates is now made alone. The web create and destroy test moved from the snapshot stage to the services tests (`deployment_tests/test_web_workspace_e2e.py`), which run one at a time, so its workspace boots with nothing beside it on the run's CI box; made beside the others, a create took about four seconds longer.
+
+`create_workspace_from_web` (`imbue/minds/testing.py`) takes the id of the test it creates for, looks for the new workspace twice a second, where it looked once, and writes its time to the directory `MINDS_WEB_CREATE_TIMINGS_DIRECTORY` names when it is set.
+
+The Files release test (`test_files_e2e.py`) waits for Files to be registered before it opens its first file. A new workspace now registers Files a few seconds after its first page, and the test, which leaves that page at once, failed its first file type on the first release run since.
+
 ## 2026-12-12
 
 When none of the device's own workspace machines answer over SSH, Studio now asks Imbue's SSH check host, `ssh-check.imbue.com`, to tell a blocking network from machines that are down. It asks on port 22222, inside the 22000-32000 range imbue_cloud workspaces use, and on port 22. Studio used to ask github, gitlab and bitbucket on port 22 instead. A network that blocks the workspace ports but passes 22, as hotel wifi did on 2026-10-15, therefore read as dead machines: Studio dispatched a restart that could not work and showed "isn't responding". Such a network now gets the "This network won't let Imbue Studio reach your workspaces" notice. A network that blocks only port 22 no longer withholds restarts. When the check host answers on neither port, Studio falls back to the public hosts as before and logs a warning.

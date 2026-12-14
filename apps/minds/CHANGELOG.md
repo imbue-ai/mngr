@@ -6,6 +6,11 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+### Added
+
+- Added: Invited agents' access is editable: the "Full workspace" Sharing page lists each agent with what it reaches and can add or remove its apps without a new invite, an app's Sharing page can remove an agent from that app alone, and unused invites are listed with who created them, their expiry and a Cancel. Needs a workspace on a template with the matching default-workspace-template change.
+- Added: New routes `PATCH /api/v1/workspace-sharing/<id>/agents/<agent_id>` (`add_apps`, `remove_apps`), `GET /api/v1/workspace-sharing/<id>/agents/invites` and `DELETE /api/v1/workspace-sharing/<id>/agents/invites/<invite_id>`; `GET .../agents` reports the template's supported `operations`.
+
 ### Changed
 
 - Changed: Production's sharing domain is now `imbue.space`; shares already made under `personal-imbue.com` keep their addresses and keep working.
@@ -14,10 +19,20 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Changed: A workspace shared with you that is open on one of its apps is named as the workspace in the top bar, and choosing its marked row in the workspace switcher opens the whole workspace.
 - Changed: The bundled latchkey moves to 3.33.1, which fixes cookie-capture sign-in for a login URL that permanently redirects; its new built-in `google-chat` service is hidden for now.
 - Changed: Adding a further Google account to a connected service opens the sign-in in your own browser, where Google asks which account to use, instead of a fresh browser window.
+- Changed: An agent invite's code is valid for 24 hours instead of 15 minutes.
+- Changed: Promotes doorway 0.1.3 (latchkey 3.33.1, request bodies up to 32 MiB) on all three channels in `release-channels.toml`.
+- Changed: Each tier's `deploy.toml` names its OpenObserve machine size (`[observability] instance_flavor`; production moves to `b3-16` at its next replacement), and the observability runbook gains a drill for replacing an OpenObserve instance.
+- Changed: The deploy docs cover the share relays' ping cache and the up-to-ten-minute delay before workspaces see a new or moved relay or a replaced relay certificate, with the re-share sweep to run once `imbue.space` is the sharing domain.
 
 ### Fixed
 
 - Fixed: A network that blocks the workspace ports but passes port 22 (e.g. hotel wifi) now gets the "This network won't let Imbue Studio reach your workspaces" notice instead of a doomed restart and "isn't responding": Studio probes Imbue's check host `ssh-check.imbue.com` on ports 22222 and 22 in place of github, gitlab and bitbucket.
+- Fixed: A second invite accepted by an agent from the same computer adds to its access instead of replacing it, so an agent can no longer lose an app or be cut from the whole workspace down to one app.
+- Fixed: The "Sharing was not enabled" notification after a create opens the workspace's Sharing settings instead of its Backups page, in the workspace's own window.
+
+### Security
+
+- Security: On a workspace with the matching template, an agent's join is signed by its own key, so nobody can join as another agent by presenting its public key; agents with an older helper are told to install the current one.
 
 ## [minds-v0.11.5] - 2026-12-10
 

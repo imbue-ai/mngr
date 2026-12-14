@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-13
+
+`mngr schedule add --provider modal` builds the runner's mngr image as a chain of Modal image layers, one per `RUN`, `COPY` or `ADD` step of the Dockerfile together with the settings before it, instead of one image identified by its whole build context. Modal reuses each layer across deploys in the same workspace until its instructions, the files it copies or an earlier layer change, so a deploy of a new commit from a source checkout rebuilds only the four layers from copying in mngr's source on (about 90 s). The first deploy of each UTC month in a Modal workspace rebuilds every layer, refreshing the `python:3.12-slim` base image, the unpinned apt and `gh` packages, and the other downloads and tool installs; setting `MODAL_FORCE_BUILD=1` for a deploy rebuilds every layer on demand, and the deploy's verification run reuses that build.
+
 ## 2026-12-12
 
 `mngr schedule add --provider modal` with mngr installed from a source checkout now builds the runner image from mngr's files at `HEAD` (`git archive`) instead of a clone of the monorepo with its full history. The build context `modal deploy` hashes and uploads drops from about 880 MB to about 120 MB, and packaging it from about 25 s to about 3 s. `/code/mngr` in the runner image is now a one-commit repository instead of a clone with mngr's history. The target repo still ships with its history, which the scheduled command needs at run time.

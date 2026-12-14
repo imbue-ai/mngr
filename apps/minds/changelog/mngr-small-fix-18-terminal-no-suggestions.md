@@ -1,1 +1,0 @@
-Queues a manual check in the deploy checklist (`docs/deploy/next_deploy.md`): after the release that ships default-workspace-template PR #1568, which turns keyboard suggestions off in the workspace terminal, type in a workspace's Terminal on an Android device with Gboard and Samsung Keyboard, in Chrome and Samsung Internet, and confirm each keystroke reaches the terminal at once.

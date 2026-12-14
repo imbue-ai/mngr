@@ -1,3 +1,0 @@
-- The "Sharing was not enabled" notification, raised when turning sharing on fails right after a workspace is created, now opens that workspace's Sharing settings (Settings over the workspace, Workspace & apps tab, Sharing) instead of its Backups page, and its text says to turn sharing on from there. A full share quota still opens the shared-workspaces page.
-
-- A notification that links into Settings over a workspace is routed like any other notification about that workspace: the click lands in the workspace's own window, or in a new window on the workspace's account, and never takes over a window showing another workspace.

@@ -1,1 +1,0 @@
-Added `plan_dockerfile_layers`, which splits a single-stage Dockerfile into its base image and the instruction batches that a Modal host built from that Dockerfile gets as one cached image layer each. `mngr schedule add` uses it to build its runner image in the same layers. How Modal hosts build their images is unchanged.

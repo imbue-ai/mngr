@@ -4,6 +4,10 @@ Full, unedited changelog entries for the `doorway` project, consolidated nightly
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-13
+
+`released-inputs.json` records doorway 0.1.3 as released, built by `doorway-release.yml` run 49184007201 at `66cebe9f90`. From here the doorway's tests refuse a checkout that names 0.1.3 and reads anything else: the next change to the doorway raises its version.
+
 ## 2026-12-12
 
 - A machine's gateway reads request bodies of up to 32 MiB (was 16 MiB), and still answers a larger one a 413. The unit's memory limit stays at 384 MiB. Doorway 0.1.3 carries the change.

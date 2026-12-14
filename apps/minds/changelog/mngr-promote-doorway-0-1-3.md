@@ -1,1 +1,0 @@
-Doorway 0.1.3 is promoted to the `stable`, `beta` and `alpha` channels in `apps/minds/release-channels.toml`, with the digests of its packages. It loads latchkey 3.33.1, with its google-chat service hidden, and takes request bodies of up to 32 MiB. A machine takes it when its workspace is updated to a template release that names it.
