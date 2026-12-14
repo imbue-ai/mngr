@@ -250,6 +250,8 @@ def test_grantable_email_domain_is_the_lowercased_domain_of_the_granters_address
     assert grantable_email_domain("Owner@Example.COM") == "example.com"
     # A public provider's domain is never grantable, so such a granter has none.
     assert grantable_email_domain("owner@gmail.com") == ""
+    assert grantable_email_domain("owner@privaterelay.appleid.com") == ""
+    assert grantable_email_domain("owner@private.icloud.com") == ""
 
 
 def test_normalized_grants_document_stores_what_was_checked() -> None:

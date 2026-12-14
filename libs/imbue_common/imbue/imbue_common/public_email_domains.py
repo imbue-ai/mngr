@@ -48,6 +48,8 @@ PUBLIC_EMAIL_DOMAINS: Final[frozenset[str]] = frozenset(
         "icloud.com",
         "me.com",
         "mac.com",
+        "privaterelay.appleid.com",
+        "private.icloud.com",
         "proton.me",
         "protonmail.com",
         "pm.me",
