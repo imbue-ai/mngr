@@ -34,11 +34,11 @@ from imbue.mngr_modal.modal_cli import parse_modal_app_listings
 # below and pass the tokens in as env vars.
 REAL_HOME: Path = Path.home()
 
-# Capture the repo root at import time, BEFORE the autouse fixture chdir's
-# into tmp_path (which is outside any git repo). Subprocesses that run
-# mngr schedule commands need to be in a git repo for auto-merge and code
-# packaging to work.
-REPO_ROOT: Path = Path(__file__).resolve().parent.parent.parent.parent
+REPO_ROOT: Path = Path(__file__).resolve().parents[4]
+
+# Runs a command from the checkout's environment in any working directory.
+_CHECKOUT_UV_RUN: Final[tuple[str, ...]] = ("uv", "run", "--project", str(REPO_ROOT))
+CHECKOUT_MNGR_COMMAND: Final[tuple[str, ...]] = (*_CHECKOUT_UV_RUN, "mngr")
 
 # `cleanup_modal_app` runs inside a test, so it spends from the same
 # per-test timeout the test body does. Both of its Modal calls get this long.
@@ -213,7 +213,7 @@ def cleanup_modal_app(
         return
     try:
         list_result = run_command(
-            ["uv", "run", "modal", "app", "list", "--json", "--env", modal_environment],
+            [*_CHECKOUT_UV_RUN, "modal", "app", "list", "--json", "--env", modal_environment],
             env=env,
             timeout_seconds=MODAL_APP_CLEANUP_TIMEOUT_SECONDS,
             cwd=cwd,
@@ -226,7 +226,7 @@ def cleanup_modal_app(
                         # --yes: newer Modal CLIs prompt to confirm `app
                         # stop` and abort when run non-interactively (as in
                         # CI), which would otherwise leak the test app.
-                        ["uv", "run", "modal", "app", "stop", app.app_id, "--env", modal_environment, "--yes"],
+                        [*_CHECKOUT_UV_RUN, "modal", "app", "stop", app.app_id, "--env", modal_environment, "--yes"],
                         env=env,
                         timeout_seconds=MODAL_APP_CLEANUP_TIMEOUT_SECONDS,
                         cwd=cwd,
@@ -269,9 +269,7 @@ def remove_test_trigger(
     try:
         run_command(
             [
-                "uv",
-                "run",
-                "mngr",
+                *CHECKOUT_MNGR_COMMAND,
                 "schedule",
                 "remove",
                 trigger_name,
@@ -295,23 +293,19 @@ def deploy_test_trigger(
     command: str,
     args: str,
     *,
+    project_dir: Path,
     provider: str = "modal",
     timeout: int = 600,
 ) -> subprocess.CompletedProcess[str]:
-    """Deploy a test trigger via schedule add. Returns the subprocess result.
+    """Deploy a test trigger of ``project_dir`` via schedule add. Returns the subprocess result.
 
     enabled_plugins controls which mngr plugins are active in the subprocess.
     All other installed plugins are disabled via --disable-plugin flags.
-
-    Runs from REPO_ROOT so that git context is available (the autouse test
-    fixture chdir's into tmp_path which is outside any git repo).
     """
     disable_args = build_disable_plugin_args(enabled_plugins)
     return run_command(
         [
-            "uv",
-            "run",
-            "mngr",
+            *CHECKOUT_MNGR_COMMAND,
             "schedule",
             "add",
             trigger_name,
@@ -333,5 +327,5 @@ def deploy_test_trigger(
         ],
         env=env,
         timeout_seconds=timeout,
-        cwd=REPO_ROOT,
+        cwd=project_dir,
     )

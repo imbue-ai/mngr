@@ -21,6 +21,7 @@ import pytest
 
 from imbue.mngr.utils.testing import get_short_random_string
 from imbue.mngr_schedule.implementations.local.crontab import build_marker_comment
+from imbue.mngr_schedule.testing import CHECKOUT_MNGR_COMMAND
 from imbue.mngr_schedule.testing import REPO_ROOT
 from imbue.mngr_schedule.testing import build_disable_plugin_args
 from imbue.mngr_schedule.testing import build_subprocess_env
@@ -65,9 +66,7 @@ def test_schedule_local_add_and_remove_lifecycle() -> None:
     try:
         add_result = subprocess.run(
             [
-                "uv",
-                "run",
-                "mngr",
+                *CHECKOUT_MNGR_COMMAND,
                 "schedule",
                 "add",
                 trigger_name,
@@ -98,9 +97,7 @@ def test_schedule_local_add_and_remove_lifecycle() -> None:
 
         remove_result = subprocess.run(
             [
-                "uv",
-                "run",
-                "mngr",
+                *CHECKOUT_MNGR_COMMAND,
                 "schedule",
                 "remove",
                 trigger_name,

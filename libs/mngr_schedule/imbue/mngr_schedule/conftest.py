@@ -4,6 +4,7 @@ Uses shared plugin test fixtures from mngr to avoid duplicating common
 fixture code across plugin libraries.
 """
 
+import shutil
 from collections.abc import Callable
 from pathlib import Path
 
@@ -14,8 +15,10 @@ from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
 from imbue.mngr.config.data_types import MngrConfig
 from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.utils.plugin_testing import register_plugin_test_fixtures
+from imbue.mngr.utils.testing import run_git_command
 from imbue.mngr_schedule.data_types import ScheduleTriggerDefinition
 from imbue.mngr_schedule.data_types import ScheduledMngrCommand
+from imbue.mngr_schedule.testing import REPO_ROOT
 
 register_plugin_test_fixtures(globals())
 
@@ -102,17 +105,20 @@ def make_test_trigger() -> Callable[..., ScheduleTriggerDefinition]:
 
 
 @pytest.fixture()
-def monorepo_root() -> Path:
-    """Get the monorepo root from this file's location.
+def scheduled_project_dir(temp_git_repo: Path) -> Path:
+    """A small git project for `mngr schedule add --provider modal` to package.
 
-    mngr schedule add needs to package the repo, so the subprocess must run
-    from the monorepo root. We can't use cwd because isolate_home() chdir's
-    to a temp directory.
-
-    The path is derived from this file's location
-    (libs/mngr_schedule/imbue/mngr_schedule/conftest.py), mirroring the
-    pattern used in libs/mngr/imbue/mngr/conftest.py and other sibling
-    modules. Avoiding a git subprocess keeps fixtures fast and makes the
-    fixture work in non-git checkouts.
+    Besides its README, it holds what that packaging needs from a project: the checkout's
+    `scripts/make_tar_of_repo.sh`, a github origin, and a committed `.mngr/image_commit_hash`.
     """
-    return Path(__file__).resolve().parents[4]
+    run_git_command(temp_git_repo, "remote", "add", "origin", "git@github.com:imbue-ai/example.git")
+    first_commit = run_git_command(temp_git_repo, "rev-parse", "HEAD").stdout.strip()
+    packaging_script = temp_git_repo / "scripts" / "make_tar_of_repo.sh"
+    packaging_script.parent.mkdir()
+    shutil.copy2(REPO_ROOT / "scripts" / "make_tar_of_repo.sh", packaging_script)
+    commit_hash_file = temp_git_repo / ".mngr" / "image_commit_hash"
+    commit_hash_file.parent.mkdir()
+    commit_hash_file.write_text(first_commit)
+    run_git_command(temp_git_repo, "add", ".")
+    run_git_command(temp_git_repo, "commit", "-m", "Add the schedule packaging script and image commit hash")
+    return temp_git_repo

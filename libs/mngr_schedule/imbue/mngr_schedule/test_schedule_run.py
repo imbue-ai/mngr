@@ -14,11 +14,13 @@ End-to-end flow:
 
 import json
 import re
+from pathlib import Path
 from typing import Final
 
 import pytest
 
 from imbue.mngr_schedule.implementations.modal.deploy import get_modal_app_name
+from imbue.mngr_schedule.testing import CHECKOUT_MNGR_COMMAND
 from imbue.mngr_schedule.testing import REMOVE_TEST_TRIGGER_TIMEOUT_SECONDS
 from imbue.mngr_schedule.testing import TEST_TRIGGER_SCHEDULE_CRON
 from imbue.mngr_schedule.testing import build_disable_plugin_args
@@ -49,7 +51,7 @@ _TEST_TIMEOUT_SECONDS: Final[int] = (
 @pytest.mark.release
 @pytest.mark.flaky
 @pytest.mark.timeout(_TEST_TIMEOUT_SECONDS)
-def test_schedule_run_and_remove_modal_trigger() -> None:
+def test_schedule_run_and_remove_modal_trigger(scheduled_project_dir: Path) -> None:
     """Exercise the full Modal schedule lifecycle: add, list, run, verify, remove.
 
     The load-bearing assertions distinguish real behavior from a no-op:
@@ -77,6 +79,7 @@ def test_schedule_run_and_remove_modal_trigger() -> None:
             command="create",
             args="--type headless_command --foreground"
             " -S agent_types.headless_command.command='echo hello-from-schedule-run'",
+            project_dir=scheduled_project_dir,
             timeout=_ADD_TIMEOUT_SECONDS,
         )
         assert add_result.returncode == 0, (
@@ -86,7 +89,7 @@ def test_schedule_run_and_remove_modal_trigger() -> None:
 
         # Step 2: List triggers while the trigger is deployed
         list_result = run_command(
-            ["uv", "run", "mngr", "schedule", "list", "--provider", "modal", "--format=json", *disable_args],
+            [*CHECKOUT_MNGR_COMMAND, "schedule", "list", "--provider", "modal", "--format=json", *disable_args],
             env=env,
             timeout_seconds=_LIST_TIMEOUT_SECONDS,
             cwd=None,
@@ -94,7 +97,7 @@ def test_schedule_run_and_remove_modal_trigger() -> None:
 
         # Step 3: Run the trigger immediately via schedule run
         run_result = run_command(
-            ["uv", "run", "mngr", "schedule", "run", trigger_name, "--provider", "modal", *disable_args],
+            [*CHECKOUT_MNGR_COMMAND, "schedule", "run", trigger_name, "--provider", "modal", *disable_args],
             env=env,
             timeout_seconds=_RUN_TIMEOUT_SECONDS,
             cwd=None,
@@ -115,7 +118,16 @@ def test_schedule_run_and_remove_modal_trigger() -> None:
 
         # Step 5: Remove the trigger
         remove_result = run_command(
-            ["uv", "run", "mngr", "schedule", "remove", trigger_name, "--provider", "modal", "--force", *disable_args],
+            [
+                *CHECKOUT_MNGR_COMMAND,
+                "schedule",
+                "remove",
+                trigger_name,
+                "--provider",
+                "modal",
+                "--force",
+                *disable_args,
+            ],
             env=env,
             timeout_seconds=REMOVE_TEST_TRIGGER_TIMEOUT_SECONDS,
             cwd=None,
@@ -126,7 +138,7 @@ def test_schedule_run_and_remove_modal_trigger() -> None:
 
         # Step 6: Verify the trigger is gone from schedule list
         list_after_result = run_command(
-            ["uv", "run", "mngr", "schedule", "list", "--provider", "modal", "--format=json", *disable_args],
+            [*CHECKOUT_MNGR_COMMAND, "schedule", "list", "--provider", "modal", "--format=json", *disable_args],
             env=env,
             timeout_seconds=_LIST_TIMEOUT_SECONDS,
             cwd=None,

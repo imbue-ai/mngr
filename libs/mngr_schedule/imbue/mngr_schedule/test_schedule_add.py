@@ -9,6 +9,7 @@ from typing import Final
 import pytest
 
 from imbue.mngr_schedule.implementations.modal.deploy import get_modal_app_name
+from imbue.mngr_schedule.testing import CHECKOUT_MNGR_COMMAND
 from imbue.mngr_schedule.testing import MODAL_APP_CLEANUP_RESERVE_SECONDS
 from imbue.mngr_schedule.testing import build_subprocess_env
 from imbue.mngr_schedule.testing import run_schedule_add_and_stop_app
@@ -27,7 +28,7 @@ _DEPLOY_TIMEOUT_SECONDS: Final[int] = _TEST_TIMEOUT_SECONDS - _AFTER_DEPLOY_RESE
 @pytest.mark.release
 @pytest.mark.flaky
 @pytest.mark.timeout(_TEST_TIMEOUT_SECONDS)
-def test_schedule_add_with_verification(monorepo_root: Path) -> None:
+def test_schedule_add_with_verification(scheduled_project_dir: Path) -> None:
     """Test that schedule add with quick verification deploys and verifies.
 
     This test verifies the full flow including post-deploy verification:
@@ -43,9 +44,7 @@ def test_schedule_add_with_verification(monorepo_root: Path) -> None:
 
     with run_schedule_add_and_stop_app(
         [
-            "uv",
-            "run",
-            "mngr",
+            *CHECKOUT_MNGR_COMMAND,
             "schedule",
             "add",
             trigger_name,
@@ -65,7 +64,7 @@ def test_schedule_add_with_verification(monorepo_root: Path) -> None:
         app_name=app_name,
         env=env,
         timeout_seconds=_DEPLOY_TIMEOUT_SECONDS,
-        cwd=monorepo_root,
+        cwd=scheduled_project_dir,
     ) as result:
         assert result.returncode == 0, (
             f"schedule add with verify failed\nstdout: {result.stdout}\nstderr: {result.stderr}"
@@ -78,7 +77,7 @@ def test_schedule_add_with_verification(monorepo_root: Path) -> None:
 @pytest.mark.release
 @pytest.mark.flaky
 @pytest.mark.timeout(_TEST_TIMEOUT_SECONDS)
-def test_schedule_add_with_full_verification(monorepo_root: Path) -> None:
+def test_schedule_add_with_full_verification(scheduled_project_dir: Path) -> None:
     """Test that schedule add with full verification deploys and waits.
 
     Full-verify polls the agent's lifecycle state inside the cron runner's
@@ -95,9 +94,7 @@ def test_schedule_add_with_full_verification(monorepo_root: Path) -> None:
 
     with run_schedule_add_and_stop_app(
         [
-            "uv",
-            "run",
-            "mngr",
+            *CHECKOUT_MNGR_COMMAND,
             "schedule",
             "add",
             trigger_name,
@@ -117,7 +114,7 @@ def test_schedule_add_with_full_verification(monorepo_root: Path) -> None:
         app_name=app_name,
         env=env,
         timeout_seconds=_DEPLOY_TIMEOUT_SECONDS,
-        cwd=monorepo_root,
+        cwd=scheduled_project_dir,
     ) as result:
         assert result.returncode == 0, (
             f"schedule add with full verify failed\nstdout: {result.stdout}\nstderr: {result.stderr}"
