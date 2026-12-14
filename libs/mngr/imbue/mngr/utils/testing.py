@@ -118,6 +118,10 @@ worker_modal_volume_names: list[str] = []
 # specific user.
 worker_modal_environment_names: list[str] = []
 
+# What a failed Modal delete reported, by the name of the volume or environment it left
+# behind, so that the session-end leak report can say why the resource is still there.
+worker_modal_cleanup_failure_detail_by_resource_name: dict[str, str] = {}
+
 
 def register_modal_test_app(app_name: str) -> None:
     """Register a Modal app name for cleanup verification.
@@ -162,6 +166,11 @@ class ModalCleanupOutcome(UpperCaseStrEnum):
     DELETED = auto()
     NOT_FOUND = auto()
     FAILED = auto()
+
+
+def record_modal_test_cleanup_failure(resource_name: str, failure_detail: str) -> None:
+    """Remember what a failed delete of a Modal volume or environment reported, for the session-end leak report."""
+    worker_modal_cleanup_failure_detail_by_resource_name[resource_name] = failure_detail
 
 
 def deregister_modal_test_volume(volume_name: str) -> None:

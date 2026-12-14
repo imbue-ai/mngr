@@ -1,6 +1,7 @@
 import json
 import os
 import subprocess
+import textwrap
 from collections.abc import Callable
 from datetime import datetime
 from datetime import timezone
@@ -36,17 +37,19 @@ from imbue.mngr.utils.testing import generate_test_environment_name
 from imbue.mngr.utils.testing import get_subprocess_test_env
 from imbue.mngr.utils.testing import make_mngr_ctx
 from imbue.mngr.utils.testing import read_shared_modal_env_name
+from imbue.mngr.utils.testing import record_modal_test_cleanup_failure
 from imbue.mngr.utils.testing import register_modal_test_app
 from imbue.mngr.utils.testing import register_modal_test_environment
 from imbue.mngr.utils.testing import register_modal_test_volume
 from imbue.mngr.utils.testing import worker_modal_app_names
+from imbue.mngr.utils.testing import worker_modal_cleanup_failure_detail_by_resource_name
 from imbue.mngr.utils.testing import worker_modal_environment_names
 from imbue.mngr.utils.testing import worker_modal_volume_names
 from imbue.mngr_modal.backend import ModalProviderBackend
 from imbue.mngr_modal.backend import STATE_VOLUME_SUFFIX
 from imbue.mngr_modal.backend import app_registry_key
 from imbue.mngr_modal.cleanup import delete_modal_apps_in_environment
-from imbue.mngr_modal.cleanup import delete_modal_environment
+from imbue.mngr_modal.cleanup import delete_modal_environment_retrying_failures
 from imbue.mngr_modal.cleanup import delete_modal_volumes_in_environment
 from imbue.mngr_modal.config import ModalProviderConfig
 from imbue.mngr_modal.constants import MODAL_TEST_APP_PREFIX
@@ -271,13 +274,19 @@ def _apply_cleanup_outcome(
             assert_never(unreachable)
 
 
-def _classify_modal_sdk_delete(delete_fn: Callable[[], object], resource_description: str) -> ModalCleanupOutcome:
+def _classify_modal_sdk_delete(
+    delete_fn: Callable[[], object],
+    # The name the session-end leak report lists the resource under.
+    resource_name: str,
+    resource_description: str,
+) -> ModalCleanupOutcome:
     """Run an SDK delete callable and classify the outcome as a `ModalCleanupOutcome`.
 
     Shared scaffold for `_delete_modal_volume_via_sdk` and
     `_delete_modal_environment_via_sdk`: success -> DELETED,
     `modal.exception.NotFoundError` -> NOT_FOUND (debug-logged),
-    `(modal.exception.Error, OSError)` -> FAILED (warning-logged).
+    `(modal.exception.Error, OSError)` -> FAILED (warning-logged, and recorded
+    for the session-end leak report).
     See `imbue.mngr.utils.testing.ModalCleanupOutcome` for the contract.
 
     `delete_fn` is typed `Callable[[], object]` because the SDK wrappers
@@ -292,22 +301,25 @@ def _classify_modal_sdk_delete(delete_fn: Callable[[], object], resource_descrip
         return ModalCleanupOutcome.NOT_FOUND
     except (modal.exception.Error, OSError) as e:
         logger.warning("Failed to delete Modal {}: {}", resource_description, e)
+        record_modal_test_cleanup_failure(resource_name, str(e))
         return ModalCleanupOutcome.FAILED
 
 
 def _delete_modal_volume_via_sdk(volume_name: str, environment_name: str) -> ModalCleanupOutcome:
     """Delete a Modal volume via the SDK and classify the outcome."""
     return _classify_modal_sdk_delete(
-        lambda: modal.Volume.objects.delete(volume_name, environment_name=environment_name),
-        f"volume {volume_name} in env {environment_name}",
+        delete_fn=lambda: modal.Volume.objects.delete(volume_name, environment_name=environment_name),
+        resource_name=volume_name,
+        resource_description=f"volume {volume_name} in env {environment_name}",
     )
 
 
 def _delete_modal_environment_via_sdk(environment_name: str) -> ModalCleanupOutcome:
     """Delete a Modal environment via the SDK and classify the outcome."""
     return _classify_modal_sdk_delete(
-        lambda: delete_environment(environment_name),
-        f"environment {environment_name}",
+        delete_fn=lambda: delete_environment(environment_name),
+        resource_name=environment_name,
+        resource_description=f"environment {environment_name}",
     )
 
 
@@ -529,8 +541,11 @@ def modal_test_session_cleanup(
     # authoritative). FAILED leaves the env tracked so the session-end
     # leak detector still surfaces it. See `_cleanup_modal_test_resources`
     # docstring for the NOT_FOUND-treated-as-success limitation and safety net.
+    delete_result = delete_modal_environment_retrying_failures(environment_name)
+    if delete_result.failure_detail is not None:
+        record_modal_test_cleanup_failure(environment_name, delete_result.failure_detail)
     _apply_cleanup_outcome(
-        outcome=delete_modal_environment(environment_name),
+        outcome=delete_result.outcome,
         deregister=lambda: deregister_modal_test_environment(environment_name),
         resource_description=f"session environment {environment_name}",
     )
@@ -669,6 +684,15 @@ def _delete_modal_environments(environment_names: list[str]) -> None:
             pass
 
 
+def _describe_leaked_resource(resource_name: str) -> str:
+    """The leak report's entry for one resource: its name, and what its failed delete reported when one did."""
+    failure_detail = worker_modal_cleanup_failure_detail_by_resource_name.get(resource_name)
+    if failure_detail is None:
+        return f"  {resource_name}"
+    # The detail is usually several lines (the Modal CLI reports an error as a box), so it goes on its own lines.
+    return f"  {resource_name}\n  Its delete failed with:\n{textwrap.indent(failure_detail, '    ')}"
+
+
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     """Detect and clean up leaked Modal resources at the very end of the test session.
 
@@ -717,14 +741,14 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         errors.append(
             "Leftover Modal volumes found!\n"
             "Tests should delete their Modal volumes before completing.\n"
-            + "\n".join(f"  {n}" for n in leaked_volumes)
+            + "\n".join(_describe_leaked_resource(n) for n in leaked_volumes)
         )
     leaked_envs = _get_leaked_modal_environments()
     if leaked_envs:
         errors.append(
             "Leftover Modal environments found!\n"
             "Tests should delete their Modal environments before completing.\n"
-            + "\n".join(f"  {n}" for n in leaked_envs)
+            + "\n".join(_describe_leaked_resource(n) for n in leaked_envs)
         )
     _stop_modal_apps(leaked_apps)
     _delete_modal_volumes(leaked_volumes)

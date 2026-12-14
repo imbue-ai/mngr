@@ -16,6 +16,11 @@ from typing import assert_never
 
 from loguru import logger
 from pydantic import Field
+from tenacity import RetryCallState
+from tenacity import Retrying
+from tenacity import retry_if_result
+from tenacity import stop_after_delay
+from tenacity import wait_fixed
 
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
 from imbue.concurrency_group.errors import ProcessError
@@ -28,6 +33,11 @@ from imbue.mngr_modal.modal_cli import parse_modal_app_listings
 from imbue.mngr_modal.modal_cli import parse_modal_volume_listings
 
 _MODAL_COMMAND_TIMEOUT_SECONDS: Final[float] = 30.0
+
+# Modal has refused an environment's delete made right after its apps were stopped and
+# its volumes deleted, and accepted the same delete a second or two later.
+_ENVIRONMENT_DELETE_RETRY_BUDGET_SECONDS: Final[float] = 15.0
+_ENVIRONMENT_DELETE_RETRY_INTERVAL_SECONDS: Final[float] = 2.0
 
 
 def _run_modal(label: str, args: Sequence[str]) -> FinishedProcess:
@@ -196,6 +206,15 @@ def delete_modal_volumes_in_environment(environment_name: str) -> None:
         logger.warning("Failed to list/delete Modal volumes in environment {}: {}", environment_name, e)
 
 
+class ModalEnvironmentDeleteResult(FrozenModel):
+    """How the delete of one Modal environment ended, with what the delete reported when it failed."""
+
+    outcome: ModalCleanupOutcome = Field(description="Whether the environment is gone")
+    failure_detail: str | None = Field(
+        description="What the failed delete reported; None when the environment is gone"
+    )
+
+
 def delete_modal_environment(environment_name: str) -> ModalCleanupOutcome:
     """Delete a Modal environment.
 
@@ -204,14 +223,30 @@ def delete_modal_environment(environment_name: str) -> ModalCleanupOutcome:
     is gone, whether we did the deleting or someone else did) and only
     FAILED as a reason to keep the env tracked for leak detection.
     """
+    return _delete_modal_environment_once(environment_name).outcome
+
+
+def _delete_modal_environment_once(environment_name: str) -> ModalEnvironmentDeleteResult:
     try:
         result = _run_modal(
             f"environment-delete-{environment_name}", ["environment", "delete", environment_name, "--yes"]
         )
     except ProcessError as e:
         logger.warning("Failed to delete Modal environment {}: {}", environment_name, e)
-        return ModalCleanupOutcome.FAILED
-    return _classify_environment_delete(environment_name, result)
+        return ModalEnvironmentDeleteResult(outcome=ModalCleanupOutcome.FAILED, failure_detail=str(e))
+    return _environment_delete_result(environment_name, result)
+
+
+def _environment_delete_result(environment_name: str, result: FinishedProcess) -> ModalEnvironmentDeleteResult:
+    """The result of one ``modal environment delete`` run, with its failure detail when it failed."""
+    outcome = _classify_environment_delete(environment_name, result)
+    match outcome:
+        case ModalCleanupOutcome.DELETED | ModalCleanupOutcome.NOT_FOUND:
+            return ModalEnvironmentDeleteResult(outcome=outcome, failure_detail=None)
+        case ModalCleanupOutcome.FAILED:
+            return ModalEnvironmentDeleteResult(outcome=outcome, failure_detail=_failure_detail(result))
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 def _classify_environment_delete(environment_name: str, result: FinishedProcess) -> ModalCleanupOutcome:
@@ -237,6 +272,42 @@ def _classify_environment_delete(environment_name: str, result: FinishedProcess)
         stderr,
     )
     return ModalCleanupOutcome.FAILED
+
+
+def _is_environment_delete_failed(result: ModalEnvironmentDeleteResult) -> bool:
+    return result.outcome == ModalCleanupOutcome.FAILED
+
+
+def _last_environment_delete_result(retry_state: RetryCallState) -> ModalEnvironmentDeleteResult:
+    """Report the last failed attempt, rather than raising, once the retry budget is spent."""
+    last_attempt = retry_state.outcome
+    if last_attempt is None:
+        return ModalEnvironmentDeleteResult(
+            outcome=ModalCleanupOutcome.FAILED, failure_detail="the delete was never attempted"
+        )
+    return last_attempt.result()
+
+
+def delete_modal_environment_retrying_failures(
+    environment_name: str,
+    *,
+    retry_budget_seconds: float = _ENVIRONMENT_DELETE_RETRY_BUDGET_SECONDS,
+    retry_interval_seconds: float = _ENVIRONMENT_DELETE_RETRY_INTERVAL_SECONDS,
+    delete_once: Callable[[str], ModalEnvironmentDeleteResult] = _delete_modal_environment_once,
+) -> ModalEnvironmentDeleteResult:
+    """Delete a Modal environment, asking again for a few seconds while the delete fails.
+
+    Returns the last attempt's result, so a delete that never succeeds still says
+    what Modal reported. The collaborator and the timings are injected so the
+    retry can be unit-tested without invoking the real Modal CLI.
+    """
+    retrying = Retrying(
+        retry=retry_if_result(_is_environment_delete_failed),
+        stop=stop_after_delay(retry_budget_seconds),
+        wait=wait_fixed(retry_interval_seconds),
+        retry_error_callback=_last_environment_delete_result,
+    )
+    return retrying(delete_once, environment_name)
 
 
 class ModalTestEnvironmentSweepResult(FrozenModel):

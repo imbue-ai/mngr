@@ -2,19 +2,22 @@ from datetime import timedelta
 
 from imbue.concurrency_group.subprocess_utils import FinishedProcess
 from imbue.mngr.utils.testing import ModalCleanupOutcome
+from imbue.mngr_modal.cleanup import ModalEnvironmentDeleteResult
 from imbue.mngr_modal.cleanup import ModalTestEnvironmentSweepResult
 from imbue.mngr_modal.cleanup import _classify_environment_delete
+from imbue.mngr_modal.cleanup import _environment_delete_result
 from imbue.mngr_modal.cleanup import _failure_detail
 from imbue.mngr_modal.cleanup import cleanup_old_modal_test_environments
+from imbue.mngr_modal.cleanup import delete_modal_environment_retrying_failures
 
 _ENV_A = "mngr_test-2026-07-30-18-23-24-5b1f9a04e7c34d17"
 _ENV_B = "mngr_test-2026-07-30-19-25-15-c82d6e40fa1b4937"
 _ENV_C = "mngr_test-2026-08-17-22-47-45-9e3a7c15bd684f20"
 
 
-def _finished(stdout: str = "", stderr: str = "", is_timed_out: bool = False) -> FinishedProcess:
+def _finished(stdout: str = "", stderr: str = "", is_timed_out: bool = False, returncode: int = 1) -> FinishedProcess:
     return FinishedProcess(
-        returncode=1,
+        returncode=returncode,
         stdout=stdout,
         stderr=stderr,
         command=("uv", "run", "modal", "environment", "list"),
@@ -100,3 +103,73 @@ def test_an_environment_another_run_already_deleted_counts_as_gone() -> None:
 def test_an_absence_error_that_does_not_name_the_environment_is_a_failure() -> None:
     stderr = "Error: credentials not found\n"
     assert _classify_environment_delete(_ENV_A, _finished(stderr=stderr)) is ModalCleanupOutcome.FAILED
+
+
+_REFUSED = ModalEnvironmentDeleteResult(
+    outcome=ModalCleanupOutcome.FAILED, failure_detail="the environment has running apps"
+)
+_GONE = ModalEnvironmentDeleteResult(outcome=ModalCleanupOutcome.DELETED, failure_detail=None)
+
+
+def test_a_failed_environment_delete_carries_what_the_command_reported() -> None:
+    result = _environment_delete_result(_ENV_A, _finished(stderr="  Deadline exceeded\n"))
+
+    assert result == ModalEnvironmentDeleteResult(
+        outcome=ModalCleanupOutcome.FAILED, failure_detail="Deadline exceeded"
+    )
+
+
+def test_an_environment_delete_that_left_it_gone_carries_no_failure() -> None:
+    deleted = _environment_delete_result(_ENV_A, _finished(returncode=0))
+    already_gone = _environment_delete_result(_ENV_A, _finished(stderr=f"No such environment '{_ENV_A}'"))
+
+    assert deleted == ModalEnvironmentDeleteResult(outcome=ModalCleanupOutcome.DELETED, failure_detail=None)
+    assert already_gone == ModalEnvironmentDeleteResult(outcome=ModalCleanupOutcome.NOT_FOUND, failure_detail=None)
+
+
+def test_an_environment_delete_that_fails_at_first_is_asked_again_until_it_succeeds() -> None:
+    results = [_REFUSED, _REFUSED, _GONE]
+    asked: list[str] = []
+
+    def delete_once(environment_name: str) -> ModalEnvironmentDeleteResult:
+        asked.append(environment_name)
+        return results[len(asked) - 1]
+
+    result = delete_modal_environment_retrying_failures(
+        _ENV_A, retry_budget_seconds=30.0, retry_interval_seconds=0.001, delete_once=delete_once
+    )
+
+    assert result == _GONE
+    assert asked == [_ENV_A, _ENV_A, _ENV_A]
+
+
+def test_an_environment_delete_that_succeeds_is_not_asked_again() -> None:
+    asked: list[str] = []
+
+    def delete_once(environment_name: str) -> ModalEnvironmentDeleteResult:
+        asked.append(environment_name)
+        return ModalEnvironmentDeleteResult(outcome=ModalCleanupOutcome.NOT_FOUND, failure_detail=None)
+
+    result = delete_modal_environment_retrying_failures(
+        _ENV_A, retry_budget_seconds=30.0, retry_interval_seconds=0.001, delete_once=delete_once
+    )
+
+    assert result.outcome is ModalCleanupOutcome.NOT_FOUND
+    assert asked == [_ENV_A]
+
+
+def test_an_environment_delete_that_keeps_failing_ends_with_its_last_failure() -> None:
+    asked: list[str] = []
+
+    def delete_once(environment_name: str) -> ModalEnvironmentDeleteResult:
+        asked.append(environment_name)
+        return ModalEnvironmentDeleteResult(outcome=ModalCleanupOutcome.FAILED, failure_detail=f"refusal {len(asked)}")
+
+    result = delete_modal_environment_retrying_failures(
+        _ENV_A, retry_budget_seconds=0.05, retry_interval_seconds=0.01, delete_once=delete_once
+    )
+
+    assert len(asked) > 1
+    assert result == ModalEnvironmentDeleteResult(
+        outcome=ModalCleanupOutcome.FAILED, failure_detail=f"refusal {len(asked)}"
+    )

@@ -1,0 +1,1 @@
+The Modal test utilities can record what a failed delete of a test volume or environment reported (`record_modal_test_cleanup_failure`), which the Modal plugin's session-end leak report prints beside the leftover resource.
