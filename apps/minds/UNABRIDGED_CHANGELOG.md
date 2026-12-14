@@ -4,6 +4,22 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-14
+
+Each tier's `deploy.toml` gains an `[ff_referral_waitlist]` block (`DeployEnvConfig.ff_referral_waitlist`): the referral waitlist's flag, `is_enabled`, and `countries_allowlisted`, the countries whose requests pass its gate (`specs/referral-waitlist/spec.md`). Production and staging commit it on, dev and ci off, each allowlisting `["US"]`. The allowlist is required whenever the block is present, and loading a `deploy.toml` fails on an entry that is not two uppercase letters. No route calls the gate yet, so nothing behaves differently.
+
+The `[waitlist]` block of each tier's `deploy.toml` is now `[ff_signup_code_waitlist]` (`DeployEnvConfig.ff_signup_code_waitlist`), ahead of a second, referral waitlist; a `deploy.toml` that still has `[waitlist]` is refused. The smoke suite's backend field is `is_signup_code_waitlist_enabled`, and its config probe reads the connector's renamed `signup_code_waitlist_enabled`. In the desktop client and the Studio front end, names that meant a guest account say "guest" (`GUEST_REFUSAL_CODE`, `GUEST_REFUSAL_SENTENCE`). The `WAITLISTED` values the Studio API sends and every message people read are unchanged.
+
+- The bundled latchkey moves to 3.33.2, which fixes the browser sign-in to Linear (it now reaches the API key form through the workspace's preferences, since the form's direct URL stopped working) and has the gateway stream a request's body to `curl` instead of holding it in memory for as long as the response takes.
+
+- Granola's permissions are described as what they now cover: searching meetings and transcripts as well as listing and reading them.
+
+Doorway 0.1.4 is promoted to the `stable`, `beta` and `alpha` channels in `apps/minds/release-channels.toml`, with the digests of its packages. It loads latchkey 3.33.2, which streams a request's body to `curl` instead of holding it in memory and fixes the browser sign-in to Linear. A machine takes it when its workspace is updated to a template release that names it.
+
+- A workspace's Color setting now has a color picker for anyone without a hex value in mind. Focusing the hex field opens a saturation square and a hue bar under it. A drag fills in the hex as it moves and saves once when it is let go. Enter saves a typed value, and Escape closes the picker without saving what was typed. The picker is also in the dev styleguide.
+
+- The color swatches and the hex field now keep a visible outline in dark mode, where the darkest swatches used to blend into the background.
+
 ## 2026-12-13
 
 The share panel refuses a grant to everyone at `privaterelay.appleid.com` or `private.icloud.com`, the same way it refuses one to everyone at a public email provider such as gmail.com. These are the domains of the relay addresses Apple gives people who choose Hide My Email when they sign in with Apple, so everyone on a relay address shares one of them, and such a grant by one of them would admit all the others. The desktop app takes the two domains from the shared list in `imbue_common`, and the web from its copy of that list, `frontend/public-email-domains.json`.

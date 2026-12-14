@@ -1,1 +1,0 @@
-A test session's own Modal environment is deleted with a few seconds of retries at session end, so a delete that Modal refuses once and accepts a moment later no longer fails the run as a leaked environment. The session-end leak report now says what a failed delete of a leftover volume or environment reported.

@@ -13,7 +13,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Added: The `imbue-doorway` Debian package (amd64 and arm64, self-contained, built offline from pinned digests). `install.sh` installs it from Imbue's signed apt repository, by exact version when given one, and `POST`/`GET /machine/update` start and report an update to the version a workspace's template names, which a systemd unit runs with rollback on failure. Both keep the doorway's apt indexes in `/var/lib/imbue-doorway/apt-lists` and refuse an index of another suite than the one they asked for.
 - Added: Owner operation `requests/grant-limited` (status `requests.grant-limited`) grants a third-party permission request for a set number of uses, kept in `limited_grants.json` without changing the policy; such grants apply only to requests the policy refuses, spend a use before sending (failures and dry runs included), appear in the snapshot as `limited_grants`, and are removed by `policy/revoke` and `credentials/clear`.
 - Added: `scripts/build-package.mjs --with-program` builds the doorway program alongside the installer (with `--no-packages`), and with `--if-stale` rebuilds only when the inputs recorded in `dist/inputs.sha256` changed.
-- Added: `released-inputs.json` records a digest of each released version's build inputs (0.1.0, 0.1.1, 0.1.2); the doorway's tests fail when `package.json` names a released version but the checkout differs, so the first change after a release must raise `version`. `node scripts/print-released-inputs.mjs` prints the record line for a checkout.
+- Added: `released-inputs.json` records a digest of each released version's build inputs (0.1.0 through 0.1.4); the doorway's tests fail when `package.json` names a released version but the checkout differs, so the first change after a release must raise `version`. `node scripts/print-released-inputs.mjs` prints the record line for a checkout.
 
 ### Changed
 
@@ -26,6 +26,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Changed: Version 0.1.1 bundles latchkey-curl-shims v0.8.1, whose curl router reads the `curl --config` file latchkey passes, so `X-Imbue-Impersonate` requests get Chrome impersonation and desktop routes are followed (v0.7.1 sent every request to the system curl).
 - Changed: Version 0.1.2 is released, loading latchkey 3.32.0 (with detent 1.19.0) as its library.
 - Changed: Version 0.1.3 loads latchkey 3.33.1 (detent 1.20.0), which streams responses, and hides latchkey's new built-in `google-chat` service beside `notion`.
+- Changed: Version 0.1.4 is released, loading latchkey 3.33.2 (detent 1.20.2), which streams a request's body into curl; the bundled catalog's Granola permission descriptions now mention search.
 
 ### Security
 

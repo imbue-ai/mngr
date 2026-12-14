@@ -4,6 +4,16 @@ Full, unedited changelog entries for the `doorway` project, consolidated nightly
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-14
+
+- The doorway is version 0.1.4, which loads latchkey 3.33.2 as its library, with detent 1.20.2. Nothing is released by this change.
+
+- Latchkey 3.33.2 streams a request's body into curl, and the README's account of a machine's memory says so. The figures there are still the ones measured with 3.33.1, and a machine's request body limit stays at 32 MiB.
+
+- Its copy of the service catalog, and the catalog case of the operation vectors, follow the one generated from detent 1.20.2: the descriptions of three Granola permissions now mention search.
+
+`released-inputs.json` records doorway 0.1.4 as released, built by `doorway-release.yml` run 49330717897 at `63685129d2`. From here the doorway's tests refuse a checkout that names 0.1.4 and reads anything else: the next change to the doorway raises its version.
+
 ## 2026-12-13
 
 `released-inputs.json` records doorway 0.1.3 as released, built by `doorway-release.yml` run 49184007201 at `66cebe9f90`. From here the doorway's tests refuse a checkout that names 0.1.3 and reads anything else: the next change to the doorway raises its version.

@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-14
+
+A test session's own Modal environment is deleted with a few seconds of retries at session end, so a delete that Modal refuses once and accepts a moment later no longer fails the run as a leaked environment. The session-end leak report now says what a failed delete of a leftover volume or environment reported.
+
 ## 2026-12-13
 
 Added `plan_dockerfile_layers`, which splits a single-stage Dockerfile into its base image and the instruction batches that a Modal host built from that Dockerfile gets as one cached image layer each. `mngr schedule add` uses it to build its runner image in the same layers. How Modal hosts build their images is unchanged.

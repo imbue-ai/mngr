@@ -1,1 +1,0 @@
-Doorway 0.1.4 is promoted to the `stable`, `beta` and `alpha` channels in `apps/minds/release-channels.toml`, with the digests of its packages. It loads latchkey 3.33.2, which streams a request's body to `curl` instead of holding it in memory and fixes the browser sign-in to Linear. A machine takes it when its workspace is updated to a template release that names it.

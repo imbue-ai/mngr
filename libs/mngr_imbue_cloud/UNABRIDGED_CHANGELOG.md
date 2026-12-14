@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-14
+
+Nothing changes for users: the plugin still reads the connector's 403 `waitlisted` refusal and its message. Its comments and one test name say "guest" where they meant a guest account, ahead of a second, referral waitlist in the connector.
+
 ## 2026-12-12
 
 - Concurrent lookups that find the provider's workspace listing unloaded now share one `GET /workspaces` instead of each sending their own. A desktop client with hundreds of agents sent the connector one request per agent whenever its listing was empty.

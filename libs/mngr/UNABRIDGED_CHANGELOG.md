@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-14
+
+The Modal test utilities can record what a failed delete of a test volume or environment reported (`record_modal_test_cleanup_failure`), which the Modal plugin's session-end leak report prints beside the leftover resource.
+
 ## 2026-12-12
 
 `mngr start` and `mngr stop` no longer wait a second for nothing when they are run from the agent's own environment (for example by a template's boot script that sources the agent's env file). The scan for an agent's leftover processes used to find the shells and the `grep` that ran the scan itself, since those inherit the agent's id from mngr, and the kill that followed always waited its full grace. The scan now leaves its own processes out, and the grace between SIGTERM and SIGKILL ends as soon as none of the processes is left, which also makes a stop faster when its processes exit promptly. SIGKILL is only sent to a process that is still there.

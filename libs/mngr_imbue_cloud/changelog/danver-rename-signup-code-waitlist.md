@@ -1,1 +1,0 @@
-Nothing changes for users: the plugin still reads the connector's 403 `waitlisted` refusal and its message. Its comments and one test name say "guest" where they meant a guest account, ahead of a second, referral waitlist in the connector.
