@@ -95,8 +95,9 @@ export SHARE_BROKER_URL=https://...
 
 Note that share.env carries no relay endpoint: the share-gateway fetches
 its current relay set from the connector's `GET /shares/assignment`
-endpoint (authenticated by the relay token) and re-polls it, so relay
-fleet changes never require re-injecting materials.
+endpoint (authenticated by the relay token) and re-polls it every ten
+minutes (the connector sets the interval), so relay fleet changes never
+require re-injecting materials.
 
 The grants document lists who may visit, by account id (`users`), by
 email (`emails`, email grants the gateway upgrades to account ids on first
