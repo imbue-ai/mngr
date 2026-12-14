@@ -116,6 +116,7 @@ from imbue.minds.desktop_client.system_interface_health import SystemInterfaceHe
 from imbue.minds.desktop_client.template_mngr_pin import InternalMngrCredentialError
 from imbue.minds.desktop_client.template_mngr_pin import TemplateMngrPinError
 from imbue.minds.desktop_client.template_mngr_pin import internal_mngr_credential
+from imbue.minds.desktop_client.workspace_defaults import DEFAULT_WORKSPACE_TEMPLATE_GIT_URL
 from imbue.minds.desktop_client.workspace_defaults import default_workspace_git_url
 from imbue.minds.desktop_client.workspace_defaults import default_workspace_template_ref
 from imbue.minds.desktop_client.workspace_defaults import is_local_workspace_defaults_opt_in
@@ -1822,6 +1823,16 @@ def _normalized_repo_url(url: str) -> str:
 def is_default_workspace_template_url(git_url: str) -> bool:
     """Whether the create targets the default template repo (modulo a trailing ``.git`` or slash)."""
     return _normalized_repo_url(git_url) == _normalized_repo_url(default_workspace_git_url())
+
+
+def is_released_workspace_template_url(git_url: str) -> bool:
+    """Whether the create targets the public default template repo that releases ship from.
+
+    Unlike :func:`is_default_workspace_template_url`, this ignores the operator's
+    ``MINDS_WORKSPACE_GIT_URL`` override, under which the "default" is their own
+    local template worktree.
+    """
+    return _normalized_repo_url(git_url) == _normalized_repo_url(DEFAULT_WORKSPACE_TEMPLATE_GIT_URL)
 
 
 @pure
@@ -3748,6 +3759,21 @@ class AgentCreator(MutableModel):
                 # so a missing one there is a broken release and stays an error.
                 logger.info(
                     "Failed create attempt {}: it named a branch or tag the repository does not have: {}",
+                    create_attempt_id,
+                    e,
+                )
+            elif isinstance(e, InternalMngrCredentialError) and not is_released_workspace_template_url(repo_source):
+                # A template pinned to the private mngr repo with no credential to
+                # fetch it: an operator's dev setup (a template branch iterating on an
+                # unmerged mngr change) whose remedy the error itself spells out on the
+                # creating page, not a fault to report. The public default template is
+                # excluded: no release pins the private repo, so a private pin there is
+                # a broken release that would fail every create, and stays an error.
+                # That check ignores the operator's MINDS_WORKSPACE_GIT_URL override,
+                # which points the "default" at their local template worktree.
+                logger.info(
+                    "Failed create attempt {}: the template pins the private mngr repo and no credential for it "
+                    "was found: {}",
                     create_attempt_id,
                     e,
                 )

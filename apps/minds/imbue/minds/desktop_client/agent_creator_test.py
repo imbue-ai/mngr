@@ -65,6 +65,7 @@ from imbue.minds.desktop_client.agent_creator import clone_git_repo
 from imbue.minds.desktop_client.agent_creator import extract_repo_name
 from imbue.minds.desktop_client.agent_creator import is_default_workspace_template_url
 from imbue.minds.desktop_client.agent_creator import is_network_restricting_build_arg
+from imbue.minds.desktop_client.agent_creator import is_released_workspace_template_url
 from imbue.minds.desktop_client.agent_creator import latchkey_gateway_location_for_launch
 from imbue.minds.desktop_client.agent_creator import latest_release_tag_from_ls_remote_output
 from imbue.minds.desktop_client.agent_creator import launch_mode_for_provider_name
@@ -226,6 +227,18 @@ def test_is_default_workspace_template_url_tolerates_suffix_and_case_variants(ur
 
 def test_is_default_workspace_template_url_rejects_other_repos() -> None:
     assert not is_default_workspace_template_url("https://github.com/imbue-ai/mngr.git")
+
+
+def test_is_released_workspace_template_url_ignores_the_operator_override(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under ``just minds-start`` the "default" template is the operator's worktree, but not the one releases ship from."""
+    monkeypatch.setenv("MINDS_USE_LOCAL_WORKSPACE_DEFAULTS", "1")
+    monkeypatch.setenv("MINDS_WORKSPACE_GIT_URL", str(tmp_path))
+
+    assert is_default_workspace_template_url(str(tmp_path))
+    assert not is_released_workspace_template_url(str(tmp_path))
+    assert is_released_workspace_template_url(DEFAULT_WORKSPACE_TEMPLATE_GIT_URL.removesuffix(".git") + "/")
 
 
 def test_resolve_template_version_uses_the_app_pin_for_the_default_template_with_no_branch(
@@ -2460,6 +2473,37 @@ def test_a_private_pin_without_a_credential_fails_the_create_attempt_with_the_re
     record = store.read_record(str(create_attempt_id))
     assert record is not None
     assert record.state is PendingCreateAttemptState.FAILED
+
+
+# Like the test above, this one runs no child process: the credential check fails first.
+@pytest.mark.timeout(30)
+def test_an_operator_template_with_a_private_pin_and_no_credential_is_not_reported_as_an_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The operator's dev setup, under ``just minds-start``: the remedy reaches the creating page, and no error is logged."""
+    monkeypatch.delenv(INTERNAL_GIT_TOKEN_ENV_VAR, raising=False)
+    template = tmp_path / "template-38940"
+    template.mkdir()
+    write_template_pyproject_pinning_mngr(template, INTERNAL_MNGR_REPO_URL)
+    # The opt-in makes this local worktree the "default" template, as it was for the reported create.
+    monkeypatch.setenv("MINDS_USE_LOCAL_WORKSPACE_DEFAULTS", "1")
+    monkeypatch.setenv("MINDS_WORKSPACE_GIT_URL", str(template))
+    # Vault, which the opt-in lets the credential lookup try, must find nothing (as with no login).
+    install_stub_on_path(tmp_path / "bin", monkeypatch, "vault", "exit 2")
+    creator = _make_test_creator(tmp_path)
+
+    with capture_loguru(level="INFO") as log_output:
+        create_attempt_id = creator.start_create_attempt(
+            str(template), host_name="private-pin-38940", launch_mode=LaunchMode.DOCKER
+        )
+        _wait_until_finished(creator, create_attempt_id)
+        creator.wait_for_all()
+
+    info = creator.get_create_attempt_info(create_attempt_id)
+    assert info is not None and info.status is AgentCreateAttemptStatus.FAILED
+    assert info.error is not None and f"export {INTERNAL_GIT_TOKEN_ENV_VAR}" in info.error
+    assert "the template pins the private mngr repo and no credential for it was found" in log_output.getvalue()
+    assert "Failed to create agent" not in log_output.getvalue()
 
 
 def _fail_create_attempt_with_mngr_error_event(
