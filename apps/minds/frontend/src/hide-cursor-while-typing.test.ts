@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CURSOR_HIDDEN_CLASS,
   installCursorHidingWhileTyping,
@@ -47,6 +47,12 @@ describe("isTextEditingKeystroke", () => {
     expect(isTextEditingKeystroke(keystroke("ArrowLeft"))).toBe(false);
     expect(isTextEditingKeystroke(keystroke("Escape"))).toBe(false);
     expect(isTextEditingKeystroke(keystroke("Tab"))).toBe(false);
+  });
+
+  it("refuses a keydown that carries no key, as Chromium sends for a datalist or autofill pick", () => {
+    expect(isTextEditingKeystroke(new Event("keydown") as KeyboardEvent)).toBe(
+      false,
+    );
   });
 });
 
@@ -128,6 +134,19 @@ describe("installCursorHidingWhileTyping", () => {
     input.dispatchEvent(keystroke("i"));
     expect(isHidden()).toBe(true);
     document.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
+    expect(isHidden()).toBe(false);
+  });
+
+  it("leaves the pointer alone, without throwing, on a keydown that carries no key", () => {
+    input.focus();
+    const onError = vi.fn();
+    window.addEventListener("error", onError);
+    try {
+      input.dispatchEvent(new Event("keydown", { bubbles: true }));
+    } finally {
+      window.removeEventListener("error", onError);
+    }
+    expect(onError).not.toHaveBeenCalled();
     expect(isHidden()).toBe(false);
   });
 

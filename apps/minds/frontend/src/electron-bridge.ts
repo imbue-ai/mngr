@@ -439,8 +439,10 @@ export function isApplePlatform(): boolean {
   return typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 }
 
-/** The switcher's shortcut in a plain browser, which has no main process to rebind it: the platform's default. */
+/** The switcher's shortcut in a plain browser, which has no main process to rebind it: the platform's default. A keydown
+ * with no key (Chromium sends one as a plain Event for a datalist or autofill pick) is never the chord. */
 export function isBrowserSwitcherChord(event: KeyboardEvent): boolean {
+  if (typeof event.key !== "string") return false;
   if (event.key.toLowerCase() !== "k" || event.altKey) return false;
   return isApplePlatform()
     ? event.metaKey && !event.ctrlKey && !event.shiftKey

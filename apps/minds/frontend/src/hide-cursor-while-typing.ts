@@ -34,10 +34,13 @@ const NON_TEXT_INPUT_TYPES = new Set([
 
 /** Whether a keystroke inserts or deletes text: a printable character or one
  * of the editing keys, with no command modifier held (shift is fine). A
- * shortcut like Cmd+C or a bare modifier press leaves the pointer alone. */
+ * shortcut like Cmd+C or a bare modifier press leaves the pointer alone, and
+ * so does a keydown with no key at all, which Chromium dispatches as a plain
+ * Event when a datalist suggestion or an autofill entry is picked. */
 export function isTextEditingKeystroke(
   event: Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "altKey">,
 ): boolean {
+  if (typeof event.key !== "string") return false;
   if (event.metaKey || event.ctrlKey || event.altKey) return false;
   return event.key.length === 1 || TEXT_EDITING_NAMED_KEYS.has(event.key);
 }
