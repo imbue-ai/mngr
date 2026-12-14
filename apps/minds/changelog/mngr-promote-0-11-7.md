@@ -1,0 +1,1 @@
+Promoted minds 0.11.7 on production: the alpha desktop channel serves build `261214cys5vsbj1`, web creates on every channel start at `minds-v0.11.7`, and alpha workspaces update to `minds-v0.11.7`. Beta and stable desktops, and their workspaces' update pins, are unchanged.
