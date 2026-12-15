@@ -25,6 +25,12 @@ def docker_provider(temp_mngr_ctx: MngrContext) -> Generator[DockerProviderInsta
 
 
 @pytest.fixture
+def docker_provider_without_host_volumes(temp_mngr_ctx: MngrContext) -> Generator[DockerProviderInstance, None, None]:
+    """A docker provider whose hosts keep their host_dir in the container's own filesystem, so a commit captures it."""
+    yield from make_docker_provider_with_cleanup(temp_mngr_ctx, is_host_volume_created=False)
+
+
+@pytest.fixture
 def docker_subprocess_env(tmp_path: Path) -> Generator[dict[str, str], None, None]:
     """Create a subprocess test environment for Docker tests.
 

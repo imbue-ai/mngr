@@ -21,6 +21,7 @@ import requests.exceptions
 from imbue.concurrency_group.errors import ProcessError
 from imbue.concurrency_group.errors import ProcessTimeoutError
 from imbue.concurrency_group.subprocess_utils import FinishedProcess
+from imbue.imbue_common.model_update import to_update
 from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.errors import HostNotFoundError
 from imbue.mngr.errors import MngrError
@@ -42,6 +43,8 @@ from imbue.mngr.primitives import HostName
 from imbue.mngr.primitives import HostState
 from imbue.mngr.primitives import ProviderInstanceName
 from imbue.mngr.primitives import SnapshotId
+from imbue.mngr.providers.local.instance import LOCAL_HOST_NAME
+from imbue.mngr.providers.local.instance import LocalProviderInstance
 from imbue.mngr.providers.local.volume import LocalVolume
 from imbue.mngr.providers.ssh_utils import add_host_to_known_hosts
 from imbue.mngr.providers.ssh_utils import load_or_create_per_host_client_keypair
@@ -1936,3 +1939,37 @@ def test_get_ssh_keypair_legacy_fallback_needs_no_link(temp_mngr_ctx: MngrContex
 
     assert private_key_path.parent == provider._keys_dir
     assert private_key_path.parent / "known_hosts" == provider._known_hosts_path
+
+
+@pytest.mark.parametrize("data_json", ["missing", "unparseable", "another host's"])
+def test_kept_generated_dirs_are_the_records_when_the_containers_data_json_is_not_this_hosts(
+    data_json: str, temp_mngr_ctx: MngrContext, local_provider: LocalProviderInstance
+) -> None:
+    host = local_provider.create_host(HostName(LOCAL_HOST_NAME))
+    assert isinstance(host, Host)
+    data_path = host.host_dir / "data.json"
+    now = datetime.now(timezone.utc)
+    recorded = CertifiedHostData(
+        host_id=str(host.id),
+        host_name="h",
+        generated_work_dirs=("/home/user/worktrees/worker",),
+        created_at=now,
+        updated_at=now,
+    )
+    if data_json == "missing":
+        data_path.unlink(missing_ok=True)
+    elif data_json == "unparseable":
+        data_path.write_text("{truncated")
+    else:
+        another_hosts = recorded.model_copy_update(
+            to_update(recorded.field_ref().host_id, str(HostId.generate())),
+            to_update(recorded.field_ref().generated_work_dirs, ("/home/user/worktrees/another-hosts-worker",)),
+        )
+        data_path.write_text(json.dumps(another_hosts.model_dump(by_alias=True, mode="json")))
+    provider = make_docker_provider(temp_mngr_ctx)
+
+    with capture_loguru() as log_output:
+        kept = provider._with_generated_dirs_kept_from_the_container(host, recorded)
+
+    assert kept == recorded
+    assert ("Failed to read the generated dirs" in log_output.getvalue()) == (data_json == "unparseable")

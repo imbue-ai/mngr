@@ -178,15 +178,18 @@ def make_docker_provider_with_local_volume(
 def make_docker_provider_with_cleanup(
     mngr_ctx: MngrContext,
     isolate_host_volumes: bool = False,
+    is_host_volume_created: bool = True,
 ) -> Generator[DockerProviderInstance, None, None]:
     """Create a Docker provider with a unique name and clean up all hosts on teardown.
 
-    ``isolate_host_volumes`` is passed through to the provider config so callers
-    can exercise the isolated (volume-subpath) mount path without having to
+    ``isolate_host_volumes`` and ``is_host_volume_created`` are passed through to the
+    provider config so callers can exercise other host-volume setups without having to
     reimplement the cleanup logic.
     """
     unique_name = f"{TEST_PROVIDER_NAME_PREFIX}{get_short_random_string()}"
-    config = DockerProviderConfig(isolate_host_volumes=isolate_host_volumes)
+    config = DockerProviderConfig(
+        isolate_host_volumes=isolate_host_volumes, is_host_volume_created=is_host_volume_created
+    )
     provider = DockerProviderInstance(
         name=ProviderInstanceName(unique_name),
         host_dir=Path("/mngr"),

@@ -44,12 +44,14 @@ from imbue.imbue_common.logging import log_span
 from imbue.imbue_common.model_update import to_update
 from imbue.imbue_common.mutable_model import MutableModel
 from imbue.imbue_common.pure import pure
+from imbue.mngr.errors import HostDataSchemaError
 from imbue.mngr.errors import HostNotFoundError
 from imbue.mngr.errors import HostRecordUnreadableError
 from imbue.mngr.errors import MngrError
 from imbue.mngr.errors import ProviderUnavailableError
 from imbue.mngr.errors import SnapshotNotFoundError
 from imbue.mngr.hosts.host import Host
+from imbue.mngr.hosts.host import parse_certified_host_data
 from imbue.mngr.hosts.offline_host import OfflineHost
 from imbue.mngr.hosts.offline_host import make_readable_offline_host
 from imbue.mngr.hosts.outer_host import OuterHost
@@ -1068,7 +1070,7 @@ class DockerProviderInstance(BaseProviderInstance):
         )
 
         host.record_activity(ActivitySource.BOOT)
-        host.set_certified_data(host_data)
+        host.set_certified_data(self._with_generated_dirs_kept_from_the_container(host, host_data))
 
         self._create_shutdown_script(host)
 
@@ -1079,6 +1081,44 @@ class DockerProviderInstance(BaseProviderInstance):
             self._exec_in_container(container, start_activity_watcher_cmd)
 
         return host, ssh_host, ssh_port, host_public_key
+
+    def _with_generated_dirs_kept_from_the_container(
+        self, host: Host, host_data: CertifiedHostData
+    ) -> CertifiedHostData:
+        """The host data built from the record, with the generated dirs taken from the container's own data.json.
+
+        An mngr running inside the container records the dirs it generates only in that file, so the
+        record lacks them, and can still list dirs that mngr has since cleaned up. A file another host
+        wrote (in the image a new host was created from) is not this host's, so the record's are kept.
+        """
+        # Not host.get_certified_data(), which reads a missing file as one with no generated dirs.
+        data_path = host.host_dir / "data.json"
+        try:
+            container_host_data = parse_certified_host_data(data_path, host.read_text_file(data_path))
+        except FileNotFoundError:
+            logger.trace("No data.json in {}'s container, so its record's generated dirs are kept", host.id)
+            return host_data
+        except (HostDataSchemaError, json.JSONDecodeError) as e:
+            logger.warning(
+                "Failed to read the generated dirs from {}'s data.json, so its record's are kept: {}", host.id, e
+            )
+            return host_data
+        if container_host_data.host_id != host_data.host_id:
+            return host_data
+        return host_data.model_copy_update(
+            to_update(host_data.field_ref().generated_work_dirs, container_host_data.generated_work_dirs),
+            to_update(host_data.field_ref().generated_source_dirs, container_host_data.generated_source_dirs),
+        )
+
+    def _set_certified_data_built_from_the_record(self, host_id: HostId, host_data: CertifiedHostData) -> None:
+        """Write certified data built from the host record, keeping a running container's own generated dirs.
+
+        A stopped host's data is written to the record alone, so there is no container file to keep them from.
+        """
+        host = self.get_host(host_id)
+        host.set_certified_data(
+            self._with_generated_dirs_kept_from_the_container(host, host_data) if isinstance(host, Host) else host_data
+        )
 
     def _create_shutdown_script(self, host: Host) -> None:
         """Create the shutdown.sh script on the host.
@@ -2685,7 +2725,7 @@ kill -TERM 1
                 list(host_record.certified_host_data.snapshots) + [new_snapshot],
             ),
         )
-        self.get_host(host_id).set_certified_data(updated_certified_data)
+        self._set_certified_data_built_from_the_record(host_id, updated_certified_data)
 
         logger.info("Created snapshot: id={}, name={}", snapshot_id, name)
         return snapshot_id
@@ -2747,7 +2787,7 @@ kill -TERM 1
             updated_certified_data = host_record.certified_host_data.model_copy_update(
                 to_update(host_record.certified_host_data.field_ref().snapshots, updated_snapshots),
             )
-            self.get_host(host_id).set_certified_data(updated_certified_data)
+            self._set_certified_data_built_from_the_record(host_id, updated_certified_data)
 
         logger.info("Deleted snapshot", snapshot_id=str(snapshot_id))
 

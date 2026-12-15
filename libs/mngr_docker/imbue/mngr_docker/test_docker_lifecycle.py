@@ -1,5 +1,7 @@
+import json
 from collections.abc import Generator
 from pathlib import Path
+from uuid import uuid4
 
 import docker.errors
 import pytest
@@ -125,6 +127,95 @@ def test_start_host_filesystem_preserved_across_stop_start(docker_provider: Dock
     result = restarted.execute_idempotent_command("cat /tmp/myfile.txt")
     assert result.success
     assert "test content" in result.stdout
+
+
+def _write_generated_dirs_as_an_mngr_inside_the_container_would(host: Host) -> tuple[str, str]:
+    """Write a work and a source dir (and another host name) straight into the host's data.json.
+
+    An mngr running inside the container writes that file but not the provider's host record.
+    """
+    work_dir = f"/home/user/worktrees/worker-{uuid4().hex}"
+    source_dir = f"/home/user/sources/repo-{uuid4().hex}"
+    on_host_data = host.get_certified_data()
+    written_by_container_mngr = on_host_data.model_copy_update(
+        to_update(on_host_data.field_ref().generated_work_dirs, (work_dir,)),
+        to_update(on_host_data.field_ref().generated_source_dirs, (source_dir,)),
+        to_update(on_host_data.field_ref().host_name, "name-only-the-container-mngr-wrote"),
+    )
+    host.write_text_file(
+        host.host_dir / "data.json", json.dumps(written_by_container_mngr.model_dump(by_alias=True, mode="json"))
+    )
+    return work_dir, source_dir
+
+
+@pytest.mark.docker
+@pytest.mark.docker_sdk
+@pytest.mark.parametrize("how", ["stop", "snapshotting stop", "restore from an earlier snapshot"])
+def test_start_host_keeps_the_generated_dirs_an_mngr_inside_the_container_recorded(
+    how: str,
+    docker_provider: DockerProviderInstance,
+) -> None:
+    """A restart or restore keeps the work and source dirs recorded only in the container's own data.json.
+
+    An mngr running inside the container writes that file but not the provider's host record,
+    so the dirs are written straight to the file here. A snapshotting stop writes the file too.
+    The restore's snapshot predates the dirs, so only the file on the host's volume has them.
+    """
+    host = docker_provider.create_host(HostName("test-restart-keeps-generated-dirs"))
+    assert isinstance(host, Host)
+    earlier_snapshot_id = (
+        docker_provider.create_snapshot(host, SnapshotName("before-the-dirs"))
+        if how == "restore from an earlier snapshot"
+        else None
+    )
+    work_dir, source_dir = _write_generated_dirs_as_an_mngr_inside_the_container_would(host)
+    docker_provider.stop_host(host, create_snapshot=how == "snapshotting stop")
+
+    restarted = docker_provider.start_host(host.id, snapshot_id=earlier_snapshot_id)
+
+    restarted_data = restarted.get_certified_data()
+    assert restarted_data.generated_work_dirs == (work_dir,)
+    assert restarted_data.generated_source_dirs == (source_dir,)
+    # Everything else still comes from the provider's record.
+    assert restarted_data.host_name == "test-restart-keeps-generated-dirs"
+    record = docker_provider._host_store.read_host_record(host.id, use_cache=False)
+    assert record is not None
+    assert record.certified_host_data.generated_work_dirs == (work_dir,)
+
+
+@pytest.mark.docker
+@pytest.mark.docker_sdk
+def test_create_host_from_another_hosts_image_does_not_take_the_generated_dirs_it_carries(
+    docker_provider_without_host_volumes: DockerProviderInstance,
+    tmp_path: Path,
+) -> None:
+    """A host created from another host's committed image starts with no generated dirs of its own.
+
+    Without a host volume, the image carries the other host's data.json, generated dirs included.
+    """
+    provider = docker_provider_without_host_volumes
+    source = provider.create_host(HostName("test-generated-dirs-source"))
+    assert isinstance(source, Host)
+    _write_generated_dirs_as_an_mngr_inside_the_container_would(source)
+    snapshot_id = provider.create_snapshot(source, SnapshotName("with-the-dirs"))
+    # The snapshot's local tag, since a build resolves a bare image id as a registry name.
+    (snapshot_tag,) = provider._docker_client.images.get(str(snapshot_id)).tags
+    dockerfile = tmp_path / "Dockerfile"
+    dockerfile.write_text(f"FROM {snapshot_tag}\n")
+
+    created = provider.create_host(
+        HostName("test-generated-dirs-copy"), build_args=[f"--file={dockerfile}", str(tmp_path)]
+    )
+
+    created_data = created.get_certified_data()
+    record = provider._host_store.read_host_record(created.id, use_cache=False)
+    # Destroyed before the source, whose snapshot image it runs from.
+    provider.destroy_host(created.id)
+    assert created_data.host_id == str(created.id)
+    assert created_data.generated_work_dirs == ()
+    assert created_data.generated_source_dirs == ()
+    assert record is not None
+    assert record.certified_host_data.generated_work_dirs == ()
 
 
 @pytest.mark.docker

@@ -119,8 +119,9 @@ create_host(name, image, ...)
     8. Wait for sshd to accept connections
     9. Create pyinfra Host object
     10. Write HostRecord to state volume (persists is_isolated_host_volume)
-    11. Create shutdown.sh script on the host
-    12. Start activity watcher
+    11. Write the certified data to the container's data.json (see "Generated dirs" below)
+    12. Create shutdown.sh script on the host
+    13. Start activity watcher
 ```
 
 ### Stop
@@ -140,7 +141,9 @@ start_host(host_id)
        (no-op when the host is uncapped), so the record stays authoritative
     2. docker start (restarts stopped container, filesystem preserved)
     3. Re-run SSH setup (sshd, keys, etc.)
-    4. Return new Host object
+    4. Write the host record's certified data to the container's data.json (see
+       "Generated dirs" below)
+    5. Return new Host object
 ```
 
 ### Resize
@@ -163,8 +166,19 @@ start_host(host_id, snapshot_id)
     1. Remove old container
     2. docker run from committed image (snapshot)
     3. Re-run SSH setup
-    4. Return new Host object
+    4. Write the host record's certified data to data.json (see "Generated dirs" below)
+    5. Return new Host object
 ```
+
+### Generated dirs
+
+Every write of certified data built from the host record (create, both kinds of start, and
+creating or deleting a snapshot of a running host) takes `generated_work_dirs` and
+`generated_source_dirs` from the container's existing data.json when that file's `host_id` is
+this host's. An mngr running inside the container (a workspace's `local` provider) shares that
+file and records the dirs it creates only there, so the record lacks them, and `mngr destroy`'s
+garbage collection removes only dirs the file lists. A missing or unparseable file, or one
+another host wrote (in the image a new host was created from), keeps the record's lists.
 
 ### Destroy
 
@@ -216,6 +230,7 @@ Tags are immutable after creation (Docker does not support label mutation).
 ## Snapshots
 
 Snapshots use `docker commit` to create a new image from a running container. The committed image ID is stored in the host record's `certified_host_data.snapshots` list. 
+Creating or deleting a snapshot of a running container writes the updated list to its data.json too (see "Generated dirs").
 Restoring from a snapshot creates a new container from the committed image (the old container is removed).
 
 Note: Docker volume mounts are NOT captured in snapshots. Only the container's filesystem layers are committed.
