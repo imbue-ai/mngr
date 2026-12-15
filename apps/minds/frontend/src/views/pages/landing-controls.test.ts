@@ -270,6 +270,14 @@ describe("healthBadgeLabelFor", () => {
     expect(healthBadgeLabelFor("recovering", false, "restart", true)).toBe("Can't connect from this device");
   });
 
+  it("names this device when a restart was refused for a host key it does not trust", () => {
+    // The pin that refused the machine lives on this device; another of the
+    // user's devices may well reach it.
+    expect(healthBadgeLabelFor("recovery_failed", false, "restart", false, "HOST_KEY_MISMATCH")).toBe(
+      "Can't connect from this device",
+    );
+  });
+
   it("says nothing about a machine that is answering, whatever failed earlier", () => {
     // The card withholds the device verdict over a healthy machine for the same
     // reason: whatever could not connect, it is connecting now.

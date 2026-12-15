@@ -896,6 +896,32 @@ describe("recovery failures on the card", () => {
     expect(text).not.toContain("couldn't restart");
   });
 
+  it("offers no restart, only a report, when the machine served a host key this device does not trust", () => {
+    // A restart changes neither the machine's key nor this device's pin, so a
+    // Restart workspace here would bounce the machine and end on this same card.
+    const model = modelShowing({
+      ...UNRESPONSIVE,
+      recovery_kind: "restart",
+      recovery_failure_cause: "HOST_KEY_MISMATCH",
+      health_error:
+        "Start step of host recovery failed: exited 1: Error: Failed to connect to host: " +
+        "SSH host key error (Host key for 203.0.113.9 does not match.)",
+    });
+    const text = renderCard(model.info as RecoveryInfo, model);
+
+    expect(text).toContain("Can't connect to my-machine from this device");
+    expect(text).toContain("Imbue Studio can't fix it automatically.");
+    expect(text).not.toContain("Restart workspace");
+    expect(text).not.toContain("needs to be restarted");
+    expect(offeredDetails(model)).toContain("SSH host key error");
+    const notices = collectVnodes(renderRoot(RecoveryCardBody, { model })).filter(
+      (vnode) => vnode.tag === ErrorNotice,
+    );
+    expect(notices).toHaveLength(1);
+    expect(attrsOf(notices[0]).actions ?? []).toEqual([]);
+    expect(attrsOf(notices[0]).isBugReportOffered).not.toBe(false);
+  });
+
   it("shows a refused restart above the buttons rather than in a closed section", () => {
     const model = modelShowing({ ...UNRESPONSIVE, health: "stuck" });
     model.recoveryError = {

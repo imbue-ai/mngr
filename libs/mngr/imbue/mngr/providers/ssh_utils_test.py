@@ -25,6 +25,7 @@ from paramiko.common import OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
 from paramiko.common import OPEN_SUCCEEDED
 from pyinfra.api import Host as PyinfraHost
 
+from imbue.mngr.errors import HostKeyMismatchError
 from imbue.mngr.errors import MngrError
 from imbue.mngr.errors import SSHPrivateKeyEncryptedError
 from imbue.mngr.errors import SSHPrivateKeyUnparseableError
@@ -885,7 +886,7 @@ def test_wait_for_sshd_with_retry_rejects_a_host_key_that_differs_from_the_pin(t
 
     with _run_test_ssh_server(_TEST_SSH_USERNAME, public_key_blob, True, presented_host_key) as port:
         known_hosts_path = _write_test_known_hosts(tmp_path, port, pinned_host_key)
-        with pytest.raises(MngrError, match="does not match the one pinned"):
+        with pytest.raises(HostKeyMismatchError, match="does not match the one pinned"):
             wait_for_sshd_with_retry(
                 "127.0.0.1",
                 port,

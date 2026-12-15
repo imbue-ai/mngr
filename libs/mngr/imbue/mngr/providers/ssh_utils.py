@@ -19,6 +19,7 @@ from paramiko.pkey import UnknownKeyType
 from pyinfra.api import Host as PyinfraHost
 from pyinfra.connectors.sshuserclient.client import get_host_keys
 
+from imbue.mngr.errors import HostKeyMismatchError
 from imbue.mngr.errors import MngrError
 from imbue.mngr.errors import SSHPrivateKeyEncryptedError
 from imbue.mngr.errors import SSHPrivateKeyUnparseableError
@@ -577,8 +578,9 @@ def _can_authenticate_to_server(
     at sending that banner.
 
     The server must present the host key pinned for it in ``known_hosts_path``.
-    A different key raises ``MngrError`` at once rather than being retried: it
-    will not change by waiting, and it is exactly what an impostor would present.
+    A different key raises ``HostKeyMismatchError`` at once rather than being
+    retried: it will not change by waiting, and it is exactly what an impostor
+    would present.
     """
     client = None
     try:
@@ -600,7 +602,7 @@ def _can_authenticate_to_server(
         transport.open_session(timeout=timeout_seconds)
         return True
     except paramiko.BadHostKeyException as e:
-        raise MngrError(
+        raise HostKeyMismatchError(
             f"SSH server at {hostname}:{port} presented a host key that does not match the one pinned in "
             f"{known_hosts_path}: {e}"
         ) from e

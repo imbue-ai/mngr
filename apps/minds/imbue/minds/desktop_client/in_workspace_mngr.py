@@ -28,7 +28,6 @@ them to stderr, so a reader of a jsonl run that reaches for stderr finds discove
 chatter and no verdict.
 """
 
-import json
 import shlex
 from collections.abc import Iterator
 from collections.abc import Sequence
@@ -37,6 +36,7 @@ from typing import Final
 
 from imbue.imbue_common.pure import pure
 from imbue.minds.desktop_client.mngr_command import mngr_verdict_block
+from imbue.minds.desktop_client.mngr_command import parse_mngr_jsonl_event
 from imbue.minds.utils.mngr_caller import MngrCallResult
 from imbue.mngr.api.exec import COMMAND_EXECUTION_FAILURE_PREFIX
 
@@ -86,18 +86,11 @@ def jsonl_events(stdout: str) -> Iterator[dict[str, Any]]:
     """Every JSONL record on a ``--format jsonl`` stdout, in order, skipping whatever else is on the stream.
 
     mngr interleaves human-readable warnings on stdout, so only lines that look like a
-    JSONL record are parsed (mirrors the ``mngr create`` event sniff in
-    ``agent_creator._CreateEventCapture``).
+    JSONL record are parsed (see :func:`parse_mngr_jsonl_event`).
     """
-    for raw_line in stdout.splitlines():
-        line = raw_line.strip()
-        if not line.startswith("{"):
-            continue
-        try:
-            event = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(event, dict):
+    for line in stdout.splitlines():
+        event = parse_mngr_jsonl_event(line)
+        if event is not None:
             yield event
 
 

@@ -174,12 +174,12 @@ const DEVICE_CANNOT_CONNECT_REMEDY =
   "Restarting Imbue Studio rebuilds the connection.";
 
 /**
- * The heading both device-scoped verdicts carry.
+ * The heading every device-scoped verdict carries.
  *
  * One connection this device could not make, or every connection it could not
- * make: the same verdict at two scales, so a reader who has seen one has been
- * told what the other means. Shared rather than spelled once per branch,
- * because reading alike is the point and two literals only happen to.
+ * make: the same verdict at different scales, so a reader who has seen one has
+ * been told what the others mean. Shared rather than spelled once per branch,
+ * because reading alike is the point and separate literals only happen to.
  */
 function deviceScopedHeading(machineName: string): string {
   return `Can't connect to ${machineName} from this device`;
@@ -440,6 +440,29 @@ export function RecoveryCardBody(): m.Component<RecoveryCardAttrs> {
               details: info.device_error_detail,
             },
             actions: restartAppActions(),
+            workspaceAgentId: info.agent_id,
+          }),
+        ]);
+      }
+      // The machine served a host key other than the one this device pinned
+      // for it. A restart changes neither, so none is offered -- only the
+      // report that gets it looked at.
+      if (
+        !isBusy &&
+        info.health === "recovery_failed" &&
+        info.recovery_failure_cause === "HOST_KEY_MISMATCH"
+      ) {
+        return m("div", { class: "flex flex-col gap-3" }, [
+          cardHeading(deviceScopedHeading(info.workspace_name)),
+          m(ErrorNotice, {
+            id: "recovery-host-key-error",
+            error: {
+              message: recoveryFailureSentence(
+                info.recovery_failure_cause,
+                recoveryKind,
+              ),
+              details: info.health_error,
+            },
             workspaceAgentId: info.agent_id,
           }),
         ]);

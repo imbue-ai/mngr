@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Final
 
+import paramiko
 import psutil
 import pytest
 from pyinfra.api import State as PyinfraState
@@ -17,12 +18,15 @@ from pyinfra.api.inventory import Inventory
 
 from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.errors import HostConnectionError
+from imbue.mngr.errors import HostKeyMismatchError
 from imbue.mngr.errors import LocalFileDescriptorsExhaustedError
 from imbue.mngr.hosts.outer_host import OuterHost
 from imbue.mngr.hosts.outer_host import SshTransportCensus
 from imbue.mngr.hosts.outer_host import take_ssh_transport_census
 from imbue.mngr.interfaces.data_types import PyinfraConnector
 from imbue.mngr.primitives import HostId
+from imbue.mngr.providers.ssh_utils import add_host_to_known_hosts
+from imbue.mngr.providers.ssh_utils import create_pyinfra_host
 from imbue.mngr.utils.polling import poll_until
 from imbue.mngr.utils.ssh_transport import SSH_CONNECT_HANDSHAKE_RETRY_DEADLINE_SECONDS
 from imbue.mngr.utils.testing import assert_runs_leave_no_descriptors_or_child_processes_behind
@@ -244,3 +248,45 @@ def test_a_failed_connect_through_a_proxy_command_releases_its_child_and_pipes_b
         lambda: _connect_outer_host_expecting_an_incompatible_banner(ssh_config_path, known_hosts_path, temp_mngr_ctx),
         1,
     )
+
+
+def _run_echo_on_outer_host_pinned_to(
+    public_key_line: str, port: int, client_private_key: Path, known_hosts_path: Path, mngr_ctx: MngrContext
+) -> str:
+    """Pin ``public_key_line`` for the in-process sshd, connect the way providers do, and return the echoed text."""
+    add_host_to_known_hosts(known_hosts_path, "127.0.0.1", port, public_key_line)
+    pyinfra_host = create_pyinfra_host("127.0.0.1", port, client_private_key, known_hosts_path)
+    outer = OuterHost(id=HostId.generate(), connector=PyinfraConnector(pyinfra_host), mngr_ctx=mngr_ctx)
+    try:
+        return outer.execute_idempotent_command("echo pinned-key-81734").stdout.strip()
+    finally:
+        outer.disconnect()
+
+
+@pytest.mark.timeout(60)
+def test_a_host_serving_a_key_other_than_its_pin_fails_as_a_host_key_mismatch(
+    temp_mngr_ctx: MngrContext, tmp_path: Path
+) -> None:
+    """A host whose served key differs from the pinned one is refused as a key mismatch, not a generic failure.
+
+    The same server, pinned with the key it actually serves, answers -- so the
+    refusal is the key's doing, not the connection's.
+    """
+    client_private_key, host_private_key = make_client_and_host_ssh_keys(tmp_path)
+    served_key_line = Path(f"{host_private_key}.pub").read_text().strip()
+    other_key = paramiko.ECDSAKey.generate()
+    other_key_line = f"{other_key.get_name()} {other_key.get_base64()}"
+
+    with in_process_paramiko_sshd(
+        host_private_key, client_private_key, is_auth_held=False, dropped_connection_count=0
+    ) as (port, _server):
+        with pytest.raises(HostKeyMismatchError):
+            _run_echo_on_outer_host_pinned_to(
+                other_key_line, port, client_private_key, tmp_path / "known_hosts_other", temp_mngr_ctx
+            )
+        assert (
+            _run_echo_on_outer_host_pinned_to(
+                served_key_line, port, client_private_key, tmp_path / "known_hosts_served", temp_mngr_ctx
+            )
+            == "pinned-key-81734"
+        )

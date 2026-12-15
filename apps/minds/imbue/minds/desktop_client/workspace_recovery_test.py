@@ -7,6 +7,7 @@ modes (unresolved system-services agent, stop/start command failures, the
 host-already-stopped fast path).
 """
 
+import json
 import shlex
 import threading
 import time
@@ -98,6 +99,7 @@ from imbue.mngr.api.discovery_events import DiscoveryError
 from imbue.mngr.api.discovery_events import PROVIDER_DISCOVERY_TIMEOUT_ERROR_TYPE_NAME
 from imbue.mngr.api.discovery_events import PersistedProviderInstanceConfig
 from imbue.mngr.errors import HOST_SHUTDOWN_NOT_SUPPORTED_MESSAGE
+from imbue.mngr.errors import HostKeyMismatchError
 from imbue.mngr.errors import ProviderUnavailableError
 from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import AgentName
@@ -145,18 +147,48 @@ def _write_fake_mngr(
     """Write an mngr stub that exits per-subcommand.
 
     Lets a test simulate a failing stop or start without a real mngr / provider.
-    ``was_host_started`` makes the start print the ``--format json`` result line
-    real ``mngr start`` prints; None prints nothing, standing in for an older
-    binary that cannot answer.
+    ``was_host_started`` makes the start print the ``--format jsonl`` result
+    record real ``mngr start`` prints; None prints nothing, standing in for an
+    older binary that cannot answer.
     """
     if was_host_started is None:
         start_case = f"  start) exit {start_exit} ;;\n"
     else:
-        result = '{"started_agents": [], "count": 0, "was_host_started": %s}' % (
-            "true" if was_host_started else "false"
+        result = json.dumps(
+            {
+                "event": "start_result",
+                "started_agents": [],
+                "count": 0,
+                "failed_agents": [],
+                "was_host_started": was_host_started,
+            }
         )
-        start_case = f"  start) echo '{result}'; exit {start_exit} ;;\n"
+        start_case = f"  start) echo {shlex.quote(result)}; exit {start_exit} ;;\n"
     return _write_mngr_stub(tmp_path / "fake_mngr", f"  stop) exit {stop_exit} ;;\n" + start_case)
+
+
+def _write_fake_mngr_whose_step_fails_with(
+    tmp_path: Path, subcommand: str, error_class: str, cause_error_classes: tuple[str, ...], verdict: str
+) -> str:
+    """Write an mngr stub whose ``subcommand`` fails with a verdict, and with an error record when run with ``--format jsonl``.
+
+    Real mngr writes the record only under that format, so a step the
+    recovery runs without it reports the verdict alone.
+    """
+    record = json.dumps(
+        {
+            "event": "error",
+            "message": verdict,
+            "error_class": error_class,
+            "cause_error_classes": list(cause_error_classes),
+        }
+    )
+    return _write_mngr_stub(
+        tmp_path / f"fake_mngr_failing_{subcommand}",
+        f"  {subcommand})\n"
+        f'    case " $* " in *" --format jsonl "*) echo {shlex.quote(record)} ;; esac\n'
+        f"    echo {shlex.quote('Error: ' + verdict)} >&2; exit 1 ;;\n",
+    )
 
 
 def _read_fake_mngr_invocations(mngr_binary: str) -> list[str]:
@@ -192,13 +224,15 @@ def _started_registry(workspace_agent: AgentId) -> InMemoryWorkspaceOperationReg
 # argv builders
 
 
-def test_build_mngr_stop_argv_always_stops_the_host() -> None:
+def test_build_mngr_stop_argv_always_stops_the_host_and_asks_for_structured_output() -> None:
     """The restart is host-only (the surgical services tier is gone), so the stop
-    always carries --stop-host."""
+    always carries --stop-host. Its structured output is what names the class of
+    the error a failed stop died on."""
     aid = AgentId.generate()
     argv = _build_mngr_stop_argv("/usr/local/bin/mngr", str(aid))
     assert argv[:3] == ["/usr/local/bin/mngr", "stop", str(aid)]
     assert "--stop-host" in argv
+    assert argv[-2:] == ["--format", "jsonl"]
 
 
 def test_build_mngr_start_argv_targets_the_agent_and_asks_for_structured_output() -> None:
@@ -207,15 +241,16 @@ def test_build_mngr_start_argv_targets_the_agent_and_asks_for_structured_output(
     terminal state from claiming a restart that never ran.
 
     It must also stay verbose. The two demands read as opposites and are not:
-    ``--format json`` owns stdout (the one result line), while ``-v`` widens the
-    logging that goes to stderr, which is the step timeline a killed-on-timeout
-    start is diagnosed from. Reintroducing ``--quiet`` for the structured output
-    would silence that timeline and put start timeouts back in the dark.
+    ``--format jsonl`` owns stdout (the result and error records), while ``-v``
+    widens the logging that goes to stderr, which is the step timeline a
+    killed-on-timeout start is diagnosed from. Reintroducing ``--quiet`` for the
+    structured output would silence that timeline and put start timeouts back
+    in the dark.
     """
     aid = AgentId.generate()
     argv = _build_mngr_start_argv("/usr/local/bin/mngr", str(aid))
     assert argv[:3] == ["/usr/local/bin/mngr", "start", str(aid)]
-    assert argv[-2:] == ["--format", "json"]
+    assert argv[-2:] == ["--format", "jsonl"]
     assert "-v" in argv
     assert "--quiet" not in argv
 
@@ -223,13 +258,18 @@ def test_build_mngr_start_argv_targets_the_agent_and_asks_for_structured_output(
 @pytest.mark.parametrize(
     "stdout, expected",
     [
-        ('{"started_agents": [], "count": 0, "was_host_started": false}', False),
-        ('{"started_agents": ["a"], "count": 1, "was_host_started": true}', True),
-        # An older mngr on PATH, or output that is not the result line: absence
+        ('{"event": "start_result", "started_agents": [], "count": 0, "was_host_started": false}', False),
+        (
+            '{"event": "progress", "step": "x"}\n'
+            '{"event": "start_result", "started_agents": ["a"], "count": 1, "was_host_started": true}',
+            True,
+        ),
+        # An older mngr on PATH, or output that is not the result record: absence
         # of evidence, which a caller must not fold into "nothing booted".
         ("Successfully started 1 agent(s)", None),
         ("", None),
-        ('{"count": 0}', None),
+        ('{"event": "start_result", "count": 0}', None),
+        ('{"started_agents": [], "count": 0, "was_host_started": true}', None),
         ("not json at all {", None),
     ],
 )
@@ -716,6 +756,52 @@ def test_run_host_recovery_sequence_fails_when_start_command_errors(tmp_path: Pa
     assert "Start step" in (tracker.get_last_recovery_error(workspace_agent) or "")
     assert tracker.get_last_recovery_failure_cause(workspace_agent) is RecoveryFailureCause.STEP_FAILED
     assert tracker.get_recovery_kind(workspace_agent) is HostRecoveryKind.RESTART
+    assert len(error_records) == 1, error_records
+
+
+@pytest.mark.parametrize(
+    "failing_step, error_class, cause_error_classes",
+    [
+        ("start", HostKeyMismatchError.__name__, ("ConnectError",)),
+        ("start", "MngrError", (HostKeyMismatchError.__name__, "ConnectError")),
+        ("stop", HostKeyMismatchError.__name__, ("ConnectError",)),
+    ],
+    ids=["start-raised-directly", "start-raised-as-a-cause", "stop-raised-directly"],
+)
+def test_a_step_refused_for_a_host_key_mismatch_fails_as_its_own_cause(
+    tmp_path: Path, failing_step: str, error_class: str, cause_error_classes: tuple[str, ...]
+) -> None:
+    """A stop or start mngr refused because the machine served another host key is reported as that, not as a failed step.
+
+    A restart changes neither the machine's key nor this device's pin, so the
+    surfaces must be able to tell this failure from one a restart could fix.
+    """
+    tracker = SystemInterfaceHealthTracker()
+    workspace_agent = AgentId.generate()
+    services_agent = AgentId.generate()
+    tracker.mark_recovering(workspace_agent, HostRecoveryKind.RESTART)
+    resolver = build_resolver_with_system_services(workspace_agent, services_agent)
+    verdict = "Failed to connect to host: SSH host key error (Host key for 203.0.113.9 does not match.)"
+
+    with ConcurrencyGroup(name="test-host-key-mismatch") as cg, capture_error_logs() as error_records:
+        run_host_recovery_sequence(
+            workspace_agent_id=workspace_agent,
+            tracker=tracker,
+            backend_resolver=resolver,
+            mngr_binary=_write_fake_mngr_whose_step_fails_with(
+                tmp_path, failing_step, error_class, cause_error_classes, verdict
+            ),
+            mngr_host_dir=tmp_path,
+            concurrency_group=cg,
+            mngr_forward_port=0,
+            mngr_forward_preauth_cookie=None,
+            registry=_started_registry(workspace_agent),
+            kind=HostRecoveryKind.RESTART,
+        )
+
+    assert tracker.get_health(workspace_agent) == AgentHealth.RECOVERY_FAILED
+    assert tracker.get_last_recovery_failure_cause(workspace_agent) is RecoveryFailureCause.HOST_KEY_MISMATCH
+    assert verdict in (tracker.get_last_recovery_error(workspace_agent) or "")
     assert len(error_records) == 1, error_records
 
 

@@ -13,7 +13,13 @@
 // pill, which takes no height from the workspace.
 
 import type { PlatformNotice } from "../../platform/notices";
-import type { DiscoveryHealth, EnvironmentCondition, RecoveryKind, WorkspaceHealth } from "../../models/health";
+import type {
+  DiscoveryHealth,
+  EnvironmentCondition,
+  RecoveryFailureCause,
+  RecoveryKind,
+  WorkspaceHealth,
+} from "../../models/health";
 import {
   MAINTENANCE_MESSAGE,
   RETIRED_MESSAGE,
@@ -118,6 +124,8 @@ export interface NoticeBandContext {
   isWorkspaceNetworkDependent?: boolean;
   /** This one connection failed on this device, on a network that works. */
   isDeviceCannotConnect?: boolean;
+  /** Why the last recovery failed, from the health frame; null when none has. */
+  recoveryFailureCause?: RecoveryFailureCause | null;
   /** The machine's lifecycle liveness (RUNNING / STOPPED / STOPPING / STARTING /
    * UNKNOWN), "" when the machine's host cannot be stopped from Imbue Studio. */
   liveness?: string;
@@ -174,6 +182,7 @@ export function noticeBandFor(
     recoveryKind = null,
     isWorkspaceNetworkDependent = true,
     isDeviceCannotConnect = false,
+    recoveryFailureCause = null,
     liveness = "",
     stopKind = "",
     isUpdateApplying = false,
@@ -247,7 +256,7 @@ export function noticeBandFor(
         : isBackendUnreachable
           ? "Can't reach this workspace right now"
           : isDeviceCannotConnect
-            ? "Can't connect to this workspace from this device"
+            ? DEVICE_CANNOT_CONNECT_MESSAGE
             : null;
   if (explanation !== null) {
     return {
@@ -265,8 +274,12 @@ export function noticeBandFor(
       variant: "error",
       // Just the condition. What to do about it, and what it costs, belongs
       // to the card behind "Open recovery" -- the band is one line over the
-      // machine's own screen, not the place to argue a remedy.
-      message: "This workspace stopped responding.",
+      // machine's own screen, not the place to argue a remedy. A host key this
+      // device does not trust is this device's condition, as the card says.
+      message:
+        recoveryFailureCause === "HOST_KEY_MISMATCH"
+          ? DEVICE_CANNOT_CONNECT_MESSAGE
+          : "This workspace stopped responding.",
       actions: [OPEN_RECOVERY],
     };
   }
@@ -285,6 +298,8 @@ export function noticeBandFor(
 }
 
 const OPEN_RECOVERY: NoticeAction = { label: "Open recovery", kind: "open-recovery" };
+
+const DEVICE_CANNOT_CONNECT_MESSAGE = "Can't connect to this workspace from this device";
 
 /**
  * The notice a hub page renders in its own flow, or null for none.

@@ -140,6 +140,22 @@ def test_recovery_failure_reporter_notifies_once_per_outage_and_lands_on_the_wor
     assert dispatcher.dispatched[0].title == str(agent_id)[:8]
 
 
+def test_recovery_failure_reporter_asks_for_no_restart_of_a_host_key_this_device_does_not_trust() -> None:
+    """The card a host-key failure opens offers no restart, so the notification leading to it asks for none."""
+    tracker, dispatcher, agent_id = _make_recovery_failure_setup(SettableSecondsClock())
+    other_agent_id = AgentId()
+
+    _fail_recovery(tracker, other_agent_id)
+    tracker.mark_stuck(agent_id)
+    tracker.mark_recovering(agent_id, HostRecoveryKind.RESTART)
+    tracker.mark_recovery_failed(agent_id, "host key mismatch", RecoveryFailureCause.HOST_KEY_MISMATCH)
+
+    bodies_by_url = {request.url: request.body for request in dispatcher.dispatched}
+    assert set(bodies_by_url) == {f"/workspace/{other_agent_id}", f"/workspace/{agent_id}"}
+    assert "restart" in bodies_by_url[f"/workspace/{other_agent_id}"]
+    assert "restart" not in bodies_by_url[f"/workspace/{agent_id}"]
+
+
 def test_recovery_failure_reporter_stays_silent_for_stuck_and_recovering() -> None:
     tracker, dispatcher, agent_id = _make_recovery_failure_setup(SettableSecondsClock())
 

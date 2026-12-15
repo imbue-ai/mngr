@@ -300,6 +300,9 @@ class RecoveryFailureCause(UpperCaseStrEnum):
     STEP_FAILED = auto()
     # A stop or start command was rejected by the workspace's provider as unavailable.
     PROVIDER_UNREACHABLE = auto()
+    # A stop or start command was refused because the workspace's machine served an SSH host key
+    # other than the one this device pinned for it, which no restart changes.
+    HOST_KEY_MISMATCH = auto()
     # The start ran, and discovery then no longer knew the workspace.
     LOST_AFTER_START = auto()
     # The start ran, and the workspace did not answer within the readiness wait.

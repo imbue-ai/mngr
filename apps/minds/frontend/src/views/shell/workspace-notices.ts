@@ -61,6 +61,10 @@ export function surfaceNoticeBand(
       // wifi off. A row we have no entry for keeps the conservative default.
       isWorkspaceNetworkDependent: entry?.is_network_dependent ?? true,
       isDeviceCannotConnect: entry?.is_device_cannot_connect ?? false,
+      recoveryFailureCause:
+        agentScoped === null
+          ? null
+          : shell.stores.health.recoveryFailureCauseFor(agentScoped),
       liveness: entry?.liveness ?? "",
       stopKind: entry?.stop_kind ?? "",
       isUpdateApplying:

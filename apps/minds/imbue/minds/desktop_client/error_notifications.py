@@ -52,6 +52,11 @@ WORKSPACE_RECOVERY_FAILED_TITLE: Final[str] = "Workspace isn't responding"
 
 _WORKSPACE_RECOVERY_FAILED_BODY: Final[str] = "Studio couldn't start it again. Open it to restart it."
 
+# A restart cannot fix a host key this device does not trust, so this body offers none.
+_HOST_KEY_MISMATCH_RECOVERY_FAILED_BODY: Final[str] = (
+    "Studio can't connect to it from this device. Open it to report a bug."
+)
+
 
 class ErrorNotificationGate(MutableModel):
     """Decides which reports of an error condition become feed entries.
@@ -161,16 +166,21 @@ class WorkspaceRecoveryFailureReporter(FrozenModel):
                 ):
                     return
                 if self.gate.admit_episode_start(key):
-                    self._report(agent_id)
+                    self._report(agent_id, cause)
             case _ as unreachable:
                 assert_never(unreachable)
 
-    def _report(self, agent_id: AgentId) -> None:
+    def _report(self, agent_id: AgentId, cause: RecoveryFailureCause) -> None:
+        body = (
+            _HOST_KEY_MISMATCH_RECOVERY_FAILED_BODY
+            if cause is RecoveryFailureCause.HOST_KEY_MISMATCH
+            else _WORKSPACE_RECOVERY_FAILED_BODY
+        )
         self.notification_feed.append_system_event(
             build_workspace_system_event_card(
                 agent_id=agent_id,
                 title=WORKSPACE_RECOVERY_FAILED_TITLE,
-                body=_WORKSPACE_RECOVERY_FAILED_BODY,
+                body=body,
                 link_path=f"/workspace/{agent_id}",
                 backend_resolver=self.backend_resolver,
             )

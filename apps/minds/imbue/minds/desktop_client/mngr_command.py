@@ -9,17 +9,28 @@ the more specific ``MngrCommandTimeoutError``), carrying mngr's verdict as its
 message and a bounded tail of what the subprocess printed.
 ``run_mngr_capturing`` underneath it serves callers (``workspace_diagnostics``)
 that inspect the returncode and output of an unclean exit themselves.
+
+It is also where the records ``mngr --format jsonl`` writes to stdout are
+parsed (``parse_mngr_jsonl_event``), including the ``error`` record a failed
+command writes (``MngrErrorEvent``), whose class, cause chain and details
+``run_mngr_to_completion`` lifts onto the ``MngrCommandError`` it raises.
 """
 
 import json
 import shlex
+from collections.abc import Mapping
+from typing import Any
 from typing import Final
 
 from loguru import logger
+from pydantic import Field
+from pydantic import JsonValue
 
 from imbue.concurrency_group.concurrency_group import ConcurrencyExceptionGroup
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
 from imbue.concurrency_group.errors import ConcurrencyGroupError
+from imbue.imbue_common.frozen_model import FrozenModel
+from imbue.imbue_common.pure import pure
 from imbue.minds.errors import MngrCommandError
 from imbue.minds.errors import MngrCommandTimeoutError
 
@@ -38,6 +49,63 @@ OUTPUT_TAIL_MAX_CHARS: Final[int] = 4000
 # ``logger.error`` prefix. Neither carries ANSI escapes here -- mngr colors only
 # when its stderr is a terminal, and this one is a capture pipe.
 _MNGR_VERDICT_PREFIXES: Final[tuple[str, ...]] = ("Error:", "ERROR:")
+
+
+class MngrErrorEvent(FrozenModel):
+    """The structured ``error`` record ``mngr --format jsonl`` writes to stdout when a command fails."""
+
+    error_class: str = Field(description="mngr's exception class name, e.g. ``HostKeyMismatchError``")
+    message: str | None = Field(description="mngr's own wording of the failure; None when it gave none")
+    cause_error_classes: tuple[str, ...] = Field(
+        description="The class names along the error's cause chain, outermost first"
+    )
+    details: dict[str, JsonValue] = Field(description="The error's structured facts; empty when it has none")
+
+
+@pure
+def parse_mngr_jsonl_event(line: str) -> dict[str, Any] | None:
+    """The JSON object a stdout line carries when it is one of mngr's JSONL event records, else None."""
+    stripped = line.strip()
+    if not stripped or not stripped.startswith("{"):
+        return None
+    try:
+        event = json.loads(stripped)
+    except json.JSONDecodeError:
+        return None
+    return event if isinstance(event, dict) else None
+
+
+@pure
+def mngr_error_event_from(event: Mapping[str, Any]) -> MngrErrorEvent | None:
+    """The failure a parsed JSONL event reports, or None for any other event (or an error naming no class)."""
+    error_class = event.get("error_class")
+    if event.get("event") != "error" or not isinstance(error_class, str) or not error_class:
+        return None
+    message = event.get("message")
+    cause_error_classes = event.get("cause_error_classes")
+    details = event.get("details")
+    return MngrErrorEvent(
+        error_class=error_class,
+        message=message.strip() if isinstance(message, str) and message.strip() else None,
+        cause_error_classes=(
+            tuple(name for name in cause_error_classes if isinstance(name, str))
+            if isinstance(cause_error_classes, list)
+            else ()
+        ),
+        details=details if isinstance(details, dict) else {},
+    )
+
+
+@pure
+def find_mngr_error_event(stdout: str) -> MngrErrorEvent | None:
+    """The last ``error`` record in a ``--format jsonl`` command's stdout, or None when it wrote none."""
+    found: MngrErrorEvent | None = None
+    for line in stdout.splitlines():
+        event = parse_mngr_jsonl_event(line)
+        error_event = mngr_error_event_from(event) if event is not None else None
+        if error_event is not None:
+            found = error_event
+    return found
 
 
 def shell_quoted_create_flag(flag: str, value: str) -> list[str]:
@@ -165,14 +233,19 @@ def run_mngr_to_completion(
     nonzero exit), or ``MngrCommandTimeoutError`` (a ``MngrCommandError``
     subclass) on a timeout, so callers catch the one domain error. The message
     carries mngr's verdict alone; whatever the subprocess printed rides
-    ``MngrCommandError.output_tail``.
+    ``MngrCommandError.output_tail``. A command run with ``--format jsonl`` also
+    reports its failure's class on the error, from the ``error`` record it wrote.
     """
     stdout, returncode, stderr = run_mngr_capturing(concurrency_group, argv, env, timeout_seconds=timeout_seconds)
     if returncode != 0:
         # Only mngr's verdict rides the message; the timeline it printed getting
         # there rides the tail, exactly as the timeout path above does.
+        error_event = find_mngr_error_event(stdout)
         raise MngrCommandError(
             f"exited {returncode}: {mngr_failure_verdict(stderr)}",
+            error_class=error_event.error_class if error_event is not None else None,
+            cause_error_classes=error_event.cause_error_classes if error_event is not None else (),
+            error_details=error_event.details if error_event is not None else None,
             output_tail=format_output_tail(stdout, stderr),
         )
     return stdout

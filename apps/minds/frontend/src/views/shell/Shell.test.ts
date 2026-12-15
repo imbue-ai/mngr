@@ -145,6 +145,7 @@ function makeShell(overrides: Partial<ShellState> = {}): FakeShell {
         discoveryHealth: "healthy",
         appEnvironmentCondition: () => "NONE",
         recoveryKindFor: () => null,
+        recoveryFailureCauseFor: () => null,
       },
       notifications: {
         entries: [],
@@ -639,6 +640,7 @@ describe("Shell notifications overlay", () => {
           discoveryHealth: "healthy",
           appEnvironmentCondition: () => "NONE",
           recoveryKindFor: () => null,
+          recoveryFailureCauseFor: () => null,
         },
         updates: updatesStoreStub("UP_TO_DATE"),
         timezones: { dataFor: () => null },
@@ -1033,6 +1035,7 @@ describe("Shell notice band wiring", () => {
           discoveryHealth: "healthy",
           appEnvironmentCondition: () => "SSH_BLOCKED",
           recoveryKindFor: () => null,
+          recoveryFailureCauseFor: () => null,
         },
         updates: updatesStoreStub("UP_TO_DATE"),
       },
@@ -1047,6 +1050,40 @@ describe("Shell notice band wiring", () => {
     const band = collectVnodes(root).find((vnode) => vnode.tag === NoticeBand);
     expect(attrsOf(band as AnyVnode).payload).toMatchObject({
       message: "This network won't let Imbue Studio reach your workspaces. Try a different network.",
+    });
+  });
+
+  it("hands the cause of a failed recovery to the band, so a refused host key names this device", () => {
+    const { state } = makeShell({
+      accountId: "local",
+      stores: {
+        requests: { hasPendingForWorkspace: () => false },
+        accounts: { labelFor: () => "This device" },
+        workspaces: {
+          workspaces: [],
+          toAgentScopedId: (anyId: string) => anyId,
+          entryByAnyId: () => null,
+        },
+        health: {
+          statusFor: () => "recovery_failed",
+          discoveryHealth: "healthy",
+          appEnvironmentCondition: () => "NONE",
+          recoveryKindFor: () => "restart",
+          recoveryFailureCauseFor: () => "HOST_KEY_MISMATCH",
+        },
+        updates: updatesStoreStub("UP_TO_DATE"),
+      },
+    } as unknown as Partial<ShellState>);
+
+    const root = renderShell(
+      state,
+      `/workspace/${WORKSPACE_ID}`,
+      m("div#content"),
+    );
+
+    const band = collectVnodes(root).find((vnode) => vnode.tag === NoticeBand);
+    expect(attrsOf(band as AnyVnode).payload).toMatchObject({
+      message: "Can't connect to this workspace from this device",
     });
   });
 
@@ -1066,6 +1103,7 @@ describe("Shell notice band wiring", () => {
             discoveryHealth,
             appEnvironmentCondition: () => "NONE",
             recoveryKindFor: () => null,
+            recoveryFailureCauseFor: () => null,
           },
           updates: updatesStoreStub("UP_TO_DATE"),
         },
@@ -1104,6 +1142,7 @@ describe("Shell notice band wiring", () => {
           discoveryHealth: "healthy",
           appEnvironmentCondition: () => "NONE",
           recoveryKindFor: () => null,
+          recoveryFailureCauseFor: () => null,
         },
         updates: updatesStoreStub("OUT_OF_DATE", isUpdating, isApplying),
       },
@@ -1133,6 +1172,7 @@ describe("Shell notice band wiring", () => {
           discoveryHealth: "healthy",
           appEnvironmentCondition: () => "NONE",
           recoveryKindFor: () => null,
+          recoveryFailureCauseFor: () => null,
         },
         updates: updatesStoreStub("OUT_OF_DATE", true, true),
       },
@@ -1173,6 +1213,7 @@ describe("Shell notice band wiring", () => {
           discoveryHealth: "healthy",
           appEnvironmentCondition: () => "NONE",
           recoveryKindFor: () => null,
+          recoveryFailureCauseFor: () => null,
         },
         updates: updatesStoreStub("OUT_OF_DATE", true),
       },
@@ -1212,6 +1253,7 @@ describe("Shell notice band wiring", () => {
           discoveryHealth: "healthy",
           appEnvironmentCondition: () => "OFFLINE",
           recoveryKindFor: () => null,
+          recoveryFailureCauseFor: () => null,
         },
         updates: updatesStoreStub("UP_TO_DATE"),
       },
@@ -1253,6 +1295,7 @@ describe("Shell notice band wiring", () => {
           discoveryHealth: "healthy",
           appEnvironmentCondition: () => "OFFLINE",
           recoveryKindFor: () => null,
+          recoveryFailureCauseFor: () => null,
         },
         updates: updatesStoreStub("UP_TO_DATE"),
       },
@@ -1332,6 +1375,7 @@ describe("Shell notice band with something of the platform's own to say", () => 
             discoveryHealth: "healthy",
             appEnvironmentCondition: () => "NONE",
             recoveryKindFor: () => null,
+            recoveryFailureCauseFor: () => null,
           },
         },
       } as unknown as Partial<ShellState>,
@@ -1382,6 +1426,7 @@ describe("Shell toast layer", () => {
           discoveryHealth: "healthy",
           appEnvironmentCondition: () => "NONE",
           recoveryKindFor: () => null,
+          recoveryFailureCauseFor: () => null,
         },
         updates: updatesStoreStub("UP_TO_DATE"),
         timezones: { dataFor: () => null },
@@ -1457,6 +1502,7 @@ describe("Shell toast layer", () => {
           discoveryHealth: "healthy",
           appEnvironmentCondition: () => "NONE",
           recoveryKindFor: () => null,
+          recoveryFailureCauseFor: () => null,
         },
         updates: updatesStoreStub("UP_TO_DATE"),
         timezones: { dataFor: () => null },

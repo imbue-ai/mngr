@@ -2333,6 +2333,11 @@ export function recoveryFailureSentence(
       return fallbackErrorSentence(
         "Imbue Studio tried to bring this workspace back, but it still isn't answering",
       );
+    case "HOST_KEY_MISMATCH":
+      return (
+        "Something has gone wrong with this device's connection to this workspace, and Imbue Studio " +
+        "can't fix it automatically. *Report a bug* so we can look into it."
+      );
     case "STEP_FAILED":
     case "WORKER_NOT_STARTED":
     case "WORKER_CRASHED":

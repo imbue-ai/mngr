@@ -9,7 +9,6 @@ Callers can poll create attempt status via get_create_attempt_info() or stream l
 via get_log_sink().
 """
 
-import json
 import os
 import re
 import shlex
@@ -28,7 +27,6 @@ from datetime import timezone
 from enum import auto
 from pathlib import Path
 from subprocess import TimeoutExpired
-from typing import Any
 from typing import Final
 from typing import assert_never
 from urllib.parse import urlsplit
@@ -102,6 +100,8 @@ from imbue.minds.desktop_client.lima_image_prefetch import LimaImageCreateGate
 from imbue.minds.desktop_client.lima_image_prefetch import prebaked_image_mngr_setting_args
 from imbue.minds.desktop_client.machine_size import machine_size_create_args
 from imbue.minds.desktop_client.mngr_command import format_output_tail
+from imbue.minds.desktop_client.mngr_command import mngr_error_event_from
+from imbue.minds.desktop_client.mngr_command import parse_mngr_jsonl_event
 from imbue.minds.desktop_client.mngr_command import run_mngr_to_completion
 from imbue.minds.desktop_client.mngr_command import shell_quoted_create_flag
 from imbue.minds.desktop_client.pending_create_attempts import CREATE_ATTEMPT_ID_HOST_LABEL
@@ -1898,19 +1898,6 @@ def resolve_template_version(
     return latest
 
 
-@pure
-def _parse_jsonl_event(line: str) -> dict[str, Any] | None:
-    """The JSON object a stdout line carries when it is one of mngr's JSONL event records, else None."""
-    stripped = line.strip()
-    if not stripped or not stripped.startswith("{"):
-        return None
-    try:
-        event = json.loads(stripped)
-    except json.JSONDecodeError:
-        return None
-    return event if isinstance(event, dict) else None
-
-
 class _CreateEventCapture(MutableModel):
     """Forwards each child-process line to ``on_output`` while sniffing for mngr's JSONL events.
 
@@ -1978,7 +1965,7 @@ class _CreateEventCapture(MutableModel):
     )
 
     def __call__(self, line: str, is_stdout: bool) -> None:
-        event = _parse_jsonl_event(line) if is_stdout else None
+        event = parse_mngr_jsonl_event(line) if is_stdout else None
         if event is not None and event.get("event") == "progress":
             progress_event = parse_progress_event(event)
             if progress_event is not None and self.on_progress is not None:
@@ -1990,22 +1977,13 @@ class _CreateEventCapture(MutableModel):
             return
         event_type = event.get("event")
         if event_type == "error":
-            error_class_raw = event.get("error_class")
-            if not (isinstance(error_class_raw, str) and error_class_raw):
+            error_event = mngr_error_event_from(event)
+            if error_event is None:
                 return
-            self.error_class = error_class_raw
-            error_message_raw = event.get("message")
-            self.error_message = (
-                error_message_raw.strip() if isinstance(error_message_raw, str) and error_message_raw.strip() else None
-            )
-            cause_error_classes_raw = event.get("cause_error_classes")
-            self.cause_error_classes = (
-                tuple(name for name in cause_error_classes_raw if isinstance(name, str))
-                if isinstance(cause_error_classes_raw, list)
-                else ()
-            )
-            error_details_raw = event.get("details")
-            self.error_details = error_details_raw if isinstance(error_details_raw, dict) else {}
+            self.error_class = error_event.error_class
+            self.error_message = error_event.message
+            self.cause_error_classes = error_event.cause_error_classes
+            self.error_details = error_event.details
             return
         if event_type != "created":
             return

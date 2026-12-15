@@ -41,6 +41,7 @@ from uuid import uuid4
 
 from loguru import logger
 from paramiko import AuthenticationException
+from paramiko import BadHostKeyException
 from paramiko import Channel
 from paramiko import ChannelException
 from paramiko import ProxyCommand
@@ -79,6 +80,7 @@ from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.errors import CommandStartError
 from imbue.mngr.errors import HostAuthenticationError
 from imbue.mngr.errors import HostConnectionError
+from imbue.mngr.errors import HostKeyMismatchError
 from imbue.mngr.errors import LocalFileDescriptorsExhaustedError
 from imbue.mngr.errors import MngrError
 from imbue.mngr.hosts.common import LOCAL_CONNECTOR_NAME
@@ -460,6 +462,15 @@ def _is_transient_ssh_connect_error(exception: BaseException) -> bool:
     return any(known in message for known in _TRANSIENT_SSH_HANDSHAKE_CONNECT_ERROR_MESSAGES)
 
 
+def _underlying_connect_error(error: ConnectError) -> BaseException | None:
+    """The exception (paramiko's, or the socket's) a pyinfra ``ConnectError`` stands for, or None.
+
+    pyinfra raises its ``ConnectError`` inside the ``except`` that caught
+    paramiko's exception, so that is where the underlying class is.
+    """
+    return error.__cause__ if error.__cause__ is not None else error.__context__
+
+
 def _connect_pyinfra_host_retrying_transient_handshake_failures(
     pyinfra_host: PyinfraHost,
     deadline_seconds: float,
@@ -482,9 +493,7 @@ def _connect_pyinfra_host_retrying_transient_handshake_failures(
     except ConnectError as e:
         attempt_count = retrying.statistics["attempt_number"]
         if attempt_count > 1:
-            # pyinfra raises its ConnectError inside the ``except`` that caught
-            # paramiko's exception, so that is where the underlying class is.
-            underlying = e.__cause__ if e.__cause__ is not None else e.__context__
+            underlying = _underlying_connect_error(e)
             logger.warning(
                 "Gave up connecting to the host after {} attempts over {:.1f}s (deadline {}s, stopped because {}); "
                 "the last attempt's underlying error was {}",
@@ -643,7 +652,7 @@ def _is_descriptor_limit_connect_error(error: ConnectError) -> bool:
     That is what opening the connection's socket, or the pipes of its ProxyCommand,
     raises once the process holds as many descriptors as ``RLIMIT_NOFILE`` allows.
     """
-    underlying = error.__cause__ if error.__cause__ is not None else error.__context__
+    underlying = _underlying_connect_error(error)
     return isinstance(underlying, OSError) and underlying.errno == errno.EMFILE
 
 
@@ -977,6 +986,8 @@ class OuterHost(OuterHostInterface):
                 SSH_CONNECT_HANDSHAKE_RETRY_BACKOFF_SECONDS,
             )
         except ConnectError as e:
+            if isinstance(_underlying_connect_error(e), BadHostKeyException):
+                raise HostKeyMismatchError(f"Failed to connect to host: {e}") from e
             message = str(e).lower()
             # Missing/unverifiable host keys are a trust failure: we have no basis to
             # authenticate the remote sshd, so this is an authentication problem rather

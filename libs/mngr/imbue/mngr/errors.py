@@ -132,6 +132,10 @@ class HostAuthenticationError(HostConnectionError):
     """Raised when unable to connect to a host because authentication failed."""
 
 
+class HostKeyMismatchError(HostConnectionError):
+    """Raised when a host presents an SSH host key other than the one pinned for it."""
+
+
 class LocalFileDescriptorsExhaustedError(HostConnectionError):
     """Raised when a host connection fails because this process has used up its file descriptors, which retrying does not fix."""
 

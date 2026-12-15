@@ -40,7 +40,6 @@ with the recovery paths that consult them: the gate on
 action rather than merely explaining one.
 """
 
-import json
 import os
 import threading
 import time
@@ -66,6 +65,7 @@ from imbue.concurrency_group.errors import ConcurrencyGroupError
 from imbue.imbue_common.enums import UpperCaseStrEnum
 from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.mutable_model import MutableModel
+from imbue.imbue_common.pure import pure
 from imbue.minds.desktop_client.agent_address import agent_address_for_instance
 from imbue.minds.desktop_client.backend_resolver import AgentDisplayInfo
 from imbue.minds.desktop_client.backend_resolver import BackendResolverInterface
@@ -83,6 +83,7 @@ from imbue.minds.desktop_client.environment_signals import EnvironmentBlock
 from imbue.minds.desktop_client.environment_signals import EnvironmentCondition
 from imbue.minds.desktop_client.environment_signals import SshEndpoint
 from imbue.minds.desktop_client.machine_stop_kinds import CONNECTOR_OWNED_WORKSPACE_STATUSES
+from imbue.minds.desktop_client.mngr_command import parse_mngr_jsonl_event
 from imbue.minds.desktop_client.mngr_command import run_mngr_to_completion
 from imbue.minds.desktop_client.provider_display import friendly_provider_label
 from imbue.minds.desktop_client.system_interface_health import AgentFailureLogGate
@@ -107,6 +108,7 @@ from imbue.mngr.api.discovery_events import DISCOVERY_STREAM_POLL_INTERVAL_SECON
 from imbue.mngr.api.discovery_events import DiscoveryError
 from imbue.mngr.api.discovery_events import PROVIDER_DISCOVERY_TIMEOUT_ERROR_TYPE_NAME
 from imbue.mngr.errors import HOST_SHUTDOWN_NOT_SUPPORTED_MESSAGE
+from imbue.mngr.errors import HostKeyMismatchError
 from imbue.mngr.errors import MngrError
 from imbue.mngr.errors import parse_provider_unavailable_reason
 from imbue.mngr.primitives import AgentId
@@ -647,6 +649,16 @@ def _record_recovery_failure(
     registry.complete_with_warning(workspace_agent_id, message)
 
 
+@pure
+def _is_host_key_mismatch(exc: MngrCommandError) -> bool:
+    """Whether ``mngr`` refused the step because the machine served an SSH host key other than the one pinned for it.
+
+    Neither side of that comparison changes when the machine restarts, so a
+    retry or a restart can never get past it.
+    """
+    return HostKeyMismatchError.__name__ in (exc.error_class, *exc.cause_error_classes)
+
+
 def _report_recovery_step_failure(
     step_label: str,
     exc: MngrCommandError,
@@ -657,7 +669,12 @@ def _report_recovery_step_failure(
     registry: WorkspaceOperationRegistryInterface,
     connectivity_detector: ConnectivityDetector | None,
 ) -> None:
-    """End the recovery on a failed step, naming the backend when that is the real cause.
+    """End the recovery on a failed step, naming the host key or the backend when that is the real cause.
+
+    A step ``mngr`` refused because the machine served an SSH host key other
+    than the one pinned for it is reported as that (see
+    :func:`_is_host_key_mismatch`), ahead of any provider reason: the surfaces
+    must not offer a restart for it.
 
     Reporting a stop/start that ``mngr`` rejected at the provider as a failed
     step frames a backend outage as a problem with the machine, so the
@@ -687,16 +704,22 @@ def _report_recovery_step_failure(
     message = f"{step_label} step of host recovery failed: {exc}"
     cause = RecoveryFailureCause.STEP_FAILED
     reason = None
-    if provider_name is not None:
+    if _is_host_key_mismatch(exc):
+        cause = RecoveryFailureCause.HOST_KEY_MISMATCH
+    elif provider_name is not None:
         reason = _in_band_provider_outage_reason(exc, provider_name)
         if reason is not None:
             tracker.record_backend_outage(workspace_agent_id, provider_name, reason)
             message = f"This workspace's backend is unreachable, so the recovery could not run: {reason}"
             cause = RecoveryFailureCause.PROVIDER_UNREACHABLE
+    else:
+        pass
     device_block = read_environment_block(connectivity_detector, backend_resolver, workspace_agent_id)
     is_blocked_by_device = device_block is not EnvironmentBlock.NONE
     if is_blocked_by_device:
         verdict = f"this device is {device_block.value}"
+    elif cause is RecoveryFailureCause.HOST_KEY_MISMATCH:
+        verdict = "reported as a host key mismatch"
     elif reason is not None:
         verdict = "reported as a backend outage"
     else:
@@ -901,8 +924,12 @@ def _build_mngr_stop_argv(mngr_binary: str, agent_address: str) -> list[str]:
     ``MngrCommandError``). ``--quiet`` here is what left every production start
     timeout a black box. The timeline stays on that tail and off the error
     message, which ``mngr_failure_verdict`` narrows to mngr's verdict alone.
+
+    ``--format jsonl`` so a failed stop writes mngr's ``error`` record to
+    stdout, naming the class of the error it failed on (see
+    :func:`_is_host_key_mismatch`); the logging ``-v`` widens stays on stderr.
     """
-    return [mngr_binary, "stop", agent_address, "-v", "--stop-host"]
+    return [mngr_binary, "stop", agent_address, "-v", "--stop-host", "--format", "jsonl"]
 
 
 def _build_mngr_start_argv(mngr_binary: str, agent_address: str) -> list[str]:
@@ -910,20 +937,18 @@ def _build_mngr_start_argv(mngr_binary: str, agent_address: str) -> list[str]:
 
     ``-v`` instead of ``--quiet`` for the same reason as ``_build_mngr_stop_argv``.
 
-    Structured output because the recovery needs one thing the human output does
-    not carry: whether a host was actually booted. The two flags act on separate
-    streams and do not fight: ``--format json`` writes the one result line to
-    stdout and suppresses the human lines entirely, while all of mngr's logging
-    -- everything ``-v`` widens -- goes to stderr.
+    Structured output because the recovery needs two things the human output
+    does not carry: whether a host was actually booted, and, when the start
+    fails, the class of the error it failed on. ``--format jsonl`` writes both
+    to stdout as records (``start_result``, ``error``) and suppresses the human
+    lines, while all of mngr's logging -- everything ``-v`` widens -- goes to
+    stderr, so the two flags do not fight.
     """
-    return [mngr_binary, "start", agent_address, "-v", "--format", "json"]
+    return [mngr_binary, "start", agent_address, "-v", "--format", "jsonl"]
 
 
 def _did_start_boot_a_host(stdout: str) -> bool | None:
-    """Read ``was_host_started`` out of ``mngr start --format json``'s result line, or None.
-
-    ``--format json`` writes exactly one result object to stdout (its logging
-    goes to stderr), so the last non-empty line is the whole contract.
+    """Read ``was_host_started`` out of the ``start_result`` record of ``mngr start --format jsonl``, or None.
 
     None means the output did not answer, which is not the same as answering
     "nothing booted": an ``mngr`` on PATH too old to report the field leaves the
@@ -931,25 +956,25 @@ def _did_start_boot_a_host(stdout: str) -> bool | None:
     reading silence as a no-op. Because that silently disables the no-op
     detection for every recovery, it is logged rather than passed over.
     """
-    last_line = next((line for line in reversed(stdout.splitlines()) if line.strip()), "")
-    try:
-        parsed = json.loads(last_line)
-    except json.JSONDecodeError as exc:
-        logger.warning(
-            "Could not read `mngr start`'s result line, so a start that booted nothing cannot be told "
-            "from one that did ({}): {!r}",
-            exc,
-            last_line[:200],
-        )
-        return None
-    if not isinstance(parsed, dict) or not isinstance(parsed.get("was_host_started"), bool):
+    for line in reversed(stdout.splitlines()):
+        event = parse_mngr_jsonl_event(line)
+        if event is None or event.get("event") != "start_result":
+            continue
+        was_host_started = event.get("was_host_started")
+        if isinstance(was_host_started, bool):
+            return was_host_started
         logger.warning(
             "`mngr start` reported no was_host_started, so a start that booted nothing cannot be told "
             "from one that did: {!r}",
-            last_line[:200],
+            line.strip()[:200],
         )
         return None
-    return bool(parsed["was_host_started"])
+    logger.warning(
+        "Could not read `mngr start`'s result record, so a start that booted nothing cannot be told "
+        "from one that did: {!r}",
+        stdout.strip()[-200:],
+    )
+    return None
 
 
 class RecoveryReadinessOutcome(UpperCaseStrEnum):
@@ -1704,10 +1729,9 @@ def run_host_recovery_sequence(
                 )
             except MngrCommandError as exc:
                 # ``mngr stop --stop-host`` raises HostShutdownNotSupportedError when a provider's
-                # ``supports_shutdown_hosts`` is False (e.g. Modal). Imbue Studio runs mngr as a subprocess,
-                # so it can only match the error's message text in stderr -- keyed off mngr's exported
-                # HOST_SHUTDOWN_NOT_SUPPORTED_MESSAGE constant (one shared source of truth) rather than
-                # a duplicated literal.
+                # ``supports_shutdown_hosts`` is False (e.g. Modal). Matched in mngr's verdict on
+                # mngr's exported HOST_SHUTDOWN_NOT_SUPPORTED_MESSAGE constant (one shared source of
+                # truth) rather than a duplicated literal.
                 if HOST_SHUTDOWN_NOT_SUPPORTED_MESSAGE in str(exc):
                     # Provider can't stop a host in place (e.g. Modal). Expected, not a
                     # failure: the start step below brings it up on its own (reconnect-if-alive,

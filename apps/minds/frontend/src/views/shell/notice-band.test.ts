@@ -77,6 +77,17 @@ describe("noticeBandFor", () => {
     expect(noticeBandFor("healthy", "healthy", true, { isDeviceCannotConnect: true })).toBeNull();
   });
 
+  it("blames this device for a recovery refused over a host key it does not trust", () => {
+    // No restart changes either key, so the band says what the card behind it
+    // says rather than blaming the machine.
+    const band = noticeBandFor("recovery_failed", "healthy", true, { recoveryFailureCause: "HOST_KEY_MISMATCH" });
+    expect(band?.message).toBe("Can't connect to this workspace from this device");
+    expect(band?.actions[0]?.kind).toBe("open-recovery");
+    expect(
+      noticeBandFor("recovery_failed", "healthy", true, { recoveryFailureCause: "STEP_FAILED" })?.message,
+    ).toBe("This workspace stopped responding.");
+  });
+
   it("prefers the provider's outage over this device's when both are reported", () => {
     // A whole backend being down is the larger fact, and the one with a name
     // to give; the device-side line would say less about the same outage.

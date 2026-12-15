@@ -310,11 +310,13 @@ export function rowClickActionFor(
  * instead.)
  *
  * The last reading, "recovery_failed", is where the badge would overstate one
- * step later. When the dispatched start reported it booted no host, or the
- * recovery failed before it ran anything, the machine was never taken down and
- * brought back, so it reads as a machine that never answered. Otherwise the
- * failure is named after the recovery that ran: only the user's own restart
- * failed as a restart; the app's start failed to reconnect.
+ * step later. A recovery refused because the machine served a host key other
+ * than the one this device pinned names this device, as the card does: no
+ * restart changes either key. When the dispatched start reported it booted no
+ * host, or the recovery failed before it ran anything, the machine was never
+ * taken down and brought back, so it reads as a machine that never answered.
+ * Otherwise the failure is named after the recovery that ran: only the user's
+ * own restart failed as a restart; the app's start failed to reconnect.
  */
 export function healthBadgeLabelFor(
   health: WorkspaceHealth,
@@ -327,6 +329,7 @@ export function healthBadgeLabelFor(
   if (isDeviceCannotConnect) return "Can't connect from this device";
   if (health === "stuck") return "Not responding";
   if (health === "recovering") return recoveryKind === "restart" ? "Restarting..." : "Reconnecting...";
+  if (recoveryFailureCause === "HOST_KEY_MISMATCH") return "Can't connect from this device";
   const isNothingRun =
     recoveryFailureCause === "WORKSPACE_NOT_FOUND" || recoveryFailureCause === "WORKER_NOT_STARTED";
   if (isRecoveryANoOp || isNothingRun) return "Not responding";
