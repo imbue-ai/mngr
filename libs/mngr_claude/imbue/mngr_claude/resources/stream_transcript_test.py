@@ -195,6 +195,14 @@ class ScriptRunner:
         # The mkdir-based mutex the streamer takes around its emit and reconciliation.
         self.lock_dir = self.agent_state_dir / ".common_transcript_convert.lock"
 
+    def is_lock_taken_from_the_streamer(self) -> bool:
+        """Take the lock the way the streamer does, by making its directory; False while the streamer holds it."""
+        try:
+            self.lock_dir.mkdir()
+        except FileExistsError:
+            return False
+        return True
+
     def add_session(self, session_id: str, lines: list[str]) -> Path:
         """Create a session JSONL file and add the session to the history."""
         project_hash = get_short_random_string()
@@ -825,6 +833,144 @@ def test_multiple_sessions_partial_reconciliation(
     assert runner.get_offset("sess-b") == 4
 
 
+def _is_output_read_for_reconciling(trace: str) -> bool:
+    """Whether a ``bash -x`` trace of the streamer shows it reading the whole output file to reconcile offsets."""
+    return any(line.lstrip("+").startswith(" mngr_transcript_build_id_set ") for line in trace.splitlines())
+
+
+def test_a_flush_reads_the_output_file_only_while_an_offset_is_in_doubt(
+    tmp_path: Path, stub_mngr_log_sh: str, mngr_transcript_lib_sh: str
+) -> None:
+    """A flush runs at the end of every turn, and the output file grows with every turn the agent has run."""
+    runner = ScriptRunner(tmp_path, stub_mngr_log_sh, mngr_transcript_lib_sh)
+    uuids = [uuid4().hex for _ in range(5)]
+    lines = [_make_jsonl_line(u) for u in uuids]
+    session_file = runner.add_session("sess-1", lines[:3])
+
+    first_flush = runner.run_single_pass(is_traced=True)
+    _append_lines(session_file, lines[3:])
+    second_flush = runner.run_single_pass(is_traced=True)
+
+    assert first_flush.returncode == 0 and second_flush.returncode == 0, second_flush.stderr
+    assert _is_output_read_for_reconciling(first_flush.stderr)
+    assert not _is_output_read_for_reconciling(second_flush.stderr)
+    assert runner.get_output_uuids() == uuids
+
+
+def test_a_crash_after_a_later_append_is_reconciled(
+    tmp_path: Path, stub_mngr_log_sh: str, mngr_transcript_lib_sh: str
+) -> None:
+    """The streamer died between appending lines and saving their offset, after earlier flushes had gone cleanly."""
+    runner = ScriptRunner(tmp_path, stub_mngr_log_sh, mngr_transcript_lib_sh)
+    uuids = [uuid4().hex for _ in range(5)]
+    lines = [_make_jsonl_line(u) for u in uuids]
+    session_file = runner.add_session("sess-1", lines[:2])
+    assert runner.run_single_pass().returncode == 0
+
+    _append_lines(session_file, lines[2:])
+    _append_lines(runner.output_file, lines[2:4])
+
+    result = runner.run_single_pass()
+    assert result.returncode == 0, f"stderr: {result.stderr}"
+    assert runner.get_output_uuids() == uuids
+    assert runner.get_offset("sess-1") == 5
+
+
+def test_a_session_missing_when_a_crash_was_recovered_is_reconciled_once_its_file_appears(
+    tmp_path: Path, stub_mngr_log_sh: str, mngr_transcript_lib_sh: str
+) -> None:
+    """The flush that recovers from a crash cannot reconcile a session whose file is not there."""
+    runner = ScriptRunner(tmp_path, stub_mngr_log_sh, mngr_transcript_lib_sh)
+    uuids = [uuid4().hex for _ in range(5)]
+    lines = [_make_jsonl_line(u) for u in uuids]
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    _write_lines(runner.history_file, ["sess-late hook"])
+    runner.set_offset("sess-late", 2)
+    _write_lines(runner.output_file, lines[:4])
+    assert runner.run_single_pass(work_dir=work_dir).returncode == 0
+
+    _write_lines(runner.get_work_dir_project_dir(work_dir) / "sess-late.jsonl", lines)
+
+    result = runner.run_single_pass(work_dir=work_dir)
+    assert result.returncode == 0, f"stderr: {result.stderr}"
+    assert runner.get_output_uuids() == uuids
+    assert runner.get_offset("sess-late") == 5
+
+
+def test_a_new_session_that_opens_with_lines_already_streamed_does_not_repeat_them(
+    tmp_path: Path, stub_mngr_log_sh: str, mngr_transcript_lib_sh: str
+) -> None:
+    """A session forked from another starts with a copy of its lines."""
+    runner = ScriptRunner(tmp_path, stub_mngr_log_sh, mngr_transcript_lib_sh)
+    uuids = [uuid4().hex for _ in range(5)]
+    lines = [_make_jsonl_line(u) for u in uuids]
+    runner.add_session("sess-original", lines[:3])
+    assert runner.run_single_pass().returncode == 0
+
+    runner.add_session("sess-fork", lines)
+
+    result = runner.run_single_pass()
+    assert result.returncode == 0, f"stderr: {result.stderr}"
+    assert runner.get_output_uuids() == uuids
+    assert runner.get_offset("sess-fork") == 5
+
+
+def test_a_session_file_shorter_than_its_offset_is_reconciled(
+    tmp_path: Path, stub_mngr_log_sh: str, mngr_transcript_lib_sh: str
+) -> None:
+    runner = ScriptRunner(tmp_path, stub_mngr_log_sh, mngr_transcript_lib_sh)
+    uuids = [uuid4().hex for _ in range(4)]
+    lines = [_make_jsonl_line(u) for u in uuids]
+    session_file = runner.add_session("sess-1", lines[:3])
+    assert runner.run_single_pass().returncode == 0
+
+    replacement_uuid = uuid4().hex
+    _write_lines(session_file, [lines[0], _make_jsonl_line(replacement_uuid)])
+
+    result = runner.run_single_pass()
+    assert result.returncode == 0, f"stderr: {result.stderr}"
+    assert runner.get_output_uuids() == [*uuids[:3], replacement_uuid]
+    assert runner.get_offset("sess-1") == 2
+
+
+def test_a_session_file_that_appears_shorter_than_its_offset_while_the_daemon_runs_is_reconciled(
+    tmp_path: Path, stub_mngr_log_sh: str, mngr_transcript_lib_sh: str
+) -> None:
+    """The daemon counts a cycle's session files before it finds one that has just appeared."""
+    runner = ScriptRunner(tmp_path, stub_mngr_log_sh, mngr_transcript_lib_sh)
+    uuids = [uuid4().hex for _ in range(3)]
+    lines = [_make_jsonl_line(u) for u in uuids]
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    session_file = runner.get_work_dir_project_dir(work_dir) / "sess-1.jsonl"
+    _write_lines(runner.history_file, ["sess-1 hook"])
+    _write_lines(session_file, lines)
+    assert runner.run_single_pass(work_dir=work_dir).returncode == 0
+    session_file.unlink()
+
+    daemon = runner.start_daemon({"MNGR_AGENT_WORK_DIR": str(work_dir)})
+    try:
+        assert poll_until((runner.offset_dir / ".daemon_pass_stamp").exists, timeout=30.0, poll_interval=0.05), (
+            "the daemon never ran a pass"
+        )
+        replacement_uuid = uuid4().hex
+        # Renamed into place, so the daemon never finds the file without its lines
+        staged_file = session_file.with_suffix(".staged")
+        _write_lines(staged_file, [lines[0], _make_jsonl_line(replacement_uuid)])
+        staged_file.rename(session_file)
+        assert poll_until(
+            lambda: runner.get_output_uuids() == [*uuids, replacement_uuid], timeout=30.0, poll_interval=0.05
+        ), f"the daemon never streamed the line the output lacked: {runner.get_output_uuids()}"
+        # The daemon saves the offset just after the line reaches the output
+        offset_file = runner.offset_dir / "sess-1"
+        assert poll_until(lambda: offset_file.read_text().strip() == "2", timeout=30.0, poll_interval=0.05), (
+            f"the daemon never saved the reconciled offset: {offset_file.read_text()!r}"
+        )
+    finally:
+        runner.stop_daemon(daemon)
+
+
 def test_daemon_does_not_re_emit_what_a_flush_streamed(
     tmp_path: Path, stub_mngr_log_sh: str, mngr_transcript_lib_sh: str
 ) -> None:
@@ -847,7 +993,10 @@ def test_daemon_does_not_re_emit_what_a_flush_streamed(
             f"daemon never streamed the first batch: {runner.get_output_uuids()}"
         )
 
-        runner.lock_dir.mkdir()
+        # The daemon still holds the lock for a moment after its lines reach the output.
+        assert poll_until(runner.is_lock_taken_from_the_streamer, timeout=30.0, poll_interval=0.01), (
+            "the daemon never released the lock it streamed the first batch under"
+        )
 
         # What the flush does once it holds the lock: emit the new range, then
         # advance the persisted offset past it.

@@ -50,11 +50,12 @@
 #
 #   - mngr_common_transcript_open_poll_wait
 #   - mngr_common_transcript_poll_wait SECONDS
-#       Wait SECONDS (a whole number) between poll cycles without starting a
+#       Wait SECONDS between poll cycles without starting a
 #       process: a timed `read` on a FIFO nobody writes to, falling back to
 #       `sleep` where the FIFO cannot be used. A loop opens the FIFO before its
 #       first cycle (the first wait opens it otherwise), which starts the only
-#       processes the waits need.
+#       processes the waits need. A SECONDS with a fraction (0.05) waits on the
+#       FIFO under bash 5 only; an older bash sleeps.
 #
 # Requires MNGR_AGENT_STATE_DIR. The lock is per-agent (exactly one converter
 # runs per agent), so a single lock dir under the state dir is sufficient.
@@ -131,8 +132,40 @@ mngr_common_transcript_open_poll_wait() {
     rm -f "$fifo"
 }
 
+# Wait a SECONDS that has a fraction. A read that waited so short a time is
+# told from one that returned at once only by bash 5's microsecond clock, so an
+# older bash sleeps.
+_mngr_common_transcript_poll_wait_fraction() {
+    local seconds="$1" whole fraction started_at
+    if [ -n "${EPOCHREALTIME:-}" ]; then
+        if [ -z "$_MNGR_POLL_WAIT_FD_OPEN" ]; then
+            mngr_common_transcript_open_poll_wait
+        fi
+        if [ "$_MNGR_POLL_WAIT_FD_OPEN" = yes ]; then
+            whole="${seconds%%.*}"
+            fraction="${seconds#*.}000"
+            # The clock reads in microseconds once its decimal point (a comma in some locales) is dropped
+            started_at="${EPOCHREALTIME/[.,]/}"
+            read -r -t "$seconds" -u 7 _ || true
+            # Half of SECONDS: 500 microseconds for each of its milliseconds
+            if [ $((${EPOCHREALTIME/[.,]/} - started_at)) -ge $(((10#${whole:-0} * 1000 + 10#${fraction:0:3}) * 500)) ]; then
+                return 0
+            fi
+            # The read did not wait: stop trusting the FIFO rather than spin.
+            _MNGR_POLL_WAIT_FD_OPEN=no
+        fi
+    fi
+    sleep "$seconds"
+}
+
 mngr_common_transcript_poll_wait() {
     local seconds="$1"
+    case "$seconds" in
+        *.*)
+            _mngr_common_transcript_poll_wait_fraction "$seconds"
+            return 0
+            ;;
+    esac
     if [ -z "$_MNGR_POLL_WAIT_FD_OPEN" ]; then
         mngr_common_transcript_open_poll_wait
     fi

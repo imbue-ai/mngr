@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from imbue.mngr.utils.deps import check_bash_version
 from imbue.mngr.utils.testing import read_spawned_commands
 from imbue.mngr.utils.testing import write_spawn_logging_path
 
@@ -92,7 +93,16 @@ def test_a_file_written_after_a_pass_mark_reads_as_changed(tmp_path: Path) -> No
     assert result.stdout.split() == ["after"]
 
 
-def test_poll_wait_waits_without_starting_a_process_once_open(tmp_path: Path) -> None:
+_POLL_WAITS = pytest.mark.parametrize(
+    ("seconds", "wait_count"),
+    [pytest.param("1", 2, id="whole_seconds"), pytest.param("0.25", 4, id="a_fraction_of_a_second")],
+)
+
+
+@_POLL_WAITS
+def test_poll_wait_waits_without_starting_a_process_once_open(tmp_path: Path, seconds: str, wait_count: int) -> None:
+    if "." in seconds and not check_bash_version(minimum=5):
+        pytest.skip("a bash older than 5 sleeps through a wait of a fraction of a second")
     state_dir = tmp_path / "state"
     state_dir.mkdir()
     spawn_log = tmp_path / "spawned"
@@ -101,27 +111,32 @@ def test_poll_wait_waits_without_starting_a_process_once_open(tmp_path: Path) ->
     started_at = time.monotonic()
     result = _run_lib(
         "mngr_common_transcript_open_poll_wait\n"
-        "mngr_common_transcript_poll_wait 1\nmngr_common_transcript_poll_wait 1\n"
-        f"ls -A {shlex.quote(str(state_dir))}",
+        + f"mngr_common_transcript_poll_wait {seconds}\n" * wait_count
+        + f"ls -A {shlex.quote(str(state_dir))}",
         state_dir,
         path,
     )
     elapsed = time.monotonic() - started_at
 
     assert result.returncode == 0, result.stderr
-    assert elapsed >= 1.9
+    assert elapsed >= float(seconds) * wait_count - 0.1
     assert read_spawned_commands(spawn_log) == ["rm"]
     assert result.stdout == "", "the FIFO was left in the state dir"
 
 
-def test_poll_wait_falls_back_to_sleep_where_it_cannot_make_its_fifo(tmp_path: Path) -> None:
+@_POLL_WAITS
+def test_poll_wait_falls_back_to_sleep_where_it_cannot_make_its_fifo(
+    tmp_path: Path, seconds: str, wait_count: int
+) -> None:
     spawn_log = tmp_path / "spawned"
     path = write_spawn_logging_path(tmp_path / "bin", spawn_log)
 
     started_at = time.monotonic()
-    result = _run_lib("mngr_common_transcript_poll_wait 1", tmp_path / "no_such_state_dir", path)
+    result = _run_lib(
+        f"mngr_common_transcript_poll_wait {seconds}\n" * wait_count, tmp_path / "no_such_state_dir", path
+    )
     elapsed = time.monotonic() - started_at
 
     assert result.returncode == 0, result.stderr
-    assert elapsed >= 0.9
-    assert read_spawned_commands(spawn_log)[-1:] == ["sleep"]
+    assert elapsed >= float(seconds) * wait_count - 0.1
+    assert read_spawned_commands(spawn_log)[-wait_count:] == ["sleep"] * wait_count

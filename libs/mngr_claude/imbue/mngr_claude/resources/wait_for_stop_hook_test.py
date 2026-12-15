@@ -2,7 +2,10 @@ import importlib.resources
 import json
 import os
 import shutil
+import signal
 import subprocess
+from collections.abc import Generator
+from contextlib import contextmanager
 from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
@@ -15,7 +18,9 @@ from uuid import uuid4
 import pytest
 
 from imbue.imbue_common.frozen_model import FrozenModel
+from imbue.imbue_common.model_update import to_update
 from imbue.mngr import resources as mngr_resources
+from imbue.mngr.hosts.background_tasks import TURN_END_FILE_NAME
 from imbue.mngr.primitives import BackgroundTaskKind
 from imbue.mngr.primitives import TurnEnd
 from imbue.mngr.primitives import TurnEndKind
@@ -23,6 +28,7 @@ from imbue.mngr.utils.polling import poll_until
 from imbue.mngr.utils.testing import HOSTILE_NATIVE_TYPES
 from imbue.mngr.utils.testing import read_background_task_records_in
 from imbue.mngr.utils.testing import read_turn_end_in
+from imbue.mngr_claude.compaction import parse_iso_timestamp
 from imbue.mngr_claude.resources.testing import make_assistant_record
 from imbue.mngr_claude.resources.testing import make_user_record
 from imbue.mngr_claude.resources.testing import write_raw_transcript
@@ -30,7 +36,13 @@ from imbue.mngr_claude.testing import BACKGROUND_TASK_KIND_BY_CLAUDE_TASK_LABEL
 
 _WAIT_FOR_STOP_HOOK_PATH: Final[Path] = Path(__file__).parent / "wait_for_stop_hook.sh"
 _BACKGROUND_TASK_RECORD_LIB_NAME: Final[str] = "mngr_background_task_lib.sh"
+_STREAM_TRANSCRIPT_PATH: Final[Path] = Path(__file__).parent / "stream_transcript.sh"
 _HOOK_TIMEOUT_SECONDS: Final[float] = 30.0
+# How long a test watches a hook that should be waiting before it lets the hook go on
+_HOOK_HELD_SECONDS: Final[float] = 1.0
+_REQUIRES_PROC = pytest.mark.skipif(
+    not Path("/proc").is_dir(), reason="the hook finds its Claude process and the other stop hooks through /proc"
+)
 # Long enough that the race test can append a record while the hook waits to re-check
 _SLOW_REQUEUE_RECHECK_DELAY_SECONDS: Final[float] = 2.0
 # How far the test's clock and the hook's may read apart
@@ -93,6 +105,13 @@ def _queued_prompt_dequeued_ahead_of_api_error(content: str) -> list[dict[str, A
     ]
 
 
+def _install_shared_shell_lib(agent_state_dir: Path, lib_name: str) -> None:
+    """Stage one of mngr's shared shell libraries in the agent's ``commands/`` dir."""
+    commands_dir = agent_state_dir / "commands"
+    commands_dir.mkdir(parents=True, exist_ok=True)
+    (commands_dir / lib_name).write_text(importlib.resources.files(mngr_resources).joinpath(lib_name).read_text())
+
+
 def _install_background_task_record_lib(agent_state_dir: Path) -> None:
     """Stage the shared background task record library where the hook sources it from.
 
@@ -100,11 +119,7 @@ def _install_background_task_record_lib(agent_state_dir: Path) -> None:
     provisioning time; this is that one file, so the hook under test writes records the
     way it does on a real agent rather than against a stand-in.
     """
-    commands_dir = agent_state_dir / "commands"
-    commands_dir.mkdir(parents=True, exist_ok=True)
-    (commands_dir / _BACKGROUND_TASK_RECORD_LIB_NAME).write_text(
-        importlib.resources.files(mngr_resources).joinpath(_BACKGROUND_TASK_RECORD_LIB_NAME).read_text()
-    )
+    _install_shared_shell_lib(agent_state_dir, _BACKGROUND_TASK_RECORD_LIB_NAME)
 
 
 def _prepare_stop_hook(
@@ -148,8 +163,8 @@ def _prepare_stop_hook(
             "CLAUDE_PROJECT_DIR": str(tmp_path),
             "MNGR_AGENT_STATE_DIR": str(agent_state_dir),
             "MNGR_HOST_DIR": str(host_dir),
-            "HOOK_GRACE_PERIOD": "0",
             "HOOK_MAX_WAIT": "0",
+            "HOOK_FINAL_MESSAGE_MAX_WAIT": "0",
             "HOOK_REQUEUE_RECHECK_DELAY": str(requeue_recheck_delay_seconds),
         },
         transcript=transcript,
@@ -165,6 +180,8 @@ def _run_prepared_stop_hook(
     cwd: Path,
     hook_input: str | None = None,
     claude_stand_in: Path | None = None,
+    bash_path: str = "bash",
+    is_traced: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     """Run the hook against an agent state dir the caller has already arranged.
 
@@ -172,8 +189,12 @@ def _run_prepared_stop_hook(
 
     ``claude_stand_in`` is a bash binary named ``claude`` to run the hook under, for a test
     that needs the hook to find its Claude process.
+
+    ``bash_path`` is the bash that runs the hook, for a test of a bash other than the PATH's.
+
+    ``is_traced`` runs the hook under ``bash -x``, for a test that reads the trace on stderr.
     """
-    hook_command = ["bash", str(_WAIT_FOR_STOP_HOOK_PATH)]
+    hook_command = [bash_path, *(["-x"] if is_traced else []), str(_WAIT_FOR_STOP_HOOK_PATH)]
     if claude_stand_in is not None:
         # A second command keeps bash from exec'ing the hook in place of the `claude` process.
         hook_command = [str(claude_stand_in), "-c", f'bash "{_WAIT_FOR_STOP_HOOK_PATH}"; exit $?']
@@ -186,6 +207,37 @@ def _run_prepared_stop_hook(
         env=hook.env,
         cwd=cwd,
     )
+
+
+def _send_payload(process: subprocess.Popen[str], hook: _StopHook) -> None:
+    assert process.stdin is not None
+    process.stdin.write(hook.hook_input)
+    process.stdin.close()
+
+
+@contextmanager
+def _started_stop_hook(hook: _StopHook, cwd: Path) -> Generator[subprocess.Popen[str], None, None]:
+    """Start the hook and hand it its payload, for a test that acts while the hook runs."""
+    with subprocess.Popen(
+        ["bash", str(_WAIT_FOR_STOP_HOOK_PATH)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=hook.env,
+        cwd=cwd,
+    ) as process:
+        _send_payload(process, hook)
+        yield process
+
+
+def _wait_for_hook_to_succeed(process: subprocess.Popen[str]) -> str:
+    """Wait for a started hook to exit 0, and return what it printed."""
+    process.wait(timeout=_HOOK_TIMEOUT_SECONDS)
+    assert process.stdout is not None and process.stderr is not None
+    stdout, stderr = process.stdout.read(), process.stderr.read()
+    assert process.returncode == 0, stderr
+    return stdout
 
 
 def _run_stop_hook_at_turn_end(
@@ -223,7 +275,315 @@ def _turn_end_after(hook: _StopHook) -> TurnEnd | None:
     return read_turn_end_in(hook.active_marker.parent)
 
 
-@pytest.mark.skipif(not Path("/proc").is_dir(), reason="the hook finds its Claude process through /proc")
+def _with_transcript_streamer(tmp_path: Path, hook: _StopHook, final_reply: str | None) -> _StopHook:
+    """Install the real raw-transcript streamer, so the hook's flush streams the session file.
+
+    The session file moves under a Claude config dir, where the streamer looks for it, and
+    the payload names ``final_reply`` as the turn's last assistant message, as Claude Code does;
+    None leaves the field out.
+    """
+    agent_state_dir = hook.active_marker.parent
+    commands_dir = agent_state_dir / "commands"
+    commands_dir.mkdir(parents=True, exist_ok=True)
+    streamer = commands_dir / _STREAM_TRANSCRIPT_PATH.name
+    streamer.write_text(_STREAM_TRANSCRIPT_PATH.read_text())
+    streamer.chmod(0o755)
+    for lib_name in ("mngr_log.sh", "mngr_transcript_lib.sh", "mngr_common_transcript_lib.sh"):
+        _install_shared_shell_lib(agent_state_dir, lib_name)
+    session_id = uuid4().hex
+    config_dir = tmp_path / "claude_config"
+    session_file = config_dir / "projects" / "project" / f"{session_id}.jsonl"
+    session_file.parent.mkdir(parents=True)
+    hook.transcript.rename(session_file)
+    (agent_state_dir / "claude_session_id_history").write_text(f"{session_id} startup\n")
+    hook_input = {**json.loads(hook.hook_input), "transcript_path": str(session_file)}
+    if final_reply is not None:
+        hook_input["last_assistant_message"] = final_reply
+    return hook.model_copy_update(
+        to_update(hook.field_ref().hook_input, json.dumps(hook_input)),
+        to_update(hook.field_ref().env, {**hook.env, "CLAUDE_CONFIG_DIR": str(config_dir)}),
+        to_update(hook.field_ref().transcript, session_file),
+    )
+
+
+def _with_env(hook: _StopHook, **overrides: str) -> _StopHook:
+    return hook.model_copy_update(to_update(hook.field_ref().env, {**hook.env, **overrides}))
+
+
+def _raw_transcript_of(hook: _StopHook) -> Path:
+    return hook.active_marker.parent / "logs" / "claude_transcript" / "events.jsonl"
+
+
+@pytest.mark.parametrize(
+    "records_before_the_final_reply",
+    [
+        pytest.param([_prompt("go")], id="first_turn"),
+        pytest.param([_prompt("go"), _reply("all done"), _prompt("go on")], id="earlier_turn_ended_on_the_same_reply"),
+    ],
+)
+def test_stop_hook_flushes_the_transcript_only_once_the_final_reply_has_reached_it(
+    tmp_path: Path, records_before_the_final_reply: list[dict[str, Any]]
+) -> None:
+    """Claude Code starts its stop hooks before the turn's last record is in the session file."""
+    final_reply = _reply("all done")
+    hook = _with_env(
+        _with_transcript_streamer(tmp_path, _prepare_stop_hook(tmp_path, records_before_the_final_reply), "all done"),
+        # The hook gives up on the reply no sooner than the test gives up on the hook
+        HOOK_FINAL_MESSAGE_MAX_WAIT=str(int(_HOOK_TIMEOUT_SECONDS)),
+    )
+    raw_transcript = _raw_transcript_of(hook)
+    with _started_stop_hook(hook, tmp_path) as process:
+        is_flushed_without_the_reply = poll_until(
+            raw_transcript.exists, timeout=_HOOK_HELD_SECONDS, poll_interval=0.01
+        )
+        is_marker_kept = hook.active_marker.exists()
+        with hook.transcript.open("a") as transcript:
+            transcript.write(json.dumps(final_reply) + "\n")
+        _wait_for_hook_to_succeed(process)
+
+    assert not is_flushed_without_the_reply
+    assert is_marker_kept
+    assert final_reply["uuid"] in raw_transcript.read_text()
+    _assert_marked_idle(hook)
+
+
+@pytest.mark.parametrize(
+    ("hook_event_name", "final_reply", "transcript_records"),
+    [
+        pytest.param(
+            "Stop",
+            "all done",
+            [_prompt("go"), _reply("all done"), _stop_hook_feedback()],
+            id="the_feedback_of_a_stop_hook_that_blocked",
+        ),
+        pytest.param(
+            "StopFailure",
+            "API Error: 529 Overloaded.",
+            [_prompt("hello"), *_queued_prompt_dequeued_ahead_of_api_error("next"), _prompt("next")],
+            id="the_next_turn_a_failed_turn_end_let_start",
+        ),
+    ],
+)
+def test_stop_hook_finds_a_final_reply_that_later_records_follow(
+    tmp_path: Path, hook_event_name: str, final_reply: str, transcript_records: list[dict[str, Any]]
+) -> None:
+    hook = _prepare_stop_hook(tmp_path, transcript_records, hook_event_name)
+    hook_input = json.dumps({**json.loads(hook.hook_input), "last_assistant_message": final_reply})
+
+    result = _run_prepared_stop_hook(hook, tmp_path, hook_input=hook_input)
+
+    assert result.returncode == 0, result.stderr
+    assert "the final reply did not reach the transcript" not in result.stderr
+
+
+def test_stop_hook_waits_its_whole_bound_before_the_flush_when_the_payload_names_no_final_reply(
+    tmp_path: Path,
+) -> None:
+    """Without the reply's text the hook cannot tell when the turn's last record has reached the session file."""
+    final_reply = _reply("all done")
+    hook = _with_env(
+        _with_transcript_streamer(tmp_path, _prepare_stop_hook(tmp_path, [_prompt("go")]), None),
+        # Leaves the test seconds to spare to write the reply once it has stopped watching the hook
+        HOOK_FINAL_MESSAGE_MAX_WAIT=str(int(_HOOK_HELD_SECONDS) + 2),
+    )
+    raw_transcript = _raw_transcript_of(hook)
+    with _started_stop_hook(hook, tmp_path) as process:
+        is_flushed_without_the_reply = poll_until(
+            raw_transcript.exists, timeout=_HOOK_HELD_SECONDS, poll_interval=0.01
+        )
+        with hook.transcript.open("a") as transcript:
+            transcript.write(json.dumps(final_reply) + "\n")
+        _wait_for_hook_to_succeed(process)
+
+    assert not is_flushed_without_the_reply
+    assert final_reply["uuid"] in raw_transcript.read_text()
+    _assert_marked_idle(hook)
+
+
+def _pauses_between_checks(tmp_path: Path, poll_schedule: str, final_message_max_wait_seconds: int) -> list[str]:
+    """The pauses, in seconds, of a hook that waits out its whole bound for a final reply that never comes."""
+    hook = _prepare_stop_hook(tmp_path, [_prompt("go")])
+    _install_shared_shell_lib(hook.active_marker.parent, "mngr_common_transcript_lib.sh")
+    hook = _with_env(
+        hook, HOOK_POLL_SCHEDULE=poll_schedule, HOOK_FINAL_MESSAGE_MAX_WAIT=str(final_message_max_wait_seconds)
+    )
+    hook_input = json.dumps({**json.loads(hook.hook_input), "last_assistant_message": "never written"})
+
+    result = _run_prepared_stop_hook(hook, tmp_path, hook_input=hook_input, is_traced=True)
+
+    assert result.returncode == 0, result.stderr
+    assert "the final reply did not reach the transcript" in result.stderr
+    wait_call = " mngr_common_transcript_poll_wait "
+    return [
+        line.lstrip("+").removeprefix(wait_call)
+        for line in result.stderr.splitlines()
+        if line.lstrip("+").startswith(wait_call)
+    ]
+
+
+def test_stop_hook_checks_less_and_less_often_the_longer_it_waits(tmp_path: Path) -> None:
+    # A bound counted in SECONDS can end a second early, as SECONDS ticks on the wall clock's whole seconds
+    pauses = _pauses_between_checks(tmp_path, poll_schedule="50:200 200:400 400", final_message_max_wait_seconds=3)
+
+    assert pauses[:6] == ["0.050"] * 4 + ["0.200"] * 2
+    assert len(pauses) > 6 and set(pauses[6:]) == {"0.400"}
+
+
+def test_stop_hook_never_pauses_past_the_second_its_wait_gives_up_at(tmp_path: Path) -> None:
+    pauses = _pauses_between_checks(tmp_path, poll_schedule="5000", final_message_max_wait_seconds=2)
+
+    assert pauses and set(pauses) <= {"1", "2"}
+    assert sum(int(pause) for pause in pauses) <= 2
+
+
+def test_stop_hook_stops_waiting_for_a_final_reply_that_never_reaches_the_transcript(tmp_path: Path) -> None:
+    hook = _with_env(
+        _with_transcript_streamer(tmp_path, _prepare_stop_hook(tmp_path, [_prompt("go")]), "never written"),
+        HOOK_FINAL_MESSAGE_MAX_WAIT="1",
+    )
+
+    result = _run_prepared_stop_hook(hook, tmp_path)
+
+    assert result.returncode == 0, result.stderr
+    assert "the final reply did not reach the transcript" in result.stderr
+    assert len(_raw_transcript_of(hook).read_text().splitlines()) == 1
+    _assert_marked_idle(hook)
+
+
+def test_stop_hook_flushes_the_transcript_again_when_a_signal_cuts_its_first_flush_short(tmp_path: Path) -> None:
+    """bash handles a signal as soon as the pass it is waiting on returns, which is before the converter's pass."""
+    hook = _prepare_stop_hook(tmp_path, [_prompt("go"), _reply("done")])
+    agent_state_dir = hook.active_marker.parent
+    _install_shared_shell_lib(agent_state_dir, "mngr_common_transcript_lib.sh")
+    commands_dir = agent_state_dir / "commands"
+    pass_log = tmp_path / "flush_passes"
+    release_file = tmp_path / "release"
+    streamer = commands_dir / "stream_transcript.sh"
+    streamer.write_text(f'echo stream >> "{pass_log}"\nuntil [ -e "{release_file}" ]; do sleep 0.05; done\n')
+    converter = commands_dir / "common_transcript.sh"
+    converter.write_text(f'echo convert >> "{pass_log}"\n')
+    streamer.chmod(0o755)
+    converter.chmod(0o755)
+    with _started_stop_hook(hook, tmp_path) as process:
+        is_first_pass_running = poll_until(pass_log.exists, timeout=_HOOK_TIMEOUT_SECONDS, poll_interval=0.01)
+        process.send_signal(signal.SIGTERM)
+        release_file.touch()
+        _wait_for_hook_to_succeed(process)
+
+    assert is_first_pass_running
+    assert pass_log.read_text().split() == ["stream", "stream", "convert"]
+    _assert_marked_idle(hook)
+
+
+def _make_fake_claude(tmp_path: Path) -> Path:
+    """Copy bash to a binary named ``claude``, the process name the hook knows its Claude process by."""
+    fake_claude = tmp_path / "bin" / "claude"
+    fake_claude.parent.mkdir()
+    bash = shutil.which("bash")
+    assert bash is not None
+    shutil.copy(bash, fake_claude)
+    return fake_claude
+
+
+def _start_fake_claude_with_another_process(
+    tmp_path: Path,
+    hook: _StopHook,
+    # The other process runs until this file exists
+    release_file: Path,
+    is_carrying_project_dir: bool,
+    # A process started ahead of the hook waits, with the hook, for a line on stdin
+    is_started_ahead_of_the_hook: bool,
+) -> subprocess.Popen[str]:
+    """Run the hook under a bash named ``claude`` that has one other child, as Claude has its other stop hooks."""
+    fake_claude = _make_fake_claude(tmp_path)
+    environment = "" if is_carrying_project_dir else "unset CLAUDE_PROJECT_DIR; "
+    other_pid_file = tmp_path / "other_pid"
+    script = (
+        f'( {environment}exec bash -c \'until [ -e "$0" ]; do sleep 0.05; done\' "{release_file}" ) &\n'
+        # Renamed into place, so the file a test waits for never exists without the pid in it
+        f'echo $! > "{other_pid_file}.tmp" && mv "{other_pid_file}.tmp" "{other_pid_file}"\n'
+        + ("read -r _\n" if is_started_ahead_of_the_hook else "")
+        + f'bash "{_WAIT_FOR_STOP_HOOK_PATH}"; exit $?'
+    )
+    return subprocess.Popen(
+        [str(fake_claude), "-c", script],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env={**hook.env, "HOOK_MAX_WAIT": str(int(_HOOK_TIMEOUT_SECONDS))},
+        cwd=tmp_path,
+    )
+
+
+def _seconds_since_process_started(pid: int) -> float:
+    """How long ago the kernel started a process, read as the hook reads it."""
+    start_ticks = int(Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].split()[19])
+    uptime_seconds = float(Path("/proc/uptime").read_text().split()[0])
+    return uptime_seconds - start_ticks / os.sysconf("SC_CLK_TCK")
+
+
+@_REQUIRES_PROC
+def test_stop_hook_keeps_the_agent_active_until_another_stop_hook_of_the_turn_end_exits(tmp_path: Path) -> None:
+    hook = _prepare_stop_hook(tmp_path, [_prompt("go"), _reply("done")])
+    release_file = tmp_path / "release"
+    with _start_fake_claude_with_another_process(
+        tmp_path, hook, release_file, is_carrying_project_dir=True, is_started_ahead_of_the_hook=False
+    ) as process:
+        _send_payload(process, hook)
+        is_marked_idle_early = poll_until(
+            lambda: not hook.active_marker.exists(), timeout=_HOOK_HELD_SECONDS, poll_interval=0.01
+        )
+        release_file.touch()
+        stdout = _wait_for_hook_to_succeed(process)
+
+    assert not is_marked_idle_early
+    assert "all other stop hooks have finished" in stdout
+    _assert_marked_idle(hook)
+
+
+@_REQUIRES_PROC
+@pytest.mark.parametrize(
+    ("is_carrying_project_dir", "is_started_ahead_of_the_hook"),
+    [
+        pytest.param(False, False, id="a_bash_tool_task"),
+        pytest.param(True, True, id="a_hook_left_running_by_an_earlier_event"),
+    ],
+)
+def test_stop_hook_does_not_wait_for_a_process_that_is_not_a_stop_hook_of_the_turn_end(
+    tmp_path: Path, is_carrying_project_dir: bool, is_started_ahead_of_the_hook: bool
+) -> None:
+    hook = _prepare_stop_hook(tmp_path, [_prompt("go"), _reply("done")])
+    release_file = tmp_path / "release"
+    other_pid_file = tmp_path / "other_pid"
+    with _start_fake_claude_with_another_process(
+        tmp_path, hook, release_file, is_carrying_project_dir, is_started_ahead_of_the_hook
+    ) as process:
+        try:
+            if is_started_ahead_of_the_hook:
+                # Claude starts the hooks of one event together; this one has been running for longer than they take
+                assert poll_until(other_pid_file.exists, timeout=_HOOK_TIMEOUT_SECONDS, poll_interval=0.01)
+                assert poll_until(
+                    lambda: _seconds_since_process_started(int(other_pid_file.read_text())) > 1.5,
+                    timeout=_HOOK_TIMEOUT_SECONDS,
+                )
+                assert process.stdin is not None
+                process.stdin.write("\n")
+            _send_payload(process, hook)
+            # The fake claude's own pipes stay open until its other child exits, so only the hook's exit is awaited
+            is_marked_idle = poll_until(hook.idle_since.exists, timeout=_HOOK_TIMEOUT_SECONDS, poll_interval=0.01)
+            is_other_process_still_running = Path(f"/proc/{int(other_pid_file.read_text())}").is_dir()
+        finally:
+            release_file.touch()
+        stdout = _wait_for_hook_to_succeed(process)
+
+    assert is_marked_idle
+    assert is_other_process_still_running
+    assert "no other stop hooks found" in stdout
+    _assert_marked_idle(hook)
+
+
+@_REQUIRES_PROC
 def test_stop_hook_clears_code_guardians_success_marker_when_the_shell_is_in_a_subfolder(tmp_path: Path) -> None:
     """code-guardian writes the marker at the project root, and Claude runs this hook wherever the agent last cd'd to.
 
@@ -235,11 +595,7 @@ def test_stop_hook_clears_code_guardians_success_marker_when_the_shell_is_in_a_s
     marker.write_text("deadbeef\n")
     subfolder = tmp_path / "libs" / "app"
     subfolder.mkdir(parents=True)
-    fake_claude = tmp_path / "bin" / "claude"
-    fake_claude.parent.mkdir()
-    bash = shutil.which("bash")
-    assert bash is not None
-    shutil.copy(bash, fake_claude)
+    fake_claude = _make_fake_claude(tmp_path)
     hook = _prepare_stop_hook(tmp_path, [_prompt("go"), _reply("done")])
 
     result = _run_prepared_stop_hook(hook, subfolder, claude_stand_in=fake_claude)
@@ -305,6 +661,21 @@ def test_stop_hook_marks_agent_idle_when_no_prompt_is_queued(
     tmp_path: Path, transcript_records: list[dict[str, Any]] | None
 ) -> None:
     _assert_marked_idle(_run_stop_hook_at_turn_end(tmp_path, transcript_records))
+
+
+def test_stop_hook_stamps_the_idle_time_in_utc_in_a_shell_that_keeps_another_zone(tmp_path: Path) -> None:
+    """Parsed here by the reader that consumes idle_since in production."""
+    hook = _with_env(_prepare_stop_hook(tmp_path, [_prompt("hello"), _reply("done")]), TZ="Asia/Tokyo")
+    started_at = datetime.now(timezone.utc)
+
+    result = _run_prepared_stop_hook(hook, tmp_path)
+
+    assert result.returncode == 0, result.stderr
+    (activity_event,) = [json.loads(line) for line in hook.activity_events.read_text().splitlines()]
+    for stamp in (hook.idle_since.read_text(), activity_event["timestamp"]):
+        stamped_at = parse_iso_timestamp(stamp)
+        assert stamped_at is not None
+        assert abs(stamped_at - started_at) <= _CLOCK_SLACK
 
 
 def test_stop_hook_leaves_agent_active_when_another_stop_hook_blocked_the_turn_end(tmp_path: Path) -> None:
@@ -385,28 +756,13 @@ def test_stop_hook_restores_the_marker_when_the_enqueue_lands_after_the_clear(tm
     hook = _prepare_stop_hook(
         tmp_path, [_prompt("hello")], requeue_recheck_delay_seconds=_SLOW_REQUEUE_RECHECK_DELAY_SECONDS
     )
-    with subprocess.Popen(
-        ["bash", str(_WAIT_FOR_STOP_HOOK_PATH)],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        env=hook.env,
-        cwd=tmp_path,
-    ) as process:
-        assert process.stdin is not None
-        process.stdin.write(hook.hook_input)
-        process.stdin.close()
-
+    with _started_stop_hook(hook, tmp_path) as process:
         # UserPromptSubmit touched the marker just before the clear removed it; the
         # prompt's enqueue record reaches the transcript only afterwards
         assert poll_until(lambda: not hook.active_marker.exists(), timeout=_HOOK_TIMEOUT_SECONDS, poll_interval=0.01)
         with hook.transcript.open("a") as transcript:
             transcript.write(json.dumps(_queue_operation("enqueue", "sent just before the clear")) + "\n")
-        process.wait(timeout=_HOOK_TIMEOUT_SECONDS)
-        assert process.stderr is not None
-        stderr = process.stderr.read()
-    assert process.returncode == 0, stderr
+        _wait_for_hook_to_succeed(process)
 
     _assert_left_active(hook)
     assert _turn_end_after(hook) is None
@@ -706,6 +1062,75 @@ def test_stop_failure_hook_records_a_failed_turn_end_named_by_the_payload_error(
     turn_end = _turn_end_after(hook)
     assert turn_end is not None
     assert (turn_end.kind, turn_end.native_type) == (TurnEndKind.FAILED, "model_not_found")
+
+
+def test_stop_failure_hook_takes_a_payload_error_of_several_lines_as_one_field(tmp_path: Path) -> None:
+    """The hook reads the payload's fields in one pass, ahead of the background tasks the payload lists."""
+    error = "overloaded: retry later\nrequest 42\n"
+    hook = _prepare_stop_hook(
+        tmp_path, [_prompt("hello"), _api_error(timestamp="2026-01-01T00:00:05.000Z")], hook_event_name="StopFailure"
+    )
+    hook_input = {**json.loads(hook.hook_input), "error": error}
+
+    result = _run_prepared_stop_hook(hook, tmp_path, hook_input=json.dumps(hook_input))
+
+    assert result.returncode == 0, result.stderr
+    _assert_marked_idle(hook)
+    turn_end_line = (hook.active_marker.parent / TURN_END_FILE_NAME).read_text()
+    assert turn_end_line.split(" ", 1)[1] == f"kind:FAILED native_type:{quote(error, safe='')}\n"
+    assert read_background_task_records_in(hook.record_dir) == ()
+    assert "the final reply did not reach the transcript" not in result.stderr
+
+
+def _find_bash_whose_printf_assigns_its_last_output_when_it_prints_nothing() -> str | None:
+    """Path of a bash whose ``printf -v`` assigns its previous output when ``%b`` prints nothing, or None."""
+    # macOS keeps its stock bash 3.2 at /bin/bash, whatever bash the PATH names first
+    for candidate in ("bash", "/bin/bash"):
+        resolved = shutil.which(candidate)
+        if resolved is None:
+            continue
+        probe = subprocess.run(
+            [resolved, "-c", "printf -v earlier '%b' earlier; printf -v probed '%b' ''; [ -n \"$probed\" ]"],
+            capture_output=True,
+            timeout=_HOOK_TIMEOUT_SECONDS,
+        )
+        if probe.returncode == 0:
+            return resolved
+    return None
+
+
+@pytest.mark.parametrize(
+    ("hook_event_name", "transcript_records", "expected_turn_end_kind"),
+    [
+        pytest.param("Stop", None, TurnEndKind.COMPLETED, id="no_transcript_path"),
+        pytest.param(
+            "StopFailure",
+            [_prompt("hello"), _api_error(timestamp="2026-01-01T00:00:05.000Z")],
+            TurnEndKind.FAILED,
+            id="no_error_and_no_final_reply",
+        ),
+    ],
+)
+def test_stop_hook_reads_a_field_its_payload_lacks_as_empty_under_a_bash_whose_printf_reuses_its_last_output(
+    tmp_path: Path,
+    hook_event_name: str,
+    transcript_records: list[dict[str, Any]] | None,
+    expected_turn_end_kind: TurnEndKind,
+) -> None:
+    """Such a bash unsets the first field's variable, and gives a later one the text of the field before it."""
+    bash_path = _find_bash_whose_printf_assigns_its_last_output_when_it_prints_nothing()
+    if bash_path is None:
+        pytest.skip("every bash found here assigns the empty string when printf -v prints nothing")
+    hook = _prepare_stop_hook(tmp_path, transcript_records, hook_event_name)
+
+    result = _run_prepared_stop_hook(hook, tmp_path, bash_path=bash_path)
+
+    assert result.returncode == 0, result.stderr
+    _assert_marked_idle(hook)
+    turn_end = _turn_end_after(hook)
+    assert turn_end is not None
+    assert (turn_end.kind, turn_end.native_type) == (expected_turn_end_kind, "")
+    assert "the final reply did not reach the transcript" not in result.stderr
 
 
 @pytest.mark.parametrize(

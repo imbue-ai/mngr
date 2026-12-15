@@ -1,6 +1,14 @@
 #!/usr/bin/env bash
 # Writes, clears and checks background task records under $MNGR_AGENT_STATE_DIR/background_tasks/, and writes $MNGR_AGENT_STATE_DIR/turn_end.
 
+# Set _mngr_background_task_now to the current time in epoch seconds. bash 5 reads the clock itself; any other shell starts date.
+_mngr_background_task_read_clock() {
+    case "${BASH_VERSION:-}" in
+        [5-9].* | [1-9][0-9].*) printf -v _mngr_background_task_now '%(%s)T' -1 ;;
+        *) _mngr_background_task_now=$(date +%s) ;;
+    esac
+}
+
 # Reduce a record name to the characters [A-Za-z0-9_.-].
 _mngr_background_task_file_name() {
     printf '%s' "$1" | tr -c 'A-Za-z0-9_.-' '_'
@@ -10,7 +18,8 @@ _mngr_background_task_file_name() {
 mngr_turn_end_write() {
     local kind="${1:-}" native_type="${2:-}" line staging_path
     [ -n "${MNGR_AGENT_STATE_DIR:-}" ] && [ -n "$kind" ] || return 0
-    line="ended:$(date +%s) kind:$(_mngr_background_task_encode "$kind")"
+    _mngr_background_task_read_clock
+    line="ended:$_mngr_background_task_now kind:$(_mngr_background_task_encode "$kind")"
     native_type=$(_mngr_background_task_encode "$native_type") || native_type=""
     [ -z "$native_type" ] || line="$line native_type:$native_type"
     staging_path="$MNGR_AGENT_STATE_DIR/.turn_end.$$.tmp"
@@ -58,7 +67,8 @@ mngr_background_task_write() {
         '' | .*) return 0 ;;
     esac
     mkdir -p "$record_dir" 2>/dev/null || return 0
-    line="seen:$(date +%s)"
+    _mngr_background_task_read_clock
+    line="seen:$_mngr_background_task_now"
     kind=$(_mngr_background_task_encode "$kind") || kind=""
     [ -z "$kind" ] || line="$line kind:$kind"
     native_type=$(_mngr_background_task_encode "$native_type") || native_type=""
@@ -91,7 +101,8 @@ mngr_background_task_any_recent() {
     case "$window" in
         '' | *[!0-9]* | 0*) window=86400 ;;
     esac
-    now=$(date +%s)
+    _mngr_background_task_read_clock
+    now=$_mngr_background_task_now
     for mngr_task_record in "$record_dir"/*; do
         [ -f "$mngr_task_record" ] || continue
         # The verdict travels in a variable because awk's `exit` runs END, whose own exit status would replace it.

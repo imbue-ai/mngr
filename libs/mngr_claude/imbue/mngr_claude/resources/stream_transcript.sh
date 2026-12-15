@@ -22,6 +22,13 @@
 # shared convert lock is held, so both the emit (read offset, append, write
 # offset) and the reconciliation that reads the pair run under it.
 #
+# Reconciling reads the whole output file and every session file, so it is
+# skipped while the stored offsets are known to agree with the output: each
+# emit, once its offset is saved, records the output file's size, and an output
+# file still that size has had nothing appended that an offset does not cover.
+# A crash between an append and that record leaves the sizes apart, and the
+# next instance to start reconciles.
+#
 # Each pass also clears the 'active' marker a terminal interrupt strands
 # (see "Interrupt-stranded marker heal" below).
 #
@@ -44,6 +51,11 @@ OFFSET_DIR="$MNGR_AGENT_STATE_DIR/plugin/claude/.transcript_offsets"
 POLL_INTERVAL=1
 # Marked at the start of each daemon pass; see mngr_common_transcript_changed_since.
 PASS_STAMP_FILE="$OFFSET_DIR/.daemon_pass_stamp"
+# Holds the size of the output file as of the last emit whose offset was saved.
+COMMITTED_OUTPUT_SIZE_FILE="$OFFSET_DIR/.committed_output_size"
+# One empty file per session whose offset has not been reconciled since the
+# output file was last found uncommitted, because it had no file then.
+UNRECONCILED_SESSION_DIR="$OFFSET_DIR/.unreconciled_sessions"
 CLAUDE_PROJECTS_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects"
 # One file per session whose file a search of the whole projects tree missed,
 # holding "<epoch the next search is due> <seconds the last miss deferred it>".
@@ -52,8 +64,13 @@ SESSION_SEARCH_BACKOFF_DIR="$OFFSET_DIR/.session_search_backoff"
 SESSION_SEARCH_FIRST_DELAY_SECONDS=5
 SESSION_SEARCH_MAX_DELAY_SECONDS=60
 
-mkdir -p "$(dirname "$OUTPUT_FILE")" "$OFFSET_DIR" "$SESSION_SEARCH_BACKOFF_DIR"
-touch "$OUTPUT_FILE"
+# A --single-pass flush runs at the end of every turn, when all of this exists.
+if [ ! -d "${OUTPUT_FILE%/*}" ] || [ ! -d "$SESSION_SEARCH_BACKOFF_DIR" ]; then
+    mkdir -p "${OUTPUT_FILE%/*}" "$OFFSET_DIR" "$SESSION_SEARCH_BACKOFF_DIR"
+fi
+if [ ! -e "$OUTPUT_FILE" ]; then
+    touch "$OUTPUT_FILE"
+fi
 
 # Configure and source the shared logging library
 _MNGR_LOG_TYPE="stream_transcript"
@@ -216,12 +233,43 @@ _refresh_line_counts() {
     done <<< "$counts_output"
 }
 
-_load_stored_offset() {
-    if [ -f "$OFFSET_DIR/$1" ]; then
-        cat "$OFFSET_DIR/$1"
+# Set _SESSION_LINES to a session file's line count: the one the last
+# _refresh_line_counts captured, or a direct count for a session resolved after
+# it ran.
+_load_session_line_count() {
+    if [ -n "${_LINES_BY_SID[$1]+exists}" ]; then
+        _SESSION_LINES="${_LINES_BY_SID[$1]}"
     else
-        echo 0
+        _SESSION_LINES=$(_line_count "${_FILE_BY_SID[$1]}")
     fi
+}
+
+# Set _STORED_OFFSET to the offset saved for a session, 0 when there is none.
+_load_stored_offset() {
+    _STORED_OFFSET=""
+    if [ -f "$OFFSET_DIR/$1" ]; then
+        read -r _STORED_OFFSET < "$OFFSET_DIR/$1" || true
+    fi
+    _STORED_OFFSET="${_STORED_OFFSET:-0}"
+}
+
+_output_size() {
+    local size
+    size=$(wc -c < "$OUTPUT_FILE")
+    printf '%s' "${size//[[:space:]]/}"
+}
+
+# Whether the output file is the size the last emit to save its offset left it,
+# so every stored offset covers what the file holds. Call with the lock held.
+_is_output_committed() {
+    local committed_size=""
+    [ -f "$COMMITTED_OUTPUT_SIZE_FILE" ] || return 1
+    read -r committed_size < "$COMMITTED_OUTPUT_SIZE_FILE" || true
+    [ -n "$committed_size" ] && [ "$committed_size" = "$(_output_size)" ]
+}
+
+_mark_output_committed() {
+    _output_size > "$COMMITTED_OUTPUT_SIZE_FILE"
 }
 
 _save_offset() {
@@ -252,6 +300,18 @@ _try_resolve_file() {
 # come from mngr_transcript_lib.sh. The shared helpers operate on the
 # global _MNGR_TRANSCRIPT_ID_SET, populated by mngr_transcript_build_id_set.
 
+# Whether a committed output file leaves a session's offset in doubt: no offset
+# was ever saved for it (its file may open with lines another session already
+# streamed), a startup that could not find its file left it unreconciled, or
+# its file is now shorter than the offset.
+_is_offset_unverified() {
+    local sid="$1"
+    [ -f "$OFFSET_DIR/$sid" ] || return 0
+    [ ! -e "$UNRECONCILED_SESSION_DIR/$sid" ] || return 0
+    _load_session_line_count "$sid"
+    [ "${_OFFSET_BY_SID[$sid]}" -gt "$_SESSION_LINES" ]
+}
+
 # Reconcile the stored offsets of the given sessions against the output file.
 #
 # Runs under the convert lock: reading the output file and the offsets unlocked
@@ -259,30 +319,63 @@ _try_resolve_file() {
 # pair rewinds the offset onto lines the other instance already streamed.
 # Unresolved sessions are skipped, so their stored offset stands until the cycle
 # that resolves them.
+#
+# While the output file is committed (see _is_output_committed) only the
+# sessions whose offset it does not vouch for are reconciled (see
+# _is_offset_unverified). Otherwise the given sessions all are, and a call given
+# every tracked session (startup) commits the output again, leaving a mark for
+# each session it could not resolve so that session is still reconciled whenever
+# its file appears.
 _reconcile_offsets_locked() {
     if ! mngr_common_transcript_acquire_lock; then
         log_warn "Could not acquire transcript lock to reconcile offsets; keeping stored offsets"
         return
     fi
 
-    mngr_transcript_build_id_set "$OUTPUT_FILE" "uuid"
-
-    local sid stored reconciled
+    local sid stored reconciled is_committed=false
+    local -a sessions_to_reconcile=()
+    if _is_output_committed; then
+        is_committed=true
+    fi
     for sid in "$@"; do
         if [ -z "${_FILE_BY_SID[$sid]:-}" ]; then
             continue
         fi
-        stored="${_OFFSET_BY_SID[$sid]}"
-        reconciled=$(mngr_transcript_reconcile_offset "${_FILE_BY_SID[$sid]}" "uuid")
-        _OFFSET_BY_SID[$sid]=$reconciled
-        if [ "$reconciled" != "$stored" ]; then
-            log_info "Reconciled offset for $sid: $stored -> $reconciled"
-            _save_offset "$sid" "$reconciled"
+        if [ "$is_committed" = false ] || _is_offset_unverified "$sid"; then
+            sessions_to_reconcile+=("$sid")
         fi
     done
 
-    # Free the UUID set -- not needed until next reconciliation
-    _MNGR_TRANSCRIPT_ID_SET=()
+    if [ "${#sessions_to_reconcile[@]}" -gt 0 ]; then
+        mngr_transcript_build_id_set "$OUTPUT_FILE" "uuid"
+
+        for sid in "${sessions_to_reconcile[@]}"; do
+            stored="${_OFFSET_BY_SID[$sid]}"
+            reconciled=$(mngr_transcript_reconcile_offset "${_FILE_BY_SID[$sid]}" "uuid")
+            _OFFSET_BY_SID[$sid]=$reconciled
+            if [ "$reconciled" != "$stored" ]; then
+                log_info "Reconciled offset for $sid: $stored -> $reconciled"
+            fi
+            # Saved even when unchanged, so a session with no lines yet is not taken for one never streamed
+            _save_offset "$sid" "$reconciled"
+            if [ -e "$UNRECONCILED_SESSION_DIR/$sid" ]; then
+                rm -f "$UNRECONCILED_SESSION_DIR/$sid"
+            fi
+        done
+
+        # Free the UUID set -- not needed until next reconciliation
+        _MNGR_TRANSCRIPT_ID_SET=()
+    fi
+
+    if [ "$is_committed" = false ] && [ "$#" -eq "${#_FILE_BY_SID[@]}" ]; then
+        for sid in "${!_FILE_BY_SID[@]}"; do
+            if [ -z "${_FILE_BY_SID[$sid]}" ]; then
+                mkdir -p "$UNRECONCILED_SESSION_DIR"
+                : > "$UNRECONCILED_SESSION_DIR/$sid"
+            fi
+        done
+        _mark_output_committed
+    fi
 
     mngr_common_transcript_release_lock
 }
@@ -291,8 +384,8 @@ _reconcile_offsets_locked() {
 
 # Check a session file for new lines and append them to the output.
 # The shared mngr_transcript_emit_lines_range uses sed with a bounded range
-# to avoid a TOCTOU race: the line count is captured at time T1 (by this
-# cycle's _refresh_line_counts, or directly when running outside a cycle), and
+# to avoid a TOCTOU race: the line count is captured at time T1 (by the last
+# _refresh_line_counts, or directly for a session resolved after it ran), and
 # sed reads exactly lines offset+1..file_lines. If Claude appends more
 # lines between T1 and the sed read, those extra lines are NOT emitted
 # (they'll be picked up on the next poll cycle), and the saved offset
@@ -301,15 +394,9 @@ _emit_new_lines() {
     local sid="$1"
     local session_file="${_FILE_BY_SID[$sid]}"
 
-    # Use the count captured for this cycle when there is one; fall back to a
-    # direct count for callers outside a poll cycle (the startup backlog pass)
-    # and for sessions discovered after the cycle's counts were taken.
     local file_lines
-    if [ -n "${_LINES_BY_SID[$sid]+exists}" ]; then
-        file_lines="${_LINES_BY_SID[$sid]}"
-    else
-        file_lines=$(_line_count "$session_file")
-    fi
+    _load_session_line_count "$sid"
+    file_lines=$_SESSION_LINES
 
     if [ "$file_lines" -le "${_OFFSET_BY_SID[$sid]}" ]; then
         return
@@ -325,12 +412,19 @@ _emit_new_lines() {
     # offset since this process last looked, and the in-memory value would
     # re-emit every line that instance streamed.
     local offset
-    offset=$(_load_stored_offset "$sid")
+    _load_stored_offset "$sid"
+    offset=$_STORED_OFFSET
     _OFFSET_BY_SID[$sid]=$offset
 
     if [ "$file_lines" -le "$offset" ]; then
         mngr_common_transcript_release_lock
         return
+    fi
+
+    # An output file that was not committed before this append is not made so by it
+    local was_output_committed=false
+    if _is_output_committed; then
+        was_output_committed=true
     fi
 
     local start=$((offset + 1))
@@ -339,6 +433,9 @@ _emit_new_lines() {
     local new_count=$((file_lines - offset))
     _OFFSET_BY_SID[$sid]=$file_lines
     _save_offset "$sid" "$file_lines"
+    if [ "$was_output_committed" = true ]; then
+        _mark_output_committed
+    fi
 
     mngr_common_transcript_release_lock
 
@@ -368,15 +465,17 @@ _check_for_new_sessions() {
 # Initialization
 
 _initialize() {
-    # Load all known sessions from history
+    # Load all known sessions from history. The lines are counted as they are
+    # read: like wc, the loop passes over an unterminated last line.
     if [ -f "$SESSION_HISTORY" ]; then
         while read -r sid _rest; do
+            _KNOWN_HISTORY_LINES=$((_KNOWN_HISTORY_LINES + 1))
             if [ -n "$sid" ]; then
                 _FILE_BY_SID[$sid]=""
-                _OFFSET_BY_SID[$sid]=$(_load_stored_offset "$sid")
+                _load_stored_offset "$sid"
+                _OFFSET_BY_SID[$sid]=$_STORED_OFFSET
             fi
         done < "$SESSION_HISTORY"
-        _KNOWN_HISTORY_LINES=$(_line_count "$SESSION_HISTORY")
     fi
 
     log_info "Loaded ${#_FILE_BY_SID[@]} session(s) from history"
@@ -388,6 +487,8 @@ _initialize() {
     done
 
     if [ "${#_FILE_BY_SID[@]}" -gt 0 ]; then
+        # One wc counts every session file, for the offset checks and the backlog emit that follow
+        _refresh_line_counts
         _reconcile_offsets_locked "${!_FILE_BY_SID[@]}"
     fi
 }
@@ -489,8 +590,8 @@ _heal_interrupt_stranded_marker() {
     # sid must already be tracked (the same hook maintains the sid marker and
     # the history this script tracks), so an unknown sid is skipped rather than
     # force-resolved -- _try_resolve_file would register it without an offset.
-    local sid
-    sid=$(cat "$MNGR_AGENT_STATE_DIR/claude_session_id" 2>/dev/null) || return 0
+    local sid=""
+    read -r sid 2>/dev/null < "$MNGR_AGENT_STATE_DIR/claude_session_id" || true
     # An empty key is a fatal "bad array subscript" under set -u.
     if [ -z "$sid" ]; then
         return 0

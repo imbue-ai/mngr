@@ -28,8 +28,11 @@ set -euo pipefail
 
 # Directory this script was installed into; the converter module is installed
 # alongside it (in the agent's commands/ dir in production, in resources/ under
-# test), so resolve it relative to ourselves.
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# test), so resolve it relative to ourselves. Resolved without starting a
+# process: a --single-pass flush runs at the end of every turn.
+SCRIPT_PATH="${BASH_SOURCE[0]}"
+[[ "$SCRIPT_PATH" == /* ]] || SCRIPT_PATH="$PWD/$SCRIPT_PATH"
+SCRIPT_DIR="${SCRIPT_PATH%/*}"
 
 AGENT_DATA_DIR="${MNGR_AGENT_STATE_DIR:?MNGR_AGENT_STATE_DIR must be set}"
 INPUT_FILE="$AGENT_DATA_DIR/logs/claude_transcript/events.jsonl"
@@ -139,7 +142,9 @@ main() {
         is_single_pass=true
     fi
 
-    mkdir -p "$(dirname "$OUTPUT_FILE")"
+    if [ ! -d "${OUTPUT_FILE%/*}" ]; then
+        mkdir -p "${OUTPUT_FILE%/*}"
+    fi
 
     log_info "Common transcript converter started"
     log_info "  Agent data dir: $AGENT_DATA_DIR"

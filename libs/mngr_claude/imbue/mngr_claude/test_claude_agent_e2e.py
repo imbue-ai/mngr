@@ -249,7 +249,7 @@ def test_claude_transcript_record_contract(tmp_path: Path) -> None:
             session_file,
             is_stop_hook_summary,
             failure=f"no system/stop_hook_summary record after a completed turn {drift}; "
-            "consumers: wait_for_stop_hook.sh queued-prompt check, wait_for_stop_hook.sh has_blocked_stop_hook",
+            "consumer: wait_for_stop_hook.sh read_turn_continuation, in both its queued-prompt and blocked-turn checks",
         )
 
         # An unknown slash command lands as
@@ -331,7 +331,7 @@ def test_claude_stop_hook_block_keeps_agent_running_through_its_continuation(tmp
             session_file,
             _is_stop_hook_feedback,
             failure=f"the blocked turn end wrote no isMeta user record whose string content starts with "
-            f"{_STOP_HOOK_FEEDBACK_PREFIX!r} {drift}; consumer: wait_for_stop_hook.sh has_blocked_stop_hook",
+            f"{_STOP_HOOK_FEEDBACK_PREFIX!r} {drift}; consumer: wait_for_stop_hook.sh read_turn_continuation",
         )
 
         def is_feedback_followed_by_stop_hook_summary() -> bool:
@@ -342,7 +342,7 @@ def test_claude_stop_hook_block_keeps_agent_running_through_its_continuation(tmp
             is_feedback_followed_by_stop_hook_summary, timeout=SESSION_RECORD_TIMEOUT_SECONDS, poll_interval=1.0
         ), (
             f"no stop_hook_summary follows the block's feedback record {drift}; "
-            "consumer: wait_for_stop_hook.sh has_blocked_stop_hook, which reads the later summary as the turn end"
+            "consumer: wait_for_stop_hook.sh read_turn_continuation, which reads the later summary as the turn end"
         )
         records = read_session_records(session_file)
         block_summary_index = next(
@@ -358,7 +358,7 @@ def test_claude_stop_hook_block_keeps_agent_running_through_its_continuation(tmp
         )
         assert is_running_as_continuation_starts and profile.is_reporting_running(ctx.host_dir), (
             "the agent reported WAITING while the continuation of a blocked turn end was running; "
-            "consumer: wait_for_stop_hook.sh has_blocked_stop_hook"
+            "consumer: wait_for_stop_hook.sh read_turn_continuation"
         )
         continuation_release.touch()
         wait_for_agent_to_stop_running(
@@ -366,7 +366,7 @@ def test_claude_stop_hook_block_keeps_agent_running_through_its_continuation(tmp
             ctx,
             timeout=TURN_PROGRESS_TIMEOUT_SECONDS,
             failure="the agent still reports RUNNING after the continuation ended, so the unblocked turn end read as "
-            "blocked; consumer: wait_for_stop_hook.sh has_blocked_stop_hook",
+            "blocked; consumer: wait_for_stop_hook.sh read_turn_continuation",
         )
 
 
