@@ -137,6 +137,9 @@ _STOP_TIMEOUT_SECONDS: Final[float] = 10.0
 # Sentinel returncode used when a call is terminated for exceeding its timeout.
 _TIMEOUT_RETURNCODE: Final[int] = -1
 
+# Stderr of the failed result a call gets once :meth:`MngrCaller.stop` has run.
+_STOPPED_CALLER_STDERR: Final[str] = "mngr caller stopped: the backend is shutting down"
+
 _LOGURU_HANDLER_EMIT_FRAME: Final[str] = "loguru._handler.Handler.emit"
 
 
@@ -146,6 +149,14 @@ class MngrCallerNotInitializedError(MindError, RuntimeError):
     The caller has no owned concurrency group: one must be supplied from the
     outside via :meth:`MngrCaller.initialize` (done once at startup) before any
     call can spawn a warm process.
+    """
+
+
+class _MngrCallerStoppedError(MindError, RuntimeError):
+    """Raised inside :class:`MngrCaller` when a warm process is needed after :meth:`MngrCaller.stop`.
+
+    :meth:`MngrCaller.call` turns it into a failed :class:`MngrCallResult`, so it
+    never reaches a caller of ``call``.
     """
 
 
@@ -464,8 +475,10 @@ class MngrCaller(MutableModel):
     :func:`get_default_mngr_caller` to obtain the shared instance.
 
     :meth:`initialize` must be called (with an externally-owned concurrency
-    group) once at startup before any :meth:`call`; a call on an uninitialized
-    caller raises :class:`MngrCallerNotInitializedError`.
+    group) once at startup before any :meth:`call`; a call on a caller that was
+    never initialized raises :class:`MngrCallerNotInitializedError`. A call after
+    :meth:`stop` (shutdown teardown, which can overlap a request still in
+    flight) instead returns a failed :class:`MngrCallResult`.
     """
 
     default_timeout_seconds: float = Field(
@@ -479,6 +492,7 @@ class MngrCaller(MutableModel):
     _warm_process: _WarmMngrProcess | None = PrivateAttr(default=None)
     _lock: threading.Lock = PrivateAttr(default_factory=threading.Lock)
     _is_initialized: bool = PrivateAttr(default=False)
+    _is_stopped: bool = PrivateAttr(default=False)
 
     model_config = {"arbitrary_types_allowed": True, "frozen": False, "extra": "forbid"}
 
@@ -497,6 +511,7 @@ class MngrCaller(MutableModel):
             if self._is_initialized:
                 return
             self._is_initialized = True
+            self._is_stopped = False
             self._concurrency_group = concurrency_group
         concurrency_group.start_new_thread(
             self._ensure_warm_process_exists,
@@ -512,9 +527,12 @@ class MngrCaller(MutableModel):
 
         Raises :class:`MngrCallerNotInitializedError` when :meth:`initialize` has
         not been called: the caller never creates its own group, so calls are
-        refused until one is supplied from the outside.
+        refused until one is supplied from the outside. Raises
+        :class:`_MngrCallerStoppedError` once :meth:`stop` has run.
         """
         with self._lock:
+            if self._is_stopped:
+                raise _MngrCallerStoppedError("MngrCaller was stopped")
             if self._concurrency_group is None:
                 raise MngrCallerNotInitializedError(
                     "MngrCaller.call() requires initialize(concurrency_group) to be called first"
@@ -595,7 +613,14 @@ class MngrCaller(MutableModel):
             self._warm_process = None
         if claimed_process is None:
             claimed_process = self._spawn_warm_process()
-        self._store_or_terminate_warm_process(self._spawn_warm_process())
+        try:
+            replacement_process = self._spawn_warm_process()
+        except _MngrCallerStoppedError:
+            # ``stop`` ran between the claim and the replacement spawn; the call will
+            # not use the claimed process, so nothing else would terminate it.
+            claimed_process.terminate(is_after_call_timeout=False)
+            raise
+        self._store_or_terminate_warm_process(replacement_process)
         return claimed_process
 
     def call(
@@ -614,7 +639,8 @@ class MngrCaller(MutableModel):
         the CLI (used by callers whose config resolution must not depend on the
         Imbue Studio backend's cwd). On timeout the warm process is terminated and a
         result with ``is_timed_out=True`` and a non-zero ``returncode`` is
-        returned.
+        returned. After :meth:`stop` no process is spawned and a failed result
+        is returned.
 
         Only the branch below that hands back what the CLI printed sets
         ``is_mngr_output``; the ones that write their own stderr because no
@@ -632,7 +658,12 @@ class MngrCaller(MutableModel):
                 profiling: _WarmRequestProfiling | None = (render_traceparent(span.context), time.perf_counter_ns())
             else:
                 profiling = None
-            warm_process = self._claim_warm_process()
+            try:
+                warm_process = self._claim_warm_process()
+            except _MngrCallerStoppedError:
+                logger.debug("Refused mngr {} because the mngr caller was stopped", " ".join(_command_tokens(argv)))
+                span.add_args(is_caller_stopped=True)
+                return MngrCallResult(returncode=1, stderr=_STOPPED_CALLER_STDERR)
             connection = warm_process.connection
             request: _WarmRequest = (tuple(argv), dict(env_overrides or {}), cwd, profiling)
             # Always reap the claimed warm process (normally it exits on its own after
@@ -664,19 +695,22 @@ class MngrCaller(MutableModel):
                 warm_process.terminate(is_after_call_timeout=is_timed_out)
 
     def stop(self) -> None:
-        """Terminate the idle warm process and reset to the uninitialized state.
+        """Terminate the idle warm process and refuse further calls until :meth:`initialize`.
 
         Safe to call when nothing was started. The concurrency group is owned by
         the caller of :meth:`initialize`, so this only terminates the idle warm
         process (the group's own teardown reaps anything still tracked) and
-        clears the recorded group, so a later :meth:`call` again requires
-        :meth:`initialize`.
+        clears the recorded group. It runs during shutdown while requests may
+        still be in flight, so a later :meth:`call` returns a failed result
+        rather than raising :class:`MngrCallerNotInitializedError`, until
+        :meth:`initialize` is called again.
         """
         with self._lock:
             idle_process = self._warm_process
             self._warm_process = None
             self._concurrency_group = None
             self._is_initialized = False
+            self._is_stopped = True
         if idle_process is not None:
             idle_process.terminate(is_after_call_timeout=False)
 

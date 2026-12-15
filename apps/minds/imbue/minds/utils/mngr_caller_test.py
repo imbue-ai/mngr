@@ -14,6 +14,7 @@ from uuid import uuid4
 import click
 import pytest
 from loguru import logger
+from pydantic import PrivateAttr
 
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
 from imbue.concurrency_group.local_process import RunningProcess
@@ -26,6 +27,7 @@ from imbue.minds.desktop_client.testing import trace_spans_named
 from imbue.minds.utils.mngr_caller import MngrCallResult
 from imbue.minds.utils.mngr_caller import MngrCaller
 from imbue.minds.utils.mngr_caller import MngrCallerNotInitializedError
+from imbue.minds.utils.mngr_caller import _STOPPED_CALLER_STDERR
 from imbue.minds.utils.mngr_caller import _WarmMngrProcess
 from imbue.minds.utils.mngr_caller import _WarmProcessStartup
 from imbue.minds.utils.mngr_caller import _WarmRequest
@@ -78,6 +80,66 @@ def test_call_before_initialize_raises() -> None:
     caller = MngrCaller()
     with pytest.raises(MngrCallerNotInitializedError):
         caller.call(["--version"], timeout=1.0)
+
+
+@pytest.mark.timeout(60)
+def test_call_after_stop_returns_failed_result(mngr_caller: MngrCaller) -> None:
+    """A call after ``stop`` fails like any other mngr failure instead of raising.
+
+    Shutdown teardown stops the shared caller while HTTP requests may still be in
+    flight, so a request's next call must get a failed result its handler already
+    deals with, not an "uninitialized" programmer error. No warm process is spawned.
+    """
+    mngr_caller.stop()
+    result = mngr_caller.call(["--version"], timeout=1.0)
+    assert result.returncode == 1
+    assert result.stderr == _STOPPED_CALLER_STDERR
+    assert result.is_mngr_output is False
+    assert result.is_timed_out is False
+    assert mngr_caller._warm_process is None
+
+
+class _StopBeforeReplacementSpawnCaller(MngrCaller):
+    """A caller that runs ``stop`` at the start of its next spawn once armed, as a shutdown racing a call would."""
+
+    _is_armed: bool = PrivateAttr(default=False)
+
+    def arm(self) -> None:
+        self._is_armed = True
+
+    def _spawn_warm_process(self) -> _WarmMngrProcess:
+        if self._is_armed:
+            self._is_armed = False
+            self.stop()
+        return super()._spawn_warm_process()
+
+
+@pytest.mark.timeout(60)
+def test_stop_between_claim_and_replacement_spawn_terminates_claimed_process() -> None:
+    """A ``stop`` landing after a call claimed the idle process fails the call and terminates that process.
+
+    The call does not use the claimed process once its replacement spawn is
+    refused, so nothing else would terminate it.
+    """
+    caller = _StopBeforeReplacementSpawnCaller()
+    with ConcurrencyGroup(name="test-mngr-caller-stop-race") as concurrency_group:
+        caller.initialize(concurrency_group)
+        try:
+            wait_for(
+                lambda: caller._warm_process is not None,
+                timeout=30.0,
+                poll_interval=0.05,
+                error_message="pre-warmed mngr process was never stored as the idle process",
+            )
+            idle_process = caller._warm_process
+            assert idle_process is not None
+            caller.arm()
+            result = caller.call(["--version"], timeout=1.0)
+            assert result.returncode == 1
+            assert result.stderr == _STOPPED_CALLER_STDERR
+            assert idle_process.running_process.is_finished()
+        finally:
+            caller.stop()
 
 
 def test_coerce_exit_code_none_is_success() -> None:
