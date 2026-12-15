@@ -2,7 +2,7 @@
 // the state feed, wire the Electron bridge, and mount the router.
 
 import m from "mithril";
-import "@fontsource/besley/500.css";
+import "./fonts.css";
 import "./style.css";
 import { registerAppContext } from "./app-context";
 import { electronBridge, isBrowserSwitcherChord } from "./electron-bridge";

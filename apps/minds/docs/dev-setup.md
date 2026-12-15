@@ -84,6 +84,24 @@ launches Electron. The Linux launcher and the internal `just minds-start`
 recipes end in this same script. You create your first agent in the app's
 window, which opens already signed in.
 
+## Brand fonts
+
+Imbue Studio's pages are set in Imbue's brand fonts: ABC Diatype, ABC Diatype
+Mono, ABC Diatype Semi-Mono, and Caslon Ionic for the first run's headline. They are licensed, so no
+font file is checked in. Building the front end (`pnpm run build`, `build:web`
+and `dev` in `apps/minds/frontend`) first runs `scripts/fetch-fonts.mjs`, which
+downloads the files it lacks from `https://imbue.com/fonts/` into `src/fonts/`,
+checks each against a pinned sha256, and writes their `@font-face` rules to
+`src/fonts.css`; both are gitignored. A file already there is not fetched
+again, so only a checkout's first build needs imbue.com.
+
+A build fails when a font cannot be fetched, so a packaged app and a deployed
+web build never ship in the wrong type. With `STUDIO_FONTS_OPTIONAL=1` the
+build warns instead and the pages fall back to the system's fonts. A launch
+from source sets it (`pnpm start`'s `build:ui`, so `just minds-start` and the
+Linux launcher too). The table of faces and their hashes is
+`scripts/brand-fonts.mjs`.
+
 ## Profiling a session
 
 Imbue Studio has an opt-in profiling mode that records a session as one trace

@@ -41,7 +41,7 @@ export function firstRunWelcome(attrs: FirstRunWelcomeAttrs): m.Children {
     [
       m(
         "h1",
-        { key: "heading", id: "creating-welcome", class: "first-run-headline text-center text-[40px]" },
+        { key: "heading", id: "creating-welcome", class: "first-run-title text-center" },
         attrs.heading,
       ),
       // One height for whatever stands here (progress, opening, ready), so the heading above it never moves
@@ -53,14 +53,15 @@ export function firstRunWelcome(attrs: FirstRunWelcomeAttrs): m.Children {
 }
 
 /** The thin bar under its line, as wide as the line (an empty `line` draws the bar alone, at its least width),
- * while something is still being readied, with anything more under them. */
+ * while something is still being readied, with anything more under them. The line stands close under the heading
+ * and the bar 48px under whichever is above it, the space the workspace's provider page keeps over its tiles. */
 export function settingUpStatus(line: string, percent: number, extra: m.Children[] = []): m.Children {
-  return m("div", { class: "mt-10 flex flex-col items-center" }, [
+  return m("div", { class: "flex flex-col items-center" }, [
     m("div", { class: "flex w-fit min-w-[280px] flex-col" }, [
-      line === "" ? null : m("p", { id: "creating-setting-up", class: "text-[17px]" }, line),
+      line === "" ? null : m("p", { id: "creating-setting-up", class: "first-run-lead mt-2" }, line),
       m(
         "div",
-        { class: "first-run-bar mt-4 h-1 w-full overflow-hidden rounded-full" },
+        { class: "first-run-bar mt-12 h-1 w-full overflow-hidden rounded-full" },
         m("div", {
           id: "creating-welcome-bar",
           class: "h-full rounded-full transition-[width] duration-300 ease-out",
@@ -79,7 +80,7 @@ export function appInstallNote(
   onToggleDetail: () => void,
 ): m.Children {
   return m("div", { class: "flex flex-col items-center gap-2" }, [
-    m("p", { id: "creating-app-install", class: "max-w-[720px] text-center text-[17px]" }, appInstall.message),
+    m("p", { id: "creating-app-install", class: "first-run-lead max-w-[720px] text-center" }, appInstall.message),
     appInstall.detail === ""
       ? null
       : m(
@@ -111,15 +112,15 @@ export function appInstallNote(
 /** "Your workspace is ready!" under `note` (what installing the workspace's app came to), with Continue for the
  * user to press once they have read the note. */
 export function readyStatus(note: m.Children, onContinue: () => void): m.Children {
-  return m("div", { class: "mt-10 flex flex-col items-center gap-4" }, [
+  return m("div", { class: "mt-2 flex flex-col items-center gap-4" }, [
     note,
-    m("p", { id: "creating-ready", class: "text-lg" }, WORKSPACE_READY_LINE),
+    m("p", { id: "creating-ready", class: "first-run-lead" }, WORKSPACE_READY_LINE),
     m(
       "button",
       {
         id: "creating-continue",
         type: "button",
-        class: "first-run-button type-heading",
+        class: "first-run-button mt-8 type-heading",
         onclick: onContinue,
       },
       CONTINUE_LABEL,

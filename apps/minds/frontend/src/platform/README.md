@@ -813,7 +813,7 @@ Backing up a workspace that is not on Imbue Cloud, under an account that has no 
 The create form and the template create page ask it of a create with backups, in a dialog (`views/components/BackupsQuestionDialog.ts`), and the first run as a step of its own, from what the form's options say of the account (`is_master_password_set` and `is_master_password_declined_for_local_backups`, which a platform that creates on Imbue Cloud alone leaves out).
 The Backup page asks it in the same dialog of backups that are turned on later: before it saves a destination for a workspace that has none, when the workspace's backup listing says so (`is_master_password_question_raised_by_enabling`, read by `BackupSettingsModel`).
 One model holds the question for all of them (`models/masterPassword.ts`, `BackupsQuestionModel`), and whatever asked goes on once it is answered.
-"Set a master password" goes through `masterPassword.set`, and "Not now" through `computer.masterPasswordQuestion.declineLocalBackups(accountId)`, which records the answer on the user's computer, so that the account is not asked there again.
+"Set master password" goes through `masterPassword.set`, and "Not now" through `computer.masterPasswordQuestion.declineLocalBackups(accountId)`, which records the answer on the user's computer, so that the account is not asked there again.
 Putting the dialog away creates nothing and turns nothing on.
 The desktop's backend holds every create to the same rule, and refuses one whose account has yet to answer with the code `master_password_required`, which those pages answer by asking.
 

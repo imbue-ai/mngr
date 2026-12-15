@@ -489,15 +489,26 @@ describe("StartPage's master password question", () => {
     const asked = await untilAsked(render);
 
     expect(allText(byId(asked, "start-welcome"))).toBe("Welcome, Gleb!");
+    // One line on what the password is for, with the rest in a tip "Learn more" points at.
     expect(allText(byId(asked, "start-backups-question-line"))).toContain(
-      "Without a master password, this workspace's backups can only be restored from this computer.",
+      "It lets you restore this workspace's backups from any computer.",
     );
+    const learnMore = byId(asked, "start-backups-question-learn-more") as AnyVnode;
+    expect(allText(learnMore)).toBe("Learn more");
+    // In the form, so it must not be the form's submit.
+    expect(attrsOf(learnMore).type).toBe("button");
+    expect(attrsOf(learnMore)["aria-describedby"]).toBe("start-backups-question-details");
+    const details = byId(asked, "start-backups-question-details") as AnyVnode;
+    expect(attrsOf(details).role).toBe("tooltip");
+    expect(allText(details)).toContain("Without a master password, backups can only be restored from this computer.");
+    expect(allText(details)).toContain("Imbue never sees your master password.");
+    expect(allText(details)).toContain("You enter it once on each new device.");
     // A form of the step's own: Enter in a field sets the password, and Not now is not its submit.
     const form = byId(asked, "start-backups-question") as AnyVnode;
     expect(form.tag).toBe("form");
     expect(attrsOf(byId(form, "start-backups-question-set") as AnyVnode).type).toBe("submit");
     expect(attrsOf(byId(form, "start-backups-question-decline") as AnyVnode).type).toBe("button");
-    expect(allText(byId(form, "start-backups-question-set"))).toBe("Set a master password");
+    expect(allText(byId(form, "start-backups-question-set"))).toBe("Set master password");
     expect(allText(byId(form, "start-backups-question-decline"))).toBe("Not now");
     expect(backend.sent).toEqual([]);
     expect(posted).toEqual([]);

@@ -8,9 +8,6 @@ importers:
 
   .:
     dependencies:
-      '@fontsource/besley':
-        specifier: ^5.3.0
-        version: 5.3.0
       '@hpke/common':
         specifier: 1.13.0
         version: 1.13.0
@@ -251,9 +248,6 @@ packages:
     peerDependenciesMeta:
       '@noble/hashes':
         optional: true
-
-  '@fontsource/besley@5.3.0':
-    resolution: {integrity: sha512-PPbFdjy6oGeLEutwtf+Bsdj8ghHQEnTOtByu6BSL+R8N0Q5rfHtiShYffzB+GcQvxon89nu9yfoUqRTwA6LFmA==}
 
   '@hpke/common@1.13.0':
     resolution: {integrity: sha512-PqaJR89RWJQmt/WOGuBLrcrtXtEMbWu91XIbxDjKDTDgKvqvhlxOzQ9BAf9a0Q+yqqbTtQ0pK6KUyVi2WMehbA==}
@@ -1729,8 +1723,6 @@ snapshots:
       levn: 0.4.1
 
   '@exodus/bytes@1.15.1': {}
-
-  '@fontsource/besley@5.3.0': {}
 
   '@hpke/common@1.13.0': {}
 

@@ -7,7 +7,7 @@ import m from "mithril";
 import { Link } from "../../components/Link";
 import { Notice } from "../../components/Notice";
 
-export const COMMUNITY_DISCORD_URL = "https://discord.com/invite/pynvT9nJm";
+export const COMMUNITY_DISCORD_URL = "https://discord.com/invite/x6yc5dduzq";
 
 export const ALPHA_FEATURE_TITLE = "This is an alpha feature";
 

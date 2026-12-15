@@ -719,7 +719,7 @@ export const CreatingPage: m.ClosureComponent = () => {
       const detail = state.detail;
       const status =
         detail === null || detail.kind === "gone"
-          ? m("div", { class: "mt-10" }, m(Spinner, { size: "lg" }))
+          ? m("div", { class: "mt-12" }, m(Spinner, { size: "lg" }))
           : detail.kind === "record" && detail.record !== null
             ? recordStatus(detail.record)
             : detail.live !== null

@@ -11,7 +11,7 @@
     "start": "pnpm run start:prebuilt",
     "start:prebuilt": "MINDS_DISABLE_CRASHPAD=1 electron .",
     "build": "node scripts/build.js",
-    "build:ui": "pnpm -C frontend install --frozen-lockfile && pnpm -C frontend run generate && pnpm -C frontend run build",
+    "build:ui": "pnpm -C frontend install --frozen-lockfile && pnpm -C frontend run generate && STUDIO_FONTS_OPTIONAL=1 pnpm -C frontend run build",
     "dist": "pnpm build && pnpm exec todesktop build",
     "test:unit": "node --test test/unit/*.test.js",
     "test:e2e": "playwright test --config=test/e2e/playwright.config.js"

@@ -47,8 +47,10 @@ import {
   recordErrorReportingConsent,
 } from "../../models/onboarding";
 import {
+  BACKUPS_QUESTION_DETAILS,
   BACKUPS_QUESTION_HEADING,
-  BACKUPS_QUESTION_SENTENCE,
+  BACKUPS_QUESTION_LEARN_MORE_LABEL,
+  BACKUPS_QUESTION_SHORT_SENTENCE,
   BackupsQuestionModel,
   NOT_NOW_LABEL,
   SET_MASTER_PASSWORD_LABEL,
@@ -67,15 +69,18 @@ export const SIGN_IN_LABEL = "Sign in";
 export const WITHOUT_ACCOUNT_LABEL = "Use without an account";
 /**
  * What a first-run control means, on hover or keyboard focus of its group: a white card like the page's popups,
- * above the control after a short delay. The bridge under it keeps the pointer's way from the control to the tip
+ * above the control after a short delay, fading in as it rises a few pixels into place (it only fades for a reader
+ * who asks for less motion). The bridge under it keeps the pointer's way from the control to the tip
  * hovered, so a link in the tip can be reached.
  */
 const FIRST_RUN_TIP_CLASS =
   "invisible absolute bottom-full z-[110] mb-2 rounded-2xl bg-white px-4 py-3 text-left " +
-  "type-body text-primary opacity-0 shadow-overlay transition-[opacity,visibility] duration-100 " +
+  "type-body text-primary opacity-0 shadow-overlay translate-y-1.5 motion-reduce:translate-y-0 " +
+  "transition-[opacity,visibility,translate] duration-150 ease-out " +
   "after:absolute after:inset-x-0 after:top-full after:h-2 after:content-[''] " +
-  "group-hover:visible group-hover:opacity-100 group-hover:delay-150 " +
-  "group-has-[:focus-visible]:visible group-has-[:focus-visible]:opacity-100 group-has-[:focus-visible]:delay-150";
+  "group-hover:visible group-hover:opacity-100 group-hover:translate-y-0 group-hover:delay-150 " +
+  "group-has-[:focus-visible]:visible group-has-[:focus-visible]:opacity-100 " +
+  "group-has-[:focus-visible]:translate-y-0 group-has-[:focus-visible]:delay-150";
 
 export const WITHOUT_ACCOUNT_TIP =
   "Your workspace runs on this computer. You\u2019ll need an account to share it or use it from your phone.";
@@ -419,22 +424,22 @@ export const StartPage: m.ClosureComponent = () => {
   function signedInView(account: FirstRunAccount): m.Children {
     const heading = m(
       "h1",
-      { id: "start-welcome", class: "first-run-headline text-center text-[40px]" },
+      { id: "start-welcome", class: "first-run-title text-center" },
       welcomeHeading(firstNameOf(account)),
     );
     if (stage.kind === "refused") {
       return [
         heading,
-        m("p", { id: "start-refused", class: "mt-6 max-w-[520px] text-center type-heading" }, stage.message),
+        m("p", { id: "start-refused", class: "first-run-lead mt-2 max-w-[520px] text-center" }, stage.message),
         m(
           "button",
-          { id: "start-retry", type: "button", class: "first-run-button mt-6 type-heading", onclick: retry },
+          { id: "start-retry", type: "button", class: "first-run-button mt-12 type-heading", onclick: retry },
           TRY_AGAIN_LABEL,
         ),
       ];
     }
     if (stage.kind === "asking") return [heading, backupsQuestionStep()];
-    return [heading, m("p", { id: "start-setting-up", class: "mt-6 text-center type-heading" }, SETTING_UP_LINE)];
+    return [heading, m("p", { id: "start-setting-up", class: "first-run-lead mt-2 text-center" }, SETTING_UP_LINE)];
   }
 
   /** The question a first workspace on this computer raises, under the welcome: its two answers each go on to
@@ -468,8 +473,37 @@ export const StartPage: m.ClosureComponent = () => {
         },
       },
       [
-        m("p", { class: "text-center type-heading" }, BACKUPS_QUESTION_HEADING),
-        m("p", { id: "start-backups-question-line", class: "text-center type-body" }, BACKUPS_QUESTION_SENTENCE),
+        // The question and its sentence read as one: the sentence stands close under its heading.
+        m("div", { class: "flex flex-col gap-2" }, [
+          m("p", { class: "first-run-lead first-run-lead--strong text-center" }, BACKUPS_QUESTION_HEADING),
+          // One line on what the password is for; the rest shows over "Learn more" on hover or focus, as the
+          // sign-in page's tips do. The line may run a little past the fields' edges, so the link ends it and
+          // its tip stands clear of the sentence.
+          m("div", { id: "start-backups-question-line", class: "-mx-6 text-center type-body" }, [
+            `${BACKUPS_QUESTION_SHORT_SENTENCE} `,
+            m("span", { class: "group relative inline-block" }, [
+              m(
+                "button",
+                {
+                  id: "start-backups-question-learn-more",
+                  type: "button",
+                  class: "first-run-link first-run-link--inline",
+                  "aria-describedby": "start-backups-question-details",
+                },
+                BACKUPS_QUESTION_LEARN_MORE_LABEL,
+              ),
+              m(
+                "div",
+                {
+                  id: "start-backups-question-details",
+                  role: "tooltip",
+                  class: `${FIRST_RUN_TIP_CLASS} left-1/2 flex w-[360px] -translate-x-1/2 flex-col gap-2`,
+                },
+                BACKUPS_QUESTION_DETAILS.map((detail) => m("p", detail)),
+              ),
+            ]),
+          ]),
+        ]),
         field("start-backups-question-password", "password", "Master password"),
         field("start-backups-question-confirm", "confirmation", "Type it again"),
         backupsQuestion.error
@@ -479,13 +513,13 @@ export const StartPage: m.ClosureComponent = () => {
               backupsQuestion.error,
             )
           : null,
-        m("div", { class: "mt-2 flex items-center gap-3" }, [
+        m("div", { class: "mt-2 flex w-full items-center justify-between gap-3" }, [
           m(
             "button",
             {
               id: "start-backups-question-decline",
               type: "button",
-              class: "first-run-button first-run-button--secondary type-body",
+              class: "first-run-button first-run-button--secondary first-run-button--control",
               disabled: backupsQuestion.isBusy,
               onclick: () => void backupsQuestion.decline(),
             },
@@ -496,7 +530,7 @@ export const StartPage: m.ClosureComponent = () => {
             {
               id: "start-backups-question-set",
               type: "submit",
-              class: "first-run-button first-run-button--compact type-body",
+              class: "first-run-button first-run-button--control",
               disabled: backupsQuestion.isBusy,
             },
             SET_MASTER_PASSWORD_LABEL,

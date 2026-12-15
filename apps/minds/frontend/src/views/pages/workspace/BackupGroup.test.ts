@@ -288,7 +288,7 @@ describe("BackupGroup's question before backups are turned on", () => {
     expect(dialog()?.textContent).toContain("Set a master password?");
     expect(buttonLabels(dialog()!)).toEqual([
       "Not now",
-      "Set a master password",
+      "Set master password",
     ]);
     expect(storageChanges).toEqual([]);
     expect(requests.posts).toEqual([]);

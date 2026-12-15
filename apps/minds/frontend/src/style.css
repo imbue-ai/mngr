@@ -197,6 +197,29 @@
 }
 
 /*
+ * Type faces -- the brand's: ABC Diatype for everything read (font-sans, the
+ * page's default), Diatype Mono for literal text (font-mono), Diatype Semi-Mono
+ * for a button drawn as the workspace draws its own (font-control) and Caslon
+ * Ionic for the first run's headline (font-display). The build fetches the files
+ * (scripts/fetch-fonts.mjs) and index.ts imports their @font-face rules; Diatype
+ * has no SemiBold, so its Bold answers for 600. A build that could not fetch
+ * them falls back to the system's faces, which end each stack.
+ */
+@theme {
+  --font-sans:
+    "ABC Diatype", ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji",
+    "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
+  --font-mono:
+    "ABC Diatype Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-control:
+    "ABC Diatype Semi-Mono", "ABC Diatype Mono", ui-monospace, SFMono-Regular,
+    Menlo, Consolas, monospace;
+  --font-display:
+    "Caslon Ionic", "Iowan Old Style", "Palatino Linotype", Palatino, Georgia,
+    serif;
+}
+
+/*
  * Type ramp (Figma). Six semantic roles, each bundling font-size + weight +
  * line-height (and transform / tracking for the section eyebrow) into one
  * utility, so a text element's role is a single class. Sizes reuse Tailwind's
@@ -513,7 +536,8 @@ body:has(#notice-band) .workspace-surface {
  * card pointing up at the bar rings its control the same way. The band is the
  * pseudo-element's transparent border, painted by the gradient and cut out of
  * its fill by the mask; the turn animates a registered angle, since a plain
- * custom property does not animate.
+ * custom property does not animate. The ring fades in, as the tour's own rings
+ * do: the workspace names a control once its card has arrived there.
  */
 @property --chrome-anchor-ring-angle {
   syntax: "<angle>";
@@ -523,6 +547,11 @@ body:has(#notice-band) .workspace-surface {
 @keyframes chrome-anchor-ring-turn {
   to {
     --chrome-anchor-ring-angle: 360deg;
+  }
+}
+@keyframes chrome-anchor-ring-in {
+  from {
+    opacity: 0;
   }
 }
 .chrome-anchor-ring {
@@ -552,7 +581,9 @@ body:has(#notice-band) .workspace-surface {
     linear-gradient(black 0 0);
   mask-composite: exclude;
   pointer-events: none;
-  animation: chrome-anchor-ring-turn 4s linear infinite;
+  animation:
+    chrome-anchor-ring-turn 4s linear infinite,
+    chrome-anchor-ring-in 120ms ease-out;
 }
 @media (prefers-reduced-motion: reduce) {
   .chrome-anchor-ring::after {
@@ -679,7 +710,7 @@ body:has(#notice-band) .workspace-surface {
   background: var(--c-fill-subtle);
   border-radius: var(--radius-md);
   padding: 0.125rem 0.375rem;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 0.95em;
 }
 
@@ -1245,8 +1276,13 @@ html.typing-hides-cursor * {
 
 /*
  * The first run's pages (views/pages/StartPage.ts, the creation page's welcome):
- * a warm cream ground in the brand's brown, the headline in Besley Medium
- * (SIL Open Font License, bundled from @fontsource/besley in index.ts).
+ * a warm cream ground in the brand's brown. The sign-in page's headline is in
+ * Caslon Ionic; every page after it takes the type of the workspace's own
+ * first-run page (FirstRunProvidersPage in default-workspace-template), so the
+ * run reads as one: a title in that page's display role (first-run-title) and
+ * the line under it at 17px in the regular weight (first-run-lead), which
+ * stands 8px under the title (mt-2) with what follows 48px under that, the
+ * space the provider page keeps over its tiles.
  */
 :root {
   --first-run-ground: #fff8e9;
@@ -1278,10 +1314,25 @@ body.first-run-chrome #minds-titlebar {
   --c-fill-active: rgb(from var(--first-run-ink) r g b / 0.1);
 }
 .first-run-headline {
-  font-family: "Besley", "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
-  font-weight: 500;
-  letter-spacing: -0.01em;
+  font-family: var(--font-display);
+  font-weight: 400;
   line-height: 1.15;
+}
+.first-run-title {
+  font-size: 24px;
+  line-height: 29px;
+  font-weight: 700;
+  text-wrap: balance;
+}
+.first-run-lead {
+  font-size: 17px;
+  line-height: 24px;
+  font-weight: 400;
+}
+/* A line that heads a step of its own under the welcome (the master password question), a section's space under
+   the title where a plain line stands close under it. */
+.first-run-lead--strong {
+  font-weight: 700;
 }
 .first-run-button {
   padding: 12px 20px;
@@ -1291,17 +1342,39 @@ body.first-run-chrome #minds-titlebar {
   cursor: pointer;
   transition: background-color 120ms ease-out;
 }
-/* A lesser action beside the page's main one: smaller, and outlined in the ink rather than filled with it. */
+/* A lesser action beside the page's main one: outlined in the ink rather than filled with it, at the same size
+   (its padding gives its border's width back). */
 .first-run-button--secondary {
-  padding: 9px 19px;
+  padding: 11px 19px;
   border: 1px solid var(--first-run-ink);
   background: transparent;
   color: var(--first-run-ink);
 }
-/* A button in a row of several (a failed create's ways forward): the lesser action's size, filled or outlined. */
+/* A button in a row of several (a failed create's ways forward): a smaller size, filled or outlined. Declared after
+   the outlined one, so its padding holds for a button that is both. */
 .first-run-button--compact {
   padding: 9px 19px;
   border: 1px solid var(--first-run-ink);
+}
+/* The workspace's own button (the provider page's Next, default-workspace-template's Button at its medium size), for
+   a first-run step whose buttons pair with that page's: a 36px box with 12px corners in Diatype Semi-Mono Medium. */
+.first-run-button--control {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+  padding: 0 14px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  font-family: var(--font-control);
+  font-size: 14px;
+  line-height: 17px;
+  font-weight: 500;
+}
+/* The lesser action beside one: the same box, outlined in the ink. */
+.first-run-button--control.first-run-button--secondary {
+  padding: 0 14px;
+  border-color: var(--first-run-ink);
 }
 .first-run-button:hover:not(:disabled) {
   background: color-mix(in srgb, var(--first-run-ink) 80%, var(--first-run-ground));

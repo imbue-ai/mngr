@@ -63,7 +63,17 @@ export const BACKUPS_QUESTION_SENTENCE =
   "Without a master password, this workspace's backups can only be restored from this computer. " +
   "With one, you can restore them from any computer you sign in to. " +
   "Imbue never sees your master password, and you enter it once on each new device.";
-export const SET_MASTER_PASSWORD_LABEL = "Set a master password";
+/** The first run's telling of the same question: what a master password is for in one line, and the rest of the
+ * sentence above behind "Learn more", for a reader who wants it before answering. */
+export const BACKUPS_QUESTION_SHORT_SENTENCE =
+  "It lets you restore this workspace's backups from any computer.";
+export const BACKUPS_QUESTION_LEARN_MORE_LABEL = "Learn more";
+export const BACKUPS_QUESTION_DETAILS: readonly string[] = [
+  "Without a master password, backups can only be restored from this computer.",
+  "Imbue never sees your master password.",
+  "You enter it once on each new device.",
+];
+export const SET_MASTER_PASSWORD_LABEL = "Set master password";
 export const NOT_NOW_LABEL = "Not now";
 
 /** What the Backup page says of backups whose credentials stay on this
@@ -348,7 +358,7 @@ export class BackupsQuestionModel {
     this.redraw();
   }
 
-  /** "Set a master password": set the one typed, and go on. */
+  /** "Set master password": set the one typed, and go on. */
   async setPassword(): Promise<void> {
     if (!this.isAsking || this.isBusy) return;
     const problem = newPasswordDraftProblem(this.draft);

@@ -603,7 +603,7 @@ describe("CreatePage's master password question", () => {
     expect(byId(byId(renderDeep(page.view.call(page, vnode)), "create-form"), "backups-question-form")).toBeUndefined();
     expect(attrsOf(byId(form, "backups-question-set") as AnyVnode).type).toBe("submit");
     expect(attrsOf(byId(form, "backups-question-decline") as AnyVnode).type).toBe("button");
-    expect(allText(byId(form, "backups-question-set"))).toBe("Set a master password");
+    expect(allText(byId(form, "backups-question-set"))).toBe("Set master password");
     expect(allText(byId(form, "backups-question-decline"))).toBe("Not now");
   });
 

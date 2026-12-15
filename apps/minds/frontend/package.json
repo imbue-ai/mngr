@@ -4,9 +4,9 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "vite build --watch",
-    "build": "tsc --noEmit && vite build",
-    "build:web": "tsc --noEmit && vite build --config vite.web.config.ts",
+    "dev": "node scripts/fetch-fonts.mjs && vite build --watch",
+    "build": "node scripts/fetch-fonts.mjs && tsc --noEmit && vite build",
+    "build:web": "node scripts/fetch-fonts.mjs && tsc --noEmit && vite build --config vite.web.config.ts",
     "preview": "vite preview",
     "check": "tsc --noEmit && eslint src/",
     "format": "prettier --write 'src/**/*.{ts,css,html}' '*.{ts,html}'",
@@ -15,7 +15,6 @@
     "generate": "node scripts/generate-types.mjs"
   },
   "dependencies": {
-    "@fontsource/besley": "^5.3.0",
     "@hpke/common": "1.13.0",
     "@hpke/core": "1.10.1",
     "@hpke/dhkem-x25519": "1.8.1",
