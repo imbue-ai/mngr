@@ -3381,9 +3381,7 @@ def create_desktop_client(
         # ``minds_api_key`` from the app's state on every request so the gate
         # stays in sync if a future code path ever rotates the key.
         webdav_app = create_webdav_app(_MindsApiKeyProvider(app=app), device_id)
-        # The standard Flask sub-app mount pattern; ``wsgi_app`` is typed as the
-        # bound method, so assigning a WSGI middleware over it trips the checker.
-        app.wsgi_app = DispatcherMiddleware(app.wsgi_app, {"/api/v1/files": webdav_app})  # ty: ignore[invalid-assignment]
+        app.wsgi_app = DispatcherMiddleware(app.wsgi_app, {"/api/v1/files": webdav_app})
 
     # SPA page routes: every hub path serves the same index document; the
     # Mithril router owns what renders. Path parameters are accepted (and

@@ -151,7 +151,7 @@ class _BridgeHandler(BaseHTTPRequestHandler):
         query = parse_qs(urlparse(self.path).query)
         hook_id_values = query.get("hook_id", [])
         hook_id = hook_id_values[0] if hook_id_values else ""
-        bridge = self.server.bridge  # ty: ignore[unresolved-attribute]
+        bridge = self.server.bridge  # ty: ignore[missing-attribute]
         response = bridge.dispatch(hook_id, raw_body)
         encoded = json.dumps(response).encode("utf-8")
         self.send_response(200)

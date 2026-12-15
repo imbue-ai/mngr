@@ -1,0 +1,1 @@
+ty 1.0 renamed `unresolved-attribute` to `missing-attribute`, so the disconnect test's `ty: ignore` comment uses the new name, and the comment beside it that repeated the rule's name is removed. Type-checker-only; behavior is unchanged.

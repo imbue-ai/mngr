@@ -58,7 +58,7 @@ def mark_websocket_handled(environ: dict[str, Any]) -> None:
 class WebSocketAwareGateway(Gateway_10):
     """``Gateway_10`` that lets simple_websocket run WebSocket sessions under cheroot."""
 
-    def get_environ(self) -> dict[str, Any]:  # ty: ignore[invalid-method-override]
+    def get_environ(self) -> dict[str, Any]:  # ty: ignore[incompatible-method-override]
         environ = super().get_environ()
         if is_websocket_upgrade_environ(environ):
             # simple_websocket closes the fd it is handed when the session

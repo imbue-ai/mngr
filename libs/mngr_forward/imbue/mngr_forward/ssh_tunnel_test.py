@@ -194,7 +194,7 @@ class FakeSSHClient(paramiko.SSHClient):
         object.__setattr__(instance, "_fake_transport", FakeSSHTransport.create(active=active))
         return instance
 
-    def get_transport(self) -> FakeSSHTransport:  # ty: ignore[invalid-method-override]
+    def get_transport(self) -> FakeSSHTransport:  # ty: ignore[incompatible-method-override]
         return self._fake_transport
 
     def close(self) -> None:

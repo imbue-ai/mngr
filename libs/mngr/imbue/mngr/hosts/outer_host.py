@@ -859,7 +859,7 @@ def _send_exec_request_without_waiting(channel: Channel, command: str) -> None:
     transport = channel.transport
     if transport is None:
         raise HostConnectionError("Session channel has no transport to send the exec request on")
-    transport._send_user_message(message)  # ty: ignore[unresolved-attribute]
+    transport._send_user_message(message)  # ty: ignore[missing-attribute]
 
 
 def _send_stdin_until_sent_or_exited(channel: Channel, content: bytes) -> int:
@@ -1253,7 +1253,7 @@ class OuterHost(OuterHostInterface):
     def _get_paramiko_transport(self) -> Transport:
         """Get the paramiko Transport from the SSH connector."""
         try:
-            client = self.connector.host.connector.client  # ty: ignore[unresolved-attribute]
+            client = self.connector.host.connector.client  # ty: ignore[missing-attribute]
             transport = client.get_transport()
         except AttributeError as e:
             raise HostConnectionError(f"Host does not support SSH file transfer: {e}") from e
@@ -1667,7 +1667,7 @@ class OuterHost(OuterHostInterface):
         """
         self._ensure_connected()
         self._reverify_lock_if_channel_died()
-        client = self.connector.host.connector.client  # ty: ignore[unresolved-attribute]
+        client = self.connector.host.connector.client  # ty: ignore[missing-attribute]
         if client is None:
             raise HostConnectionError("No SSH client available for streaming")
 

@@ -42,9 +42,9 @@ from imbue.mngr_antigravity.resources.testing import read_installed_agy_version
 
 # ty cannot see protobuf's dynamically generated descriptor classes (no stubs ship), though they
 # exist at runtime. Bind them once here so the walk below needs no per-line suppressions.
-_FileDescriptorProto = descriptor_pb2.FileDescriptorProto  # ty: ignore[unresolved-attribute]
-_DescriptorProto = descriptor_pb2.DescriptorProto  # ty: ignore[unresolved-attribute]
-_EnumDescriptorProto = descriptor_pb2.EnumDescriptorProto  # ty: ignore[unresolved-attribute]
+_FileDescriptorProto = descriptor_pb2.FileDescriptorProto  # ty: ignore[missing-attribute]
+_DescriptorProto = descriptor_pb2.DescriptorProto  # ty: ignore[missing-attribute]
+_EnumDescriptorProto = descriptor_pb2.EnumDescriptorProto  # ty: ignore[missing-attribute]
 
 # libs/mngr_antigravity/imbue/mngr_antigravity/resources/<this file> -> repo root.
 _REPO_ROOT = Path(__file__).resolve().parents[5]

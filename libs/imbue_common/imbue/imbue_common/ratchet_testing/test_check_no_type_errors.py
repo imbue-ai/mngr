@@ -45,5 +45,5 @@ def test_check_no_type_errors_reports_a_type_error_in_a_project_it_does_not_sync
         tmp_path / "project", "def double(value: int) -> int:\n    return str(value)\n"
     )
 
-    with pytest.raises(AssertionError, match=r"module\.py:2:\d+: error\[invalid-return-type\]"):
+    with pytest.raises(AssertionError, match=r"module\.py:2:\d+: error\[invalid-explicit-return\]"):
         check_no_type_errors(project)

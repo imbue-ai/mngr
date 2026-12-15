@@ -80,7 +80,7 @@ _AGENT_1 = _agent(TEST_AGENT_ID_1)
 
 
 def _serialize(event_obj: object) -> str:
-    return json.dumps(event_obj.model_dump(mode="json"))  # ty: ignore[unresolved-attribute]
+    return json.dumps(event_obj.model_dump(mode="json"))  # ty: ignore[missing-attribute]
 
 
 @pytest.fixture

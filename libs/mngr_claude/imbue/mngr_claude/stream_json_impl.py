@@ -241,7 +241,7 @@ def _coerce_stop_reason(stop_reason: str | None) -> StopReason | None:
     """
     if stop_reason is not None and stop_reason in _STOP_REASONS:
         # `in` over the literal's members narrows the runtime value to a valid StopReason.
-        return stop_reason  # ty: ignore[invalid-return-type]
+        return stop_reason  # ty: ignore[invalid-explicit-return]
     return None
 
 

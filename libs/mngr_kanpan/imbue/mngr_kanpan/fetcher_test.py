@@ -610,7 +610,7 @@ def _make_mock_mngr_ctx(config: KanpanPluginConfig, sources: list[object]) -> Mn
     """Build a minimal mock MngrContext for collect_data_sources tests."""
     hook = SimpleNamespace(kanpan_data_sources=lambda **kw: [sources])
     pm = SimpleNamespace(hook=hook)
-    return SimpleNamespace(  # ty: ignore[invalid-return-type]
+    return SimpleNamespace(  # ty: ignore[invalid-explicit-return]
         get_plugin_config=lambda name, cls: config,
         pm=pm,
     )
@@ -720,7 +720,7 @@ def test_plugin_kanpan_data_sources_from_loader_path() -> None:
 
 
 def _make_mock_data_source(field_key: str, field_type: type[FieldValue]) -> KanpanDataSource:
-    return SimpleNamespace(  # ty: ignore[invalid-return-type]
+    return SimpleNamespace(  # ty: ignore[invalid-explicit-return]
         field_types={field_key: TypeAdapter(field_type)},
     )
 

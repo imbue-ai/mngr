@@ -347,7 +347,7 @@ def _start_cancellable_call(
     call and returns the ``concurrent.futures.Future`` of the call's task on Modal's event
     loop; cancelling the future cancels the task. Modal's stubs do not declare the keyword.
     """
-    return modal_call(*args, **kwargs, _future=True)  # ty: ignore[invalid-argument-type, invalid-return-type]
+    return modal_call(*args, **kwargs, _future=True)  # ty: ignore[invalid-argument-type, invalid-explicit-return]
 
 
 def _start_cancellable_upload_exit(

@@ -182,7 +182,7 @@ def pytest_timeout_set_timer(item: pytest.Item, settings: pytest_timeout.Setting
     """
     if settings.method != "signal" or threading.current_thread() is not threading.main_thread():
         return None
-    item.cancel_timeout = _cancel_deadline  # ty: ignore[unresolved-attribute]
+    item.cancel_timeout = _cancel_deadline  # ty: ignore[missing-attribute]
     _budget_slot.armed = _ArmedDeadline(item=item, settings=settings)
     signal.signal(signal.SIGALRM, _fail_at_deadline)
     signal.setitimer(signal.ITIMER_REAL, settings.timeout)

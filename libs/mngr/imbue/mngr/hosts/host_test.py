@@ -2507,7 +2507,7 @@ class _GetfoErrorRecordingSFTPClient(SFTPClient):
         super().__init__(channel)
         self._getfo_errors_out = getfo_errors_out
 
-    def getfo(self, remotepath: str, fl: IO[bytes], *args: Any, **kwargs: Any) -> int:
+    def getfo(self, remotepath: bytes | str, fl: IO[bytes], *args: Any, **kwargs: Any) -> int:
         try:
             return super().getfo(remotepath, fl, *args, **kwargs)
         except (SFTPError, OSError) as e:

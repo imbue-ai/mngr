@@ -1040,7 +1040,7 @@ class AgentObserver(MutableModel):
     # per-provider error state) that drives activity streams and UNKNOWN synthesis.
     _aggregator: DiscoveryStateAggregator = PrivateAttr(default_factory=DiscoveryStateAggregator)
     _known_hosts: dict[str, _KnownHost] = PrivateAttr(default_factory=dict)
-    _discovery_stream_process: RunningProcess = PrivateAttr(default_factory=dict)
+    _discovery_stream_process: RunningProcess = PrivateAttr()
     _events_processes: dict[str, RunningProcess] = PrivateAttr(default_factory=dict)
     # All per-agent tracking below is keyed by the agent *instance* key
     # (``<agent_id>@<host_id>``): agent ids are unique per host, not globally,

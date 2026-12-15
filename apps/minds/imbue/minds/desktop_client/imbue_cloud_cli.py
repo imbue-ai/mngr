@@ -142,7 +142,7 @@ class ImbueCloudCliError(MindError):
 
     # click 8.5 declares ClickException.exit_code as a ClassVar, but every raise
     # site below sets a per-instance code from the subprocess's return code.
-    exit_code: int = 1  # ty: ignore[invalid-attribute-override]
+    exit_code: int = 1  # ty: ignore[incompatible-attribute-override]
     stdout: str = ""
     stderr: str = ""
 

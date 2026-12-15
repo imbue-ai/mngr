@@ -318,7 +318,7 @@ _IS_TRANSPORT_LOG_PATCHED: dict[str, bool] = {"patched": False}
 
 def _apply_paramiko_transport_log_patch() -> None:
     if not _IS_TRANSPORT_LOG_PATCHED["patched"]:
-        paramiko.transport.Transport._log = cast(Any, _patched_transport_log)  # ty: ignore[unresolved-attribute]
+        paramiko.transport.Transport._log = cast(Any, _patched_transport_log)  # ty: ignore[missing-attribute]
         _IS_TRANSPORT_LOG_PATCHED["patched"] = True
 
 
@@ -522,12 +522,12 @@ class BufferingStreamWrapper(io.TextIOBase):
         self._errors = getattr(original_stream, "errors", "strict")
 
     @property
-    def encoding(self) -> str:  # ty: ignore[invalid-property-type-override]
+    def encoding(self) -> str:  # ty: ignore[incompatible-property-override]
         """Return the encoding of the original stream."""
         return self._encoding
 
     @property
-    def errors(self) -> str:  # ty: ignore[invalid-property-type-override]
+    def errors(self) -> str:  # ty: ignore[incompatible-property-override]
         """Return the error handling mode of the original stream."""
         return self._errors
 

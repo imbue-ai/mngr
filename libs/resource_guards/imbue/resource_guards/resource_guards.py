@@ -678,7 +678,7 @@ def _collect_fixture_covered_resources(item: pytest.Item) -> set[str]:
     has multiple FixtureDefs (an override) where any def is tagged.
     Override semantics for @fixture_uses_resources are not supported.
     """
-    fixture_info = item._fixtureinfo  # ty: ignore[unresolved-attribute]
+    fixture_info = item._fixtureinfo  # ty: ignore[missing-attribute]
     covered: set[str] = set()
     for name, fixturedefs in fixture_info.name2fixturedefs.items():
         tagged_decls: list[set[str]] = []
@@ -972,7 +972,7 @@ def _pytest_runtest_setup(item: pytest.Item) -> Generator[None, None, None]:
         covered_resources=set(),
         env_patcher=env_patcher,
     )
-    item._guard_state = state  # ty: ignore[unresolved-attribute]
+    item._guard_state = state  # ty: ignore[missing-attribute]
 
     # Defer any ResourceGuardMisconfiguration from closure inspection until
     # *after* the inner pytest_runtest_setup chain has run. Raising before
@@ -998,7 +998,7 @@ def _pytest_runtest_teardown(item: pytest.Item) -> Generator[None, None, None]:
     """Clean up resource guard environment variables after teardown."""
     yield
 
-    state: _PerTestGuardState = item._guard_state  # ty: ignore[unresolved-attribute]
+    state: _PerTestGuardState = item._guard_state  # ty: ignore[missing-attribute]
     state.env_patcher.stop()
 
 
@@ -1073,7 +1073,7 @@ def _pytest_runtest_makereport(
     outcome = yield
     report = outcome.get_result()
 
-    state: _PerTestGuardState = item._guard_state  # ty: ignore[unresolved-attribute]
+    state: _PerTestGuardState = item._guard_state  # ty: ignore[missing-attribute]
 
     if call.when != "call":
         if call.when == "teardown":

@@ -786,9 +786,8 @@ def test_disconnect_closes_paramiko_ssh_client(docker_provider: DockerProviderIn
     assert result.success
 
     # Grab the paramiko transport from the live connection.
-    # Access pyinfra internals directly (not part of the public type surface);
-    # the ty: ignore suppresses the unresolved-attribute type error.
-    old_client = host.connector.host.connector.client  # ty: ignore[unresolved-attribute]
+    # Access pyinfra internals directly (not part of the public type surface).
+    old_client = host.connector.host.connector.client  # ty: ignore[missing-attribute]
     assert old_client is not None
     old_transport = old_client.get_transport()
     assert old_transport is not None

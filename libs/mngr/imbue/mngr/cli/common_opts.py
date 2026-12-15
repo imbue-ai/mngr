@@ -1176,7 +1176,7 @@ def create_group_title_option(group: OptionGroup) -> click.Option:
     option.secondary_opts = []
 
     # Monkey-patch get_help_record to delegate to the group
-    option.get_help_record = lambda ctx: group.get_help_record(ctx)  # ty: ignore[invalid-assignment]
+    option.get_help_record = lambda ctx: group.get_help_record(ctx)
 
     return option
 

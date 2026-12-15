@@ -89,22 +89,22 @@ def make_agent_details(
 
 def make_mngr_ctx() -> MngrContext:
     """Create a bare minimal MngrContext for tests that just need the type."""
-    return SimpleNamespace()  # ty: ignore[invalid-return-type]
+    return SimpleNamespace()  # ty: ignore[invalid-explicit-return]
 
 
 def make_mngr_ctx_with_cg(cg: ConcurrencyGroup) -> MngrContext:
     """Create a MngrContext with a ConcurrencyGroup attached."""
-    return SimpleNamespace(concurrency_group=cg)  # ty: ignore[invalid-return-type]
+    return SimpleNamespace(concurrency_group=cg)  # ty: ignore[invalid-explicit-return]
 
 
 def make_mngr_ctx_with_config(config: KanpanPluginConfig) -> MngrContext:
     """Create a MngrContext that returns the given KanpanPluginConfig."""
-    return SimpleNamespace(get_plugin_config=lambda name, cls: config)  # ty: ignore[invalid-return-type]
+    return SimpleNamespace(get_plugin_config=lambda name, cls: config)  # ty: ignore[invalid-explicit-return]
 
 
 def make_mngr_ctx_with_profile_dir(profile_dir: Path) -> MngrContext:
     """Create a MngrContext with a profile_dir for field cache tests."""
-    return SimpleNamespace(profile_dir=profile_dir)  # ty: ignore[invalid-return-type]
+    return SimpleNamespace(profile_dir=profile_dir)  # ty: ignore[invalid-explicit-return]
 
 
 def make_pr_field(

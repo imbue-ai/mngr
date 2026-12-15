@@ -146,7 +146,7 @@ class _QuietStaticHandler(http.server.SimpleHTTPRequestHandler):
     logging.
     """
 
-    def log_message(self, fmt: str, *args: Any) -> None:  # ty: ignore[invalid-method-override]
+    def log_message(self, fmt: str, *args: Any) -> None:  # ty: ignore[lost-keyword-for-regular-parameter]
         pass
 
 
