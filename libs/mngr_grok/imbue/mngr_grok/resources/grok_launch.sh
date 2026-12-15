@@ -47,6 +47,18 @@ rm -f "$state_dir/active" "$state_dir/permissions_waiting" "$state_dir/grok_sess
 rm -rf "$plugin_dir/turns" "$plugin_dir/subagents" "$state_dir/.common_transcript_convert.lock"
 touch "$state_dir/grok_process_started"
 
+if [ "$launch_is_auth_shared" = "true" ]; then
+    auth_path="${GROK_AUTH_PATH:-$launch_user_auth_path}"
+else
+    auth_path="$launch_grok_home/auth.json"
+fi
+# The credential grok runs on: a sign-in stored in its credential file outranks XAI_API_KEY.
+if [ -s "$auth_path" ]; then
+    printf 'login\n' > "$plugin_dir/credential"
+else
+    printf 'api_key\n' > "$plugin_dir/credential"
+fi
+
 ( env -u GROK_AGENT bash "$MNGR_AGENT_STATE_DIR/commands/grok_background_tasks.sh" "$(tmux display-message -p -t "$TMUX_PANE" '#{session_name}')" ) &
 
 new_session_id() {
@@ -69,7 +81,7 @@ is_session_resumable() {
 
 run_grok() {
     if [ "$launch_is_auth_shared" = "true" ]; then
-        set -- "GROK_AUTH_PATH=${GROK_AUTH_PATH:-$launch_user_auth_path}" "$@"
+        set -- "GROK_AUTH_PATH=$auth_path" "$@"
     fi
     set -- ${launch_pinned_environment[@]+"${launch_pinned_environment[@]}"} "$@"
     local removed_name

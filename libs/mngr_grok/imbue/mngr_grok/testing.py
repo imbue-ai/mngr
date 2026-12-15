@@ -3,6 +3,7 @@ import math
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import threading
@@ -23,6 +24,7 @@ from typing import Final
 from uuid import uuid4
 
 import pytest
+import tomlkit
 from loguru import logger
 from pydantic import Field
 from pydantic import PrivateAttr
@@ -34,11 +36,19 @@ from imbue.imbue_common.primitives import NonNegativeInt
 from imbue.imbue_common.primitives import PositiveFloat
 from imbue.imbue_common.primitives import PositiveInt
 from imbue.imbue_common.pure import pure
+from imbue.mngr.agents.agent_release_testing import AgentReleaseContext
+from imbue.mngr.agents.agent_release_testing import AgentReleaseProfile
 from imbue.mngr.agents.agent_release_testing import MESSAGE_JOURNEY_BUSY_PROMPT
 from imbue.mngr.agents.agent_release_testing import RECALL_PROMPT
 from imbue.mngr.errors import PluginMngrError
 from imbue.mngr.utils.env_utils import build_source_env_shell_commands
+from imbue.mngr.utils.testing import get_subprocess_test_env
+from imbue.mngr.utils.testing import init_git_repo
+from imbue.mngr.utils.testing import run_git_command
+from imbue.mngr.utils.testing import run_mngr_subprocess
 from imbue.mngr.utils.testing import write_executable_script
+from imbue.mngr_grok.grok_config import SESSION_ID_RELATIVE_PATH
+from imbue.mngr_grok.grok_sessions import GROK_PROJECTS_RELATIVE_PATH
 from imbue.mngr_grok.grok_sessions import GROK_SESSIONS_RELATIVE_PATH
 from imbue.mngr_grok.grok_sessions import SESSION_META_FILENAME
 from imbue.mngr_grok.grok_sessions import SESSION_WORKSPACE_PATHS_KEY
@@ -53,6 +63,10 @@ _GROK_VERSION_PIN_RE: Final[re.Pattern[str]] = re.compile(r"[0-9]+\.[0-9]+\.[0-9
 _GROK_VERSION_COMMAND_TIMEOUT_SECONDS: Final[float] = 30.0
 
 PANE_FIXTURES_DIR: Final[Path] = TEST_FIXTURES_DIR / "panes"
+
+# Where grok unpacks its runtime; `$HOME/.grok/runtime` when unset.
+_GROK_RUNTIME_DIR_ENV_VAR: Final[str] = "GROK_AGENT_HOST_RUNTIME_DIR"
+_PROJECT_INSTRUCTIONS: Final[str] = "# Project instructions\n\nThis file makes grok ask whether to trust the folder.\n"
 
 # What `make_grok_session_dir` puts in a session directory.
 SESSION_STORE_FILENAME: Final[str] = "session.sqlite"
@@ -194,13 +208,16 @@ _ERROR_RESPONSE_BY_REPLY_KIND: Final[Mapping[GrokStubReplyKind, tuple[int, str]]
 
 
 class GrokStubScenario(FrozenModel):
-    """The scripted failures and pacing the stub serves; a test may swap it while the server runs."""
+    """The scripted failures, pacing and usage the stub serves; a test may swap it while the server runs."""
 
     empty_prompt_reply_attempt_count: NonNegativeInt = Field(
         default=NonNegativeInt(0),
         description="How many attempts of a prompt containing EMPTY_REPLY_TRIGGER get an empty reply before a real one",
     )
     is_child_reply_slow: bool = Field(default=False, description="Whether subagent turns stream their reply slowly")
+    is_prompt_mostly_cached: bool = Field(
+        default=False, description="Whether each reply reports three quarters of its prompt tokens as cached"
+    )
 
 
 class GrokStubServerConfig(FrozenModel):
@@ -245,6 +262,9 @@ class GrokStubUsage(FrozenModel):
     prompt_tokens: NonNegativeInt = Field(description="Reported prompt tokens")
     completion_tokens: NonNegativeInt = Field(description="Reported completion tokens")
     total_tokens: NonNegativeInt = Field(description="Reported total tokens")
+    cached_tokens: NonNegativeInt | None = Field(
+        default=None, description="The part of the prompt tokens reported as cached; None reports no breakdown"
+    )
 
 
 class GrokStubToolCall(FrozenModel):
@@ -486,7 +506,7 @@ def _is_auto_wake_reminder(user_text: str) -> bool:
 
 
 @pure
-def _build_stub_usage(chat_request_index: int) -> GrokStubUsage:
+def _build_stub_usage(chat_request_index: int, is_prompt_mostly_cached: bool) -> GrokStubUsage:
     """Usage that differs for every request k: 2**k prompt tokens, then _PROMPT_TOKENS_BASE_AFTER_DOUBLING + k."""
     prompt_tokens = (
         2**chat_request_index
@@ -497,7 +517,17 @@ def _build_stub_usage(chat_request_index: int) -> GrokStubUsage:
         prompt_tokens=NonNegativeInt(prompt_tokens),
         completion_tokens=NonNegativeInt(chat_request_index),
         total_tokens=NonNegativeInt(prompt_tokens + chat_request_index),
+        cached_tokens=NonNegativeInt(prompt_tokens * 3 // 4) if is_prompt_mostly_cached else None,
     )
+
+
+@pure
+def _build_wire_usage(usage: GrokStubUsage) -> dict[str, Any]:
+    """A reply's `usage` object, e.g. `{"prompt_tokens": 4, ..., "prompt_tokens_details": {"cached_tokens": 3}}`."""
+    wire_usage: dict[str, Any] = usage.model_dump(exclude={"cached_tokens"})
+    if usage.cached_tokens is not None:
+        wire_usage["prompt_tokens_details"] = {"cached_tokens": usage.cached_tokens}
+    return wire_usage
 
 
 @pure
@@ -755,7 +785,7 @@ def _plan_chat_reply(
         model=str(body.get("model") or _GROK_STUB_MODEL_ID),
         text=decision.text,
         tool_call=decision.tool_call,
-        usage=_build_stub_usage(chat_request_index),
+        usage=_build_stub_usage(chat_request_index, scenario.is_prompt_mostly_cached),
         chunk_interval_seconds=PositiveFloat(
             config.chunk_interval_seconds if decision.slow_duration_seconds is None else _SLOW_CHUNK_INTERVAL_SECONDS
         ),
@@ -772,7 +802,7 @@ def _build_chunk(reply: GrokStubChatReply, choices: Sequence[Mapping[str, Any]],
         "choices": list(choices),
     }
     if is_usage_attached:
-        chunk["usage"] = reply.usage.model_dump()
+        chunk["usage"] = _build_wire_usage(reply.usage)
     return json.dumps(chunk)
 
 
@@ -846,7 +876,7 @@ def _build_chat_completion_json(reply: GrokStubChatReply) -> dict[str, Any]:
         "choices": [
             {"index": 0, "message": message, "finish_reason": "stop" if reply.tool_call is None else "tool_calls"}
         ],
-        "usage": reply.usage.model_dump(),
+        "usage": _build_wire_usage(reply.usage),
     }
 
 
@@ -1170,3 +1200,151 @@ def build_stub_grok_config(stub: GrokStubModelServer, environment: Mapping[str, 
         auto_dismiss_dialogs_at_startup=True,
         env=tuple(f"{name}={value}" for name, value in environment.items()),
     )
+
+
+@pytest.fixture(autouse=True)
+def remove_inherited_grok_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Unset every inherited ``GROK_*`` and ``CURSOR_*`` variable, such as ``GROK_HOME`` and ``CURSOR_AGENT``, and ``XAI_API_KEY``."""
+    for name in tuple(os.environ):
+        if name.startswith(("GROK_", "CURSOR_")) or name == "XAI_API_KEY":
+            monkeypatch.delenv(name)
+
+
+@pytest.fixture(scope="session")
+def grok_runtime_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The directory every grok of the test session unpacks its runtime into: the inherited `_GROK_RUNTIME_DIR_ENV_VAR`, else a temp dir."""
+    inherited_runtime_dir = os.environ.get(_GROK_RUNTIME_DIR_ENV_VAR, "")
+    return Path(inherited_runtime_dir) if inherited_runtime_dir else tmp_path_factory.mktemp("grok_runtime")
+
+
+@pytest.fixture
+def build_hermetic_grok_agent_environment(grok_runtime_dir: Path) -> Callable[[str], dict[str, str]]:
+    """Builds a grok agent's environment from the stub's origin: every proxy and xAI origin is the stub."""
+
+    def build(stub_origin_url: str) -> dict[str, str]:
+        return {
+            **build_egress_tripwire_environment(stub_origin_url),
+            "NO_PROXY": "127.0.0.1,localhost",
+            "no_proxy": "127.0.0.1,localhost",
+            "BROWSER": "/usr/bin/false",
+            "NO_OPEN_BROWSER": "1",
+            _GROK_RUNTIME_DIR_ENV_VAR: str(grok_runtime_dir),
+        }
+
+    return build
+
+
+def register_grok_agent_environment_fixtures(namespace: dict[str, Any]) -> None:
+    """Register the fixtures that keep a test's grok agents off the user's grok and on the stub, from a conftest.py."""
+    namespace["remove_inherited_grok_environment"] = remove_inherited_grok_environment
+    namespace["grok_runtime_dir"] = grok_runtime_dir
+    namespace["build_hermetic_grok_agent_environment"] = build_hermetic_grok_agent_environment
+
+
+def init_grok_source_repo(work_dir: Path) -> None:
+    """A git repo holding an AGENTS.md, so the agent starts only if mngr recorded grok's folder trust."""
+    init_git_repo(work_dir, initial_commit=True)
+    (work_dir / "AGENTS.md").write_text(_PROJECT_INSTRUCTIONS)
+    run_git_command(work_dir, "add", "AGENTS.md")
+    run_git_command(work_dir, "commit", "-m", "Add AGENTS.md")
+
+
+class GrokReleaseProfile(AgentReleaseProfile):
+    """The grok agent type on the stub model; ``setup`` starts the stub and the teardown stops it."""
+
+    agent_type = "grok"
+    common_transcript_subdir = "grok"
+    forces_tool_call = True
+    asserts_usage = True
+    native_session_preserved_relpaths = (
+        GROK_SESSIONS_RELATIVE_PATH.as_posix(),
+        GROK_PROJECTS_RELATIVE_PATH.as_posix(),
+    )
+    clear_slash_command = "/new"
+
+    def __init__(
+        self,
+        build_agent_environment: Callable[[str], dict[str, str]],
+        stub_config: GrokStubServerConfig,
+    ) -> None:
+        self._build_agent_environment = build_agent_environment
+        self.stub_server = GrokStubModelServer(config=stub_config)
+
+    def unavailable_reason(self) -> str | None:
+        return None if is_pinned_grok_required() else find_pinned_grok_mismatch(shutil.which("grok"))
+
+    def setup(self, tmp_path: Path) -> AgentReleaseContext:
+        env = get_subprocess_test_env(root_name="mngr-grok-release-test")
+        work_dir = tmp_path / "grok-source"
+        init_grok_source_repo(work_dir)
+        project_config_dir = tmp_path / ".mngr-grok-test"
+        project_config_dir.mkdir(parents=True, exist_ok=True)
+        pinned_version = read_pinned_grok_version()
+        self.stub_server.start()
+        is_settings_written = False
+        try:
+            settings = {
+                "is_allowed_in_pytest": True,
+                "providers": {"modal": {"is_enabled": False}, "docker": {"is_enabled": False}},
+                "agent_types": {
+                    "grok": {
+                        "version": pinned_version,
+                        "auto_allow_permissions": True,
+                        "env": [
+                            f"{name}={value}"
+                            for name, value in self._build_agent_environment(self.stub_server.get_origin_url()).items()
+                        ],
+                        "settings_overrides": build_stub_custom_model_settings_overrides(
+                            self.stub_server.get_api_base_url()
+                        ),
+                    }
+                },
+            }
+            (project_config_dir / "settings.local.toml").write_text(tomlkit.dumps(settings))
+            is_settings_written = True
+        finally:
+            if not is_settings_written:
+                self.stub_server.stop()
+        env["MNGR_PROJECT_CONFIG_DIR"] = str(project_config_dir)
+        return AgentReleaseContext(
+            env=env, project_dir=work_dir, host_dir=Path(env["MNGR_HOST_DIR"]), teardown=self.stub_server.stop
+        )
+
+    def create_extra_args(self, ctx: AgentReleaseContext) -> Sequence[str]:
+        return ["--no-ensure-clean", "--source", str(ctx.project_dir)]
+
+    def seed_prompt(self, secret: str) -> str:
+        """A seed whose turn runs a command and then streams its reply slowly, so the arc finds the agent RUNNING."""
+        return f"{TOOL_CALL_TRIGGER} {SLOW_REPLY_TRIGGER} {super().seed_prompt(secret)}"
+
+    def adopt_session_arg(self, preserved_dir: Path) -> str:
+        return (preserved_dir / SESSION_ID_RELATIVE_PATH).read_text().strip()
+
+    def prepare_adoption_project_dir(self, work_dir: Path) -> None:
+        init_grok_source_repo(work_dir)
+
+    def run_mngr(self, ctx: AgentReleaseContext, *args: str, timeout: float) -> subprocess.CompletedProcess[str]:
+        return run_mngr_subprocess(*args, env=dict(ctx.env), timeout=timeout)
+
+
+@contextmanager
+def running_grok_profile(
+    build_agent_environment: Callable[[str], dict[str, str]],
+    tmp_path: Path,
+    stub_config: GrokStubServerConfig,
+) -> Generator[tuple[GrokReleaseProfile, AgentReleaseContext], None, None]:
+    """A set-up profile and its context, torn down on exit; skips like the shared arcs when grok is absent.
+
+    After a block that succeeded, it fails if the stub failed a request or grok reached past it.
+    """
+    profile = GrokReleaseProfile(build_agent_environment, stub_config)
+    reason = profile.unavailable_reason()
+    if reason is not None:
+        pytest.skip(reason)
+    ctx = profile.setup(tmp_path)
+    try:
+        yield profile, ctx
+    finally:
+        if ctx.teardown is not None:
+            ctx.teardown()
+    profile.stub_server.check_no_egress_attempts_or_handler_errors()

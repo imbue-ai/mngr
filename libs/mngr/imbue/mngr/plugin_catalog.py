@@ -394,6 +394,14 @@ PLUGIN_CATALOG: Final[tuple[CatalogEntry, ...]] = (
         is_recommended=True,
         gate=RequiredPackagesGate(packages=("imbue-mngr-pi-coding", "imbue-mngr-usage")),
     ),
+    CatalogEntry(
+        entry_point_name="grok_usage",
+        package_name="imbue-mngr-grok-usage",
+        description="Grok Build usage data provider for `mngr usage`",
+        tier=PluginTier.DEPENDENT,
+        is_recommended=False,
+        gate=RequiredPackagesGate(packages=("imbue-mngr-grok", "imbue-mngr-usage")),
+    ),
     # INDEPENDENT, no signal
     CatalogEntry(
         entry_point_name="usage",

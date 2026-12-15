@@ -10,7 +10,6 @@ version fails them. Elsewhere they skip unless the pinned grok is first on PATH.
 import json
 import os
 import shlex
-import shutil
 import subprocess
 from collections.abc import Callable
 from collections.abc import Generator
@@ -21,11 +20,9 @@ from typing import Any
 from typing import Final
 
 import pytest
-import tomlkit
 
 from imbue.imbue_common.primitives import PositiveFloat
 from imbue.mngr.agents.agent_release_testing import AgentReleaseContext
-from imbue.mngr.agents.agent_release_testing import AgentReleaseProfile
 from imbue.mngr.agents.agent_release_testing import agent_state_dir_by_name
 from imbue.mngr.agents.agent_release_testing import run_agent_release_lifecycle
 from imbue.mngr.agents.agent_release_testing import run_concurrent_message_delivery
@@ -35,17 +32,13 @@ from imbue.mngr.hosts.tmux import TmuxWindowTarget
 from imbue.mngr.utils.polling import wait_for
 from imbue.mngr.utils.testing import capture_tmux_pane_contents
 from imbue.mngr.utils.testing import get_short_random_string
-from imbue.mngr.utils.testing import get_subprocess_test_env
-from imbue.mngr.utils.testing import init_git_repo
 from imbue.mngr.utils.testing import mngr_agent_cleanup
-from imbue.mngr.utils.testing import run_git_command
 from imbue.mngr.utils.testing import run_mngr_subprocess
 from imbue.mngr.utils.testing import write_executable_script
 from imbue.mngr_grok.grok_config import GROK_HOME_RELATIVE_PATH
 from imbue.mngr_grok.grok_config import GROK_PLUGIN_STATE_RELATIVE_PATH
 from imbue.mngr_grok.grok_config import LAUNCH_SCRIPT_NAME
 from imbue.mngr_grok.grok_config import SESSION_ID_RELATIVE_PATH
-from imbue.mngr_grok.grok_sessions import GROK_PROJECTS_RELATIVE_PATH
 from imbue.mngr_grok.grok_sessions import GROK_SESSIONS_RELATIVE_PATH
 from imbue.mngr_grok.grok_sessions import ROOTS_RELATIVE_PATH
 from imbue.mngr_grok.resources.common_transcript_convert import unwrap_user_text
@@ -57,7 +50,7 @@ from imbue.mngr_grok.resources.grok_transcript_streamer import find_root_transcr
 from imbue.mngr_grok.resources.testing import read_common_transcript_records
 from imbue.mngr_grok.resources.testing import read_launch_log_messages
 from imbue.mngr_grok.testing import FOREGROUND_SUBAGENT_TRIGGER
-from imbue.mngr_grok.testing import GrokStubModelServer
+from imbue.mngr_grok.testing import GrokReleaseProfile
 from imbue.mngr_grok.testing import GrokStubScenario
 from imbue.mngr_grok.testing import GrokStubServerConfig
 from imbue.mngr_grok.testing import HELD_REPLY_TRIGGER
@@ -67,13 +60,11 @@ from imbue.mngr_grok.testing import TOOL_CALL_COMMAND
 from imbue.mngr_grok.testing import TOOL_CALL_MARKER_FILENAME
 from imbue.mngr_grok.testing import TOOL_CALL_MARKER_TEXT
 from imbue.mngr_grok.testing import TOOL_CALL_TRIGGER
-from imbue.mngr_grok.testing import build_stub_custom_model_settings_overrides
-from imbue.mngr_grok.testing import find_pinned_grok_mismatch
-from imbue.mngr_grok.testing import is_pinned_grok_required
+from imbue.mngr_grok.testing import init_grok_source_repo
 from imbue.mngr_grok.testing import list_session_folders_by_id
 from imbue.mngr_grok.testing import read_pinned_grok_version
+from imbue.mngr_grok.testing import running_grok_profile
 
-_PROJECT_INSTRUCTIONS: Final[str] = "# Project instructions\n\nThis file makes grok ask whether to trust the folder.\n"
 _CREATE_TIMEOUT_SECONDS: Final[float] = 600.0
 _MESSAGE_TIMEOUT_SECONDS: Final[float] = 180.0
 _LIFECYCLE_TIMEOUT_SECONDS: Final[float] = 150.0
@@ -95,92 +86,6 @@ if [ -e {flag_path} ]; then
 fi
 exec "$@"
 """
-
-
-def _init_grok_source_repo(work_dir: Path) -> None:
-    """A git repo holding an AGENTS.md, so the agent starts only if mngr recorded grok's folder trust."""
-    init_git_repo(work_dir, initial_commit=True)
-    (work_dir / "AGENTS.md").write_text(_PROJECT_INSTRUCTIONS)
-    run_git_command(work_dir, "add", "AGENTS.md")
-    run_git_command(work_dir, "commit", "-m", "Add AGENTS.md")
-
-
-class _GrokReleaseProfile(AgentReleaseProfile):
-    """The grok agent type on the stub model; ``setup`` starts the stub and the teardown stops it."""
-
-    agent_type = "grok"
-    common_transcript_subdir = "grok"
-    forces_tool_call = True
-    asserts_usage = True
-    native_session_preserved_relpaths = (
-        GROK_SESSIONS_RELATIVE_PATH.as_posix(),
-        GROK_PROJECTS_RELATIVE_PATH.as_posix(),
-    )
-    clear_slash_command = "/new"
-
-    def __init__(
-        self,
-        build_agent_environment: Callable[[str], dict[str, str]],
-        stub_config: GrokStubServerConfig,
-    ) -> None:
-        self._build_agent_environment = build_agent_environment
-        self.stub_server = GrokStubModelServer(config=stub_config)
-
-    def unavailable_reason(self) -> str | None:
-        return None if is_pinned_grok_required() else find_pinned_grok_mismatch(shutil.which("grok"))
-
-    def setup(self, tmp_path: Path) -> AgentReleaseContext:
-        env = get_subprocess_test_env(root_name="mngr-grok-release-test")
-        work_dir = tmp_path / "grok-source"
-        _init_grok_source_repo(work_dir)
-        project_config_dir = tmp_path / ".mngr-grok-test"
-        project_config_dir.mkdir(parents=True, exist_ok=True)
-        pinned_version = read_pinned_grok_version()
-        self.stub_server.start()
-        is_settings_written = False
-        try:
-            settings = {
-                "is_allowed_in_pytest": True,
-                "providers": {"modal": {"is_enabled": False}, "docker": {"is_enabled": False}},
-                "agent_types": {
-                    "grok": {
-                        "version": pinned_version,
-                        "auto_allow_permissions": True,
-                        "env": [
-                            f"{name}={value}"
-                            for name, value in self._build_agent_environment(self.stub_server.get_origin_url()).items()
-                        ],
-                        "settings_overrides": build_stub_custom_model_settings_overrides(
-                            self.stub_server.get_api_base_url()
-                        ),
-                    }
-                },
-            }
-            (project_config_dir / "settings.local.toml").write_text(tomlkit.dumps(settings))
-            is_settings_written = True
-        finally:
-            if not is_settings_written:
-                self.stub_server.stop()
-        env["MNGR_PROJECT_CONFIG_DIR"] = str(project_config_dir)
-        return AgentReleaseContext(
-            env=env, project_dir=work_dir, host_dir=Path(env["MNGR_HOST_DIR"]), teardown=self.stub_server.stop
-        )
-
-    def create_extra_args(self, ctx: AgentReleaseContext) -> Sequence[str]:
-        return ["--no-ensure-clean", "--source", str(ctx.project_dir)]
-
-    def seed_prompt(self, secret: str) -> str:
-        """A seed whose turn runs a command and then streams its reply slowly, so the arc finds the agent RUNNING."""
-        return f"{TOOL_CALL_TRIGGER} {SLOW_REPLY_TRIGGER} {super().seed_prompt(secret)}"
-
-    def adopt_session_arg(self, preserved_dir: Path) -> str:
-        return (preserved_dir / SESSION_ID_RELATIVE_PATH).read_text().strip()
-
-    def prepare_adoption_project_dir(self, work_dir: Path) -> None:
-        _init_grok_source_repo(work_dir)
-
-    def run_mngr(self, ctx: AgentReleaseContext, *args: str, timeout: float) -> subprocess.CompletedProcess[str]:
-        return run_mngr_subprocess(*args, env=dict(ctx.env), timeout=timeout)
 
 
 def _read_agent_work_dir(state_dir: Path) -> Path:
@@ -222,14 +127,14 @@ def _read_spawn_results(records: Sequence[dict[str, Any]]) -> list[dict[str, Any
 
 
 def _run_mngr_expecting_success(
-    profile: _GrokReleaseProfile, ctx: AgentReleaseContext, *args: str, timeout: float
+    profile: GrokReleaseProfile, ctx: AgentReleaseContext, *args: str, timeout: float
 ) -> subprocess.CompletedProcess[str]:
     result = profile.run_mngr(ctx, *args, timeout=timeout)
     assert result.returncode == 0, f"mngr {' '.join(args)} failed:\n{result.stdout}\n{result.stderr}"
     return result
 
 
-def _send(profile: _GrokReleaseProfile, ctx: AgentReleaseContext, agent_name: str, message: str) -> None:
+def _send(profile: GrokReleaseProfile, ctx: AgentReleaseContext, agent_name: str, message: str) -> None:
     _run_mngr_expecting_success(
         profile, ctx, "message", agent_name, "--message", message, timeout=_MESSAGE_TIMEOUT_SECONDS
     )
@@ -254,31 +159,8 @@ def _wait_for_idle(state_dir: Path) -> None:
 
 
 @contextmanager
-def _running_grok_profile(
-    build_agent_environment: Callable[[str], dict[str, str]],
-    tmp_path: Path,
-    stub_config: GrokStubServerConfig,
-) -> Generator[tuple[_GrokReleaseProfile, AgentReleaseContext], None, None]:
-    """A set-up profile and its context, torn down on exit; skips like the shared arcs when grok is absent.
-
-    After a block that succeeded, it fails if the stub failed a request or grok reached past it.
-    """
-    profile = _GrokReleaseProfile(build_agent_environment, stub_config)
-    reason = profile.unavailable_reason()
-    if reason is not None:
-        pytest.skip(reason)
-    ctx = profile.setup(tmp_path)
-    try:
-        yield profile, ctx
-    finally:
-        if ctx.teardown is not None:
-            ctx.teardown()
-    profile.stub_server.check_no_egress_attempts_or_handler_errors()
-
-
-@contextmanager
 def _created_grok_agent(
-    profile: _GrokReleaseProfile, ctx: AgentReleaseContext, agent_name: str, create_args: Sequence[str]
+    profile: GrokReleaseProfile, ctx: AgentReleaseContext, agent_name: str, create_args: Sequence[str]
 ) -> Generator[Path, None, None]:
     """Create a grok agent with `create_args`, yield its state dir, and destroy it on exit."""
     with mngr_agent_cleanup(agent_name, env=dict(ctx.env)):
@@ -308,7 +190,7 @@ def test_grok_agent_full_lifecycle(
     build_hermetic_grok_agent_environment: Callable[[str], dict[str, str]], tmp_path: Path
 ) -> None:
     """The shared create, message, stop/start resume, destroy and adopt arc, with a forced tool call."""
-    profile = _GrokReleaseProfile(build_hermetic_grok_agent_environment, GrokStubServerConfig())
+    profile = GrokReleaseProfile(build_hermetic_grok_agent_environment, GrokStubServerConfig())
 
     run_agent_release_lifecycle(profile, tmp_path)
 
@@ -323,7 +205,7 @@ def test_grok_message_delivery_journey(
     build_hermetic_grok_agent_environment: Callable[[str], dict[str, str]], tmp_path: Path
 ) -> None:
     """Idle, busy, rapid and long sends each confirm and land exactly once; a slash command sends without error."""
-    profile = _GrokReleaseProfile(build_hermetic_grok_agent_environment, GrokStubServerConfig())
+    profile = GrokReleaseProfile(build_hermetic_grok_agent_environment, GrokStubServerConfig())
 
     run_message_delivery_journey(profile, tmp_path)
 
@@ -338,7 +220,7 @@ def test_grok_concurrent_message_delivery(
     build_hermetic_grok_agent_environment: Callable[[str], dict[str, str]], tmp_path: Path
 ) -> None:
     """Two grok agents on one tmux server, messaged at once, each get only their own message."""
-    profile = _GrokReleaseProfile(build_hermetic_grok_agent_environment, GrokStubServerConfig())
+    profile = GrokReleaseProfile(build_hermetic_grok_agent_environment, GrokStubServerConfig())
 
     run_concurrent_message_delivery(profile, tmp_path)
 
@@ -358,7 +240,7 @@ def test_grok_send_while_busy_is_confirmed_by_its_queued_row_while_the_turn_runs
     queued_message = f"Queued while busy {run_id}. Reply with just OK."
     stub_config = GrokStubServerConfig(slow_reply_seconds=PositiveFloat(40.0))
 
-    with _running_grok_profile(build_hermetic_grok_agent_environment, tmp_path, stub_config) as (profile, ctx):
+    with running_grok_profile(build_hermetic_grok_agent_environment, tmp_path, stub_config) as (profile, ctx):
         agent_name = _new_agent_name("busy")
         with _created_grok_agent(profile, ctx, agent_name, profile.create_extra_args(ctx)) as state_dir:
             _send(profile, ctx, agent_name, busy_message)
@@ -403,7 +285,7 @@ def test_grok_send_while_busy_is_confirmed_by_its_queued_row_while_the_turn_runs
 def test_grok_tool_call_runs_in_the_work_dir_and_reaches_the_common_transcript(
     build_hermetic_grok_agent_environment: Callable[[str], dict[str, str]], tmp_path: Path
 ) -> None:
-    with _running_grok_profile(build_hermetic_grok_agent_environment, tmp_path, GrokStubServerConfig()) as (
+    with running_grok_profile(build_hermetic_grok_agent_environment, tmp_path, GrokStubServerConfig()) as (
         profile,
         ctx,
     ):
@@ -440,7 +322,7 @@ def test_grok_subagent_is_tracked_while_it_runs_and_reaches_the_common_transcrip
 ) -> None:
     stub_config = GrokStubServerConfig(slow_reply_seconds=PositiveFloat(8.0))
 
-    with _running_grok_profile(build_hermetic_grok_agent_environment, tmp_path, stub_config) as (profile, ctx):
+    with running_grok_profile(build_hermetic_grok_agent_environment, tmp_path, stub_config) as (profile, ctx):
         profile.stub_server.set_scenario(GrokStubScenario(is_child_reply_slow=True))
         agent_name = _new_agent_name("subagent")
         with _created_grok_agent(profile, ctx, agent_name, profile.create_extra_args(ctx)) as state_dir:
@@ -504,7 +386,7 @@ def test_grok_prompt_reaches_the_common_transcript_before_grok_writes_it_at_its_
     lines = [f"Line {index} of a prompt with no tool call, {run_id}." for index in range(40)]
     message = "\n".join([f"{HELD_REPLY_TRIGGER} hold the reply {run_id}", *lines])
 
-    with _running_grok_profile(
+    with running_grok_profile(
         build_hermetic_grok_agent_environment, tmp_path, GrokStubServerConfig(held_reply_seconds=PositiveFloat(15.0))
     ) as (profile, ctx):
         agent_name = _new_agent_name("prompt")
@@ -555,7 +437,7 @@ def test_grok_restart_after_new_resumes_the_new_session(
     first_secret = f"SECRET-first{run_id}"
     second_secret = f"SECRET-second{run_id}"
 
-    with _running_grok_profile(build_hermetic_grok_agent_environment, tmp_path, GrokStubServerConfig()) as (
+    with running_grok_profile(build_hermetic_grok_agent_environment, tmp_path, GrokStubServerConfig()) as (
         profile,
         ctx,
     ):
@@ -606,7 +488,7 @@ def test_grok_clone_and_adoption_resume_the_session_in_their_own_work_dirs(
 ) -> None:
     secret = f"SECRET-{get_short_random_string()}"
 
-    with _running_grok_profile(build_hermetic_grok_agent_environment, tmp_path, GrokStubServerConfig()) as (
+    with running_grok_profile(build_hermetic_grok_agent_environment, tmp_path, GrokStubServerConfig()) as (
         profile,
         ctx,
     ):
@@ -628,7 +510,7 @@ def test_grok_clone_and_adoption_resume_the_session_in_their_own_work_dirs(
                 clone_session_folders_by_id = list_session_folders_by_id(clone_state_dir)
 
             adopt_work_dir = tmp_path / "adopt-project"
-            _init_grok_source_repo(adopt_work_dir)
+            init_grok_source_repo(adopt_work_dir)
             adopt_name = _new_agent_name("adopt")
             # The clone holds a copy of the source session under the same id, so the adoption names its directory.
             source_session_dir = source_state_dir / GROK_SESSIONS_RELATIVE_PATH / source_session_id
@@ -650,7 +532,7 @@ def test_grok_clone_and_adoption_resume_the_session_in_their_own_work_dirs(
 
 
 def _list_agent_state_and_pid(
-    profile: _GrokReleaseProfile, ctx: AgentReleaseContext, agent_name: str
+    profile: GrokReleaseProfile, ctx: AgentReleaseContext, agent_name: str
 ) -> tuple[str, int | None]:
     """The agent's state and main process id, as ``mngr list`` reports them."""
     listing = _run_mngr_expecting_success(
@@ -702,7 +584,7 @@ def test_grok_agent_keeps_its_state_and_pid_after_grok_re_executes_itself(
 ) -> None:
     stub_config = GrokStubServerConfig(slow_reply_seconds=PositiveFloat(30.0))
 
-    with _running_grok_profile(build_hermetic_grok_agent_environment, tmp_path, stub_config) as (profile, ctx):
+    with running_grok_profile(build_hermetic_grok_agent_environment, tmp_path, stub_config) as (profile, ctx):
         agent_name = _new_agent_name("reexec")
         create_args = [*profile.create_extra_args(ctx), "--env", _SCREEN_MODE_SWITCH_BY_RE_EXECUTING]
         with _created_grok_agent(profile, ctx, agent_name, create_args) as state_dir:
@@ -751,7 +633,7 @@ def test_grok_upgrade_moves_an_agent_onto_new_files_and_keeps_its_conversation(
 ) -> None:
     secret = f"SECRET-{get_short_random_string()}"
 
-    with _running_grok_profile(build_hermetic_grok_agent_environment, tmp_path, GrokStubServerConfig()) as (
+    with running_grok_profile(build_hermetic_grok_agent_environment, tmp_path, GrokStubServerConfig()) as (
         profile,
         ctx,
     ):
@@ -821,7 +703,7 @@ def test_grok_start_whose_resume_fails_exits_non_zero_and_leaves_the_agent_done_
         launcher_path, _RESUME_FAILING_LAUNCHER_SCRIPT.format(flag_path=shlex.quote(str(resume_failure_flag)))
     )
 
-    with _running_grok_profile(build_hermetic_grok_agent_environment, tmp_path, GrokStubServerConfig()) as (
+    with running_grok_profile(build_hermetic_grok_agent_environment, tmp_path, GrokStubServerConfig()) as (
         profile,
         ctx,
     ):

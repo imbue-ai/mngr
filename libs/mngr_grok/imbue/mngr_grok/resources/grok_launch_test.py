@@ -19,6 +19,7 @@ from imbue.mngr.primitives import CommandString
 from imbue.mngr.utils.polling import poll_until
 from imbue.mngr.utils.testing import create_background_tasks_state_dir
 from imbue.mngr.utils.testing import write_executable_script
+from imbue.mngr_grok.grok_config import CREDENTIAL_RELATIVE_PATH
 from imbue.mngr_grok.grok_config import GROK_PLUGIN_STATE_RELATIVE_PATH
 from imbue.mngr_grok.grok_config import LAUNCH_ENV_RELATIVE_PATH
 from imbue.mngr_grok.grok_config import LAUNCH_SCRIPT_NAME
@@ -434,6 +435,64 @@ def test_launch_without_shared_auth_removes_an_inherited_auth_path(tmp_path: Pat
     )
 
     assert "GROK_AUTH_PATH" not in result.invocations[0]["environment"]
+
+
+def _write_login(auth_path: Path) -> None:
+    auth_path.parent.mkdir(parents=True, exist_ok=True)
+    auth_path.write_text('{"access_token": "stand-in"}')
+
+
+def test_launch_records_a_login_in_the_shared_credential_file_over_an_api_key(tmp_path: Path) -> None:
+    launch = _prepare_default_launch(tmp_path)
+    _write_login(tmp_path / "user grok" / "auth.json")
+
+    result = _run_launch(launch, command="grok", agent_args=(), extra_environment={"XAI_API_KEY": "xai-stand-in"})
+
+    assert result.returncode == 0
+    assert (launch.state_dir / CREDENTIAL_RELATIVE_PATH).read_text() == "login\n"
+
+
+def test_launch_records_a_login_in_the_credential_file_bound_in_the_agent_environment(tmp_path: Path) -> None:
+    launch = _prepare_default_launch(tmp_path)
+    bound_auth_path = tmp_path / "bound account" / "auth.json"
+    _write_login(bound_auth_path)
+
+    result = _run_launch(
+        launch, command="grok", agent_args=(), extra_environment={"GROK_AUTH_PATH": str(bound_auth_path)}
+    )
+
+    assert result.returncode == 0
+    assert (launch.state_dir / CREDENTIAL_RELATIVE_PATH).read_text() == "login\n"
+
+
+def test_launch_without_shared_auth_records_a_login_only_from_the_agent_s_own_grok_home(tmp_path: Path) -> None:
+    launch = _prepare_launch(tmp_path, is_auth_shared=False, model=None, reasoning_effort=None)
+    _write_login(tmp_path / "user grok" / "auth.json")
+
+    first_result = _run_launch(
+        launch, command="grok", agent_args=(), extra_environment={"XAI_API_KEY": "xai-stand-in"}
+    )
+    credential_without_own_login = (launch.state_dir / CREDENTIAL_RELATIVE_PATH).read_text()
+    _write_login(launch.grok_home / "auth.json")
+    second_result = _run_launch(
+        launch, command="grok", agent_args=(), extra_environment={"XAI_API_KEY": "xai-stand-in"}
+    )
+
+    assert (first_result.returncode, second_result.returncode) == (0, 0)
+    assert credential_without_own_login == "api_key\n"
+    assert (launch.state_dir / CREDENTIAL_RELATIVE_PATH).read_text() == "login\n"
+
+
+def test_launch_records_an_api_key_when_the_shared_credential_file_holds_nothing(tmp_path: Path) -> None:
+    launch = _prepare_default_launch(tmp_path)
+    empty_auth_path = tmp_path / "user grok" / "auth.json"
+    empty_auth_path.parent.mkdir()
+    empty_auth_path.touch()
+
+    result = _run_launch(launch, command="grok", agent_args=(), extra_environment={"XAI_API_KEY": "xai-stand-in"})
+
+    assert result.returncode == 0
+    assert (launch.state_dir / CREDENTIAL_RELATIVE_PATH).read_text() == "api_key\n"
 
 
 def test_launch_resets_stale_state_before_grok_starts(tmp_path: Path) -> None:

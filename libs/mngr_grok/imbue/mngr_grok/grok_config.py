@@ -38,6 +38,8 @@ RENDERED_MODEL_SETTINGS_RELATIVE_PATH: Final[Path] = GROK_PLUGIN_STATE_RELATIVE_
 ROOT_TURNS_RELATIVE_PATH: Final[Path] = GROK_PLUGIN_STATE_RELATIVE_PATH / "turns"
 # Touched in the agent state dir by the launch script each time it starts grok.
 PROCESS_STARTED_MARKER_FILENAME: Final[str] = "grok_process_started"
+# `login` or `api_key`, the credential grok runs on, written by the launch script each time it starts grok.
+CREDENTIAL_RELATIVE_PATH: Final[Path] = GROK_PLUGIN_STATE_RELATIVE_PATH / "credential"
 
 # The config file in a grok home.
 CONFIG_FILENAME: Final[str] = "config.toml"

@@ -352,6 +352,7 @@ Paths are relative to the agent's grok home unless they say otherwise.
 - `grok_sessions.list_local_root_session_dirs(agent_state_dir)` returns the [session directory](#sessions) of each top-level session that has one, in the order the agent first opened them.
 - `grok_sessions.find_local_session_dir(agent_state_dir, session_id)` returns that directory for any session, such as a subagent's child session, or `None`.
 - `grok_config.PROCESS_STARTED_MARKER_FILENAME` is `grok_process_started`, a file in the state dir that the launch script touches each time it starts grok.
+- `grok_config.CREDENTIAL_RELATIVE_PATH` is `plugin/grok/credential` in the state dir: written each time the launch script starts grok: `login` when grok's credential file then holds a sign-in, which grok uses over `XAI_API_KEY`, else `api_key`.
 - `resources.grok_hook.SESSION_STARTED_FILENAME` is `grok_session_started`, a file in the state dir touched at every top-level session start and removed at launch.
 - `resources.grok_statusline.MODEL_STATE_FILENAME` is `model_state.json` in the state dir (see [Model state](#model-state)).
 - `grok_config.write_pinned_grok_home_config(grok_home)` lays the settings mngr pins in an agent's `config.toml` over a grok home's own, for a grok run outside an agent such as a sign-in: approval prompts on, memory off, no status-line command. Every other key is kept with the file's comments and layout, `[consent.answers.*]` included, so an agent whose `GROK_AUTH_PATH` is that home's `auth.json` takes those answers at its next provision.

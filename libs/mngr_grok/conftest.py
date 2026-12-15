@@ -1,9 +1,7 @@
-import os
 import shutil
 from collections.abc import Callable
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Final
 
 import pytest
 
@@ -15,26 +13,16 @@ from imbue.mngr.utils.plugin_testing import register_plugin_test_fixtures
 from imbue.mngr_grok.plugin import GrokAgentConfig
 from imbue.mngr_grok.testing import GrokStubModelServer
 from imbue.mngr_grok.testing import GrokStubServerConfig
-from imbue.mngr_grok.testing import build_egress_tripwire_environment
 from imbue.mngr_grok.testing import build_stub_grok_config
 from imbue.mngr_grok.testing import find_pinned_grok_mismatch
 from imbue.mngr_grok.testing import is_pinned_grok_required
+from imbue.mngr_grok.testing import register_grok_agent_environment_fixtures
 from imbue.mngr_grok.testing import running_grok_stub_model_server
 
 suppress_warnings()
 register_conftest_hooks(globals())
 register_plugin_test_fixtures(globals())
-
-# Where grok unpacks its runtime; `$HOME/.grok/runtime` when unset.
-_GROK_RUNTIME_DIR_ENV_VAR: Final[str] = "GROK_AGENT_HOST_RUNTIME_DIR"
-
-
-@pytest.fixture(autouse=True)
-def remove_inherited_grok_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Unset every inherited ``GROK_*`` and ``CURSOR_*`` variable, such as ``GROK_HOME`` and ``CURSOR_AGENT``, and ``XAI_API_KEY``."""
-    for name in tuple(os.environ):
-        if name.startswith(("GROK_", "CURSOR_")) or name == "XAI_API_KEY":
-            monkeypatch.delenv(name)
+register_grok_agent_environment_fixtures(globals())
 
 
 @pytest.fixture
@@ -53,13 +41,6 @@ def pinned_grok_binary() -> Path:
     pytest.skip(reason)
 
 
-@pytest.fixture(scope="session")
-def grok_runtime_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """The directory every grok of the test session unpacks its runtime into: the inherited `_GROK_RUNTIME_DIR_ENV_VAR`, else a temp dir."""
-    inherited_runtime_dir = os.environ.get(_GROK_RUNTIME_DIR_ENV_VAR, "")
-    return Path(inherited_runtime_dir) if inherited_runtime_dir else tmp_path_factory.mktemp("grok_runtime")
-
-
 @pytest.fixture
 def grok_stub_server(tmp_path: Path) -> Iterator[GrokStubModelServer]:
     """A running stub model server for the contract tests, logging every request to the test's directory."""
@@ -72,23 +53,6 @@ def grok_stub_server(tmp_path: Path) -> Iterator[GrokStubModelServer]:
     )
     with running_grok_stub_model_server(config) as server:
         yield server
-
-
-@pytest.fixture
-def build_hermetic_grok_agent_environment(grok_runtime_dir: Path) -> Callable[[str], dict[str, str]]:
-    """Builds a grok agent's environment from the stub's origin: every proxy and xAI origin is the stub."""
-
-    def build(stub_origin_url: str) -> dict[str, str]:
-        return {
-            **build_egress_tripwire_environment(stub_origin_url),
-            "NO_PROXY": "127.0.0.1,localhost",
-            "no_proxy": "127.0.0.1,localhost",
-            "BROWSER": "/usr/bin/false",
-            "NO_OPEN_BROWSER": "1",
-            _GROK_RUNTIME_DIR_ENV_VAR: str(grok_runtime_dir),
-        }
-
-    return build
 
 
 @pytest.fixture

@@ -1,0 +1,3 @@
+Each time it starts grok, the launch script records the credential grok runs on in `plugin/grok/credential`: `login` when grok's credential file holds a sign-in, which grok uses over `XAI_API_KEY`, else `api_key`. `imbue-mngr-grok-usage` reads it to tell subscription cost from API cost.
+
+The grok release-test profile (`GrokReleaseProfile`, `running_grok_profile`) and the fixtures that keep a test's grok agents on the stub model (`register_grok_agent_environment_fixtures`) moved into `imbue.mngr_grok.testing`, so other packages' release tests can drive grok agents. The stub model can report three quarters of each prompt's tokens as cached (`GrokStubScenario.is_prompt_mostly_cached`).

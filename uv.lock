@@ -33,6 +33,7 @@ members = [
     "imbue-mngr-forward",
     "imbue-mngr-gcp",
     "imbue-mngr-grok",
+    "imbue-mngr-grok-usage",
     "imbue-mngr-imbue-cloud",
     "imbue-mngr-kanpan",
     "imbue-mngr-latchkey",
@@ -2358,6 +2359,23 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [{ name = "imbue-mngr", editable = "libs/mngr" }]
+
+[[package]]
+name = "imbue-mngr-grok-usage"
+version = "0.1.0"
+source = { editable = "libs/mngr_grok_usage" }
+dependencies = [
+    { name = "imbue-mngr" },
+    { name = "imbue-mngr-grok" },
+    { name = "imbue-mngr-usage" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "imbue-mngr", editable = "libs/mngr" },
+    { name = "imbue-mngr-grok", editable = "libs/mngr_grok" },
+    { name = "imbue-mngr-usage", editable = "libs/mngr_usage" },
+]
 
 [[package]]
 name = "imbue-mngr-imbue-cloud"

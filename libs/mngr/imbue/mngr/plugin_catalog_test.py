@@ -122,6 +122,7 @@ def test_agent_usage_providers_require_agent_and_base_usage() -> None:
         "codex_usage": "imbue-mngr-codex",
         "opencode_usage": "imbue-mngr-opencode",
         "pi_coding_usage": "imbue-mngr-pi-coding",
+        "grok_usage": "imbue-mngr-grok",
     }
     for entry_point, agent_package in expected_agent_package.items():
         entry = get_catalog_entry(entry_point)
@@ -129,6 +130,13 @@ def test_agent_usage_providers_require_agent_and_base_usage() -> None:
         assert entry.tier == PluginTier.DEPENDENT
         assert isinstance(entry.gate, RequiredPackagesGate), entry_point
         assert set(entry.gate.packages) == {agent_package, "imbue-mngr-usage"}
+
+
+def test_grok_usage_provider_is_recommended_only_when_grok_is() -> None:
+    grok_entry = get_catalog_entry("grok")
+    grok_usage_entry = get_catalog_entry("grok_usage")
+    assert grok_entry is not None and grok_usage_entry is not None
+    assert grok_usage_entry.is_recommended is grok_entry.is_recommended
 
 
 # get_catalog_entry

@@ -379,10 +379,9 @@ def test_builder_detects_known_capabilities(loaded_plugin_manager: pluggy.Plugin
     assert "deploy_contributions" in _present_keys(infos, "claude")
     assert "deploy_contributions" not in _present_keys(infos, "codex")
     assert "deploy_contributions" not in _present_keys(infos, "grok")
-    for agent_type_name in ("claude", "codex", "opencode", "pi-coding"):
+    for agent_type_name in ("claude", "codex", "opencode", "pi-coding", "grok"):
         assert "usage_tracking" in _present_keys(infos, agent_type_name)
     assert "usage_tracking" not in _present_keys(infos, "antigravity")
-    assert "usage_tracking" not in _present_keys(infos, "grok")
     assert "compaction" not in _present_keys(infos, "grok")
 
 

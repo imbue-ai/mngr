@@ -111,6 +111,7 @@ addopts = [
   "--cov=imbue.mngr_opencode_usage",
   "--cov=imbue.mngr_pi_coding_usage",
   "--cov=imbue.mngr_codex_usage",
+  "--cov=imbue.mngr_grok_usage",
   "--cov=imbue.mngr_recursive",
   "--cov=imbue.mngr_latchkey",
   "--cov=imbue.mngr_notifications",

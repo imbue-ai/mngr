@@ -1,0 +1,1 @@
+`mngr plugin install-wizard` offers `imbue-mngr-grok-usage` (`mngr usage` for grok agents) once `imbue-mngr-grok` and `imbue-mngr-usage` are installed or selected, unchecked by default like `imbue-mngr-grok` itself. The agent capability matrix marks grok's usage tracking as supported.
