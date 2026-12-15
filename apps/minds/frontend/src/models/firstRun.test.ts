@@ -83,6 +83,7 @@ describe("the welcome's greeting", () => {
   it("uses the first word of the name, else the email's local part, else none", () => {
     expect(firstNameOf(ACCOUNT)).toBe("Gleb");
     expect(firstNameOf({ displayName: "  ", email: "russell@example.com" })).toBe("Russell");
+    expect(firstNameOf({ displayName: "", email: "gleb.k+studio@example.com" })).toBe("Gleb");
     expect(firstNameOf({ displayName: "", email: "" })).toBe("");
     expect(firstNameOf(null)).toBe("");
   });

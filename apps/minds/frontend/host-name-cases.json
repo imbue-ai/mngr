@@ -1,15 +1,17 @@
 {
   "about": [
-    "The cases both makers of a new workspace's host name are tested against: the desktop's backend",
-    "(imbue/minds/desktop_client/host_names.py, resolve_create_host_name) and the web's lifecycle code",
+    "The cases both makers of a new workspace's name and host name are tested against: the desktop's backend",
+    "(imbue/minds/desktop_client/host_names.py, resolve_create_workspace_name) and the web's lifecycle code",
     "(src/platform/web/lifecycle/duplicateName.ts, createNameOf).",
     "A case is the name a create was given, as the create hands it over (trimmed, and empty when the form",
     "left it out), and the host names already in use. 'host_name' is the host name the create's machine",
     "gets, or null when the name is refused, and 'refusal' is then the sentence the user reads, and null",
     "otherwise. A typed name makes its host name whatever is in use, so those cases name nothing in use:",
     "each client refuses a name that is taken in its own words. A name left empty is given the first",
-    "automatic name nothing has. Characters outside ASCII are written as escapes, and each case says",
-    "what they are."
+    "automatic name nothing has, made for the case's 'owner' (the signed-in account's display name and",
+    "email; none when it is left out), and avoiding the 'display_names_in_use' too when the case has them;",
+    "'workspace_name', when the case has it, is the name the workspace is then given. Characters outside",
+    "ASCII are written as escapes, and each case says what they are."
   ],
   "slug_max_length": 32,
   "cases": [
@@ -43,6 +45,14 @@
       "typed": "my_project.v2",
       "host_names_in_use": [],
       "host_name": "my-project-v2",
+      "refusal": null
+    },
+    {
+      "name": "an_apostrophe_is_a_dash_like_any_other_punctuation",
+      "about": "A straight apostrophe and a right single quotation mark both become a dash.",
+      "typed": "Gleb's Don\u2019t-Panic Notes",
+      "host_names_in_use": [],
+      "host_name": "gleb-s-don-t-panic-notes",
       "refusal": null
     },
     {
@@ -182,36 +192,118 @@
       "refusal": "Workspace name must include at least one letter or number."
     },
     {
-      "name": "an_empty_name_is_the_first_automatic_name",
-      "about": "The automatic name is always numbered.",
+      "name": "an_empty_name_without_an_owner_is_workspace",
+      "about": "A create with no signed-in account.",
       "typed": "",
       "host_names_in_use": [],
-      "host_name": "workspace-1",
-      "refusal": null
+      "host_name": "workspace",
+      "refusal": null,
+      "workspace_name": "Workspace"
     },
     {
-      "name": "an_empty_name_is_numbered_even_when_only_the_bare_base_is_in_use",
-      "about": "The bare base is nobody's automatic name, so it takes no number away.",
+      "name": "an_empty_name_without_an_owner_is_numbered_from_two",
+      "about": "The bare name is the first; the next is 2, and a gap a destroyed workspace left is used before a higher number.",
       "typed": "",
-      "host_names_in_use": ["workspace"],
-      "host_name": "workspace-1",
-      "refusal": null
-    },
-    {
-      "name": "an_empty_name_takes_the_first_gap",
-      "about": "A number a destroyed workspace left is used before a higher one.",
-      "typed": "",
-      "host_names_in_use": ["workspace-1", "workspace-3", "garden"],
+      "host_names_in_use": ["workspace", "workspace-3", "garden"],
       "host_name": "workspace-2",
-      "refusal": null
+      "refusal": null,
+      "workspace_name": "Workspace 2"
     },
     {
-      "name": "an_empty_name_takes_the_next_number_when_there_is_no_gap",
-      "about": "Three automatic names in use.",
+      "name": "an_empty_name_is_made_for_the_first_word_of_the_owners_name",
+      "about": "The usual first workspace of a signed-in account.",
       "typed": "",
-      "host_names_in_use": ["workspace-1", "workspace-2", "workspace-3"],
-      "host_name": "workspace-4",
-      "refusal": null
+      "owner": { "display_name": "Gleb Smith", "email": "someone@example.com" },
+      "host_names_in_use": ["workspace"],
+      "host_name": "gleb-s-workspace",
+      "refusal": null,
+      "workspace_name": "Gleb's Workspace"
+    },
+    {
+      "name": "an_empty_name_for_an_owner_is_numbered_from_two",
+      "about": "The owner's first two automatic names are in use.",
+      "typed": "",
+      "owner": { "display_name": "Gleb Smith", "email": "someone@example.com" },
+      "host_names_in_use": ["gleb-s-workspace", "gleb-s-workspace-2"],
+      "host_name": "gleb-s-workspace-3",
+      "refusal": null,
+      "workspace_name": "Gleb's Workspace 3"
+    },
+    {
+      "name": "an_empty_name_skips_a_number_whose_name_another_workspace_was_renamed_to",
+      "about": "Its host name is another, but the name itself is taken, in any case of letters.",
+      "typed": "",
+      "owner": { "display_name": "Gleb Smith", "email": "someone@example.com" },
+      "host_names_in_use": ["garden"],
+      "display_names_in_use": ["GLEB'S WORKSPACE"],
+      "host_name": "gleb-s-workspace-2",
+      "refusal": null,
+      "workspace_name": "Gleb's Workspace 2"
+    },
+    {
+      "name": "an_owner_with_no_display_name_is_named_from_the_email",
+      "about": "The first run of letters and digits of the address, with a capital.",
+      "typed": "",
+      "owner": {
+        "display_name": null,
+        "email": "gleb.smith+studio@example.com"
+      },
+      "host_names_in_use": [],
+      "host_name": "gleb-s-workspace",
+      "refusal": null,
+      "workspace_name": "Gleb's Workspace"
+    },
+    {
+      "name": "an_owners_name_of_another_script_is_named_from_the_email",
+      "about": "'Gleb' in Cyrillic, which makes no host name.",
+      "typed": "",
+      "owner": {
+        "display_name": "\u0413\u043b\u0435\u0431 Smith",
+        "email": "gleb@example.com"
+      },
+      "host_names_in_use": [],
+      "host_name": "gleb-s-workspace",
+      "refusal": null,
+      "workspace_name": "Gleb's Workspace"
+    },
+    {
+      "name": "an_owners_name_with_an_accented_letter_is_kept",
+      "about": "'Zoe' with e-diaeresis: the name keeps it, and the host name has a dash for it.",
+      "typed": "",
+      "owner": {
+        "display_name": "Zo\u00eb Smith",
+        "email": "someone@example.com"
+      },
+      "host_names_in_use": [],
+      "host_name": "zo-s-workspace",
+      "refusal": null,
+      "workspace_name": "Zo\u00eb's Workspace"
+    },
+    {
+      "name": "a_long_owners_name_is_cut_so_the_number_fits",
+      "about": "A first name of 40 letters is cut to 15.",
+      "typed": "",
+      "owner": {
+        "display_name": "Aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "email": "someone@example.com"
+      },
+      "host_names_in_use": ["aaaaaaaaaaaaaaa-s-workspace"],
+      "host_name": "aaaaaaaaaaaaaaa-s-workspace-2",
+      "refusal": null,
+      "workspace_name": "Aaaaaaaaaaaaaaa's Workspace 2"
+    },
+    {
+      "name": "an_owners_name_is_cut_until_its_host_name_fits",
+      "about": "A capital dotted I makes two characters of a host name, so 15 of them are cut to 8.",
+      "typed": "",
+      "owner": {
+        "display_name": "\u0130\u0130\u0130\u0130\u0130\u0130\u0130\u0130\u0130\u0130\u0130\u0130\u0130\u0130\u0130 Smith",
+        "email": "someone@example.com"
+      },
+      "host_names_in_use": ["i-i-i-i-i-i-i-i-s-workspace"],
+      "host_name": "i-i-i-i-i-i-i-i-s-workspace-2",
+      "refusal": null,
+      "workspace_name": "\u0130\u0130\u0130\u0130\u0130\u0130\u0130\u0130's Workspace 2"
     }
   ]
 }

@@ -2372,7 +2372,7 @@ def test_live_in_flight_host_names_scopes_by_provider(tmp_path: Path) -> None:
 
     assert creator.live_in_flight_host_names("lima") == {"lima-name-88104"}
     assert creator.live_in_flight_host_names("docker") == {"docker-name-88104"}
-    # Unscoped: the union across providers (feeds the workspace-N auto-namer).
+    # Unscoped: the union across providers (feeds the automatic workspace namer).
     assert creator.live_in_flight_host_names() == {"lima-name-88104", "docker-name-88104"}
 
     creator.release_all()

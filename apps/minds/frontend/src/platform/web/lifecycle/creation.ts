@@ -91,8 +91,9 @@ import {
   namesInUse,
   nameTakenSentence,
   nextAutomaticName,
+  ownerFirstNameOf,
 } from "./duplicateName";
-import type { NamesInUse } from "./duplicateName";
+import type { AutomaticName, NamesInUse } from "./duplicateName";
 import { connectorRefusal, refused, sentenceOf } from "./failures";
 import type { FailedResult } from "./failures";
 import type { ClaimedMachine, ClaimRequest } from "./machines";
@@ -262,6 +263,9 @@ interface CreateAsk {
   readonly hostName: string;
   /** Whether the tab chose the name, for a form that named none. */
   readonly isNameAutomatic: boolean;
+  /** Who a name of the tab's own choosing is made for, as `nextAutomaticName`
+   * takes it. */
+  readonly ownerFirstName: string | null;
   /** Whether the connector refused that name of the tab's own choosing and
    * no other was chosen in its place. The name is another workspace's, and
    * no claim under it made one, so a try again chooses another. */
@@ -524,10 +528,10 @@ export function createWebCreation(context: LifecycleContext): WebCreation {
    * refuses a name of the tab's own choosing, and then the name the create
    * is claimed under instead. */
   async function runCreate(
-    { request, hostName, isNameAutomatic }: CreateAsk,
+    { request, hostName, isNameAutomatic, ownerFirstName }: CreateAsk,
     own: () => Operation<CreateStep, CreateEnd>,
     claimed: (workspaceId: string) => void,
-    renamed: (name: string | null) => void,
+    renamed: (name: AutomaticName | null) => void,
     report: (step: CreateStep) => void,
     schedule: Schedule,
   ): Promise<ClientResult<CreateEnd>> {
@@ -622,15 +626,15 @@ export function createWebCreation(context: LifecycleContext): WebCreation {
       const inUse = await namesNow(own, true);
       if (!inUse.ok)
         return failedCreate(sentenceOf(inUse.refusal, NAMES_NOT_READ_SENTENCE));
-      const nextName = nextAutomaticName(inUse.names);
-      name = { display: nextName, host: nextName };
+      const nextName = nextAutomaticName(inUse.names, ownerFirstName);
+      name = { display: nextName.name, host: nextName.hostName };
       renamed(nextName);
       answered = await claimHeldToKey();
       if (answered === null) return failedCreate(KEY_NOT_CURRENT_SENTENCE);
       if (isRefusedForItsName(answered)) {
         forgetLearnedFor(own());
         renamed(null);
-        return failedCreate(nameTakenSentence(nextName), {
+        return failedCreate(nameTakenSentence(nextName.name), {
           errorKind: NAME_TAKEN_CODE,
         });
       }
@@ -710,15 +714,15 @@ export function createWebCreation(context: LifecycleContext): WebCreation {
    * made no workspace, so another is chosen from those lists in its place,
    * which `renamed` is told. */
   async function triedAgainEnd(
-    { request, isNameRefused }: CreateAsk,
+    { request, isNameRefused, ownerFirstName }: CreateAsk,
     own: () => Operation<CreateStep, CreateEnd>,
-    renamed: (name: string) => void,
+    renamed: (name: AutomaticName) => void,
   ): Promise<ClientResult<CreateEnd> | null> {
     const inUse = await namesNow(own, true);
     if (!inUse.ok)
       return failedCreate(sentenceOf(inUse.refusal, NAMES_NOT_READ_SENTENCE));
     if (isNameRefused) {
-      renamed(nextAutomaticName(inUse.names));
+      renamed(nextAutomaticName(inUse.names, ownerFirstName));
       return null;
     }
     const name = stringOf(request["host_name"]).trim();
@@ -747,7 +751,7 @@ export function createWebCreation(context: LifecycleContext): WebCreation {
       if (claiming.get(asked.hostName) === operation)
         claiming.delete(asked.hostName);
     };
-    const renamed = (name: string | null): void => {
+    const renamed = (name: AutomaticName | null): void => {
       claimEnded();
       if (name === null) {
         asked = { ...asked, isNameRefused: true };
@@ -755,11 +759,11 @@ export function createWebCreation(context: LifecycleContext): WebCreation {
       }
       asked = {
         ...asked,
-        request: { ...asked.request, host_name: name },
-        hostName: name,
+        request: { ...asked.request, host_name: name.name },
+        hostName: name.hostName,
         isNameRefused: false,
       };
-      claiming.set(name, operation);
+      claiming.set(name.hostName, operation);
     };
     const operation: Operation<CreateStep, CreateEnd> = runOperation<
       CreateStep,
@@ -924,9 +928,21 @@ export function createWebCreation(context: LifecycleContext): WebCreation {
       const inUse = await namesNow(() => null, false);
       if (!inUse.ok) return inUse.refusal;
       // The form asks for no name: one left empty is given the next free
-      // automatic one, as the desktop's backend gives it.
+      // automatic one, made for the account's owner as the desktop's backend
+      // makes it. The owner is the account the page holds, so nothing is
+      // asked of the connector before the claim.
       const typed = stringOf(request["host_name"]).trim();
-      const chosen = createNameOf(typed, inUse.names, "host_name");
+      const account = deps.session.current();
+      const ownerFirstName =
+        account === null
+          ? null
+          : ownerFirstNameOf(account.display_name, account.email);
+      const chosen = createNameOf(
+        typed,
+        inUse.names,
+        "host_name",
+        ownerFirstName,
+      );
       if (!chosen.ok) return chosen.refusal;
       return {
         ok: true,
@@ -937,6 +953,7 @@ export function createWebCreation(context: LifecycleContext): WebCreation {
             request: { ...request, host_name: chosen.name },
             hostName: chosen.hostName,
             isNameAutomatic: typed === "",
+            ownerFirstName,
             isNameRefused: false,
           },
           context.scheduleOf(options),

@@ -1708,15 +1708,15 @@ def test_create_workspace_invalid_host_name_returns_field_error(
     assert json.loads(response.data)["field"] == "host_name"
 
 
-def test_create_workspace_auto_names_next_workspace_when_host_name_omitted(
+def test_create_workspace_without_an_account_auto_names_the_next_workspace_when_host_name_omitted(
     tmp_path: Path,
     root_concurrency_group: ConcurrencyGroup,
 ) -> None:
-    # With no host_name and ``workspace-1`` already known, the route resolves the
-    # next free ``workspace-N`` (workspace-2) before handing off to the creator.
+    # With no host_name and ``workspace`` already known, the route resolves the
+    # next free automatic name ("Workspace 2") before handing off to the creator.
     existing_id = AgentId()
     resolver = make_resolver_with_data(
-        make_agents_json(existing_id, labels={"is_primary": "true"}, host_name="workspace-1"),
+        make_agents_json(existing_id, labels={"is_primary": "true"}, host_name="workspace"),
     )
     creator = _make_recording_creator(tmp_path, root_concurrency_group)
     client = _client_with_agent_creator(tmp_path, root_concurrency_group, resolver=resolver, agent_creator=creator)
@@ -1725,6 +1725,38 @@ def test_create_workspace_auto_names_next_workspace_when_host_name_omitted(
 
     assert response.status_code == 202
     assert str(creator.last_call["host_name"]) == "workspace-2"
+    assert creator.last_call["display_name"] == "Workspace 2"
+
+
+# this tests: IF a workspace is created with no name under a signed-in account THEN: it is named for the first word of
+# the account owner's name, numbered past the names its other workspaces hold
+def test_create_workspace_under_an_account_names_it_for_the_owner(
+    tmp_path: Path,
+    root_concurrency_group: ConcurrencyGroup,
+) -> None:
+    fake_cli = make_fake_imbue_cloud_cli()
+    fake_cli.add_account(user_id="user-48213", email="someone-48213@example.com", display_name="Gleb Smith")
+    resolver = make_resolver_with_data(
+        make_agents_json(AgentId(), labels={"is_primary": "true"}, host_name="gleb-s-workspace"),
+    )
+    creator = _make_recording_creator(tmp_path, root_concurrency_group)
+    client = _client_with_agent_creator(
+        tmp_path,
+        root_concurrency_group,
+        resolver=resolver,
+        agent_creator=creator,
+        session_store=make_session_store_for_test(tmp_path / "sessions", cli=fake_cli),
+    )
+
+    response = client.post(
+        "/api/v1/workspaces",
+        headers=_auth_header(),
+        json={"git_url": "https://example/repo", "account_id": "user-48213", "backup_provider": "CONFIGURE_LATER"},
+    )
+
+    assert response.status_code == 202
+    assert str(creator.last_call["host_name"]) == "gleb-s-workspace-2"
+    assert creator.last_call["display_name"] == "Gleb's Workspace 2"
 
 
 def test_create_workspace_names_an_unnamed_create_after_the_configured_base(
@@ -7985,12 +8017,12 @@ def test_create_workspace_auto_namer_avoids_in_flight_names(
     tmp_path: Path,
     root_concurrency_group: ConcurrencyGroup,
 ) -> None:
-    # ``workspace-1`` is known to discovery and ``workspace-2`` is held by a
-    # live in-flight create attempt (invisible to discovery); the auto-namer must
-    # skip both and pick ``workspace-3``.
+    # ``workspace`` is known to discovery and ``workspace-2`` is held by a
+    # live in-flight create attempt (invisible to discovery); the automatic name
+    # must skip both and be ``workspace-3``.
     existing_id = AgentId()
     resolver = make_resolver_with_data(
-        make_agents_json(existing_id, labels={"is_primary": "true"}, host_name="workspace-1"),
+        make_agents_json(existing_id, labels={"is_primary": "true"}, host_name="workspace"),
     )
     creator = _InFlightNamesRecordingCreator(
         paths=InstallationPaths(data_dir=tmp_path / "minds"),

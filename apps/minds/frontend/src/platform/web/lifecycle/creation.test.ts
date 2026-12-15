@@ -459,7 +459,7 @@ describe("a create on the web", () => {
   it("asks the connector for nothing before the claim when the page holds the account's lists", async () => {
     const world = new World();
     const tab = world.openTab();
-    world.connector.addMachine("workspace-1");
+    world.connector.addMachine("workspace");
     await holdListsNow(world, tab);
     const sentBefore = world.connector.sent.length;
 
@@ -516,7 +516,7 @@ describe("a create on the web", () => {
     const world = new World();
     const tab = world.openTab();
     tab.heldLists = { records: [], machines: [] };
-    world.connector.addMachine("workspace-1");
+    world.connector.addMachine("workspace");
     world.connector.addMachine("workspace-2");
 
     const end = await operationEnd(
@@ -532,19 +532,19 @@ describe("a create on the web", () => {
         claim.body?.["display_name"],
       ]),
     ).toEqual([
-      ["workspace-1", "workspace-1"],
-      ["workspace-3", "workspace-3"],
+      ["workspace", "Workspace"],
+      ["workspace-3", "Workspace 3"],
     ]);
     expect(
       world.connector.machines.map((machine) => machine.host_name),
-    ).toEqual(["workspace-1", "workspace-2", "workspace-3"]);
+    ).toEqual(["workspace", "workspace-2", "workspace-3"]);
   });
 
   it("gives up on a name of its own choosing after the second claim is refused for it", async () => {
     const world = new World();
     const tab = world.openTab();
     tab.heldLists = { records: [], machines: [] };
-    world.connector.addMachine("workspace-1");
+    world.connector.addMachine("workspace");
     // The lists read afresh are answered before yet another workspace takes
     // the name they leave free.
     const answerRecords = world.connector.holdNext("GET /sync/records");
@@ -566,7 +566,7 @@ describe("a create on the web", () => {
     expect(claimsOf(world)).toHaveLength(2);
     expect(
       world.connector.machines.map((machine) => machine.host_name),
-    ).toEqual(["workspace-1", "workspace-2"]);
+    ).toEqual(["workspace", "workspace-2"]);
 
     // Tried again, it chooses once more: the name it ended on was refused it
     // as well.
@@ -583,7 +583,7 @@ describe("a create on the web", () => {
     const world = new World();
     const tab = world.openTab();
     tab.heldLists = { records: [], machines: [] };
-    world.connector.addMachine("workspace-1");
+    world.connector.addMachine("workspace");
     // The connector looks at a claim's name before its key, so the tab's
     // first claim is refused for its name alone.
     world.connector.keyBundle = storedBundleOf(new Uint8Array(32).fill(7));
@@ -601,19 +601,23 @@ describe("a create on the web", () => {
     });
     expect(tab.keyCheckCount).toBe(1);
     expect(claimsOf(world).map((claim) => claim.body?.["host_name"])).toEqual([
-      "workspace-1",
+      "workspace",
       "workspace-2",
     ]);
     expect(world.connector.machines).toHaveLength(1);
   });
 
-  it("gives a create with no name the first automatic name nothing has, reusing a gap", async () => {
+  it("gives a create with no name the first automatic name made for its owner that nothing has, reusing a gap", async () => {
     const world = new World();
     const tab = world.openTab();
-    world.connector.addMachine("workspace-1");
+    // Opening the form reads the account the page then holds.
+    await tab.lifecycle.creation.formOptions("", true);
+    // The fake account has no display name, so its owner is named from the
+    // email address, `owner@example.com`.
+    world.connector.addMachine("owner-s-workspace");
     const renamed = world.connector.addMachine("unrelated");
     world.connector.writeRecord(renamed.agent_id, {
-      display_name: "Workspace-3",
+      display_name: "OWNER'S WORKSPACE 3",
     });
 
     await operationEnd(
@@ -631,8 +635,8 @@ describe("a create on the web", () => {
         claim.body?.["display_name"],
       ]),
     ).toEqual([
-      ["workspace-2", "workspace-2"],
-      ["workspace-4", "workspace-4"],
+      ["owner-s-workspace-2", "Owner's Workspace 2"],
+      ["owner-s-workspace-4", "Owner's Workspace 4"],
     ]);
   });
 
@@ -1271,7 +1275,7 @@ describe("a create whose claim is running", () => {
     const tab = world.openTab();
     tab.heldLists = { records: [], machines: [] };
     // Another tab's claim runs under the name this tab chooses first.
-    const others = world.connector.addMachine("workspace-1", {
+    const others = world.connector.addMachine("workspace", {
       is_claim_running: true,
     });
     world.connector.onClaim = () => never();
@@ -1293,7 +1297,7 @@ describe("a create whose claim is running", () => {
     const world = new World();
     const tab = world.openTab();
     tab.heldLists = { records: [], machines: [] };
-    const others = world.connector.addMachine("workspace-1", {
+    const others = world.connector.addMachine("workspace", {
       is_claim_running: true,
     });
     const answerFirstClaim = world.connector.holdNext("POST /hosts/claim");
@@ -1344,7 +1348,7 @@ describe("a create whose claim is running", () => {
     const world = new World();
     const tab = world.openTab();
     tab.heldLists = { records: [], machines: [] };
-    world.connector.addMachine("workspace-1");
+    world.connector.addMachine("workspace");
     const answerRecords = world.connector.holdNext("GET /sync/records");
     const operation = begun(
       await tab.lifecycle.creation.create({ host_name: "" }),
@@ -1550,7 +1554,7 @@ describe("a claim that failed", () => {
     const world = new World();
     const tab = world.openTab();
     tab.heldLists = { records: [], machines: [] };
-    const others = world.connector.addMachine("workspace-1", {
+    const others = world.connector.addMachine("workspace", {
       is_claim_running: true,
     });
     // The lists another name is chosen from cannot be read.
@@ -1579,7 +1583,7 @@ describe("a claim that failed", () => {
 
     redirectOf(await operationEnd(again));
     expect(claimsOf(world).map((claim) => claim.body?.["host_name"])).toEqual([
-      "workspace-1",
+      "workspace",
       "workspace-2",
     ]);
   });

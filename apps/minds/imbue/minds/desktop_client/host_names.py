@@ -1,9 +1,11 @@
 """Host-name derivation for the workspace create flow.
 
 Imbue Studio derives a short, pretty host-name slug from the user's arbitrary
-display name, and falls back to an automatic ``workspace-N`` name when the
-user leaves the create form's "Name" field empty. An operator can replace the
-``workspace`` base of that automatic name (``MINDS_DEFAULT_WORKSPACE_NAME_BASE``).
+display name. When the user leaves the create form's "Name" field empty, the
+workspace is named for its owner ("Gleb's Workspace", "Gleb's Workspace 2", ...),
+or "Workspace", "Workspace 2", ... when the create has no account, and its host
+name is the slug of that name. An operator can replace the automatic name with
+a fixed host-name base (``MINDS_DEFAULT_WORKSPACE_NAME_BASE``).
 
 The web's lifecycle code makes the same names in TypeScript
 (``frontend/src/platform/web/lifecycle/duplicateName.ts``), and
@@ -15,6 +17,9 @@ from collections.abc import Collection
 from collections.abc import Mapping
 from typing import Final
 
+from pydantic import Field
+
+from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.pure import pure
 from imbue.minds.errors import DefaultWorkspaceNameBaseError
 from imbue.mngr.primitives import HostName
@@ -27,13 +32,23 @@ DEFAULT_WORKSPACE_NAME_BASE_ENV_VAR: Final[str] = "MINDS_DEFAULT_WORKSPACE_NAME_
 # Leaves a configured base room for the number a taken name gets.
 _CONFIGURED_HOST_NAME_BASE_MAX_LENGTH: Final[int] = MAX_HOST_NAME_LENGTH - 4
 
-# Base for auto-generated workspace host names. The generic default is never
-# used bare -- it is always numbered (``workspace-1``, ``workspace-2``, ...).
-_DEFAULT_HOST_NAME_BASE: Final[str] = "workspace"
+# The noun of an automatic workspace name: "Gleb's Workspace", or this alone without an owner.
+AUTOMATIC_WORKSPACE_NAME_NOUN: Final[str] = "Workspace"
+# Of the name and of its slug: keeps the slug of "<name>'s Workspace <number>" within the slug cap, so a
+# number of up to four digits is never cut off.
+_OWNER_FIRST_NAME_MAX_LENGTH: Final[int] = 15
 
 # The slug target is well under mngr's ``HostName`` hard cap.
 _MINDS_HOST_NAME_SLUG_MAX_LENGTH: Final[int] = 32
 _NON_SLUG_CHARS_RE: Final = re.compile(r"[^a-z0-9]+")
+_EMAIL_WORD_RE: Final = re.compile(r"[A-Za-z0-9]+")
+
+
+class CreateWorkspaceName(FrozenModel):
+    """The display name a new workspace is created under and the host name of its machine."""
+
+    display_name: str = Field(description="Human-readable workspace name")
+    host_name: HostName = Field(description="Host-name slug of the workspace's machine")
 
 
 @pure
@@ -82,60 +97,116 @@ def read_configured_host_name_base(environ: Mapping[str, str]) -> HostName | Non
 
 
 @pure
-def make_unique_host_name(base: str, existing_host_names: Collection[str], *, always_number: bool = False) -> HostName:
-    """Return a host name derived from ``base`` that avoids ``existing_host_names``.
+def make_unique_host_name(base: str, existing_host_names: Collection[str]) -> HostName:
+    """Return ``base`` when it is not in ``existing_host_names``, else the smallest free ``base-2``, ``base-3``, ...
 
-    ``existing_host_names`` is the set of host names already in use across every
-    provider (the create handler gathers it from the discovery snapshot).
-
-    With ``always_number`` False, ``base`` is returned as-is when free, else the
-    smallest free ``base-2``, ``base-3``, ... -- a readable bare name that is
-    numbered only once it collides.
-
-    With ``always_number`` True, ``base`` is never used bare: the smallest free
-    ``base-1``, ``base-2``, ... is returned. This is the generic default's
-    scheme, which has no bare ``workspace`` form; a gap left by a destroyed
-    ``workspace-2`` is reused before climbing to ``workspace-4``.
-
-    Raises ``InvalidName`` if the chosen name is not a valid ``HostName`` (i.e.
-    ``base`` itself is invalid); appending ``-N`` to a valid base stays valid.
+    Raises ``InvalidName`` if ``base`` is not a valid ``HostName``; appending ``-N`` to a valid base stays valid.
     """
     existing = set(existing_host_names)
-    if not always_number and base not in existing:
+    if base not in existing:
         return HostName(base)
-    n = 1 if always_number else 2
+    n = 2
     while f"{base}-{n}" in existing:
         n += 1
     return HostName(f"{base}-{n}")
 
 
-def resolve_create_host_name(
-    submitted_host_name: str,
-    existing_host_names: Collection[str] = (),
-    configured_host_name_base: HostName | None = None,
-) -> HostName:
-    """Resolve the host name for a new workspace.
+@pure
+def owner_first_name_for_workspace_names(account_display_name: str | None, account_email: str) -> str | None:
+    """The owner name an automatic workspace name is made for, or None when there is none to use.
 
-    The name defaults to an automatic one unless the operator types one into
-    the create form's "Name" field. Resolution order:
+    The first word of the account's display name when it has a letter or digit a
+    host name can hold, else the first run of letters and digits of the email
+    address's local part, capitalized. Cut until its slug is short enough to keep
+    the automatic name's slug within the cap.
+    """
+    display_words = (account_display_name or "").split()
+    if display_words:
+        first_word = display_words[0][:_OWNER_FIRST_NAME_MAX_LENGTH]
+        # A letter can make a longer slug than itself: "\u0130" lowercases to two characters.
+        while len(_collapse_to_slug_characters(first_word)) > _OWNER_FIRST_NAME_MAX_LENGTH:
+            first_word = first_word[:-1]
+        if _collapse_to_slug_characters(first_word):
+            return first_word
+    email_word = _EMAIL_WORD_RE.search(account_email.split("@", 1)[0])
+    if email_word is None:
+        return None
+    word = email_word.group(0)[:_OWNER_FIRST_NAME_MAX_LENGTH]
+    return word[0].upper() + word[1:]
 
-    1. the user-submitted name, if any, normalized into a host-name slug
-       (lowercased, non-alphanumeric runs collapsed to dashes, truncated);
+
+@pure
+def make_automatic_workspace_name(
+    owner_first_name: str | None,
+    existing_host_names: Collection[str],
+    existing_display_names: Collection[str],
+) -> CreateWorkspaceName:
+    """The first of "<owner>'s Workspace", "<owner>'s Workspace 2", ... whose name and host name are both free.
+
+    Without an owner the names are "Workspace", "Workspace 2", .... The host name
+    is the name's slug, and display names are compared in any case of letters.
+    A gap left by a destroyed workspace is reused before a higher number.
+    Raises ``InvalidName`` when no candidate is free, which takes a number long
+    enough to be cut off the host name.
+    """
+    base = (
+        AUTOMATIC_WORKSPACE_NAME_NOUN
+        if owner_first_name is None
+        else f"{owner_first_name}'s {AUTOMATIC_WORKSPACE_NAME_NOUN}"
+    )
+    taken_host_names = set(existing_host_names)
+    taken_display_names = {name.strip().lower() for name in existing_display_names}
+    # Each name in use blocks at most one number, so one of these is free unless its number is cut off.
+    candidate_count = len(taken_host_names) + len(taken_display_names) + 1
+    candidates = (
+        CreateWorkspaceName(display_name=display_name, host_name=normalize_host_name_slug(display_name))
+        for display_name in (base if number == 1 else f"{base} {number}" for number in range(1, candidate_count + 1))
+    )
+    free_name = next(
+        (
+            candidate
+            for candidate in candidates
+            if candidate.host_name not in taken_host_names
+            and candidate.display_name.lower() not in taken_display_names
+        ),
+        None,
+    )
+    if free_name is None:
+        raise InvalidName("No automatic workspace name is free. Enter a name for the workspace.")
+    return free_name
+
+
+def resolve_create_workspace_name(
+    submitted_name: str,
+    owner_first_name: str | None,
+    existing_host_names: Collection[str],
+    existing_display_names: Collection[str],
+    configured_host_name_base: HostName | None,
+) -> CreateWorkspaceName:
+    """Resolve the display name and host name for a new workspace.
+
+    Resolution order:
+
+    1. the user-submitted name, if any, as the display name, with its slug as
+       the host name (lowercased, non-alphanumeric runs collapsed to
+       dashes, truncated);
     2. with a configured base, the base itself when it is not already in
-       ``existing_host_names``, else the smallest free ``base-N`` from 2;
-    3. the next free ``workspace-N`` name (smallest positive ``N`` whose
-       ``workspace-N`` is not already in ``existing_host_names``).
+       ``existing_host_names``, else the smallest free ``base-N`` from 2, as
+       both names;
+    3. the automatic name made for ``owner_first_name``
+       (``make_automatic_workspace_name``).
 
-    The normalized submitted name is never uniquified -- an explicit collision
-    is the API's 409 to reject, not ours to silently rename (a duplicate name
-    fails the ``mngr create`` pre-flight). Only the generated names consult
-    ``existing_host_names`` to pick a free one.
+    The submitted name is never uniquified -- an explicit collision is the
+    API's 409 to reject, not ours to silently rename (a duplicate name fails
+    the ``mngr create`` pre-flight). Only the generated names consult the
+    names in use to pick a free one.
 
     Raises ``InvalidName`` if a non-empty submitted name normalizes to an empty
-    slug (e.g. all punctuation/emoji); the generated names are always valid.
+    slug (e.g. all punctuation/emoji), or if no automatic name is free.
     """
-    if submitted_host_name:
-        return normalize_host_name_slug(submitted_host_name)
+    if submitted_name:
+        return CreateWorkspaceName(display_name=submitted_name, host_name=normalize_host_name_slug(submitted_name))
     if configured_host_name_base is not None:
-        return make_unique_host_name(configured_host_name_base, existing_host_names)
-    return make_unique_host_name(_DEFAULT_HOST_NAME_BASE, existing_host_names, always_number=True)
+        configured_host_name = make_unique_host_name(configured_host_name_base, existing_host_names)
+        return CreateWorkspaceName(display_name=str(configured_host_name), host_name=configured_host_name)
+    return make_automatic_workspace_name(owner_first_name, existing_host_names, existing_display_names)

@@ -98,13 +98,18 @@ export function accountOf(stage: FirstRunStage): FirstRunAccount | null {
   return "account" in stage ? stage.account : null;
 }
 
-/** The first word of the account's name, falling back to the part of the email before the @; empty if neither. */
+/**
+ * The first word of the account's name, falling back to the first run of letters and digits of the email address
+ * before the @, with a capital; empty if neither. The email fallback is the one an automatic workspace name uses
+ * (`ownerFirstNameOf`), so "gleb.k@" is welcomed as Gleb to "Gleb's Workspace". A workspace name differs where a
+ * host name needs it to: it cuts a long name, and takes the email's word for a name with no ASCII letter or digit.
+ */
 export function firstNameOf(account: Pick<FirstRunAccount, "displayName" | "email"> | null): string {
   if (account === null) return "";
   const fromName = account.displayName.trim().split(/\s+/)[0] ?? "";
   if (fromName !== "") return fromName;
-  const local = account.email.split("@")[0] ?? "";
-  return local === "" ? "" : local.charAt(0).toUpperCase() + local.slice(1);
+  const emailWord = /[A-Za-z0-9]+/.exec(account.email.split("@")[0] ?? "")?.[0] ?? "";
+  return emailWord === "" ? "" : emailWord.charAt(0).toUpperCase() + emailWord.slice(1);
 }
 
 /** "Welcome, Gleb!", or "Welcome!" with no name to use. */

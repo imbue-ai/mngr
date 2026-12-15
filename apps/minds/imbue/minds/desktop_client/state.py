@@ -123,7 +123,7 @@ class DesktopClientState(MutableModel):
     configured_host_name_base: HostName | None = Field(
         default=None,
         frozen=True,
-        description="The operator's base for the name of a create that submits none; None names it workspace-N",
+        description="The operator's base for the name of a create that submits none; None gives it an automatic name made for its owner",
     )
     workspace_routes_client: WorkspaceRoutesClient | None = Field(
         default=None,

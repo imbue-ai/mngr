@@ -228,6 +228,7 @@ from imbue.minds.desktop_client.connections.primitives import provider_instance_
 from imbue.minds.desktop_client.connections.provider_settings import ProviderSettingsMaterializer
 from imbue.minds.desktop_client.create_helpers import REMOTE_SIGNIN_REDIRECT_URL
 from imbue.minds.desktop_client.create_helpers import color_for_new_workspace
+from imbue.minds.desktop_client.create_helpers import existing_workspace_display_names
 from imbue.minds.desktop_client.create_helpers import existing_workspace_host_names
 from imbue.minds.desktop_client.create_helpers import taken_host_names_on_provider
 from imbue.minds.desktop_client.create_progress import OperationProgressTracker
@@ -236,7 +237,8 @@ from imbue.minds.desktop_client.create_status import status_text_for
 from imbue.minds.desktop_client.data_types import MachineSizeSelection
 from imbue.minds.desktop_client.data_types import ShareRemovalOutcome
 from imbue.minds.desktop_client.host_names import normalize_host_name_slug
-from imbue.minds.desktop_client.host_names import resolve_create_host_name
+from imbue.minds.desktop_client.host_names import owner_first_name_for_workspace_names
+from imbue.minds.desktop_client.host_names import resolve_create_workspace_name
 from imbue.minds.desktop_client.host_timezone import read_host_timezone
 from imbue.minds.desktop_client.host_timezone import validate_iana_timezone
 from imbue.minds.desktop_client.imbue_cloud_cli import ImbueCloudCli
@@ -1705,9 +1707,10 @@ def _handle_create_workspace() -> tuple[OperationHandleResponse, int] | Response
     structured body: ``{"error", "field"}`` names the offending field where
     applicable (agents ignore ``field``), and the no-account imbue_cloud backstop
     returns ``{"error", "redirect_url"}`` pointing at the sign-up flow. An empty
-    ``host_name`` is auto-resolved to the next free ``workspace-N`` (the form no
-    longer asks for a name), or from the operator's base when
-    ``MINDS_DEFAULT_WORKSPACE_NAME_BASE`` is set.
+    ``host_name`` is auto-resolved to the next free automatic name, made for the
+    ``account_id``'s owner ("Gleb's Workspace", "Gleb's Workspace 2", ...; plain
+    "Workspace", "Workspace 2", ... without an account), or from the operator's
+    base when ``MINDS_DEFAULT_WORKSPACE_NAME_BASE`` is set.
 
     Backups and account association match the desktop UI's
     create flow: the optional ``backup_*`` fields (``backup_provider``,
@@ -1868,26 +1871,35 @@ def _handle_create_workspace() -> tuple[OperationHandleResponse, int] | Response
 
     # The workspace name is chosen automatically unless one was submitted (the
     # advanced view's optional "Name" field): a submitted value, else the next
-    # free automatic name (computed from the host names already in use across
-    # every provider). Resolve it eagerly so an invalid name surfaces as a 400
-    # here rather than as a deferred FAILED status on the creating page.
+    # free automatic name, made for the create's account owner (computed from
+    # the names already in use across every provider). Resolve it eagerly so an
+    # invalid name surfaces as a 400 here rather than as a deferred FAILED
+    # status on the creating page.
     backend_resolver = get_state().backend_resolver
+    session_store: MultiAccountSessionStore | None = get_state().session_store
+    owner_info = session_store.get_user_info(account_id) if account_id and session_store is not None else None
+    owner_first_name = (
+        None if owner_info is None else owner_first_name_for_workspace_names(owner_info.display_name, owner_info.email)
+    )
     try:
-        # The auto-namer avoids names held by known workspaces AND by live
+        # The automatic name avoids names held by known workspaces AND by live
         # in-flight create attempts (across all providers) -- a cold Lima create is
         # invisible to discovery for many minutes, and without the in-flight
-        # set two quick back-to-back creates would both pick ``workspace-1``.
-        resolved_host_name = resolve_create_host_name(
-            host_name,
-            existing_workspace_host_names(backend_resolver) | agent_creator.live_in_flight_host_names(),
+        # set two quick back-to-back creates would both pick the same name.
+        resolved_name = resolve_create_workspace_name(
+            submitted_name=host_name,
+            owner_first_name=owner_first_name,
+            existing_host_names=existing_workspace_host_names(backend_resolver)
+            | agent_creator.live_in_flight_host_names(),
+            existing_display_names=existing_workspace_display_names(backend_resolver),
             configured_host_name_base=get_state().configured_host_name_base,
         )
     except InvalidName as exc:
         return _json_field_error(str(exc), "host_name")
+    resolved_host_name = resolved_name.host_name
 
     # Mirror the UI's create-form validation so misconfiguration fails fast here
     # rather than deep in the background create attempt thread.
-    session_store: MultiAccountSessionStore | None = get_state().session_store
     is_imbue_cloud = launch_mode is LaunchMode.IMBUE_CLOUD
     if is_imbue_cloud and not account_id:
         # The remote (Imbue Cloud) preset requires an account. With no account at
@@ -1911,9 +1923,7 @@ def _handle_create_workspace() -> tuple[OperationHandleResponse, int] | Response
     # Resolve the imbue_cloud account email (the session store maps account_id
     # -> email) so the background create attempt can lease a pool host / provision
     # backups against the right account.
-    account_email = ""
-    if account_id and session_store is not None:
-        account_email = session_store.get_account_email(account_id) or ""
+    account_email = "" if owner_info is None else owner_info.email
     if (
         account_id
         and not account_email
@@ -1992,7 +2002,7 @@ def _handle_create_workspace() -> tuple[OperationHandleResponse, int] | Response
         minds_config,
         launch_mode,
         resolved_region.choice_to_remember,
-        display_name=host_name or resolved_host_name,
+        display_name=resolved_name.display_name,
         color=color,
         is_web_access_enabled=is_web_access_enabled,
         is_account_owned_connection=matching is not None and matching.owner_user_id != LOCAL_PROFILE_USER_ID,
@@ -2003,10 +2013,9 @@ def _handle_create_workspace() -> tuple[OperationHandleResponse, int] | Response
         create_attempt_id = agent_creator.start_create_attempt(
             git_url,
             host_name=resolved_host_name,
-            # The raw, arbitrary name the user typed becomes the display name; the
-            # resolved slug above is the host name. When blank, start_create_attempt falls
-            # the display name back to the slug.
-            display_name=host_name,
+            # The arbitrary name the user typed, or the automatic one, is the display
+            # name; its slug resolved above is the host name.
+            display_name=resolved_name.display_name,
             branch=branch,
             launch_mode=launch_mode,
             account_email=account_email,

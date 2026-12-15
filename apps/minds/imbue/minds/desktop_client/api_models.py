@@ -363,7 +363,7 @@ class CreateWorkspaceRequest(ApiRequestModel):
 
     git_url: str = Field(description="Template repository URL or local path (required)")
     host_name: str | None = Field(
-        default=None, description="Workspace/host name; auto-assigned (workspace-N) when omitted"
+        default=None, description="Workspace name; named for the account owner automatically when omitted"
     )
     branch: str | None = Field(default=None, description="Branch/tag to create from")
     color: str | None = Field(default=None, description="Hex color for the workspace tile")

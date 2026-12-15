@@ -18,9 +18,10 @@ import re
 from pathlib import Path
 from typing import Final
 
-from imbue.minds.desktop_client.host_names import _DEFAULT_HOST_NAME_BASE
+from imbue.minds.desktop_client.host_names import AUTOMATIC_WORKSPACE_NAME_NOUN
 from imbue.minds.desktop_client.host_names import _MINDS_HOST_NAME_SLUG_MAX_LENGTH
 from imbue.minds.desktop_client.host_names import _NON_SLUG_CHARS_RE
+from imbue.minds.desktop_client.host_names import _OWNER_FIRST_NAME_MAX_LENGTH
 from imbue.minds.desktop_client.region_preference import IMBUE_CLOUD_PROVIDER_KEY
 from imbue.minds.desktop_client.region_preference import known_regions_for_provider
 from imbue.minds.desktop_client.share_targets import WHOLE_MACHINE_SERVICE
@@ -93,10 +94,12 @@ def test_the_web_makes_a_host_name_of_the_characters_and_the_length_the_backend_
     assert _NON_SLUG_CHARS_RE.flags & re.IGNORECASE == 0
 
 
-def test_the_web_numbers_an_automatic_name_from_the_base_the_backend_numbers_one_from() -> None:
-    front_end_base = _only_capture(_DUPLICATE_NAME_PATH, r'^const AUTOMATIC_NAME_BASE = "([^"]+)";$')
+def test_the_web_makes_an_automatic_name_of_the_noun_and_owner_name_length_the_backend_makes_one_of() -> None:
+    front_end_noun = _only_capture(_DUPLICATE_NAME_PATH, r'^const AUTOMATIC_NAME_NOUN = "([^"]+)";$')
+    front_end_owner_cap = _only_capture(_DUPLICATE_NAME_PATH, r"^const OWNER_FIRST_NAME_MAX_LENGTH = (\d+);$")
 
-    assert front_end_base == _DEFAULT_HOST_NAME_BASE
+    assert front_end_noun == AUTOMATIC_WORKSPACE_NAME_NOUN
+    assert int(front_end_owner_cap) == _OWNER_FIRST_NAME_MAX_LENGTH
 
 
 def test_the_web_suggests_a_new_workspace_colour_from_the_backend_palette_in_its_order() -> None:

@@ -1052,7 +1052,7 @@ describe("a create from the web", () => {
   it("asks the connector for nothing between the click and the claim, from a page that has listed the account's workspaces and opened the form", async () => {
     const world = new WebWorld();
     const browser = await signedIn(world);
-    world.connector.addMachine("workspace-1");
+    world.connector.addMachine("owner-s-workspace");
     // What a page does before a create: its feed lists the account's
     // records and machines, and its create form opens.
     browser.startFeed();
@@ -1077,10 +1077,11 @@ describe("a create from the web", () => {
     const claim = world.connector.sent
       .slice(sentBeforeTheCreate)
       .find((request) => request.path === "/hosts/claim");
-    // The name is the next one the held lists leave free.
+    // The name is the next one the held lists leave free, made for the
+    // account the page holds (`owner@example.com`, with no display name).
     expect(claim?.body).toMatchObject({
-      host_name: "workspace-2",
-      display_name: "workspace-2",
+      host_name: "owner-s-workspace-2",
+      display_name: "Owner's Workspace 2",
     });
   });
 

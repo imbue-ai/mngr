@@ -2800,8 +2800,7 @@ class AgentCreator(MutableModel):
         # rather than crashing this synchronous entry point.
         effective_name = host_name.strip() if host_name.strip() else extract_repo_name(repo_source)
         # The arbitrary human-readable display name. Falls back to the host-name
-        # slug when the caller did not supply a separate display name (e.g. an
-        # auto-generated ``workspace-N``).
+        # slug when the caller did not supply a separate display name.
         effective_display_name = display_name.strip() if display_name.strip() else effective_name
         effective_branch = branch.strip()
 
@@ -2917,8 +2916,8 @@ class AgentCreator(MutableModel):
 
         ``provider_instance_name`` scopes the result to one provider instance
         (matching mngr's per-provider host-name uniqueness); ``None`` returns
-        every live create attempt's name (the cross-provider set the ``workspace-N``
-        auto-namer avoids). Terminal (DONE / FAILED) create attempts do not reserve
+        every live create attempt's name (the cross-provider set the automatic
+        workspace namer avoids). Terminal (DONE / FAILED) create attempts do not reserve
         their names: a finished workspace is visible to discovery-based checks
         and a dead create attempt's name is free to reuse.
         """
@@ -2940,7 +2939,7 @@ class AgentCreator(MutableModel):
 
         Scoped to ``provider_instance_name`` when given (the create form's
         availability check), or across all providers when ``None`` (the
-        ``workspace-N`` auto-namer). Thread-safe.
+        automatic workspace namer). Thread-safe.
         """
         with self._lock:
             return self._live_in_flight_names_locked(provider_instance_name)

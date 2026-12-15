@@ -2,7 +2,7 @@
 
 Used by both the browser create page (``app.py``) and the versioned
 ``POST /api/v1/workspaces`` route (``api_v1.py``) so the two create front
-doors compute the same auto-name and color from the same logic. Lives in a
+doors compute the same automatic name and color from the same logic. Lives in a
 lower module (rather than in ``app.py``) so ``api_v1`` can reuse it without
 importing the app module.
 """
@@ -30,13 +30,26 @@ def existing_workspace_host_names(backend_resolver: BackendResolverInterface) ->
     providers) rather than shelling out per workspace, per the resolver-cache
     read convention. Uses ``list_known_workspace_ids`` -- the *full* set,
     including workspaces on destroyed-but-still-lingering hosts -- so an
-    auto-generated ``workspace-N`` name does not collide with one that discovery has
-    not yet fully dropped. Feeds both the duplicate-name guard and the
-    ``workspace-N`` auto-naming in ``resolve_create_host_name``.
+    automatic name does not collide with one that discovery has not yet fully
+    dropped. Feeds the automatic naming in ``resolve_create_workspace_name``.
     """
     names: set[str] = set()
     for aid in backend_resolver.list_known_workspace_ids():
         name = backend_resolver.get_host_name(aid)
+        if name is not None:
+            names.add(name)
+    return names
+
+
+def existing_workspace_display_names(backend_resolver: BackendResolverInterface) -> set[str]:
+    """Gather the display names of every known workspace across all providers, as ``existing_workspace_host_names``.
+
+    A workspace renamed to what would be the next automatic name holds that
+    name, though its host name is another.
+    """
+    names: set[str] = set()
+    for aid in backend_resolver.list_known_workspace_ids():
+        name = backend_resolver.get_workspace_name(aid)
         if name is not None:
             names.add(name)
     return names

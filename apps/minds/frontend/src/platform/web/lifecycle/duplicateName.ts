@@ -28,14 +28,20 @@ export const NAME_TAKEN_CODE = "NAME_TAKEN";
 const NAME_WITHOUT_HOST_NAME_SENTENCE =
   "Workspace name must include at least one letter or number.";
 
+/** `text`'s letters and digits in lower case, every run of anything else as
+ * one dash, with no dash at either end. */
+function slugCharactersOf(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(NON_SLUG_RUN, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
 /** The host name a display name makes: its letters and digits in lower case,
  * every run of anything else as one dash, cut to the cap, with no dash at
  * either end. Null for a name with no letter or digit, which makes none. */
 export function hostNameSlugOf(displayName: string): string | null {
-  const slug = displayName
-    .toLowerCase()
-    .replace(NON_SLUG_RUN, "-")
-    .replace(/^-+|-+$/g, "")
+  const slug = slugCharactersOf(displayName)
     .slice(0, HOST_NAME_SLUG_MAX_LENGTH)
     .replace(/-+$/g, "");
   return slug === "" ? null : slug;
@@ -59,9 +65,15 @@ export interface NamesInUse {
   readonly hostNames: ReadonlySet<string>;
 }
 
-/** The base of the name a create with no name is given, as the desktop's
- * backend names one (`resolve_create_host_name`): it is always numbered. */
-const AUTOMATIC_NAME_BASE = "workspace";
+/** The noun of the name a create with no name is given, as the desktop's
+ * backend names one (`make_automatic_workspace_name`): "Gleb's Workspace", or
+ * this alone without an owner. */
+const AUTOMATIC_NAME_NOUN = "Workspace";
+/** Of the name and of its slug: keeps the host name of "<name>'s Workspace
+ * <number>" within the cap, so a number of up to four digits is never cut
+ * off. */
+const OWNER_FIRST_NAME_MAX_LENGTH = 15;
+const EMAIL_WORD = /[A-Za-z0-9]+/;
 
 /** The names in use among `records` and `machines`, leaving out those of
  * `exceptWorkspaceId`, which is the workspace being renamed. */
@@ -126,12 +138,54 @@ export function isNameTaken(names: NamesInUse, name: string): boolean {
   );
 }
 
-/** The name a create with no name is given: the first of `workspace-1`,
- * `workspace-2`, ... that nothing has. */
-export function nextAutomaticName(names: NamesInUse): string {
+/** The owner name an automatic workspace name is made for, as the desktop's
+ * backend picks it (`owner_first_name_for_workspace_names`): the first word of
+ * the account's display name when it has a letter or digit a host name can
+ * hold, cut until its slug fits, else the first run of letters and digits of
+ * the email address's local part with a capital. Null when neither has one. */
+export function ownerFirstNameOf(
+  accountDisplayName: string | null,
+  accountEmail: string,
+): string | null {
+  const firstWord = (accountDisplayName ?? "").trim().split(/\s+/)[0] ?? "";
+  if (firstWord !== "") {
+    const letters = Array.from(firstWord).slice(0, OWNER_FIRST_NAME_MAX_LENGTH);
+    // A letter can make a longer slug than itself: "\u0130" lowercases to two.
+    while (
+      slugCharactersOf(letters.join("")).length > OWNER_FIRST_NAME_MAX_LENGTH
+    )
+      letters.pop();
+    const cut = letters.join("");
+    if (slugCharactersOf(cut) !== "") return cut;
+  }
+  const emailWord = EMAIL_WORD.exec(accountEmail.split("@")[0] ?? "");
+  if (emailWord === null) return null;
+  const word = emailWord[0].slice(0, OWNER_FIRST_NAME_MAX_LENGTH);
+  return word.charAt(0).toUpperCase() + word.slice(1);
+}
+
+/** A name the tab chose for a create and the host name it makes. */
+export interface AutomaticName {
+  readonly name: string;
+  readonly hostName: string;
+}
+
+/** The name a create with no name is given and its host name: the first of
+ * "Gleb's Workspace", "Gleb's Workspace 2", ... that nothing has, or of
+ * "Workspace", "Workspace 2", ... without an owner. */
+export function nextAutomaticName(
+  names: NamesInUse,
+  ownerFirstName: string | null,
+): AutomaticName {
+  const base =
+    ownerFirstName === null
+      ? AUTOMATIC_NAME_NOUN
+      : `${ownerFirstName}'s ${AUTOMATIC_NAME_NOUN}`;
   for (let number = 1; ; number += 1) {
-    const name = `${AUTOMATIC_NAME_BASE}-${number}`;
-    if (!isNameTaken(names, name)) return name;
+    const name = number === 1 ? base : `${base} ${number}`;
+    const hostName = hostNameSlugOf(name);
+    if (hostName !== null && !isNameTaken(names, name))
+      return { name, hostName };
   }
 }
 
@@ -149,19 +203,18 @@ export function nameTakenRefusal(name: string, field: string): FailedResult {
 
 /** The name a create is made under and the host name of its machine, from
  * the name the user typed, trimmed: a name left empty is given the next
- * automatic one, which is its own host name. A typed name that makes no host
+ * automatic one, made for `ownerFirstName`. A typed name that makes no host
  * name is refused, and so is one that is taken. */
 export function createNameOf(
   typed: string,
   names: NamesInUse,
   field: string,
+  ownerFirstName: string | null,
 ):
   | { readonly ok: true; readonly name: string; readonly hostName: string }
   | { readonly ok: false; readonly refusal: FailedResult } {
-  if (typed === "") {
-    const automatic = nextAutomaticName(names);
-    return { ok: true, name: automatic, hostName: automatic };
-  }
+  if (typed === "")
+    return { ok: true, ...nextAutomaticName(names, ownerFirstName) };
   const hostName = hostNameSlugOf(typed);
   if (hostName === null)
     return { ok: false, refusal: nameWithoutHostNameRefusal(field) };
