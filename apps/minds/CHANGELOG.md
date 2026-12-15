@@ -6,6 +6,11 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+## [minds-v0.11.8] - 2026-12-15
+
+Imbue Studio 0.11.8 is a patch release over 0.11.7. A workspace created without a name is named for its account's owner, such as "Gleb's Workspace". When a workspace cannot be reached because this device does not trust its machine's key, the app says so and offers Report a bug in place of a restart that cannot help, and Report a bug pressed on a failure attaches that failure to the report. Get help opened from a workspace offers an agent's help while the workspace is responding. Settings shows plans under the names the sign-up pages use. Picking a dropdown suggestion or an autofill entry no longer raises an error in the app window.
+Workspace changes in this release: https://github.com/imbue-ai/default-workspace-template/blob/minds-v0.11.8/CHANGELOG.md
+
 ### Added
 
 - Added: A workspace's Report a bug attaches the failure it was pressed on (`minds:open-help` takes optional `errorDetails`), and the desktop app announces it can open the bug report via `opensHelp` on `minds:embedder-capabilities` (embed contract v22); workspaces show Report a bug only to embedders that say so.
