@@ -95,4 +95,5 @@ The library depends on `flask` and `pydantic` only.
 It defines its own frozen model base and logs through Flask's logger, so it does not depend on `imbue-common` or `loguru`, and an app's lock does not have to follow their releases through this package.
 
 It follows semantic versioning.
+While the version is 0.x, a release that adds to or changes the API raises the minor version, and a patch release does not change the API.
 The identity header, the shell's messages, and the manifest fields it reads change only by addition.
