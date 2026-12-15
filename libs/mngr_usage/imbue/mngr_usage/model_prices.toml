@@ -218,3 +218,23 @@ input_cost_per_token = 1.1e-06
 output_cost_per_token = 4.4e-06
 cache_read_input_token_cost = 2.75e-07
 cache_creation_input_token_cost = 0.0
+
+# xAI bills no cache-write surcharge. A request whose prompt reaches 200k tokens
+# bills every token at twice these rates, which this table does not model.
+["xai/grok-4.7"]
+input_cost_per_token = 2e-06
+output_cost_per_token = 6e-06
+cache_read_input_token_cost = 5e-07
+cache_creation_input_token_cost = 0.0
+
+["xai/grok-4.6"]
+input_cost_per_token = 2e-06
+output_cost_per_token = 6e-06
+cache_read_input_token_cost = 5e-07
+cache_creation_input_token_cost = 0.0
+
+["xai/grok-4.5"]
+input_cost_per_token = 2e-06
+output_cost_per_token = 6e-06
+cache_read_input_token_cost = 3e-07
+cache_creation_input_token_cost = 0.0

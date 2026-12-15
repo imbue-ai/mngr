@@ -15,7 +15,7 @@ of times a month, so a test pinned to it fails on other people's commits.
 This table is a *fallback*, not the main cost path: ``api.py`` prefers a
 harness-reported ``total_cost_usd`` and only prices tokens when the harness does
 not report dollars. Claude Code reports its own cost, so in practice these
-entries serve the token-only sources (codex, pi).
+entries serve the sources that report only tokens.
 
 Cost is ``input*p_in + cache_read*p_cr + cache_creation*p_cw + output*p_out``,
 relying on ``TokenSnapshot``'s non-overlapping buckets (see its docstring). An
