@@ -1,6 +1,6 @@
 # The Imbue Studio embed contract
 
-Version: 22 (tracks `CONTRACT_VERSION` in
+Version: 23 (tracks `CONTRACT_VERSION` in
 `apps/minds/imbue/minds/desktop_client/static/embed_contract.js`)
 
 The Imbue Studio chrome (the "embedder") displays workspace content in a
@@ -57,7 +57,7 @@ Payloads that carry ids are validated against conservative server-issued
 shapes on receive (and re-validated by anything that builds a URL from them);
 see the `*_PATTERN` constants in the module.
 
-## Message inventory (v22)
+## Message inventory (v23)
 
 ### workspace -> embedder
 
@@ -100,6 +100,7 @@ see the `*_PATTERN` constants in the module.
 | `minds:open-link` | `{ url }` | Open this link where the workspace opens it: for a local URL, the window of the app whose `<label>.localhost` host it is on, or of the app registered at its port when its host is `localhost`, `127.0.0.1`, or `[::1]`, else the in-workspace browser; the app's own window for one of this workspace's app addresses, its share addresses included; a refusal notice for another workspace's address; an external link in the app of the workspace registered for it, else back out with `minds:open-external`. `url` is an absolute `http:`, `https:`, `mailto:`, `tel:` or custom-scheme URL of at most `MAX_OPEN_LINK_URL_LENGTH` (8192) characters. The desktop app sends it in place of opening a popup (`target="_blank"`, `window.open`) the workspace's page asked for, or of an external page replacing one of the workspace's frames, and only to a page that announced `opensLinks: true`; a custom-scheme link, only to one that announced `opensCustomSchemeLinks: true` too. |
 | `minds:chrome-anchor-box` | `{ anchor, box }` | Where the control a `minds:locate-chrome-anchor` asked about is drawn: `box` is `{ left, top, width, height }` in CSS px of the workspace frame's own viewport, so a control of the title bar above the frame has a negative `top`: four finite numbers, the size not negative; `null` when the chrome does not show that control (Share in a workspace someone else shared with the account, say). It says nothing but where the control is. |
 | `minds:immersive-changed` | `{ on, keyboardLocked, error? }` | Immersive mode is now on or off. `keyboardLocked` says whether the keyboard lock was obtained (a plain browser may refuse it, or ask the user once, while fullscreen stands: immersive mode is then on without the lock). `error` is a short string (at most 256 characters) when a `minds:immersive-request` could not be honoured, most often because fullscreen was refused after the gesture's activation had expired. Sent after every change, including one the chrome made on its own: the user held Escape, the OS or the browser left fullscreen, the frame navigated to another workspace. Immersive mode is never persisted or restored. |
+| `minds:workspace-color` | `{ hex }` | The workspace's color changed: `hex` is the new color as `#rrggbb`. Sent whenever the chrome learns of a new color for the mounted workspace, whichever Imbue Studio window the user picked it in, and as a snapshot right after `minds:workspace-ready`, so a page that loaded mid-change catches up. The workspace wears the hex at once and then re-reads its own `color` label, which has the last word. Fire-and-forget (no ack). |
 
 The chrome also posts, with the same `{ type, ...fields }` envelope, a
 notification's `destination`: a message whose type an app's manifest
@@ -402,3 +403,11 @@ payloads -- to the console.
   shows no button. `errorDetails` attaches the failure the button was pressed
   on to the report; an older chrome ignores the field and opens the form with
   nothing attached.
+- **23** -- added `workspace-color` (embedder -> workspace): the chrome tells
+  the workspace its color changed, so the workspace recolors the moment the
+  user picks a new color rather than on its next restart, in every Imbue
+  Studio window showing it. The workspace wears the hex, which is validated
+  against `WORKSPACE_COLOR_HEX_PATTERN` (`#rrggbb`), at once and then
+  re-reads its own `color` label, which has the last word. An older workspace
+  ignores the unknown type; a workspace facing an older chrome never hears
+  it and picks the color up on its next restart.

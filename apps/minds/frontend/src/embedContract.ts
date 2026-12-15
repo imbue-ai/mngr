@@ -39,6 +39,7 @@ export interface EmbedContractModule {
   HIGHLIGHT_CHROME: string;
   LOCATE_CHROME_ANCHOR: string;
   CHROME_ANCHOR_BOX: string;
+  WORKSPACE_COLOR: string;
   CHROME_ANCHORS: readonly string[];
   REQUEST_ID_PATTERN: RegExp;
   createEmbedderEndpoint(options: {

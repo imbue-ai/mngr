@@ -8,6 +8,7 @@ import type { WorkspaceReporting } from "../../models/welcomeChatArrival";
 import type { PermissionResolutionEntry } from "./WorkspaceFrame";
 import {
   FrameLinkHandling,
+  FrameWorkspaceColor,
   WORKSPACE_FRAME_ALLOW,
   buildEmbedHandlers,
   fetchPermissionResolutionEntries,
@@ -104,6 +105,7 @@ function makeContract() {
     HIGHLIGHT_CHROME: "minds:highlight-chrome",
     LOCATE_CHROME_ANCHOR: "minds:locate-chrome-anchor",
     CHROME_ANCHOR_BOX: "minds:chrome-anchor-box",
+    WORKSPACE_COLOR: "minds:workspace-color",
     CHROME_ANCHORS: [
       "workspace-switcher",
       "permissions",
@@ -125,6 +127,7 @@ function makeHandlers(
     opensExternalLinks?: boolean;
     canImmerse?: boolean;
     isShared?: boolean;
+    workspaceColor?: string | null;
   } = {},
 ) {
   const contract = makeContract();
@@ -207,6 +210,7 @@ function makeHandlers(
       options.canImmerse === false
         ? null
         : { request: (on) => immersiveRequests.push(on) },
+    currentWorkspaceColor: () => options.workspaceColor ?? null,
   });
   return {
     contract,
@@ -383,6 +387,21 @@ describe("buildEmbedHandlers", () => {
         locatesChromeAnchors: true,
       },
     ]);
+  });
+
+  it("follows the capabilities with the workspace's color, when the chrome knows one", () => {
+    const known = makeHandlers({ workspaceColor: "#3a7bd5" });
+    known.handlers[known.contract.WORKSPACE_READY]({});
+    expect(known.sent).toEqual([
+      {
+        type: known.contract.EMBEDDER_CAPABILITIES,
+        payload: expect.anything(),
+      },
+      { type: known.contract.WORKSPACE_COLOR, payload: { hex: "#3a7bd5" } },
+    ]);
+    const unknown = makeHandlers({ workspaceColor: null });
+    unknown.handlers[unknown.contract.WORKSPACE_READY]({});
+    expect(unknown.acks).toEqual([unknown.contract.EMBEDDER_CAPABILITIES]);
   });
 
   it("hands an immersive request on as the flag it carries, synchronously, and not where nothing can immerse", () => {
@@ -963,5 +982,47 @@ describe("FrameLinkHandling", () => {
     handling.openLink(LINK);
     expect(reports.at(-1)).toBeNull();
     expect(sent).toEqual([]);
+  });
+});
+
+describe("FrameWorkspaceColor", () => {
+  function makeWorkspaceColor() {
+    const sent: string[] = [];
+    const color = new FrameWorkspaceColor((hex) => sent.push(hex));
+    return { color, sent };
+  }
+
+  it("sends a new color only to a page that announced it is listening", () => {
+    const { color, sent } = makeWorkspaceColor();
+    color.colorKnown("#3a7bd5");
+    expect(sent).toEqual([]);
+    expect(color.pageReady("#3a7bd5")).toBe("#3a7bd5");
+    color.colorKnown("#3a7bd5");
+    expect(sent).toEqual([]);
+    color.colorKnown("#d53a7b");
+    color.colorKnown("#d53a7b");
+    color.colorKnown(null);
+    expect(sent).toEqual(["#d53a7b"]);
+  });
+
+  it("forgets what it told a page once the frame goes to a new one, until that page announces", () => {
+    const { color, sent } = makeWorkspaceColor();
+    color.pageReady("#3a7bd5");
+    color.frameNavigated();
+    color.colorKnown("#d53a7b");
+    expect(sent).toEqual([]);
+    // The new page hears the color in its readiness answer, so the same color
+    // is not sent again; a later change is.
+    expect(color.pageReady("#d53a7b")).toBe("#d53a7b");
+    color.colorKnown("#d53a7b");
+    color.colorKnown("#3a7bd5");
+    expect(sent).toEqual(["#3a7bd5"]);
+  });
+
+  it("sends a color the chrome learned after a page announced with none", () => {
+    const { color, sent } = makeWorkspaceColor();
+    expect(color.pageReady(null)).toBeNull();
+    color.colorKnown("#3a7bd5");
+    expect(sent).toEqual(["#3a7bd5"]);
   });
 });

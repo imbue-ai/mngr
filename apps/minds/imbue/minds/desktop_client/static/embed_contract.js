@@ -31,7 +31,7 @@
 // types, or by adding optional fields to an existing type. CONTRACT_VERSION
 // below tracks doc revisions only.
 
-export const CONTRACT_VERSION = "22";
+export const CONTRACT_VERSION = "23";
 
 // workspace -> embedder: open the shell's permission-request modal focused on
 // one request. Payload: { requestId }.
@@ -276,6 +276,13 @@ export const IMMERSIVE_CHANGED = "minds:immersive-changed";
 // CSS px of the workspace frame's own viewport, so a control of the bar above
 // the frame has a negative top; null when the chrome does not show the control.
 export const CHROME_ANCHOR_BOX = "minds:chrome-anchor-box";
+// embedder -> workspace: the workspace's color changed. Payload: { hex }, a
+// `#rrggbb` string. Sent whenever the chrome learns of a new color for the
+// mounted workspace (from any Imbue Studio window), and as a snapshot right
+// after WORKSPACE_READY. The workspace wears the hex at once and then re-reads
+// its own `color` label, which has the last word; a workspace that never
+// receives it picks the color up on its next restart.
+export const WORKSPACE_COLOR = "minds:workspace-color";
 
 // The chrome controls a workspace may ask to have ringed (HIGHLIGHT_CHROME)
 // or located (LOCATE_CHROME_ANCHOR): the workspace switcher, the Settings gear
@@ -322,6 +329,8 @@ export const FLOW_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 // long, but not unboundedly so. Only its shape is checked here; the
 // embedder's relay re-validates the host and the callback it names.
 export const MAX_SIGN_IN_URL_LENGTH = 8192;
+// A workspace color (WORKSPACE_COLOR): `#` and six hex digits.
+export const WORKSPACE_COLOR_HEX_PATTERN = /^#[0-9a-f]{6}$/i;
 
 function isSignInUrlShapeValid(value) {
   return typeof value === 'string' && value.length <= MAX_SIGN_IN_URL_LENGTH && value.startsWith('https://');
@@ -558,6 +567,9 @@ const EMBEDDER_TO_WORKSPACE_VALIDATORS = {
   },
   [CHROME_ANCHOR_BOX]: function (data) {
     return isChromeAnchorValid(data.anchor) && isChromeAnchorBoxValid(data.box);
+  },
+  [WORKSPACE_COLOR]: function (data) {
+    return typeof data.hex === 'string' && WORKSPACE_COLOR_HEX_PATTERN.test(data.hex);
   },
 };
 

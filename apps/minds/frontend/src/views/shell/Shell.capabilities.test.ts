@@ -502,6 +502,7 @@ describe("what a workspace's own page may ask the chrome for", () => {
       locateChromeAnchor: () => null,
       popout: null,
       immersive: null,
+      currentWorkspaceColor: () => null,
     });
     return { handlers, navigations, helps, popups, acks };
   }

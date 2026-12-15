@@ -652,8 +652,8 @@ test('embedder endpoint takes an open-help error details string up to its bound,
   assert.deepStrictEqual(seen, ["Docs couldn't save.\n\nHTTP 500", longest, '', undefined]);
 });
 
-test('the contract is at version 22', () => {
-  assert.strictEqual(contract.CONTRACT_VERSION, '22');
+test('the contract is at version 23', () => {
+  assert.strictEqual(contract.CONTRACT_VERSION, '23');
 });
 
 test('embedder endpoint takes an immersive request only with a window id and a boolean on', () => {
@@ -971,5 +971,36 @@ test('each side never honours the other side\'s half of locating a chrome contro
     handlers: { [contract.CHROME_ANCHOR_BOX]: (msg) => seen.push(msg) },
   });
   win.deliver({ source: frameWin, origin: 'o', data: { type: contract.CHROME_ANCHOR_BOX, anchor: 'share', box: null } });
+  assert.deepStrictEqual(seen, []);
+});
+
+test('workspace endpoint takes a workspace color only with a #rrggbb hex', () => {
+  const seen = [];
+  contract.createWorkspaceEndpoint({
+    handlers: { [contract.WORKSPACE_COLOR]: (msg) => seen.push(msg.hex) },
+  });
+  const deliver = (payload) =>
+    win.deliver({ source: parentWin, origin: 'http://chrome', data: { type: contract.WORKSPACE_COLOR, ...payload } });
+  deliver({ hex: '#3a7bd5' });
+  deliver({ hex: '#3A7BD5' });
+  deliver({});
+  deliver({ hex: '3a7bd5' });
+  deliver({ hex: '#3a7' });
+  deliver({ hex: '#3a7bd5ff' });
+  deliver({ hex: '#zzzzzz' });
+  deliver({ hex: 0x3a7bd5 });
+  deliver({ hex: 'rgb(58, 123, 213)' });
+  assert.deepStrictEqual(seen, ['#3a7bd5', '#3A7BD5']);
+});
+
+test('embedder endpoint never honours a workspace color, which only travels to the workspace', () => {
+  const frameWin = makeWindowDouble();
+  const seen = [];
+  contract.createEmbedderEndpoint({
+    getFrameWindow: () => frameWin,
+    isExpectedOrigin: () => true,
+    handlers: { [contract.WORKSPACE_COLOR]: (msg) => seen.push(msg.hex) },
+  });
+  win.deliver({ source: frameWin, origin: 'https://agent-1.localhost', data: { type: contract.WORKSPACE_COLOR, hex: '#3a7bd5' } });
   assert.deepStrictEqual(seen, []);
 });

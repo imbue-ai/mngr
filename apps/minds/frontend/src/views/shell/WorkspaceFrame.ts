@@ -33,6 +33,7 @@ import type { ImmersiveChange } from "./immersive";
 import { ImmersiveController } from "./immersive";
 import { findShareCoachMark } from "../../models/sharePanel";
 import { LOCAL_FILES_SECTION } from "../../models/workspacePermissions";
+import { normalizeWorkspaceColorHex } from "../../models/workspaceOptions";
 import { findWorkspaceOwnSettingsGroup } from "../pages/settings/settings-route";
 import type {
   ChromeAnchor,
@@ -165,6 +166,9 @@ export interface EmbedHandlerDeps {
    * then never answers with the capability either. Called synchronously from
    * the handler, so the fullscreen request keeps the click's activation. */
   immersive: { request: (on: boolean) => void } | null;
+  /** The mounted workspace's color as `#rrggbb`, for the snapshot a page
+   * that announced readiness is sent; null when the chrome knows none. */
+  currentWorkspaceColor: () => string | null;
 }
 
 /** The chrome anchor a message names, or null when the contract's list does not have it. */
@@ -319,6 +323,10 @@ export function buildEmbedHandlers(
       declinesProviderRelay: !capabilities.hasComputer,
       locatesChromeAnchors: true,
     });
+    // The page may have loaded while the color was changing; a snapshot
+    // catches it up (contract v23).
+    const colorHex = deps.currentWorkspaceColor();
+    if (colorHex !== null) sendAck(contract.WORKSPACE_COLOR, { hex: colorHex });
   };
   handlers[contract.CHAT_ON_SCREEN] = (message) =>
     onChatOnScreen(String(message.chatId));
@@ -454,6 +462,42 @@ export async function pushResolutionSnapshot(
 ): Promise<void> {
   const entries = await fetchEntries(workspaceAgentId);
   if (entries !== null && entries.length > 0) send(entries);
+}
+
+/** Which workspace color the mounted frame's page has been told, so a new
+ * color the chrome learns of reaches a listening page once. Sending the frame
+ * to a new page forgets it: that page hears the color in the snapshot that
+ * answers its readiness announcement. */
+export class FrameWorkspaceColor {
+  private isPageReady = false;
+  private sentHex: string | null = null;
+  private readonly send: (hex: string) => void;
+
+  constructor(send: (hex: string) => void) {
+    this.send = send;
+  }
+
+  /** The frame was sent to a new page, which is not listening yet. */
+  frameNavigated(): void {
+    this.isPageReady = false;
+    this.sentHex = null;
+  }
+
+  /** The frame's page announced that it is listening; `hex` is the color the
+   * chrome knows now, which the readiness answer carries. Returns it. */
+  pageReady(hex: string | null): string | null {
+    this.isPageReady = true;
+    this.sentHex = hex;
+    return hex;
+  }
+
+  /** The chrome's view of the workspace's color may have changed: a color
+   * the listening page has not been told goes to it. */
+  colorKnown(hex: string | null): void {
+    if (!this.isPageReady || hex === null || hex === this.sentHex) return;
+    this.sentHex = hex;
+    this.send(hex);
+  }
 }
 
 const NO_LINK_PROMISES: WorkspaceLinkPromises = {
@@ -629,6 +673,9 @@ export function WorkspaceFrame(): m.Component<WorkspaceFrameAttrs> {
   // load, and that event fires after the new page has already announced
   // itself -- which it does once.
   let isMountedPageReady = false;
+  const workspaceColor = new FrameWorkspaceColor((hex) => {
+    endpoint?.send(embedContract.WORKSPACE_COLOR, { hex });
+  });
   // What the mounted workspace being opened asks of the shell, held while
   // the list has no row for it; built at mount, with the shell.
   let openedWorkspace: OpenedWorkspaceTracker | null = null;
@@ -734,6 +781,7 @@ export function WorkspaceFrame(): m.Component<WorkspaceFrameAttrs> {
     if (isNavigating) {
       clearForwardPage();
       isMountedPageReady = false;
+      workspaceColor.frameNavigated();
       openedWorkspace?.pageLeft();
       immersive?.frameNavigated();
       shell.highlightedChromeAnchor = null;
@@ -757,6 +805,7 @@ export function WorkspaceFrame(): m.Component<WorkspaceFrameAttrs> {
     shell.stores.workspaces.forgetSharedLoadUrl(armedWorkspaceAnyId);
     clearForwardPage();
     isMountedPageReady = false;
+    workspaceColor.frameNavigated();
     openedWorkspace?.pageLeft();
     immersive?.frameNavigated();
     shell.highlightedChromeAnchor = null;
@@ -877,9 +926,19 @@ export function WorkspaceFrame(): m.Component<WorkspaceFrameAttrs> {
       };
       shell.workspaceFrame = frameHandle;
 
+      const mountedWorkspaceColorHex = (): string | null => {
+        const workspaces = shell.stores.workspaces;
+        const anyId = armedWorkspaceAnyId ?? workspaceAnyId;
+        const accent = workspaces.accentEntry(
+          workspaces.toAgentScopedId(anyId),
+        )?.accent;
+        return accent ? normalizeWorkspaceColorHex(accent) : null;
+      };
       // A frame armed before the workspace list arrives may be keyed by a
       // legacy host id with no alias mapping yet; re-arm when the mapping
-      // lands and the URL therefore changes to the workspace-id form.
+      // lands and the URL therefore changes to the workspace-id form. A new
+      // color for the workspace, picked in this window or any other, goes to
+      // its page so it recolors at once.
       unsubscribeWorkspaces = shell.stores.workspaces.onChanged(() => {
         if (armedWorkspaceAnyId !== null) {
           armFrame(
@@ -889,6 +948,7 @@ export function WorkspaceFrame(): m.Component<WorkspaceFrameAttrs> {
             armedIsSoloReopened,
           );
         }
+        workspaceColor.colorKnown(mountedWorkspaceColorHex());
         openedWorkspace?.listChanged();
       });
 
@@ -995,6 +1055,8 @@ export function WorkspaceFrame(): m.Component<WorkspaceFrameAttrs> {
           immersive === null
             ? null
             : { request: (on) => immersive?.request(on) },
+        currentWorkspaceColor: () =>
+          workspaceColor.pageReady(mountedWorkspaceColorHex()),
         highlightChrome: (anchor) => {
           shell.highlightedChromeAnchor = anchor;
           m.redraw();
