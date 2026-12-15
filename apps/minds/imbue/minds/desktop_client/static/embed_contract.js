@@ -31,13 +31,18 @@
 // types, or by adding optional fields to an existing type. CONTRACT_VERSION
 // below tracks doc revisions only.
 
-export const CONTRACT_VERSION = "21";
+export const CONTRACT_VERSION = "22";
 
 // workspace -> embedder: open the shell's permission-request modal focused on
 // one request. Payload: { requestId }.
 export const OPEN_REQUEST_MODAL = "minds:open-request-modal";
 // workspace -> embedder: open the shell's get-help / report-a-bug modal.
-// Payload: { agentId? } -- optional, scopes the report to that workspace.
+// Payload: { agentId?, errorDetails? } -- `agentId` optional, scopes the report
+// to that workspace; `errorDetails` optional, the failure a "Report a bug"
+// was pressed on (its sentence, then everything under it), at most
+// MAX_HELP_ERROR_DETAILS_LENGTH characters, which the modal attaches to the
+// report. Sent only to an embedder that said `opensHelp` with
+// EMBEDDER_CAPABILITIES.
 export const OPEN_HELP = "minds:open-help";
 // workspace -> embedder: open the shell's AI-key mint page for this
 // workspace. Payload: { hostId? }. The embedder replies with
@@ -208,9 +213,8 @@ export const PROVIDER_SIGN_IN_ACK = "minds:provider-sign-in-ack";
 // WORKSPACE_READY. Payload: { canPopOut, opensExternalLinks?,
 // opensCustomSchemeLinks?, opensLocalFiles?, immersive?, washesFirstRunExit?,
 // opensWorkspaceSettings?, showsCoachMarks?, declinesProviderRelay?,
-// locatesChromeAnchors? }:
-// `opensExternalLinks: true` says
-// it takes OPEN_EXTERNAL, `opensCustomSchemeLinks: true` that it takes
+// locatesChromeAnchors?, opensHelp? }: `opensExternalLinks: true` says it
+// takes OPEN_EXTERNAL, `opensCustomSchemeLinks: true` that it takes
 // custom-scheme links there too, `opensLocalFiles: true` that it takes
 // OPEN_LOCAL_FILES, `immersive: true` that it takes IMMERSIVE_REQUEST,
 // `washesFirstRunExit: true` that it covers the window in the workspace's
@@ -220,13 +224,14 @@ export const PROVIDER_SIGN_IN_ACK = "minds:provider-sign-in-ack";
 // `coachMark` asks for, `declinesProviderRelay: true` that it relays no
 // provider sign-in (a chrome with no computer behind it cannot listen for the
 // callback), so the workspace sends it no PROVIDER_SIGN_IN and opens the
-// sign-in's page itself, and `locatesChromeAnchors: true` that it answers
-// LOCATE_CHROME_ANCHOR. A workspace that never receives it (an older chrome, a
-// plain browser) keeps its pull-out gesture off, opens external links itself,
+// sign-in's page itself, `locatesChromeAnchors: true` that it answers
+// LOCATE_CHROME_ANCHOR, and `opensHelp: true` that it opens its bug report for
+// OPEN_HELP. A workspace that never receives it (an older chrome, a plain
+// browser) keeps its pull-out gesture off, opens external links itself,
 // offers no way to reach the Local files settings or the workspace settings,
 // never asks for immersive mode, offers no suggestion that needs the chrome to
-// draw, asks for a relay of each sign-in as before, and guesses where the
-// chrome's controls are.
+// draw, asks for a relay of each sign-in as before, guesses where the
+// chrome's controls are, and offers no button that sends OPEN_HELP.
 export const EMBEDDER_CAPABILITIES = "minds:embedder-capabilities";
 // embedder -> workspace: return a pulled-out window to the desktop, shown and
 // raised. Payload: { windowId, frame? }; `frame` ({ x, y, width, height } in
@@ -290,6 +295,9 @@ export const MAX_WINDOW_TITLE_LENGTH = 256;
 export const MAX_OPEN_LINK_URL_LENGTH = 8192;
 // Upper bound on an IMMERSIVE_CHANGED error string.
 export const MAX_IMMERSIVE_ERROR_LENGTH = 256;
+// Upper bound on an OPEN_HELP's errorDetails. A longer one drops the whole
+// message, so the workspace cuts its text to fit.
+export const MAX_HELP_ERROR_DETAILS_LENGTH = 16384;
 
 // Request ids are server-issued (`evt-<uuid hex>`). Only a conservative
 // charset + length is accepted so a malicious page cannot smuggle path or
@@ -420,7 +428,9 @@ const WORKSPACE_TO_EMBEDDER_VALIDATORS = {
     return typeof data.requestId === 'string' && REQUEST_ID_PATTERN.test(data.requestId);
   },
   [OPEN_HELP]: function (data) {
-    return isOptionalIdValid(data.agentId, AGENT_ID_PATTERN);
+    if (!isOptionalIdValid(data.agentId, AGENT_ID_PATTERN)) return false;
+    if (data.errorDetails === undefined) return true;
+    return typeof data.errorDetails === 'string' && data.errorDetails.length <= MAX_HELP_ERROR_DETAILS_LENGTH;
   },
   [OPEN_AI_KEYS_PAGE]: function (data) {
     return isOptionalIdValid(data.hostId, HOST_ID_PATTERN);
@@ -528,7 +538,8 @@ const EMBEDDER_TO_WORKSPACE_VALIDATORS = {
       isOptionalBoolean(data.opensWorkspaceSettings) &&
       isOptionalBoolean(data.showsCoachMarks) &&
       isOptionalBoolean(data.declinesProviderRelay) &&
-      isOptionalBoolean(data.locatesChromeAnchors)
+      isOptionalBoolean(data.locatesChromeAnchors) &&
+      isOptionalBoolean(data.opensHelp)
     );
   },
   [REATTACH_WINDOW]: function (data) {
