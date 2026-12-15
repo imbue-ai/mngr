@@ -1,6 +1,7 @@
 import signal
 import threading
 from collections.abc import Generator
+from collections.abc import Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from types import FrameType
@@ -15,6 +16,7 @@ from pydantic import PrivateAttr
 
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
 from imbue.concurrency_group.errors import ConcurrencyGroupError
+from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.mutable_model import MutableModel
 from imbue.imbue_common.pure import pure
 from imbue.mngr.api.discover import discover_hosts_and_agents
@@ -49,6 +51,10 @@ from imbue.mngr.primitives import SyncDirection
 from imbue.mngr.primitives import UncommittedChangesMode
 from imbue.mngr.utils.git_utils import find_git_worktree_root
 from imbue.mngr.utils.thread_cleanup import start_mngr_thread
+from imbue.mngr_pair.api import HostLockFileAgeReader
+from imbue.mngr_pair.api import LockFileAge
+from imbue.mngr_pair.api import LockFileAgeReader
+from imbue.mngr_pair.api import StaleLockFile
 from imbue.mngr_pair.api import TransferProgress
 from imbue.mngr_pair.api import UnisonSyncer
 from imbue.mngr_pair.api import pair_files
@@ -102,7 +108,9 @@ def _emit_pair_syncing(output_opts: OutputOptions) -> None:
     Everything between the two can still fail (resolving a compatible unison on
     a remote host, the initial git reconciliation, the SSH handshake), so a
     programmatic caller needs this second event to tell "starting" from
-    "syncing".
+    "syncing". It is emitted when unison says it has reached both replicas and
+    is comparing them, not when the process is spawned: a run can still die in
+    its handshake, or on a lock file, before it ever watches anything.
     """
     data: dict[str, str] = {}
     match output_opts.output_format:
@@ -115,7 +123,7 @@ def _emit_pair_syncing(output_opts: OutputOptions) -> None:
 
 
 class PairActivityReporter(MutableModel):
-    """Turns unison's transfer narration into ``pair_transferring`` events.
+    """Turns what unison says about a run into ``pair_syncing`` and ``pair_transferring`` events.
 
     A sync spends nearly all its life up but idle, so "running" and "moving
     bytes right now" are different facts and a consumer wants both. The edges
@@ -125,6 +133,9 @@ class PairActivityReporter(MutableModel):
     """
 
     output_opts: OutputOptions = Field(frozen=True, description="Where and how to write the event")
+
+    def on_sync_up(self) -> None:
+        _emit_pair_syncing(self.output_opts)
 
     def on_transfer_change(self, is_transferring: bool, progress: TransferProgress | None) -> None:
         data: dict[str, object] = {"is_transferring": is_transferring}
@@ -151,6 +162,18 @@ _SSH_STDERR_LINES_QUOTED: Final[int] = 20
 # doing it in a tight loop against a host whose port answers but whose unison
 # does not; a network that is simply gone is waited out by probing instead.
 _RECONNECT_DELAYS_SECONDS: Final[tuple[float, ...]] = (1.0, 2.0, 5.0, 10.0)
+
+# How old a lock file unison refused to run over has to be before it is taken
+# as left behind rather than held. A live unison takes its archive lock two or
+# three times per pass, each time for about five round trips to the host plus
+# the write of the archive: measured at 0.6 to 1.4 s with the host a Modal
+# sandbox 100 to 270 ms away, for archives of 1,000 to 100,000 files, and at
+# 140 ms with both ends on one machine. A lock younger than this may still be
+# such a unison's, so it is waited out rather than ignored; see
+# ``judge_lock_files``. A whole number of seconds: the host reports a lock's
+# age in whole seconds, and only then is a lock waited out until this age sure
+# to read as at least this old afterwards.
+STALE_LOCK_AGE_SECONDS: Final[float] = 30.0
 
 # While the host is not answering, its ssh port is asked for a TCP connection
 # this often, each attempt given this long. One SYN every two seconds costs
@@ -202,6 +225,56 @@ def _emit_pair_reconnecting(reason: str, output_opts: OutputOptions) -> None:
             assert_never(unreachable)
 
 
+def _emit_pair_clearing_stale_locks(lock_files: Sequence[LockFileAge], output_opts: OutputOptions) -> None:
+    """Emit a message when unison refused to run over lock files that are older than any save could be, and is being started again past them.
+
+    ``lock_files`` are the files unison named, each on the host it is on and
+    with its age, so a caller can say what is being cleared and where.
+    """
+    data: dict[str, object] = {"lock_files": _lock_files_as_data(lock_files)}
+    match output_opts.output_format:
+        case OutputFormat.JSON | OutputFormat.JSONL:
+            emit_event("pair_clearing_stale_locks", data, output_opts.output_format)
+        case OutputFormat.HUMAN:
+            write_human_line(
+                "unison found archive lock files left by an interrupted earlier run; starting it again past them. {}",
+                _describe_lock_file_ages(lock_files),
+            )
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+def _emit_pair_waiting_for_lock(
+    lock_files: Sequence[LockFileAge], wait_seconds: float, output_opts: OutputOptions
+) -> None:
+    """Emit a message when unison refused to run over lock files young enough to be another unison's, which are being given time to go away.
+
+    ``wait_seconds`` is how long until the youngest of them is old enough to be
+    taken as left behind, which is when unison is started again.
+    """
+    data: dict[str, object] = {"lock_files": _lock_files_as_data(lock_files), "wait_seconds": wait_seconds}
+    match output_opts.output_format:
+        case OutputFormat.JSON | OutputFormat.JSONL:
+            emit_event("pair_waiting_for_lock", data, output_opts.output_format)
+        case OutputFormat.HUMAN:
+            write_human_line(
+                "unison found archive lock files that another unison may still hold; "
+                "trying again in {:.1f} s unless they have gone by then. {}",
+                wait_seconds,
+                _describe_lock_file_ages(lock_files),
+            )
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+@pure
+def _lock_files_as_data(lock_files: Sequence[LockFileAge]) -> list[dict[str, object]]:
+    return [
+        {"path": str(age.lock_file.path), "host": age.lock_file.host, "age_seconds": age.age_seconds}
+        for age in lock_files
+    ]
+
+
 def _emit_pair_stopped(output_opts: OutputOptions) -> None:
     """Emit a message when pairing stops."""
     data: dict[str, str] = {}
@@ -229,8 +302,36 @@ def _with_ssh_report(message: str, ssh_stderr: str) -> str:
     return f"{message}. ssh reported:\n{quoted}"
 
 
-def describe_unison_exit(exit_code: int, ssh_stderr: str) -> str:
-    """The error for a unison that ended on its own."""
+@pure
+def _describe_lock_files(lock_files: Sequence[StaleLockFile]) -> str:
+    """The lock files unison named, one per line with its host."""
+    return "Lock files:\n" + "\n".join(f"{lock_file.path} on host {lock_file.host}" for lock_file in lock_files)
+
+
+@pure
+def _describe_lock_file_ages(lock_files: Sequence[LockFileAge]) -> str:
+    """The lock files unison named, one per line with its host and how old it was found to be."""
+    lines = []
+    for age in lock_files:
+        found = "gone" if age.age_seconds is None else f"{age.age_seconds:.1f} s old"
+        lines.append(f"{age.lock_file.path} on host {age.lock_file.host}, {found}")
+    return "Lock files:\n" + "\n".join(lines)
+
+
+def describe_unison_exit(exit_code: int, ssh_stderr: str, stale_lock_files: Sequence[StaleLockFile]) -> str:
+    """The error for a unison that ended on its own.
+
+    ``stale_lock_files`` is what unison named if it refused to run over archive
+    lock files: unison explains that only on its stderr, which otherwise goes
+    no further than the debug log, so the user would be left with a bare exit
+    code and a sync that fails the same way every time.
+    """
+    if stale_lock_files:
+        return _with_ssh_report(
+            f"Unison exited with code {exit_code} because its archives are locked. "
+            f"{_describe_lock_files(stale_lock_files)}",
+            ssh_stderr,
+        )
     return _with_ssh_report(f"Unison exited with code {exit_code}", ssh_stderr)
 
 
@@ -300,6 +401,53 @@ class SyncStopSignal(MutableModel):
             self._event.set()
 
 
+def has_stopped_at_a_lock(syncer: UnisonSyncer, was_ignoring_locks: bool) -> bool:
+    """Whether a unison that ended on its own refused to run over an archive lock, and the lock is worth examining.
+
+    Only a run that was not already told to ignore locks counts: one that was
+    cannot have stopped at a lock, and the check keeps this from ever looping.
+    """
+    return syncer.is_archive_locked and not was_ignoring_locks
+
+
+class LockFileVerdict(FrozenModel):
+    """What to do about the lock files a run of unison refused to run over; see :func:`judge_lock_files`."""
+
+    is_stale: bool = Field(
+        description="Every file is older than any save could be, so unison is started again told to ignore them"
+    )
+    wait_seconds: float = Field(
+        description=(
+            "How long to wait before starting unison again plainly, when not stale: until the "
+            "youngest file would be old enough to be stale, or no time at all when none is left"
+        )
+    )
+
+
+@pure
+def judge_lock_files(lock_files: Sequence[LockFileAge], stale_after_seconds: float) -> LockFileVerdict:
+    """Decide between ignoring the lock files unison named and giving whatever holds them time to let go.
+
+    A lock file is nothing but an empty file whose age says when it was taken:
+    unison records nothing of its holder in it, and no process keeps it open.
+    One older than ``stale_after_seconds`` has outlived any save and so has
+    been left behind by a unison that died holding it, which is the case to
+    get past. A younger one may be held by a unison that is saving right now
+    -- another pairing of the same two directories, or a server of ours that
+    the lost connection has not yet reached -- and ignoring it would let two
+    unisons write one archive, so it is given until it would be that old. The
+    plain run after that wait either finds it gone, or refuses again and finds
+    it old. Files that are gone already were released, and need no wait.
+    """
+    present_ages = [age.age_seconds for age in lock_files if age.age_seconds is not None]
+    if not present_ages:
+        return LockFileVerdict(is_stale=False, wait_seconds=0.0)
+    youngest = min(present_ages)
+    if youngest >= stale_after_seconds:
+        return LockFileVerdict(is_stale=True, wait_seconds=0.0)
+    return LockFileVerdict(is_stale=False, wait_seconds=stale_after_seconds - youngest)
+
+
 def is_worth_reconnecting(syncer: UnisonSyncer) -> bool:
     """Whether a unison that ended on its own should be started again.
 
@@ -339,9 +487,14 @@ def wait_until_host_answers(endpoint: SshEndpoint | None, stop_signal: SyncStopS
 
 
 def supervise_sync(
-    syncer: UnisonSyncer, stop_signal: SyncStopSignal, output_opts: OutputOptions, cg: ConcurrencyGroup
+    syncer: UnisonSyncer,
+    stop_signal: SyncStopSignal,
+    output_opts: OutputOptions,
+    cg: ConcurrencyGroup,
+    age_reader: LockFileAgeReader,
+    stale_lock_age_seconds: float = STALE_LOCK_AGE_SECONDS,
 ) -> int | None:
-    """Keep ``syncer``'s unison running until a stop is asked for, starting it again when it loses its connection.
+    """Keep ``syncer``'s unison running until a stop is asked for, starting it again when it loses its connection or stops at a lock file left behind.
 
     unison itself exits on a lost connection -- its repeat mode has code to
     start over, but upstream has it disabled "until a better retry strategy is
@@ -351,11 +504,24 @@ def supervise_sync(
     again once the host's ssh port answers, and ``pair_syncing`` is emitted
     again once it is back up.
 
+    A unison that refuses to run over an archive lock file has its files aged
+    by ``age_reader``; see ``judge_lock_files`` for the decision. Files older than
+    ``stale_lock_age_seconds`` were left by a killed unison, and unison is
+    started again at once told to ignore them, after a
+    ``pair_clearing_stale_locks`` event naming them; the reconnect above runs
+    into exactly that when the host's unison was the one killed. Younger ones
+    are given until they would be that old, after a ``pair_waiting_for_lock``
+    event, and unison is then started again plainly. A refusal that names no
+    file cannot be judged and ends the pairing. ``pair_syncing`` itself is
+    emitted by the syncer, once a run has reached both replicas, so a run that
+    dies first never announces a sync that was not there.
+
     Returns None when a stop was asked for, and otherwise the exit code of a
     unison that ended for a reason starting again would not help with, which
     the caller reports.
     """
     failed_runs_since_connected = 0
+    is_ignoring_locks = False
     while not stop_signal.is_stop_requested:
         start_mngr_thread(
             concurrency_group=cg,
@@ -364,19 +530,41 @@ def supervise_sync(
             daemon=True,
             is_checked=False,
         )
-        _emit_pair_syncing(output_opts)
         stop_signal.wait()
         if stop_signal.is_stop_requested:
             return None
         exit_code = stop_signal.exit_code
-        if exit_code in (None, 0) or not is_worth_reconnecting(syncer):
+        if exit_code in (None, 0):
+            return exit_code
+        if has_stopped_at_a_lock(syncer, is_ignoring_locks):
+            if not syncer.stale_lock_files:
+                return exit_code
+            lock_files = age_reader.read(syncer.stale_lock_files)
+            verdict = judge_lock_files(lock_files, stale_lock_age_seconds)
+            stop_signal.reset_for_next_run()
+            if verdict.is_stale:
+                _emit_pair_clearing_stale_locks(lock_files, output_opts)
+                is_ignoring_locks = True
+                syncer.start(is_ignoring_locks=True)
+                continue
+            if verdict.wait_seconds > 0:
+                _emit_pair_waiting_for_lock(lock_files, verdict.wait_seconds, output_opts)
+                if stop_signal.wait_for_stop(verdict.wait_seconds):
+                    return None
+            else:
+                logger.info("The lock files unison refused to run over are gone; starting it again")
+            is_ignoring_locks = False
+            syncer.start(is_ignoring_locks=False)
+            continue
+        if not is_worth_reconnecting(syncer):
             return exit_code
         failed_runs_since_connected = 0 if syncer.is_connected_in_this_run else failed_runs_since_connected + 1
         _emit_pair_reconnecting(describe_lost_connection(syncer.read_ssh_stderr()), output_opts)
         stop_signal.reset_for_next_run()
         delay_seconds = reconnect_delay_seconds(failed_runs_since_connected)
         if wait_until_host_answers(syncer.remote_endpoint, stop_signal, delay_seconds):
-            syncer.start()
+            is_ignoring_locks = False
+            syncer.start(is_ignoring_locks=False)
     return None
 
 
@@ -626,6 +814,7 @@ def pair(ctx: click.Context, **kwargs) -> None:
     _emit_pair_started(source_path, target_path, output_opts)
 
     # Start the pair sync
+    reporter = PairActivityReporter(output_opts=output_opts)
     try:
         with pair_files(
             agent=agent,
@@ -642,14 +831,17 @@ def pair(ctx: click.Context, **kwargs) -> None:
             is_ignoring_archives=opts.ignore_archives,
             is_syncing_links=opts.links,
             is_local_deletion_blocked=not opts.local_deletions,
-            on_transfer_change=PairActivityReporter(output_opts=output_opts).on_transfer_change,
+            on_transfer_change=reporter.on_transfer_change,
+            on_sync_up=reporter.on_sync_up,
         ) as syncer:
             stop_signal = SyncStopSignal(syncer=syncer)
             with _sigterm_requests_stop(stop_signal):
-                exit_code = supervise_sync(syncer, stop_signal, output_opts, mngr_ctx.concurrency_group)
+                exit_code = supervise_sync(
+                    syncer, stop_signal, output_opts, mngr_ctx.concurrency_group, HostLockFileAgeReader(host=host)
+                )
 
             if exit_code not in (None, 0):
-                raise MngrError(describe_unison_exit(exit_code, syncer.read_ssh_stderr()))
+                raise MngrError(describe_unison_exit(exit_code, syncer.read_ssh_stderr(), syncer.stale_lock_files))
     except KeyboardInterrupt:
         logger.debug("Received keyboard interrupt")
     finally:
@@ -682,6 +874,13 @@ both binaries have to be installed by hand.
 A sync survives losing its connection to a remote host -- a laptop that
 slept, a network that went away -- as long as the host had answered once: unison
 is started again as soon as the host answers, and the sync picks up where it was.
+A unison killed outright while saving its archive (the host's, by a stopped
+container or an out-of-memory kill; this computer's, by a kill) leaves a lock
+file that would otherwise stop every later pairing of the same two directories.
+mngr reads the age of the lock files unison names: one older than 30 seconds
+has outlived any save, and unison is started again past it; a younger one may
+be held by a unison that is saving right now, so mngr waits until it would be
+that old and tries again plainly.
 
 Press Ctrl+C to stop the sync.
 

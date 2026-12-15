@@ -32,6 +32,13 @@ both binaries have to be installed by hand.
 A sync survives losing its connection to a remote host -- a laptop that
 slept, a network that went away -- as long as the host had answered once: unison
 is started again as soon as the host answers, and the sync picks up where it was.
+A unison killed outright while saving its archive (the host's, by a stopped
+container or an out-of-memory kill; this computer's, by a kill) leaves a lock
+file that would otherwise stop every later pairing of the same two directories.
+mngr reads the age of the lock files unison names: one older than 30 seconds
+has outlived any save, and unison is started again past it; a younger one may
+be held by a unison that is saving right now, so mngr waits until it would be
+that old and tries again plainly.
 
 Press Ctrl+C to stop the sync.
 

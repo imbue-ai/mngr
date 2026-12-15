@@ -309,7 +309,7 @@ def test_unison_syncer_start_and_stop(tmp_path: Path, cg: ConcurrencyGroup) -> N
     )
 
     try:
-        syncer.start()
+        syncer.start(is_ignoring_locks=False)
 
         # Wait for unison to start
         wait_for(
@@ -350,7 +350,7 @@ def test_unison_syncer_syncs_file_changes(tmp_path: Path, cg: ConcurrencyGroup) 
     )
 
     try:
-        syncer.start()
+        syncer.start(is_ignoring_locks=False)
 
         # Wait for initial sync to complete
         wait_for(
@@ -390,7 +390,7 @@ def test_a_target_whose_deletions_are_blocked_keeps_what_the_source_deletes_or_m
         cg=cg,
     )
     try:
-        syncer.start()
+        syncer.start(is_ignoring_locks=False)
         # Changes made before unison has saved its archive would look like new files, not deletions.
         wait_for(first_pass_settled.is_set, timeout=30.0, error_message="The first pass never settled")
         assert (target / "docs" / "removed-on-target.txt").exists()
@@ -432,7 +432,7 @@ def test_unison_syncer_syncs_symlinks(tmp_path: Path, cg: ConcurrencyGroup) -> N
     )
 
     try:
-        syncer.start()
+        syncer.start(is_ignoring_locks=False)
 
         # link_to_file.txt.exists() follows the link to its absolute target inside
         # source (always present), so it is true as soon as the link syncs -- before
@@ -474,7 +474,7 @@ def test_unison_syncer_syncs_directory_symlinks(tmp_path: Path, cg: ConcurrencyG
     )
 
     try:
-        syncer.start()
+        syncer.start(is_ignoring_locks=False)
 
         # Same trap as the file case: link_to_dir.exists() follows the link to its
         # absolute target inside source (always present), so it is true as soon as the
@@ -510,7 +510,7 @@ def test_unison_syncer_handles_process_crash(tmp_path: Path, cg: ConcurrencyGrou
     )
 
     try:
-        syncer.start()
+        syncer.start(is_ignoring_locks=False)
 
         # Wait for unison to start
         wait_for(
@@ -581,7 +581,7 @@ def test_remote_syncer_survives_a_narration_burst_while_ssh_runs(
         cg=cg,
     )
     try:
-        syncer.start()
+        syncer.start(is_ignoring_locks=False)
         wait_for(
             lambda: settled.is_set() or syncer._running_process is not None and syncer._running_process.is_finished(),
             timeout=60.0,
@@ -626,7 +626,7 @@ def test_unison_syncer_handles_large_files(tmp_path: Path, cg: ConcurrencyGroup)
     )
 
     try:
-        syncer.start()
+        syncer.start(is_ignoring_locks=False)
 
         # Wait for sync to complete (longer timeout for large file)
         wait_for(

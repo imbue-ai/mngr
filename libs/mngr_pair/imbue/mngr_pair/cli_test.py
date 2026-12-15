@@ -15,18 +15,24 @@ from imbue.mngr.errors import UserInputError
 from imbue.mngr.primitives import HostAddress
 from imbue.mngr.primitives import HostName
 from imbue.mngr.primitives import OutputFormat
+from imbue.mngr_pair.api import LockFileAge
+from imbue.mngr_pair.api import StaleLockFile
 from imbue.mngr_pair.api import UnisonSyncer
 from imbue.mngr_pair.cli import PairCliOptions
 from imbue.mngr_pair.cli import SyncStopSignal
+from imbue.mngr_pair.cli import _emit_pair_clearing_stale_locks
 from imbue.mngr_pair.cli import _emit_pair_reconnecting
 from imbue.mngr_pair.cli import _emit_pair_started
 from imbue.mngr_pair.cli import _emit_pair_stopped
 from imbue.mngr_pair.cli import _emit_pair_syncing
+from imbue.mngr_pair.cli import _emit_pair_waiting_for_lock
 from imbue.mngr_pair.cli import _resolve_source
 from imbue.mngr_pair.cli import _sigterm_requests_stop
 from imbue.mngr_pair.cli import describe_lost_connection
 from imbue.mngr_pair.cli import describe_unison_exit
+from imbue.mngr_pair.cli import has_stopped_at_a_lock
 from imbue.mngr_pair.cli import is_worth_reconnecting
+from imbue.mngr_pair.cli import judge_lock_files
 from imbue.mngr_pair.cli import pair
 from imbue.mngr_pair.cli import reconnect_delay_seconds
 from imbue.mngr_pair.cli import wait_until_host_answers
@@ -249,12 +255,12 @@ def test_pair_help_offers_the_standard_start_flag() -> None:
 
 
 def test_unison_exit_is_described_by_its_code_alone_when_ssh_said_nothing() -> None:
-    assert describe_unison_exit(3, "") == "Unison exited with code 3"
-    assert describe_unison_exit(3, "  \n") == "Unison exited with code 3"
+    assert describe_unison_exit(3, "", ()) == "Unison exited with code 3"
+    assert describe_unison_exit(3, "  \n", ()) == "Unison exited with code 3"
 
 
 def test_unison_exit_quotes_what_ssh_said() -> None:
-    message = describe_unison_exit(3, "kex_exchange_identification: Connection closed by remote host\n")
+    message = describe_unison_exit(3, "kex_exchange_identification: Connection closed by remote host\n", ())
 
     assert message == (
         "Unison exited with code 3. ssh reported:\nkex_exchange_identification: Connection closed by remote host"
@@ -264,10 +270,35 @@ def test_unison_exit_quotes_what_ssh_said() -> None:
 def test_unison_exit_quotes_only_the_end_of_a_long_ssh_log() -> None:
     ssh_stderr = "".join(f"line {i}\n" for i in range(50))
 
-    message = describe_unison_exit(1, ssh_stderr)
+    message = describe_unison_exit(1, ssh_stderr, ())
 
     assert "line 29" not in message
     assert message.endswith("line 30\n" + "\n".join(f"line {i}" for i in range(31, 50)))
+
+
+def test_unison_exit_over_a_lock_names_the_lock_files_and_their_hosts() -> None:
+    """unison explains the lock only on its stderr, which goes no further than the debug log."""
+    message = describe_unison_exit(
+        3,
+        "",
+        (
+            StaleLockFile(path=Path("/home/agent/.unison/lkabc"), host="box"),
+            StaleLockFile(path=Path("/Users/me/.unison/lkdef"), host="laptop"),
+        ),
+    )
+
+    assert message == (
+        "Unison exited with code 3 because its archives are locked. Lock files:\n"
+        "/home/agent/.unison/lkabc on host box\n"
+        "/Users/me/.unison/lkdef on host laptop"
+    )
+
+
+def test_unison_exit_over_a_lock_still_quotes_what_ssh_said() -> None:
+    message = describe_unison_exit(3, "Connection closed\n", (StaleLockFile(path=Path("/h/.unison/lk1"), host="b"),))
+
+    assert message.startswith("Unison exited with code 3 because its archives are locked.")
+    assert message.endswith(". ssh reported:\nConnection closed")
 
 
 # Test: starting unison again after it lost its connection
@@ -369,6 +400,121 @@ def test_a_lost_connection_is_described_with_what_ssh_said() -> None:
     assert describe_lost_connection("client_loop: send disconnect: Broken pipe\n") == (
         "Unison lost its connection to the host. ssh reported:\nclient_loop: send disconnect: Broken pipe"
     )
+
+
+# Test: starting unison again past a lock file an interrupted earlier run left
+
+
+_ARCHIVES_LOCKED_OUTPUT = (
+    "Connected [//h//work/repo -> //here//dst]",
+    "Looking for changes",
+    "Error: Warning: the archives are locked.  ",
+    "If no other instance of unison is running, the locks should be removed.",
+    "The file /home/agent/.unison/lk0c81f6e07d0bffc1b23b56b34fc030f3 on host box should be deleted",
+    "Please delete lock files as appropriate and try again.",
+)
+
+
+def test_a_run_that_stopped_at_a_lock_has_a_lock_to_examine() -> None:
+    with ConcurrencyGroup(name="pair-cli-test") as cg:
+        syncer = _remote_syncer_that_said(_ARCHIVES_LOCKED_OUTPUT, cg)
+        assert has_stopped_at_a_lock(syncer, was_ignoring_locks=False)
+        assert not is_worth_reconnecting(syncer), "a lock is not a lost connection"
+
+
+def test_a_run_told_to_ignore_locks_that_still_stopped_has_nothing_to_examine() -> None:
+    """Real unison never does this; the check is what keeps the supervisor from looping if something did."""
+    with ConcurrencyGroup(name="pair-cli-test") as cg:
+        syncer = _remote_syncer_that_said(_ARCHIVES_LOCKED_OUTPUT, cg)
+        assert not has_stopped_at_a_lock(syncer, was_ignoring_locks=True)
+
+
+def test_a_run_that_lost_its_connection_did_not_stop_at_a_lock() -> None:
+    with ConcurrencyGroup(name="pair-cli-test") as cg:
+        syncer = _remote_syncer_that_said(
+            ("Connected [//h//work/repo -> //here//dst]", "Error: Lost connection with the server"), cg
+        )
+        assert not has_stopped_at_a_lock(syncer, was_ignoring_locks=False)
+
+
+_OLD_LOCK = LockFileAge(lock_file=StaleLockFile(path=Path("/home/agent/.unison/lkabc"), host="box"), age_seconds=95.0)
+_YOUNG_LOCK = LockFileAge(
+    lock_file=StaleLockFile(path=Path("/Users/me/.unison/lkdef"), host="laptop"), age_seconds=1.5
+)
+_GONE_LOCK = LockFileAge(
+    lock_file=StaleLockFile(path=Path("/Users/me/.unison/lk000"), host="laptop"), age_seconds=None
+)
+
+
+@pytest.mark.parametrize("output_format", [OutputFormat.HUMAN, OutputFormat.JSON, OutputFormat.JSONL])
+def test_emit_pair_clearing_stale_locks_exercises_all_format_branches(
+    output_format: OutputFormat,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    output_opts = OutputOptions(output_format=output_format)
+    _emit_pair_clearing_stale_locks((_OLD_LOCK,), output_opts)
+    captured = capsys.readouterr()
+    if output_format == OutputFormat.HUMAN:
+        assert "left by an interrupted earlier run" in captured.out
+        assert "/home/agent/.unison/lkabc on host box, 95.0 s old" in captured.out
+    elif output_format == OutputFormat.JSONL:
+        event = json.loads(captured.out)
+        assert event["event"] == "pair_clearing_stale_locks"
+        assert event["lock_files"] == [{"path": "/home/agent/.unison/lkabc", "host": "box", "age_seconds": 95.0}]
+    else:
+        assert captured.out == ""
+
+
+@pytest.mark.parametrize("output_format", [OutputFormat.HUMAN, OutputFormat.JSON, OutputFormat.JSONL])
+def test_emit_pair_waiting_for_lock_exercises_all_format_branches(
+    output_format: OutputFormat,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    output_opts = OutputOptions(output_format=output_format)
+    _emit_pair_waiting_for_lock((_YOUNG_LOCK, _GONE_LOCK), 28.5, output_opts)
+    captured = capsys.readouterr()
+    if output_format == OutputFormat.HUMAN:
+        assert "another unison may still hold" in captured.out
+        assert "trying again in 28.5 s" in captured.out
+        assert "/Users/me/.unison/lkdef on host laptop, 1.5 s old" in captured.out
+        assert "/Users/me/.unison/lk000 on host laptop, gone" in captured.out
+    elif output_format == OutputFormat.JSONL:
+        event = json.loads(captured.out)
+        assert event["event"] == "pair_waiting_for_lock"
+        assert event["wait_seconds"] == 28.5
+        assert [lock_file["age_seconds"] for lock_file in event["lock_files"]] == [1.5, None]
+    else:
+        assert captured.out == ""
+
+
+# Test: judging the lock files unison named by their age
+
+
+def test_lock_files_older_than_any_save_are_stale() -> None:
+    verdict = judge_lock_files((_OLD_LOCK,), stale_after_seconds=30.0)
+    assert verdict.is_stale
+    assert verdict.wait_seconds == 0.0
+
+
+def test_a_young_lock_file_is_waited_for_until_it_would_be_stale() -> None:
+    verdict = judge_lock_files((_OLD_LOCK, _YOUNG_LOCK), stale_after_seconds=30.0)
+    assert not verdict.is_stale
+    assert verdict.wait_seconds == 28.5
+
+
+def test_a_lock_file_exactly_at_the_threshold_is_stale() -> None:
+    at_threshold = LockFileAge(lock_file=_YOUNG_LOCK.lock_file, age_seconds=30.0)
+    assert judge_lock_files((at_threshold,), stale_after_seconds=30.0).is_stale
+
+
+def test_lock_files_that_are_all_gone_need_no_wait_and_are_not_stale() -> None:
+    verdict = judge_lock_files((_GONE_LOCK,), stale_after_seconds=30.0)
+    assert not verdict.is_stale
+    assert verdict.wait_seconds == 0.0
+
+
+def test_a_gone_lock_file_does_not_count_against_the_others() -> None:
+    assert judge_lock_files((_OLD_LOCK, _GONE_LOCK), stale_after_seconds=30.0).is_stale
 
 
 def _endpoint_on(port: int) -> SshEndpoint:

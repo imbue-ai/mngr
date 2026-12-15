@@ -1,4 +1,6 @@
+import os
 import subprocess
+import time
 from pathlib import Path
 from typing import cast
 
@@ -6,14 +8,18 @@ import pytest
 
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
 from imbue.mngr.api.testing import FakeHost
+from imbue.mngr.hosts.host import Host
 from imbue.mngr.interfaces.host import OnlineHostInterface
 from imbue.mngr.primitives import ConflictMode
 from imbue.mngr.primitives import SyncDirection
 from imbue.mngr.utils.testing import init_git_repo
 from imbue.mngr.utils.testing import run_git_command
 from imbue.mngr_pair.api import GitSyncAction
+from imbue.mngr_pair.api import HostLockFileAgeReader
+from imbue.mngr_pair.api import StaleLockFile
 from imbue.mngr_pair.api import UnisonSyncer
 from imbue.mngr_pair.api import determine_git_sync_actions
+from imbue.mngr_pair.api import parse_stale_lock_file
 from imbue.mngr_pair.api import parse_transfer_progress
 from imbue.mngr_pair.remote import SshEndpoint
 from imbue.mngr_pair.remote import SshWrapper
@@ -37,7 +43,7 @@ def test_unison_syncer_builds_basic_command(tmp_path: Path, cg: ConcurrencyGroup
         cg=cg,
     )
 
-    cmd = syncer._build_unison_command()
+    cmd = syncer._build_unison_command(is_ignoring_locks=False)
 
     assert "unison" in cmd
     assert str(source) in cmd
@@ -63,7 +69,7 @@ def test_unison_syncer_builds_command_with_forward_direction(tmp_path: Path, cg:
         cg=cg,
     )
 
-    cmd = syncer._build_unison_command()
+    cmd = syncer._build_unison_command(is_ignoring_locks=False)
 
     assert "-force" in cmd
     force_idx = cmd.index("-force")
@@ -85,7 +91,7 @@ def test_unison_syncer_builds_command_with_reverse_direction(tmp_path: Path, cg:
         cg=cg,
     )
 
-    cmd = syncer._build_unison_command()
+    cmd = syncer._build_unison_command(is_ignoring_locks=False)
 
     assert "-force" in cmd
     force_idx = cmd.index("-force")
@@ -108,7 +114,7 @@ def test_unison_syncer_builds_command_with_exclude_patterns(tmp_path: Path, cg: 
         cg=cg,
     )
 
-    cmd = syncer._build_unison_command()
+    cmd = syncer._build_unison_command(is_ignoring_locks=False)
 
     # Check that exclude patterns are added
     cmd_str = " ".join(cmd)
@@ -137,7 +143,7 @@ def test_unison_syncer_excludes_nothing_it_was_not_asked_to(tmp_path: Path, cg: 
         cg=cg,
     )
 
-    cmd = syncer._build_unison_command()
+    cmd = syncer._build_unison_command(is_ignoring_locks=False)
 
     assert ".git" not in " ".join(cmd)
 
@@ -370,7 +376,7 @@ def _make_syncer(
 def test_unison_syncer_builds_command_with_source_conflict_mode(tmp_path: Path, cg: ConcurrencyGroup) -> None:
     """Test that UnisonSyncer adds -prefer <source root> for SOURCE conflict mode."""
     syncer = _make_syncer(tmp_path, cg, conflict_mode=ConflictMode.SOURCE)
-    cmd = syncer._build_unison_command()
+    cmd = syncer._build_unison_command(is_ignoring_locks=False)
     assert "-prefer" in cmd
     assert cmd[cmd.index("-prefer") + 1] == str(syncer.source_root.path)
 
@@ -378,7 +384,7 @@ def test_unison_syncer_builds_command_with_source_conflict_mode(tmp_path: Path, 
 def test_unison_syncer_builds_command_with_target_conflict_mode(tmp_path: Path, cg: ConcurrencyGroup) -> None:
     """Test that UnisonSyncer adds -prefer <target root> for TARGET conflict mode."""
     syncer = _make_syncer(tmp_path, cg, conflict_mode=ConflictMode.TARGET)
-    cmd = syncer._build_unison_command()
+    cmd = syncer._build_unison_command(is_ignoring_locks=False)
     assert "-prefer" in cmd
     assert cmd[cmd.index("-prefer") + 1] == str(syncer.target_root.path)
 
@@ -386,7 +392,7 @@ def test_unison_syncer_builds_command_with_target_conflict_mode(tmp_path: Path, 
 def test_unison_syncer_builds_command_with_include_patterns(tmp_path: Path, cg: ConcurrencyGroup) -> None:
     """Test that UnisonSyncer adds include patterns as -path arguments."""
     syncer = _make_syncer(tmp_path, cg, include_patterns=("src", "lib"))
-    cmd = syncer._build_unison_command()
+    cmd = syncer._build_unison_command(is_ignoring_locks=False)
     path_indices = [i for i, arg in enumerate(cmd) if arg == "-path"]
     assert len(path_indices) == 2
     assert cmd[path_indices[0] + 1] == "src"
@@ -443,7 +449,7 @@ def test_remote_syncer_uses_an_ssh_root_and_names_the_transport(tmp_path: Path, 
     """A remote replica needs the ssh:// root plus both transport flags."""
     syncer = _remote_syncer(tmp_path, cg)
 
-    cmd = syncer._build_unison_command()
+    cmd = syncer._build_unison_command(is_ignoring_locks=False)
 
     assert "ssh://root@10.0.0.4//work/repo" in cmd
     # -sshcmd carries the key and port, which the root syntax cannot express.
@@ -456,7 +462,7 @@ def test_local_syncer_passes_no_transport_flags(tmp_path: Path, cg: ConcurrencyG
     """Both replicas local means a single unison process and no SSH at all."""
     syncer = _make_syncer(tmp_path, cg)
 
-    cmd = syncer._build_unison_command()
+    cmd = syncer._build_unison_command(is_ignoring_locks=False)
 
     assert "-sshcmd" not in cmd
     assert "-servercmd" not in cmd
@@ -480,7 +486,7 @@ def test_remote_syncer_prefer_names_the_full_ssh_root(tmp_path: Path, cg: Concur
     """unison resolves -prefer against the roots it was given, so a bare path would not match."""
     syncer = _remote_syncer(tmp_path, cg, conflict_mode=ConflictMode.SOURCE)
 
-    cmd = syncer._build_unison_command()
+    cmd = syncer._build_unison_command(is_ignoring_locks=False)
 
     assert cmd[cmd.index("-prefer") + 1] == "ssh://root@10.0.0.4//work/repo"
 
@@ -498,7 +504,7 @@ def test_remote_syncer_force_names_the_full_ssh_root(tmp_path: Path, cg: Concurr
         cg=cg,
     )
 
-    cmd = syncer._build_unison_command()
+    cmd = syncer._build_unison_command(is_ignoring_locks=False)
 
     assert cmd[cmd.index("-force") + 1] == "ssh://root@10.0.0.4//work/repo"
 
@@ -616,6 +622,144 @@ def test_a_syncer_that_ended_without_losing_its_connection_says_so(tmp_path: Pat
     assert syncer.has_ever_connected
 
 
+# Test: what a syncer learns about a lock file in unison's way
+
+
+def test_a_run_that_stopped_at_a_lock_says_so_and_names_the_files(tmp_path: Path, cg: ConcurrencyGroup) -> None:
+    syncer = _remote_syncer(tmp_path, cg)
+
+    syncer._on_output("Connected [//host//work/repo -> //here//local]", False)
+    syncer._on_output("Looking for changes", False)
+    syncer._on_output("Error: Warning: the archives are locked.  ", False)
+    syncer._on_output("If no other instance of unison is running, the locks should be removed.", False)
+    syncer._on_output(
+        "The file /home/agent/.unison/lk0c81f6e07d0bffc1b23b56b34fc030f3 on host box should be deleted", False
+    )
+    syncer._on_output(
+        "The file /Users/me/.unison/lk8bd8f559276289e3e836a29493ad990c on host laptop should be deleted", False
+    )
+    syncer._on_output("Please delete lock files as appropriate and try again.", False)
+
+    assert syncer.is_archive_locked
+    assert syncer.stale_lock_files == [
+        StaleLockFile(path=Path("/home/agent/.unison/lk0c81f6e07d0bffc1b23b56b34fc030f3"), host="box"),
+        StaleLockFile(path=Path("/Users/me/.unison/lk8bd8f559276289e3e836a29493ad990c"), host="laptop"),
+    ]
+    assert not syncer.is_connection_lost
+
+
+def test_a_run_that_lost_its_connection_did_not_stop_at_a_lock(tmp_path: Path, cg: ConcurrencyGroup) -> None:
+    syncer = _remote_syncer(tmp_path, cg)
+
+    syncer._on_output("Connected [//host//work/repo -> //here//local]", False)
+    syncer._on_output("Error: Lost connection with the server", False)
+
+    assert not syncer.is_archive_locked
+    assert syncer.stale_lock_files == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Looking for changes",
+        "Please delete lock files as appropriate and try again.",
+        "Error: the archives are locked.",
+    ],
+)
+def test_lines_that_name_no_lock_file_are_ignored(line: str) -> None:
+    assert parse_stale_lock_file(line) is None
+
+
+def test_a_lock_file_line_is_read_as_a_path_on_a_host() -> None:
+    parsed = parse_stale_lock_file("The file /home/agent/.unison/lkabc on host my box should be deleted")
+
+    assert parsed == StaleLockFile(path=Path("/home/agent/.unison/lkabc"), host="my box")
+
+
+def test_ignoring_locks_is_asked_for_per_run(tmp_path: Path, cg: ConcurrencyGroup) -> None:
+    syncer = _make_syncer(tmp_path, cg)
+
+    assert "-ignorelocks" not in syncer._build_unison_command(is_ignoring_locks=False)
+    assert "-ignorelocks" in syncer._build_unison_command(is_ignoring_locks=True)
+
+
+# Test: how old the lock files unison named are, read from the file system
+
+
+def _lock_file_taken(path: Path, age_seconds: float) -> StaleLockFile:
+    """An empty lock file at ``path`` whose mtime says a unison took it ``age_seconds`` ago."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("")
+    taken_at = time.time() - age_seconds
+    os.utime(path, (taken_at, taken_at))
+    return StaleLockFile(path=path, host="box")
+
+
+def _age_now(lock_file: StaleLockFile) -> float:
+    return time.time() - lock_file.path.stat().st_mtime
+
+
+def test_a_lock_file_that_is_there_reports_how_long_ago_it_was_taken(tmp_path: Path, local_host: Host) -> None:
+    """The host reads whole seconds and may be up to one under, so the reading is bracketed by the true age before and after it."""
+    lock_file = _lock_file_taken(tmp_path / ".unison" / "lk1", age_seconds=100.0)
+    before = _age_now(lock_file)
+    [age] = HostLockFileAgeReader(host=local_host).read([lock_file])
+    after = _age_now(lock_file)
+    assert age.lock_file == lock_file
+    assert age.is_present
+    assert age.age_seconds is not None and before - 1.0 <= age.age_seconds <= after
+
+
+def test_a_lock_file_dated_ahead_of_the_clock_is_as_young_as_a_lock_gets(tmp_path: Path, local_host: Host) -> None:
+    lock_file = _lock_file_taken(tmp_path / ".unison" / "lk1", age_seconds=-3600.0)
+    [age] = HostLockFileAgeReader(host=local_host).read([lock_file])
+    assert age.age_seconds == 0.0
+
+
+def test_a_lock_file_that_is_gone_has_no_age(tmp_path: Path, local_host: Host) -> None:
+    lock_file = StaleLockFile(path=tmp_path / ".unison" / "lk-gone", host="box")
+    [age] = HostLockFileAgeReader(host=local_host).read([lock_file])
+    assert not age.is_present
+    assert age.age_seconds is None
+
+
+def test_lock_file_paths_reach_the_host_intact_whatever_they_contain(tmp_path: Path, local_host: Host) -> None:
+    """The host is asked in a shell command, so a path with a space or a quote in it has to be quoted for it."""
+    odd = _lock_file_taken(tmp_path / "dir with space" / "it's.unison" / "lk1", age_seconds=50.0)
+    gone = StaleLockFile(path=tmp_path / "dir with space" / "lk-gone", host="box")
+    before = _age_now(odd)
+    ages = HostLockFileAgeReader(host=local_host).read([odd, gone])
+    after = _age_now(odd)
+    assert [age.lock_file for age in ages] == [odd, gone]
+    assert ages[0].age_seconds is not None and before - 1.0 <= ages[0].age_seconds <= after
+    assert ages[1].age_seconds is None
+
+
+def test_no_lock_files_means_nothing_to_measure(local_host: Host) -> None:
+    assert HostLockFileAgeReader(host=local_host).read([]) == []
+
+
+# Test: a syncer says when a run has reached both replicas
+
+
+def test_a_run_is_up_once_unison_looks_for_changes_and_says_so_once(tmp_path: Path, cg: ConcurrencyGroup) -> None:
+    """A remote run says it connected first and a local one does not, so the line both print is the one that counts."""
+    ups: list[bool] = []
+    syncer = UnisonSyncer(
+        source_root=UnisonRoot(path=tmp_path / "source"),
+        target_root=UnisonRoot(path=tmp_path / "target"),
+        on_sync_up=lambda: ups.append(True),
+        cg=cg,
+    )
+
+    syncer._on_output("Unison 2.54.0 (ocaml 5.4.1): Contacting server...", False)
+    assert ups == [], "a run that is still contacting the server is not up"
+    syncer._on_output("Looking for changes", False)
+    syncer._on_output("Looking for changes", False)
+
+    assert ups == [True]
+
+
 def test_ignoring_archives_lasts_only_until_a_first_pass_has_settled(tmp_path: Path, cg: ConcurrencyGroup) -> None:
     """unison writes its archive at the end of the first pass; a restart that ignored it would undo deletions."""
     syncer = UnisonSyncer(
@@ -624,19 +768,21 @@ def test_ignoring_archives_lasts_only_until_a_first_pass_has_settled(tmp_path: P
         is_ignoring_archives=True,
         cg=cg,
     )
-    assert "-ignorearchives" in syncer._build_unison_command()
+    assert "-ignorearchives" in syncer._build_unison_command(is_ignoring_locks=False)
 
     syncer._on_output("Propagating updates", True)
-    assert "-ignorearchives" in syncer._build_unison_command(), "a pass that is still moving bytes has written nothing"
+    assert "-ignorearchives" in syncer._build_unison_command(is_ignoring_locks=False), (
+        "a pass that is still moving bytes has written nothing"
+    )
 
     syncer._on_output("Synchronization complete at 13:09:34  (3 items transferred, 0 skipped, 0 failed)", True)
-    assert "-ignorearchives" not in syncer._build_unison_command()
+    assert "-ignorearchives" not in syncer._build_unison_command(is_ignoring_locks=False)
 
 
 def test_a_syncer_never_told_to_ignore_archives_does_not_start_doing_so(tmp_path: Path, cg: ConcurrencyGroup) -> None:
     syncer = _make_syncer(tmp_path, cg)
     syncer._on_output("Nothing to do: replicas have not changed since last sync.", True)
-    assert "-ignorearchives" not in syncer._build_unison_command()
+    assert "-ignorearchives" not in syncer._build_unison_command(is_ignoring_locks=False)
 
 
 def test_unison_syncer_never_deletes_in_a_target_whose_deletions_are_blocked(
@@ -650,9 +796,9 @@ def test_unison_syncer_never_deletes_in_a_target_whose_deletions_are_blocked(
         is_target_deletion_blocked=True,
         cg=cg,
     )
-    cmd = syncer._build_unison_command()
+    cmd = syncer._build_unison_command(is_ignoring_locks=False)
     assert cmd[cmd.index("-nodeletion") + 1] == syncer.target_root.as_root_arg()
 
 
 def test_unison_syncer_carries_deletions_by_default(tmp_path: Path, cg: ConcurrencyGroup) -> None:
-    assert "-nodeletion" not in _make_syncer(tmp_path, cg)._build_unison_command()
+    assert "-nodeletion" not in _make_syncer(tmp_path, cg)._build_unison_command(is_ignoring_locks=False)

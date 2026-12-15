@@ -1,10 +1,14 @@
 import platform
 import re
+import shlex
 import tempfile
 import threading
 import time
+from abc import ABC
+from abc import abstractmethod
 from collections.abc import Callable
 from collections.abc import Generator
+from collections.abc import Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Final
@@ -74,6 +78,24 @@ _UNISON_TRANSFER_FINISHED: Final[tuple[str, ...]] = ("Synchronization complete",
 _UNISON_CONNECTED: Final[str] = "Connected ["
 _UNISON_LOST_CONNECTION: Final[str] = "Lost connection with the server"
 
+# What unison prints, once per run, when it has reached both replicas and
+# begins comparing them. A remote pairing prints ``Connected [`` just before
+# it; a local one prints nothing else first, so this is the line that says a
+# run is up on either kind of pairing.
+_UNISON_SYNC_UP: Final[str] = "Looking for changes"
+
+# What unison prints when a lock file from an earlier run is in the way, then
+# exits with status 3. unison holds the lock only while it saves its archive at
+# the end of a pass, and drops it when it exits or its connection closes, so a
+# lock still there when the next run starts was left by a unison that was
+# killed outright while saving -- the host's, by a stopped container or an
+# out-of-memory kill, or this computer's, by a SIGKILL. Each lock is named on
+# its own line.
+_UNISON_ARCHIVES_LOCKED: Final[str] = "the archives are locked"
+_UNISON_STALE_LOCK_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"The file (?P<path>.+?) on host (?P<host>.+?) should be deleted"
+)
+
 # unison's own progress narration, e.g. `` 70%  1/3  (12.0 MiB of 17.0 MiB)  --:-- ETA``.
 # It rewrites one terminal line, so these arrive separated by carriage returns
 # rather than newlines -- see :meth:`UnisonSyncer._on_output`.
@@ -128,6 +150,112 @@ class TransferProgress(FrozenModel):
 
     bytes_done: int = Field(frozen=True, description="Bytes carried across so far in this transfer")
     bytes_total: int = Field(frozen=True, description="Bytes this transfer set out to carry")
+
+
+class StaleLockFile(FrozenModel):
+    """An archive lock file unison refused to run because of, as unison named it."""
+
+    path: Path = Field(frozen=True, description="The lock file, on the host that holds it")
+    host: str = Field(frozen=True, description="The host unison says the file is on, by its canonical name")
+
+
+@pure
+def parse_stale_lock_file(line: str) -> StaleLockFile | None:
+    """The lock file one of unison's "should be deleted" lines names, or None for any other line."""
+    match = _UNISON_STALE_LOCK_PATTERN.search(line)
+    if match is None:
+        return None
+    return StaleLockFile(path=Path(match.group("path")), host=match.group("host"))
+
+
+class LockFileAge(FrozenModel):
+    """How old one of the lock files unison named is, as a :class:`LockFileAgeReader` found it."""
+
+    lock_file: StaleLockFile = Field(description="The file as unison named it")
+    age_seconds: float | None = Field(
+        description=(
+            "Seconds since the file was created, by the clock of the machine it is on; the "
+            "youngest copy when it is found on both sides of the pairing, and None when it is "
+            "gone from both, which means whatever held it has released it"
+        )
+    )
+
+    @property
+    def is_present(self) -> bool:
+        return self.age_seconds is not None
+
+
+# How long a host is given to stat its lock files: one short command on a host
+# unison reached a moment ago.
+_LOCK_FILE_STAT_TIMEOUT_SECONDS: Final[float] = 30.0
+_LOCK_FILE_GONE: Final[str] = "gone"
+
+
+def _local_lock_file_age_seconds(path: Path) -> float | None:
+    try:
+        return max(0.0, time.time() - path.stat().st_mtime)
+    except FileNotFoundError:
+        return None
+
+
+def _host_lock_file_ages_seconds(paths: Sequence[Path], host: OnlineHostInterface) -> list[float | None]:
+    """The age of each of ``paths`` on ``host``, or None where there is no such file; one command for all of them.
+
+    The age is computed on the host from its own clock, so a host whose clock
+    is off from this computer's still reports how long ago its unison took
+    the lock. It is in whole seconds, as ``date +%s`` and ``stat`` report
+    them, so it can be off from the true age by up to a second either way.
+    ``stat`` differs between GNU and BSD, so both spellings are tried; a file
+    neither can stat is gone, which covers one deleted between two steps of
+    the script. The script is handed to ``sh -c`` itself, as the user's login
+    shell on the host need not be a POSIX one.
+    """
+    quoted_paths = " ".join(shlex.quote(str(path)) for path in paths)
+    script = (
+        f"now=$(date +%s); for f in {quoted_paths}; do "
+        'if m=$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null); then echo "$((now - m))"; '
+        f"else echo {_LOCK_FILE_GONE}; fi; done"
+    )
+    result = host.execute_idempotent_command(
+        f"sh -c {shlex.quote(script)}", timeout_seconds=_LOCK_FILE_STAT_TIMEOUT_SECONDS
+    )
+    reports = result.stdout.split()
+    if not result.success or len(reports) != len(paths):
+        raise MngrError(
+            f"Could not read the age of unison's lock files on host {host.get_name()}: "
+            f"exit code {result.exit_code}, output {result.stdout!r}, stderr {result.stderr!r}"
+        )
+    return [None if report == _LOCK_FILE_GONE else max(0.0, float(report)) for report in reports]
+
+
+class LockFileAgeReader(ABC):
+    """How old the lock files unison named are, for the supervisor to judge; see :class:`HostLockFileAgeReader`."""
+
+    @abstractmethod
+    def read(self, lock_files: Sequence[StaleLockFile]) -> list[LockFileAge]:
+        """One age per lock file, in the order given."""
+        ...
+
+
+class HostLockFileAgeReader(FrozenModel, LockFileAgeReader):
+    """Reads lock file ages from the file system, on this computer and on the host at the far side of a pairing.
+
+    unison says which host each file is on by that host's own idea of its name,
+    which need not match anything mngr knows the host as, so each path is
+    looked for both on this computer and on ``host``; a file found on both
+    (a pairing of two directories on one machine) reports its youngest copy.
+    """
+
+    host: OnlineHostInterface = Field(description="The far side of the pairing")
+
+    def read(self, lock_files: Sequence[StaleLockFile]) -> list[LockFileAge]:
+        paths = [lock_file.path for lock_file in lock_files]
+        host_ages = _host_lock_file_ages_seconds(paths, self.host) if paths else []
+        ages: list[LockFileAge] = []
+        for lock_file, host_age in zip(lock_files, host_ages, strict=True):
+            found = [age for age in (_local_lock_file_age_seconds(lock_file.path), host_age) if age is not None]
+            ages.append(LockFileAge(lock_file=lock_file, age_seconds=min(found) if found else None))
+        return ages
 
 
 class GitSyncAction(FrozenModel):
@@ -219,10 +347,21 @@ class UnisonSyncer(MutableModel):
             "always for the first pass, then whenever a transfer ends"
         ),
     )
+    on_sync_up: Callable[[], None] | None = Field(
+        frozen=True,
+        default=None,
+        description=(
+            "Called once per run of unison, when it has reached both replicas and started "
+            "comparing them; a run that fails before that never calls it"
+        ),
+    )
     _is_transferring: bool = PrivateAttr(default=False)
     _has_settled_once: bool = PrivateAttr(default=False)
+    _is_sync_up_in_this_run: bool = PrivateAttr(default=False)
     _is_connected_in_this_run: bool = PrivateAttr(default=False)
     _is_connection_lost: bool = PrivateAttr(default=False)
+    _is_archive_locked: bool = PrivateAttr(default=False)
+    _stale_lock_files: list[StaleLockFile] = PrivateAttr(default_factory=list)
     # Across every run of unison this syncer has started, not only the current one.
     _has_ever_settled: bool = PrivateAttr(default=False)
     _has_ever_connected: bool = PrivateAttr(default=False)
@@ -233,7 +372,7 @@ class UnisonSyncer(MutableModel):
 
     model_config = {"arbitrary_types_allowed": True}
 
-    def _build_unison_command(self) -> list[str]:
+    def _build_unison_command(self, is_ignoring_locks: bool) -> list[str]:
         """Build the unison command line arguments."""
         source_arg = self.source_root.as_root_arg()
         target_arg = self.target_root.as_root_arg()
@@ -270,6 +409,12 @@ class UnisonSyncer(MutableModel):
         # other instead of being deleted there too.
         if self.is_ignoring_archives and not self._has_ever_settled:
             cmd.append("-ignorearchives")
+        # Asked for by the caller that saw the previous run stop at a lock a
+        # killed unison left (see ``_UNISON_ARCHIVES_LOCKED``). Per run, never
+        # kept: unison deletes the stale file when it next saves, and the lock
+        # is what stops two unisons from writing one archive.
+        if is_ignoring_locks:
+            cmd.append("-ignorelocks")
         if self.is_target_deletion_blocked:
             cmd.extend(["-nodeletion", target_arg])
 
@@ -330,15 +475,28 @@ class UnisonSyncer(MutableModel):
         # without it the whole run looks like one unparsable line.
         for segment in stripped.split("\r"):
             self._note_connection_state(segment)
+            self._note_lock_state(segment)
             self._note_transfer_state(segment)
 
     def _note_connection_state(self, line: str) -> None:
-        """Record the server end answering, and the connection to it going away."""
+        """Record the server end answering, the run reaching both replicas, and the connection going away."""
         if _UNISON_CONNECTED in line:
             self._has_ever_connected = True
             self._is_connected_in_this_run = True
         if _UNISON_LOST_CONNECTION in line:
             self._is_connection_lost = True
+        if _UNISON_SYNC_UP in line and not self._is_sync_up_in_this_run:
+            self._is_sync_up_in_this_run = True
+            if self.on_sync_up is not None:
+                self.on_sync_up()
+
+    def _note_lock_state(self, line: str) -> None:
+        """Record unison refusing to run over a lock file, and which files it named."""
+        if _UNISON_ARCHIVES_LOCKED in line:
+            self._is_archive_locked = True
+        stale_lock_file = parse_stale_lock_file(line)
+        if stale_lock_file is not None:
+            self._stale_lock_files.append(stale_lock_file)
 
     def _note_transfer_state(self, line: str) -> None:
         """Flip the transferring flag on unison's own progress narration.
@@ -423,25 +581,47 @@ class UnisonSyncer(MutableModel):
         return self._is_connected_in_this_run
 
     @property
+    def is_archive_locked(self) -> bool:
+        """Whether the current (or last) run of unison refused to run over an archive lock file.
+
+        See ``_UNISON_ARCHIVES_LOCKED`` for what leaves one, :attr:`stale_lock_files`
+        for which files, and :meth:`start` for how the next run gets past it.
+        """
+        return self._is_archive_locked
+
+    @property
+    def stale_lock_files(self) -> list[StaleLockFile]:
+        """The lock files the current (or last) run of unison named when it refused to run."""
+        return list(self._stale_lock_files)
+
+    @property
     def remote_endpoint(self) -> SshEndpoint | None:
         """How the remote replica's host is reached, or None when both replicas are local."""
         return self.source_root.ssh or self.target_root.ssh
 
-    def start(self) -> None:
+    def start(self, is_ignoring_locks: bool) -> None:
         """Start the unison sync process.
 
         May be called again once a previous run has ended, which is how a sync
         comes back after unison lost its connection. What was learned from the
         earlier runs -- that the server end has answered before, that a first
         pass has settled -- carries over; what describes one run does not.
+
+        ``is_ignoring_locks`` is for the run after one that ended with
+        :attr:`is_archive_locked`: it tells unison to run despite the lock file
+        an interrupted earlier unison left, and unison deletes that file when it
+        next saves its archive. Nothing else should ask for it.
         """
         self._started_event.clear()
         self._has_settled_once = False
         self._is_transferring = False
         self._progress = None
+        self._is_sync_up_in_this_run = False
         self._is_connected_in_this_run = False
         self._is_connection_lost = False
-        cmd = self._build_unison_command()
+        self._is_archive_locked = False
+        self._stale_lock_files = []
+        cmd = self._build_unison_command(is_ignoring_locks)
         logger.debug("Starting unison with command: {}", " ".join(cmd))
 
         self._running_process = self.cg.run_process_in_background(
@@ -788,6 +968,7 @@ def pair_files(
     is_syncing_links: bool = True,
     is_local_deletion_blocked: bool = False,
     on_transfer_change: TransferCallback | None = None,
+    on_sync_up: Callable[[], None] | None = None,
 ) -> Generator[UnisonSyncer, None, None]:
     """Start continuous file synchronization between an agent and a local directory.
 
@@ -891,11 +1072,12 @@ def pair_files(
             exclude_patterns=(*git_exclusions, *exclude_patterns),
             include_patterns=include_patterns,
             on_transfer_change=on_transfer_change,
+            on_sync_up=on_sync_up,
             cg=cg,
         )
 
         try:
-            syncer.start()
+            syncer.start(is_ignoring_locks=False)
             yield syncer
         finally:
             # Stop unconditionally rather than on ``is_running``: that property is

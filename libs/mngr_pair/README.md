@@ -105,12 +105,42 @@ notices within about 15 seconds rather than when TCP gives up, and no connect
 attempt is allowed more than 10 seconds. A connection that never came up at all
 (a refused key, a host that is not there) is reported at once, as before.
 
+### A lock file left by a killed unison is cleared
+
+unison keeps an archive of the last synchronized state beside each replica (in
+`~/.unison` on each end) and locks it two or three times per pass, to save the
+archive: about five round trips to the host each time plus the write, measured
+at 0.6 to 1.4 s with the host a Modal sandbox 100 to 270 ms away and archives of
+up to 100,000 files. It drops the lock when it exits or when its connection
+closes, so a lost connection never leaves one. A unison killed
+outright while saving does: the host's, when its container is stopped or it is
+killed for memory, or this computer's, when `mngr pair` itself is killed. Plain
+unison then refuses to run every later pairing of the same two directories,
+printing "the archives are locked" and the file to delete, until someone deletes
+it by hand.
+
+The lock file is empty and records nothing of its holder, so its age is all
+there is to go on. `mngr pair` reads the age of each file unison names, on the
+host and on this computer, by the clock of the machine the file is on. A file
+older than 30 seconds has outlived any save: it was left behind, and unison is
+started once more telling it to ignore the lock; unison deletes the file when it
+next saves, so the protection against two unisons writing one archive is back
+for the run after. A younger file may still be held by a unison that is saving
+right now (another pairing of the same two directories, or the host's end of a
+connection this computer has already lost), so `mngr pair` waits until the file
+would be that old and starts unison again plainly; that run either finds the
+lock gone or refuses again over a file that is now old enough to ignore. The
+lock is ignored only on that one run, and only after a run that was not already
+told to ignore it, so a lock that somehow survives ends the pairing with an
+error naming the file rather than an endless restart.
+
 ### Machine-readable output
 
 With `--format jsonl` the command streams one JSON object per line. Three of them
 mark the lifecycle: `pair_started` (the two paths have been resolved and work is
-about to begin), `pair_syncing` (unison is up and both replicas are being
-watched), and `pair_stopped` (the sync has ended). A fourth,
+about to begin), `pair_syncing` (unison has reached both replicas and is
+comparing them; a run that dies in its handshake never emits it), and
+`pair_stopped` (the sync has ended). A fourth,
 `pair_transferring`, carries `is_transferring` and fires when unison starts
 moving bytes and again when it settles -- a sync spends nearly all its life up
 but idle. The first pass always ends with one carrying `is_transferring: false`,
@@ -118,7 +148,15 @@ even when it found nothing to move, so that event is the word that the two
 replicas have been compared and are level; `pair_syncing` alone only says
 unison is up. A fifth, `pair_reconnecting`, says unison lost its connection to
 the host and will be started again once the host answers: it carries `reason`
-(what unison and ssh said), and the next `pair_syncing` says it is back.
+(what unison and ssh said), and the next `pair_syncing` says it is back. A
+sixth, `pair_clearing_stale_locks`, says unison refused to run over archive lock
+files left by an interrupted earlier run and is being started again past them:
+it carries `lock_files`, each with the `path` unison named, the `host` it is on
+and its `age_seconds`, and the next `pair_syncing` says the sync is up. A
+seventh, `pair_waiting_for_lock`, says unison refused to run over lock files
+young enough to be another unison's: it carries the same `lock_files` (an
+`age_seconds` of null is a file already gone) and `wait_seconds`, how long until
+unison is started again plainly.
 
 ## Limitations
 
