@@ -43,6 +43,21 @@ class ModalDeployedFunctionNotFoundMngrError(ModalMngrError):
     """
 
 
+class ModalDeployRefusedForMissingFunctionMngrError(ModalMngrError):
+    """Raised when Modal refuses a deploy into an app over the same missing function id as its last such refusal."""
+
+    def __init__(self, function: str, app_name: str, environment_name: str, function_id: str, refusal: str) -> None:
+        self.app_name = app_name
+        self.environment_name = environment_name
+        self.function_id = function_id
+        super().__init__(
+            f"Failed to deploy {function} function: Modal again refused a deploy into app {app_name!r} in "
+            f"environment {environment_name!r} because it cannot find function {function_id}, which the app's "
+            f"current deployment names. Every further deploy into the app reuses that id, so none was attempted. "
+            f"Modal's last refusal: {refusal}"
+        )
+
+
 class ModalCliOutputError(ModalMngrError, ValueError):
     """Raised when a `modal ... list --json` payload does not carry the keys we read.
 

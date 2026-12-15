@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Final
 
 from loguru import logger
+from pydantic import Field
 from tenacity import RetryCallState
 from tenacity import Retrying
 from tenacity import retry_if_exception_type
@@ -12,12 +13,15 @@ from tenacity import stop_after_delay
 from tenacity import wait_exponential
 
 from imbue.imbue_common.logging import log_span
+from imbue.imbue_common.mutable_model import MutableModel
 from imbue.mngr.errors import MngrError
 from imbue.mngr_modal.errors import ModalCliOutputError
+from imbue.mngr_modal.errors import ModalDeployRefusedForMissingFunctionMngrError
 from imbue.mngr_modal.errors import ModalDeployedAppLimitMngrError
 from imbue.mngr_modal.errors import ModalDeployedFunctionNotFoundMngrError
 from imbue.mngr_modal.modal_cli import parse_modal_app_listings
 from imbue.modal_proxy.direct import DEPLOY_ATTEMPT_TIMEOUT_SECONDS
+from imbue.modal_proxy.errors import ModalProxyDeployFunctionNotFoundError
 from imbue.modal_proxy.errors import ModalProxyDeployRetryableError
 from imbue.modal_proxy.errors import ModalProxyDeployedAppLimitError
 from imbue.modal_proxy.errors import ModalProxyError
@@ -66,6 +70,20 @@ _POST_DEPLOY_LOOKUP_MAX_BACKOFF_SECONDS: Final[float] = 8.0
 # not be found afterwards. The end is kept: it is where `modal deploy` names
 # the functions it created and says whether it deployed or skipped.
 _DEPLOY_OUTPUT_TAIL_LENGTH: Final[int] = 2000
+
+
+class _DeployRefusals(MutableModel):
+    """What the deploy attempts of one ``ensure_function_deployed`` have been refused over so far."""
+
+    last_missing_function_id: str | None = Field(
+        default=None, description="The function id named by the latest deploy Modal refused over a missing function"
+    )
+
+    def record_missing_function_and_check_repeat(self, function_id: str) -> bool:
+        """Record a refusal over ``function_id``, returning whether the last such refusal named the same id."""
+        is_repeat = function_id == self.last_missing_function_id
+        self.last_missing_function_id = function_id
+        return is_repeat
 
 
 def _log_deploy_retry(retry_state: RetryCallState) -> None:
@@ -144,7 +162,9 @@ def ensure_function_deployed(
     re-attempted here under one budget. So is a deploy that reported success
     but whose function then cannot be looked up: the next attempt's source
     check adopts the function if Modal has started answering for it, and
-    deploys again if it has not.
+    deploys again if it has not. A deploy refused over the same missing
+    function id as the last refusal over a missing function is not
+    re-attempted: see ``ModalDeployRefusedForMissingFunctionMngrError``.
 
     The endpoint belongs to the app, not to whatever is being created, so
     deploying it unconditionally takes Modal's per-app deploy lock for no
@@ -178,6 +198,7 @@ def ensure_function_deployed(
             environment_name,
             modal_interface,
             lookup_max_backoff_seconds,
+            _DeployRefusals(),
         )
     except ModalProxyDeployRetryableError as e:
         raise MngrError(
@@ -192,18 +213,26 @@ def _deploy_unless_a_concurrent_deploy_got_there_first(
     environment_name: str,
     modal_interface: ModalInterface,
     lookup_max_backoff_seconds: float,
+    refusals: _DeployRefusals,
 ) -> str:
     """One attempt at ``ensure_function_deployed``: adopt this source if present, else deploy it."""
     url = _url_if_app_already_carries_source(function, app_name, environment_name, modal_interface)
     if url is not None:
         return url
-    return deploy_function(
-        function,
-        app_name,
-        environment_name,
-        modal_interface,
-        lookup_max_backoff_seconds=lookup_max_backoff_seconds,
-    )
+    try:
+        return deploy_function(
+            function,
+            app_name,
+            environment_name,
+            modal_interface,
+            lookup_max_backoff_seconds=lookup_max_backoff_seconds,
+        )
+    except ModalProxyDeployFunctionNotFoundError as e:
+        if refusals.record_missing_function_and_check_repeat(e.function_id):
+            raise ModalDeployRefusedForMissingFunctionMngrError(
+                function, app_name, environment_name, e.function_id, str(e)
+            ) from e
+        raise
 
 
 def deploy_function(

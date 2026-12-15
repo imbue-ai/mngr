@@ -19,23 +19,19 @@ def is_app_locked_error(message: str) -> bool:
     return _APP_LOCKED_RE.search(message) is not None
 
 
-# The second wire shape of the same concurrent-deploy race: instead of the app
-# lock, the losing `modal deploy` can fail with "Function fu-<id> not found"
-# when the winning deploy finalizes a new app version and the loser's
-# freshly-minted function object vanishes mid-deploy. The id form (`fu-...`)
-# is only ever produced by the deploy in flight, so this wording cannot mean a
-# genuine misconfiguration (those reference functions by name, not id).
-_DEPLOY_FUNCTION_VANISHED_RE = re.compile(r"function fu-\w+ not found", re.IGNORECASE)
+_DEPLOY_FUNCTION_NOT_FOUND_RE = re.compile(r"function (fu-\w+) not found", re.IGNORECASE)
 
 
-def is_deploy_function_vanished_error(message: str) -> bool:
-    """Check whether a `modal deploy` failure is the function-vanished flavor of the concurrent-modification race.
+def find_deploy_missing_function_id(message: str) -> str | None:
+    """The function id a `modal deploy` failure says Modal cannot find, such as ``fu-0wJhxLordRfmEgRpT0QJ4r``.
 
-    Retrying the whole deploy succeeds once the racing deploy finishes (deploys
-    of the same script are idempotent), so callers should treat this exactly
-    like :func:`is_app_locked_error`.
+    A deploy names the ids it mints and the ids it reuses from the app's
+    current deployment. A minted id goes missing when a concurrent deploy of
+    the same app wins, which another attempt clears; a reused id that is
+    missing is named again by every later attempt.
     """
-    return _DEPLOY_FUNCTION_VANISHED_RE.search(message) is not None
+    match = _DEPLOY_FUNCTION_NOT_FOUND_RE.search(message)
+    return match.group(1) if match is not None else None
 
 
 # Modal's image builder runs each build on a worker it allocates; when that
@@ -228,9 +224,11 @@ class ModalProxyDeployRetryableError(ModalProxyError):
     consumers catch this base rather than each restating a tuple of concrete
     classes.
 
-    Subclasses share the one property callers act on: the deploy did not
+    Subclasses share the property callers act on: the deploy did not
     establish the function, and nothing about why it failed is a verdict on
-    what was asked, so deploying the same script again is the right response.
+    what was asked, so deploying the same script again is the right response,
+    except to a ``ModalProxyDeployFunctionNotFoundError`` naming the same
+    ``function_id`` as the last one before it.
 
     Distinct from ``ModalProxyTransientError``, which is about re-issuing one
     control-plane call within this package's own budget. These are about
@@ -245,13 +243,21 @@ class ModalProxyAppLockedError(ModalProxyDeployRetryableError):
 
     Modal serializes mutations to a single app, so concurrent operations on the
     same app (e.g. parallel ``modal deploy`` calls, or a deploy racing app
-    creation) fail transiently. The race has two wire shapes: "The selected app
-    is locked" (see ``is_app_locked_error``), and the losing deploy's fresh
-    function id vanishing with "Function fu-<id> not found" when the winner
-    finalizes a new app version (see ``is_deploy_function_vanished_error``).
-    Both clear once the conflicting operation completes, so callers should
-    retry with backoff.
+    creation) fail transiently with "The selected app is locked" (see
+    ``is_app_locked_error``). This clears once the conflicting operation
+    completes, so callers should retry with backoff.
     """
+
+
+class ModalProxyDeployFunctionNotFoundError(ModalProxyDeployRetryableError):
+    """Raised when a ``modal deploy`` is refused because Modal cannot find a function id the deploy named.
+
+    See ``find_deploy_missing_function_id`` for when another attempt clears it.
+    """
+
+    def __init__(self, function_id: str, message: str) -> None:
+        self.function_id = function_id
+        super().__init__(message)
 
 
 class ModalProxyImageBuilderLostError(ModalProxyDeployRetryableError):

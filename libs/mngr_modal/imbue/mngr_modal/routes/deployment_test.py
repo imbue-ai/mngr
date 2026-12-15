@@ -1,6 +1,7 @@
 import ast
 from collections.abc import Mapping
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from pydantic import Field
@@ -9,11 +10,13 @@ from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
 from imbue.mngr.errors import MngrError
 from imbue.mngr.utils.testing import capture_loguru
 from imbue.mngr_modal.backend import STATE_VOLUME_FS_VERSION
+from imbue.mngr_modal.errors import ModalDeployRefusedForMissingFunctionMngrError
 from imbue.mngr_modal.errors import ModalDeployedFunctionNotFoundMngrError
 from imbue.mngr_modal.routes.deployment import ensure_function_deployed
 from imbue.mngr_modal.routes.deployment import get_route_script_path
 from imbue.mngr_modal.routes.deployment import get_source_marker_function_name
 from imbue.modal_proxy.errors import ModalProxyAppLockedError
+from imbue.modal_proxy.errors import ModalProxyDeployFunctionNotFoundError
 from imbue.modal_proxy.errors import ModalProxyDeployRetryableError
 from imbue.modal_proxy.errors import ModalProxyDeployTimeoutError
 from imbue.modal_proxy.errors import ModalProxyError
@@ -184,6 +187,63 @@ def test_a_deploy_that_fails_for_any_other_reason_is_not_retried(tmp_path: Path,
         ensure_function_deployed(_FUNCTION, _APP, _ENV, interface)
 
     assert interface.deploy_attempts == 1
+
+
+class _RefusedOverMissingFunctionsInterface(FakeModalInterface):
+    """Refuses its first deploys because Modal cannot find a function id, then deploys.
+
+    Deploy N is refused over the Nth id, so whether consecutive refusals name
+    one id or different ones is up to the test.
+    """
+
+    missing_function_ids: tuple[str, ...] = Field(description="The id each refused deploy names, in order")
+    deploy_attempts: int = Field(default=0, description="How many deploys this interface was asked to perform")
+
+    def deploy(
+        self,
+        script_path: Path,
+        *,
+        app_name: str,
+        environment_name: str | None = None,
+        extra_env: Mapping[str, str] = {},
+    ) -> str:
+        self.deploy_attempts = self.deploy_attempts + 1
+        if self.deploy_attempts <= len(self.missing_function_ids):
+            function_id = self.missing_function_ids[self.deploy_attempts - 1]
+            raise ModalProxyDeployFunctionNotFoundError(function_id, f"Function {function_id} not found")
+        return super().deploy(script_path, app_name=app_name, environment_name=environment_name, extra_env=extra_env)
+
+
+def test_a_deploy_refused_again_over_the_same_missing_function_is_not_attempted_a_third_time(
+    tmp_path: Path, cg: ConcurrencyGroup
+) -> None:
+    """A deploy reuses the function ids of the app's current deployment, so every later attempt would name it too."""
+    function_id = f"fu-{uuid4().hex}"
+    interface = _RefusedOverMissingFunctionsInterface(
+        root_dir=tmp_path / "modal", concurrency_group=cg, missing_function_ids=(function_id,) * 1000
+    )
+
+    with pytest.raises(ModalDeployRefusedForMissingFunctionMngrError) as exc_info:
+        ensure_function_deployed(_FUNCTION, _APP, _ENV, interface, retry_budget_seconds=60.0, max_backoff_seconds=0.01)
+
+    assert interface.deploy_attempts == 2
+    message = str(exc_info.value)
+    assert f"into app {_APP!r} in environment {_ENV!r} because it cannot find function {function_id}," in message
+    assert message.endswith(f"Modal's last refusal: Function {function_id} not found")
+
+
+def test_deploys_refused_over_different_missing_functions_are_retried(tmp_path: Path, cg: ConcurrencyGroup) -> None:
+    """Each deploy losing a race to a concurrent one names an id it minted itself, so the ids differ."""
+    interface = _RefusedOverMissingFunctionsInterface(
+        root_dir=tmp_path / "modal",
+        concurrency_group=cg,
+        missing_function_ids=(f"fu-{uuid4().hex}", f"fu-{uuid4().hex}"),
+    )
+
+    url = ensure_function_deployed(_FUNCTION, _APP, _ENV, interface, max_backoff_seconds=0.01)
+
+    assert url.endswith(f"/{_APP}/{_FUNCTION}")
+    assert interface.deploy_attempts == 3
 
 
 class _AppPresenceAtDeployInterface(FakeModalInterface):

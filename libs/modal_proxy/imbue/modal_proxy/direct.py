@@ -71,6 +71,7 @@ from imbue.modal_proxy.errors import ModalProxyAuthError
 from imbue.modal_proxy.errors import ModalProxyBlockStorageError
 from imbue.modal_proxy.errors import ModalProxyCallTimeoutError
 from imbue.modal_proxy.errors import ModalProxyConnectionError
+from imbue.modal_proxy.errors import ModalProxyDeployFunctionNotFoundError
 from imbue.modal_proxy.errors import ModalProxyDeployTimeoutError
 from imbue.modal_proxy.errors import ModalProxyDeployedAppLimitError
 from imbue.modal_proxy.errors import ModalProxyError
@@ -85,9 +86,9 @@ from imbue.modal_proxy.errors import ModalProxySandboxGoneError
 from imbue.modal_proxy.errors import ModalProxyServiceError
 from imbue.modal_proxy.errors import ModalProxyTransientError
 from imbue.modal_proxy.errors import ModalProxyTypeError
+from imbue.modal_proxy.errors import find_deploy_missing_function_id
 from imbue.modal_proxy.errors import is_app_locked_error
 from imbue.modal_proxy.errors import is_block_storage_server_error
-from imbue.modal_proxy.errors import is_deploy_function_vanished_error
 from imbue.modal_proxy.errors import is_deployed_app_limit_error
 from imbue.modal_proxy.errors import is_image_builder_lost_error
 from imbue.modal_proxy.errors import is_sandbox_gone_error
@@ -1105,12 +1106,16 @@ class DirectModalInterface(ModalInterface):
                 ) from e
         output = (result.stdout + "\n" + result.stderr).strip()
         if result.returncode != 0:
+            missing_function_id = find_deploy_missing_function_id(output)
+            if missing_function_id is not None:
+                raise ModalProxyDeployFunctionNotFoundError(
+                    missing_function_id,
+                    f"Failed to deploy {script_path} (function {missing_function_id} not found): {output}",
+                )
             # A concurrent modification to the same app is transient: the lock
             # clears once the other operation finishes, so raise the type the
-            # caller's retry rides through. The race has two wire shapes -- the
-            # app lock, and the losing deploy's fresh function id vanishing
-            # when the winner finalizes a new version.
-            if is_app_locked_error(output) or is_deploy_function_vanished_error(output):
+            # caller's retry rides through.
+            if is_app_locked_error(output):
                 raise ModalProxyAppLockedError(f"Failed to deploy {script_path} (concurrent modification): {output}")
             if is_image_builder_lost_error(output):
                 raise ModalProxyImageBuilderLostError(

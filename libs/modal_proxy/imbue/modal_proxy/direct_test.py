@@ -74,6 +74,7 @@ from imbue.modal_proxy.errors import ModalProxyAuthError
 from imbue.modal_proxy.errors import ModalProxyBlockStorageError
 from imbue.modal_proxy.errors import ModalProxyCallTimeoutError
 from imbue.modal_proxy.errors import ModalProxyConnectionError
+from imbue.modal_proxy.errors import ModalProxyDeployFunctionNotFoundError
 from imbue.modal_proxy.errors import ModalProxyDeployRetryableError
 from imbue.modal_proxy.errors import ModalProxyDeployTimeoutError
 from imbue.modal_proxy.errors import ModalProxyDeployedAppLimitError
@@ -89,9 +90,9 @@ from imbue.modal_proxy.errors import ModalProxySandboxGoneError
 from imbue.modal_proxy.errors import ModalProxyServiceError
 from imbue.modal_proxy.errors import ModalProxyTransientError
 from imbue.modal_proxy.errors import ModalProxyTypeError
+from imbue.modal_proxy.errors import find_deploy_missing_function_id
 from imbue.modal_proxy.errors import is_app_locked_error
 from imbue.modal_proxy.errors import is_block_storage_server_error
-from imbue.modal_proxy.errors import is_deploy_function_vanished_error
 from imbue.modal_proxy.errors import is_deployed_app_limit_error
 from imbue.modal_proxy.errors import is_image_builder_lost_error
 from imbue.modal_proxy.errors import is_sandbox_gone_error
@@ -481,15 +482,19 @@ def test_is_app_locked_error(message: str, expected: bool) -> None:
 @pytest.mark.parametrize(
     ("message", "expected"),
     [
-        pytest.param("Error: Function fu-7O62Sp60LIHTdROU1VJl6q not found", True, id="real_modal_message"),
-        pytest.param("error: FUNCTION FU-abc123 NOT FOUND", True, id="case_insensitive"),
-        pytest.param("Lookup failed for Function 'snapshot_and_shutdown' not found", False, id="name_not_id"),
-        pytest.param("Failed to deploy snapshot.py: some other error", False, id="unrelated_error"),
-        pytest.param("", False, id="empty"),
+        pytest.param(
+            "│ Function fu-0wJhxLordRfmEgRpT0QJ4r not found                                 │",
+            "fu-0wJhxLordRfmEgRpT0QJ4r",
+            id="real_modal_message",
+        ),
+        pytest.param("error: FUNCTION FU-abc123 NOT FOUND", "FU-abc123", id="case_insensitive"),
+        pytest.param("Lookup failed for Function 'snapshot_and_shutdown' not found", None, id="name_not_id"),
+        pytest.param("Failed to deploy snapshot.py: some other error", None, id="unrelated_error"),
+        pytest.param("", None, id="empty"),
     ],
 )
-def test_is_deploy_function_vanished_error(message: str, expected: bool) -> None:
-    assert is_deploy_function_vanished_error(message) is expected
+def test_find_deploy_missing_function_id(message: str, expected: str | None) -> None:
+    assert find_deploy_missing_function_id(message) == expected
 
 
 @pytest.mark.parametrize(
@@ -619,8 +624,10 @@ def test_deploy_reports_a_locked_app_as_contention_after_one_attempt(
     assert counter.read_text().strip() == "1", "deploy makes one attempt and leaves retrying to its caller"
 
 
-def test_deploy_reports_a_vanished_function_as_contention(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The function-vanished flavor of the concurrent-deploy race classifies like the app lock."""
+def test_deploy_reports_a_missing_function_as_retryable_naming_its_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Telling a concurrent deploy's leftover from an id every attempt names is the caller's job, so it needs the id."""
     bin_dir = tmp_path / "bin"
     counter = tmp_path / "count"
     _write_fake_modal(
@@ -628,9 +635,11 @@ def test_deploy_reports_a_vanished_function_as_contention(tmp_path: Path, monkey
     )
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
 
-    with pytest.raises(ModalProxyAppLockedError):
+    with pytest.raises(ModalProxyDeployFunctionNotFoundError) as exc_info:
         DirectModalInterface().deploy(tmp_path / "snapshot.py", app_name="my-app")
 
+    assert exc_info.value.function_id == "fu-7O62Sp60LIHTdROU1VJl6q"
+    assert isinstance(exc_info.value, ModalProxyDeployRetryableError)
     assert counter.read_text().strip() == "1"
 
 
