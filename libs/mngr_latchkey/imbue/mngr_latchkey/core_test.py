@@ -135,6 +135,7 @@ from imbue.mngr_latchkey.remote._mirror import is_machine_recorded_as_newer
 from imbue.mngr_latchkey.remote._mirror import machine_store_dir
 from imbue.mngr_latchkey.remote.credentials import operations_named_by_machine
 from imbue.mngr_latchkey.remote.credentials import record_operations_named_by_machine
+from imbue.mngr_latchkey.remote.doorway_owner import OUTCOME_DOORWAY_NOT_RUNNING_MARKER
 from imbue.mngr_latchkey.remote.doorway_owner import OUTCOME_NO_DOORWAY_MARKER
 from imbue.mngr_latchkey.remote.errors import DoorwayPackageError
 from imbue.mngr_latchkey.remote.errors import DoorwayRepositoryNotReadError
@@ -3052,6 +3053,58 @@ def test_an_announcement_the_doorway_refuses_is_this_steps_failure_and_not_raise
     assert "status 500" in error_message
     assert manager.derive_gateway_password() not in error_message
     assert len(outer.recorded) == 1
+    assert last_announced_at is None
+
+
+def test_an_announcement_to_a_doorway_that_is_not_running_reports_what_the_machine_said_of_it(
+    tmp_path: Path, temp_mngr_ctx: MngrContext
+) -> None:
+    """The report names the unit's state, how it last ended, and the updater's activity, which tell a kill, a crash and an update apart."""
+    fake_binary = _make_fake_latchkey_binary(tmp_path)
+    manager = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(fake_binary))
+    manager.initialize()
+    host_id = HostId()
+    record_operations_named_by_machine(manager.plugin_data_dir, host_id, frozenset({"devices.announce"}))
+    not_running = "\n".join(
+        (
+            "MNGR_LATCHKEY_DOWN_UNIT=ActiveState=activating SubState=auto-restart Result=success ExecMainCode=1 "
+            "ExecMainStatus=0 NRestarts=0 ActiveEnterTimestampMonotonic=0 InactiveEnterTimestampMonotonic=5000000",
+            "MNGR_LATCHKEY_DOWN_UPTIME=7.00",
+            "MNGR_LATCHKEY_DOWN_NOW=1700000000",
+            "MNGR_LATCHKEY_DOWN_UPDATER_UNIT=ActiveState=activating Result=success ",
+            "MNGR_LATCHKEY_DOWN_UPDATE_UNFINISHED=yes",
+            "MNGR_LATCHKEY_DOWN_UPDATE_STATE_WRITTEN_AT=1699999996.0000000000",
+            "MNGR_LATCHKEY_DOWN_STARTED_VERSION=",
+            "MNGR_LATCHKEY_DOWN_INSTALLED_VERSION=0.11.3",
+            OUTCOME_DOORWAY_NOT_RUNNING_MARKER,
+        )
+    )
+    outer = _machine_answering_the_announce_operation(not_running)
+    with ConcurrencyGroup(name=f"test-{uuid4().hex}") as cg:
+        handler = LatchkeyDiscoveryHandler(
+            latchkey=manager,
+            tunnel_manager=_RecordingTunnelManager(),
+            concurrency_group=cg,
+            mngr_ctx=temp_mngr_ctx,
+            device=_DEVICE,
+        )
+        with _captured_log_records() as captured:
+            handler._try_announce_device(cast(OuterHostInterface, outer), host_id, _ASSIGNED_DEVICE_PORT)
+        with handler._remote_hosts_lock:
+            last_announced_at = handler._last_announcement_at_by_host_id.get(str(host_id))
+
+    (error_message,) = _error_messages_mentioning(captured, host_id)
+    assert "step DEVICE_ANNOUNCEMENT" in error_message
+    assert (
+        "is not running (unit activating/auto-restart, result success, main process code 1 status 0" in error_message
+    )
+    assert "became inactive 2s ago" in error_message
+    assert (
+        "updater unit activating result success, update run unfinished True, updater state written 4s ago"
+        in error_message
+    )
+    assert "started package version unknown, installed package version 0.11.3" in error_message
+    assert manager.derive_gateway_password() not in error_message
     assert last_announced_at is None
 
 

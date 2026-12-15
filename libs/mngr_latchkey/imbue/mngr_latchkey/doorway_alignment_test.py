@@ -54,6 +54,11 @@ from imbue.mngr_latchkey.remote.credentials import _CREDENTIAL_PUSH_OPERATION
 from imbue.mngr_latchkey.remote.credentials import _SERVICE_DEREGISTRATION_OPERATION
 from imbue.mngr_latchkey.remote.credentials import _SERVICE_REGISTRATION_OPERATION
 from imbue.mngr_latchkey.remote.doorway_owner import DEVICES_ANNOUNCE_OPERATION
+from imbue.mngr_latchkey.remote.doorway_owner import DOORWAY_STARTED_PACKAGE_VERSION_FILE
+from imbue.mngr_latchkey.remote.doorway_owner import DOORWAY_UNIT_NAME
+from imbue.mngr_latchkey.remote.doorway_owner import DOORWAY_UPDATER_UNIT_NAME
+from imbue.mngr_latchkey.remote.doorway_owner import DOORWAY_UPDATE_STATE_DIRECTORY
+from imbue.mngr_latchkey.remote.doorway_owner import DOORWAY_UPDATE_UNFINISHED_FILE
 from imbue.mngr_latchkey.remote.doorway_package import _DoorwayPackageManifest
 from imbue.mngr_latchkey.remote.doorway_package import _ManifestLocalPackage
 from imbue.mngr_latchkey.remote.package import CURL_SHIMS_REPO
@@ -275,6 +280,31 @@ def test_the_doorways_package_is_the_one_this_plugin_expects() -> None:
 
     assert f"const PACKAGE_NAME = '{DOORWAY_PACKAGE_NAME}';" in builder
     assert f"const MACHINE_GENERATION = {DOORWAY_MACHINE_GENERATION};" in builder
+
+
+def test_a_doorway_that_is_not_running_is_described_from_the_paths_its_package_uses() -> None:
+    """A command that finds the doorway down reads its unit, its updater's unit and state, and its started-version record."""
+    builder = (_DOORWAY_DIR / "package" / "build.mjs").read_text(encoding="utf-8")
+    postinst = (_DOORWAY_DIR / "package" / "tree" / "DEBIAN" / "postinst").read_text(encoding="utf-8")
+    install_dir = re.search(r"^const INSTALL_DIR = '([^']+)';$", builder, flags=re.MULTILINE)
+    state_dir = re.search(r"^const STATE_DIR = '([^']+)';$", builder, flags=re.MULTILINE)
+    assert install_dir is not None and state_dir is not None, (
+        "build.mjs no longer names its directories as this test reads them"
+    )
+
+    assert (
+        _DOORWAY_DIR / "package" / "tree" / "etc" / "systemd" / "system" / f"{DOORWAY_UNIT_NAME}.service"
+    ).is_file()
+    assert "update_state_dir: `${STATE_DIR}/update`," in builder
+    assert DOORWAY_UPDATE_STATE_DIRECTORY == Path(state_dir.group(1)) / "update"
+    updater = (_DOORWAY_DIR / "package" / "tree" / "usr" / "lib" / "imbue-doorway" / "libexec" / "update").read_text(
+        encoding="utf-8"
+    )
+    units = _DOORWAY_DIR / "package" / "tree" / "etc" / "systemd" / "system"
+    assert (units / f"{DOORWAY_UPDATER_UNIT_NAME}.service").is_file()
+    assert f'DW_UNFINISHED_FILE="$DW_UPDATE_STATE_DIR/{DOORWAY_UPDATE_UNFINISHED_FILE.name}"' in updater
+    assert DOORWAY_STARTED_PACKAGE_VERSION_FILE.parent == Path(install_dir.group(1))
+    assert f'_dw_started_stamp="$DW_INSTALL_DIR/{DOORWAY_STARTED_PACKAGE_VERSION_FILE.name}"' in postinst
 
 
 def test_the_doorways_build_writes_every_field_this_plugin_reads_of_its_manifest() -> None:

@@ -1,4 +1,5 @@
 import json
+import os
 import socket
 import socketserver
 import subprocess
@@ -24,6 +25,7 @@ from imbue.mngr_latchkey.remote._machine import MAX_REMOTE_COMMAND_BYTES
 from imbue.mngr_latchkey.remote._machine import OUTCOME_MACHINE_NEWER_MARKER
 from imbue.mngr_latchkey.remote.doorway_owner import DoorwayOwnerRequest
 from imbue.mngr_latchkey.remote.doorway_owner import DoorwayOwnerResponse
+from imbue.mngr_latchkey.remote.doorway_owner import OUTCOME_DOORWAY_NOT_RUNNING_MARKER
 from imbue.mngr_latchkey.remote.doorway_owner import OUTCOME_NO_DOORWAY_MARKER
 from imbue.mngr_latchkey.remote.doorway_owner import OUTCOME_TIMED_OUT_MARKER
 from imbue.mngr_latchkey.remote.doorway_owner import SignedListenerStatus
@@ -31,10 +33,13 @@ from imbue.mngr_latchkey.remote.doorway_owner import WEB_ACCESS_OPERATION
 from imbue.mngr_latchkey.remote.doorway_owner import _CURL_TIMEOUT_SECONDS
 from imbue.mngr_latchkey.remote.doorway_owner import announce_device_by_operation
 from imbue.mngr_latchkey.remote.doorway_owner import doorway_owner_request_command
+from imbue.mngr_latchkey.remote.doorway_owner import parse_doorway_down_snapshot
 from imbue.mngr_latchkey.remote.doorway_owner import parse_doorway_owner_answer
 from imbue.mngr_latchkey.remote.doorway_owner import parse_signed_listener_status
 from imbue.mngr_latchkey.remote.doorway_owner import send_doorway_owner_request
 from imbue.mngr_latchkey.remote.doorway_owner import set_web_access_by_operation
+from imbue.mngr_latchkey.remote.errors import DoorwayDownSnapshot
+from imbue.mngr_latchkey.remote.errors import DoorwayNotRunningError
 from imbue.mngr_latchkey.remote.errors import DoorwayOperationNotServedError
 from imbue.mngr_latchkey.remote.errors import DoorwayOwnerRequestError
 from imbue.mngr_latchkey.remote.errors import DoorwayOwnerRequestTimeoutError
@@ -98,11 +103,15 @@ class _MachineRoot(FrozenModel):
     socket_path: Path
 
     def run(
-        self, request: DoorwayOwnerRequest, answer_time_limit_seconds: int = _CURL_TIMEOUT_SECONDS
+        self,
+        request: DoorwayOwnerRequest,
+        answer_time_limit_seconds: int = _CURL_TIMEOUT_SECONDS,
+        path_prefix: Path | None = None,
     ) -> subprocess.CompletedProcess[str]:
         """Run the command for ``request`` as the machine would, with its two paths moved under the test's root.
 
         ``answer_time_limit_seconds`` is how long the doorway is given to answer, for a test that waits it out.
+        ``path_prefix`` is a directory searched for programs first, for a test that stands in for one.
         """
         command = (
             doorway_owner_request_command(request)
@@ -111,7 +120,8 @@ class _MachineRoot(FrozenModel):
             .replace(str(MACHINE_GENERATION_FILE), str(self.generation_file))
             .replace(f"--max-time {_CURL_TIMEOUT_SECONDS} ", f"--max-time {answer_time_limit_seconds} ")
         )
-        return subprocess.run(["sh", "-c", command], capture_output=True, text=True, timeout=30, check=False)
+        env = None if path_prefix is None else {**os.environ, "PATH": f"{path_prefix}{os.pathsep}{os.environ['PATH']}"}
+        return subprocess.run(["sh", "-c", command], capture_output=True, text=True, timeout=30, check=False, env=env)
 
 
 @contextmanager
@@ -223,14 +233,44 @@ def test_a_machine_of_a_newer_generation_is_sent_nothing() -> None:
         assert received == []
 
 
-def test_a_machine_whose_doorway_is_not_listening_fails_the_command() -> None:
+def test_a_machine_whose_doorway_has_no_socket_says_the_doorway_is_not_running() -> None:
+    """The doorway has started and not yet opened its socket: the command says so instead of failing at curl."""
     with _machine_root("2\n") as machine:
         completed = machine.run(_STATUS_REQUEST)
 
-        # curl's own status for a socket nothing listens on, which the command ends with.
-        assert completed.returncode == 7
-        assert "MNGR_LATCHKEY_OUTCOME" not in completed.stdout
+        assert completed.returncode == 0, completed.stderr
+        assert completed.stdout.strip().splitlines()[-1] == OUTCOME_DOORWAY_NOT_RUNNING_MARKER
+        assert completed.stderr == ""
         assert list(machine.socket_path.parent.iterdir()) == []
+
+
+def test_a_machine_whose_doorway_is_stopped_says_so_instead_of_failing_to_make_its_answer_directory() -> None:
+    """The reported failure: the unit removes the socket's directory while the doorway is stopped, and mktemp failed in it."""
+    with _machine_root("2\n") as machine:
+        machine.socket_path.parent.rmdir()
+
+        completed = machine.run(_STATUS_REQUEST)
+
+        assert completed.returncode == 0, completed.stderr
+        assert completed.stdout.strip().splitlines()[-1] == OUTCOME_DOORWAY_NOT_RUNNING_MARKER
+        assert "mktemp" not in completed.stderr
+        assert not machine.socket_path.parent.exists()
+
+
+def test_a_machine_whose_doorway_left_a_socket_nothing_listens_on_says_the_doorway_is_not_running() -> None:
+    """curl's own status for a refused connection (7) is a doorway that is not listening, and is described as one."""
+    request = DoorwayOwnerRequest(method="POST", path="doorway/v1/some-operation", body=b"raw bytes")
+    with _machine_root("2\n") as machine:
+        # Bound and closed without listening: the socket file stays and refuses every connection.
+        with socket.socket(socket.AF_UNIX) as stale:
+            stale.bind(str(machine.socket_path))
+
+        completed = machine.run(request)
+
+        assert completed.returncode == 0, completed.stderr
+        assert completed.stdout.strip().splitlines()[-1] == OUTCOME_DOORWAY_NOT_RUNNING_MARKER
+        # The answer directory the command made is removed as it ends.
+        assert [path.name for path in machine.socket_path.parent.iterdir()] == ["owner.sock"]
 
 
 def test_a_machine_whose_doorway_does_not_answer_in_time_says_so_and_ends_well() -> None:
@@ -303,6 +343,122 @@ def test_send_tells_a_doorway_that_did_not_answer_in_time_apart(tmp_path: Path) 
 
     with pytest.raises(DoorwayOwnerRequestTimeoutError, match="did not answer within 55s.*Operation timed out"):
         send_doorway_owner_request(host, _STATUS_REQUEST)
+
+
+_OOM_KILLED_DOORWAY_STDOUT = "\n".join(
+    (
+        "MNGR_LATCHKEY_DOWN_UNIT=ActiveState=activating SubState=auto-restart Result=oom-kill ExecMainCode=2 "
+        "ExecMainStatus=9 NRestarts=3 ActiveEnterTimestampMonotonic=990000000 "
+        "InactiveEnterTimestampMonotonic=998500000 ",
+        "MNGR_LATCHKEY_DOWN_UPTIME=1000.00",
+        "MNGR_LATCHKEY_DOWN_NOW=1700000000",
+        "MNGR_LATCHKEY_DOWN_UPDATER_UNIT=ActiveState=inactive Result=success ",
+        "MNGR_LATCHKEY_DOWN_UPDATE_UNFINISHED=no",
+        "MNGR_LATCHKEY_DOWN_UPDATE_STATE_WRITTEN_AT=1699990000.5000000000",
+        "MNGR_LATCHKEY_DOWN_STARTED_VERSION=0.11.2",
+        "MNGR_LATCHKEY_DOWN_INSTALLED_VERSION=0.11.2",
+        OUTCOME_DOORWAY_NOT_RUNNING_MARKER,
+        "",
+    )
+)
+
+
+def test_a_doorway_down_snapshot_reads_the_unit_and_the_updater() -> None:
+    assert parse_doorway_down_snapshot(_OOM_KILLED_DOORWAY_STDOUT) == DoorwayDownSnapshot(
+        active_state="activating",
+        sub_state="auto-restart",
+        result="oom-kill",
+        main_exit_code=2,
+        main_exit_status=9,
+        restart_count=3,
+        seconds_since_inactive=1.5,
+        seconds_since_active=10.0,
+        updater_active_state="inactive",
+        updater_result="success",
+        is_update_unfinished=False,
+        seconds_since_update_state_changed=9999.5,
+        started_package_version="0.11.2",
+        installed_package_version="0.11.2",
+    )
+
+
+def test_a_doorway_down_snapshot_is_unknown_where_the_machine_said_nothing_readable() -> None:
+    """No systemctl, no updater files, a unit that never became active since boot, and values this build will not repeat."""
+    stdout = "\n".join(
+        (
+            "MNGR_LATCHKEY_DOWN_UNIT=ActiveState=Not A State SubState= NRestarts=many ActiveEnterTimestampMonotonic=0",
+            "MNGR_LATCHKEY_DOWN_UPTIME=",
+            "MNGR_LATCHKEY_DOWN_NOW=1700000000",
+            "MNGR_LATCHKEY_DOWN_UPDATER_UNIT=",
+            "MNGR_LATCHKEY_DOWN_UPDATE_UNFINISHED=yes",
+            "MNGR_LATCHKEY_DOWN_UPDATE_STATE_WRITTEN_AT=",
+            "MNGR_LATCHKEY_DOWN_STARTED_VERSION=",
+            "MNGR_LATCHKEY_DOWN_INSTALLED_VERSION=not a version; rm -rf /",
+            OUTCOME_DOORWAY_NOT_RUNNING_MARKER,
+        )
+    )
+
+    assert parse_doorway_down_snapshot(stdout) == DoorwayDownSnapshot(
+        active_state=None,
+        sub_state=None,
+        result=None,
+        main_exit_code=None,
+        main_exit_status=None,
+        restart_count=None,
+        seconds_since_inactive=None,
+        seconds_since_active=None,
+        updater_active_state=None,
+        updater_result=None,
+        is_update_unfinished=True,
+        seconds_since_update_state_changed=None,
+        started_package_version=None,
+        installed_package_version=None,
+    )
+
+
+def test_a_machine_whose_doorway_is_down_reports_what_systemd_says_of_its_units(tmp_path: Path) -> None:
+    """The description's shell reads each unit's properties as ``systemctl show`` prints them, and the snapshot carries them."""
+    bin_directory = tmp_path / "bin"
+    bin_directory.mkdir()
+    fake_systemctl = bin_directory / "systemctl"
+    fake_systemctl.write_text(
+        "#!/bin/sh\n"
+        'case "$2" in\n'
+        "  imbue-doorway) printf '%s\\n' ActiveState=activating SubState=auto-restart Result=signal "
+        "ExecMainCode=2 ExecMainStatus=9 NRestarts=4 ActiveEnterTimestampMonotonic=0 "
+        "InactiveEnterTimestampMonotonic=1 ;;\n"
+        "  imbue-doorway-update) printf '%s\\n' ActiveState=activating Result=success ;;\n"
+        "esac\n"
+    )
+    fake_systemctl.chmod(0o755)
+    with _machine_root("2\n") as machine:
+        completed = machine.run(_STATUS_REQUEST, path_prefix=bin_directory)
+
+    assert completed.returncode == 0, completed.stderr
+    snapshot = parse_doorway_down_snapshot(completed.stdout)
+    assert (snapshot.active_state, snapshot.sub_state, snapshot.result) == ("activating", "auto-restart", "signal")
+    assert (snapshot.main_exit_code, snapshot.main_exit_status, snapshot.restart_count) == (2, 9, 4)
+    assert snapshot.seconds_since_active is None
+    # Its age needs /proc/uptime, which macOS lacks: the stamp itself is what this shell must carry.
+    assert "InactiveEnterTimestampMonotonic=1 " in completed.stdout
+    assert (snapshot.updater_active_state, snapshot.updater_result) == ("activating", "success")
+    assert snapshot.is_update_unfinished is not None
+
+
+def test_send_raises_for_a_doorway_that_is_not_running_with_what_the_machine_said_of_it(tmp_path: Path) -> None:
+    host = answering_vps(tmp_path, _OOM_KILLED_DOORWAY_STDOUT)
+
+    with pytest.raises(DoorwayNotRunningError) as raised:
+        send_doorway_owner_request(host, _STATUS_REQUEST)
+
+    assert isinstance(raised.value, DoorwayOwnerRequestError)
+    assert raised.value.snapshot.result == "oom-kill"
+    assert raised.value.snapshot.restart_count == 3
+    message = str(raised.value)
+    assert "is not running" in message
+    assert "unit activating/auto-restart, result oom-kill, main process code 2 status 9, restarts 3" in message
+    assert "updater unit inactive result success, update run unfinished False" in message
+    assert "started package version 0.11.2, installed package version 0.11.2" in message
 
 
 def test_send_raises_when_the_machine_cannot_be_reached(tmp_path: Path) -> None:

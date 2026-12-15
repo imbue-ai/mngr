@@ -1,6 +1,9 @@
 from enum import auto
 
+from pydantic import Field
+
 from imbue.imbue_common.enums import UpperCaseStrEnum
+from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.pure import pure
 from imbue.mngr.primitives import HostId
 from imbue.mngr_latchkey.core import LatchkeyError
@@ -80,6 +83,87 @@ class DoorwayOwnerRequestError(RemoteGatewayError):
 
 class DoorwayOwnerRequestTimeoutError(DoorwayOwnerRequestError):
     """Raised when a machine's doorway was reached and did not answer a request for its owner side in time."""
+
+
+@pure
+def _or_unknown(value: object) -> str:
+    return "unknown" if value is None else str(value)
+
+
+@pure
+def _age(seconds: float | None) -> str:
+    return "unknown" if seconds is None else f"{seconds:.0f}s ago"
+
+
+class DoorwayDownSnapshot(FrozenModel):
+    """What a machine said of its doorway's unit and updater when the doorway's owner socket was not there to take a request.
+
+    Each field is None where the machine could not say (no ``systemctl``, no
+    file, a value this build could not read). Ages are measured on the
+    machine's own clocks.
+    """
+
+    active_state: str | None = Field(description="The unit's ActiveState, e.g. active, activating, inactive, failed.")
+    sub_state: str | None = Field(description="The unit's SubState, e.g. running, auto-restart, dead.")
+    result: str | None = Field(description="The unit's Result: success, exit-code, signal, oom-kill, and so on.")
+    main_exit_code: int | None = Field(
+        description="How the unit's last main process ended, as systemd numbers it (ExecMainCode: 1 exited, 2 killed, 3 dumped)."
+    )
+    main_exit_status: int | None = Field(
+        description="The last main process's exit status, or the signal that ended it (ExecMainStatus)."
+    )
+    restart_count: int | None = Field(
+        description="How many times systemd restarted the unit automatically (NRestarts)."
+    )
+    seconds_since_inactive: float | None = Field(
+        description="How long ago the unit last became inactive, or None when it has not since boot or the machine's uptime could not be read."
+    )
+    seconds_since_active: float | None = Field(
+        description="How long ago the unit last became active, or None when it has not since boot or the machine's uptime could not be read."
+    )
+    updater_active_state: str | None = Field(description="The ActiveState of the doorway's updater unit.")
+    updater_result: str | None = Field(description="The Result of the updater unit's last run.")
+    is_update_unfinished: bool | None = Field(
+        description="Whether an updater run had started and not yet recorded its outcome (its unfinished mark existed)."
+    )
+    seconds_since_update_state_changed: float | None = Field(
+        description="How long ago the newest file in the updater's state directory was written."
+    )
+    started_package_version: str | None = Field(
+        description="The package version the doorway was last started under, which an install removes until its doorway is up."
+    )
+    installed_package_version: str | None = Field(description="The doorway package version dpkg has installed.")
+
+    def describe(self) -> str:
+        """One line for a log: the unit's state, how it last ended, and what the updater was doing."""
+        return (
+            f"unit {_or_unknown(self.active_state)}/{_or_unknown(self.sub_state)}, "
+            f"result {_or_unknown(self.result)}, "
+            f"main process code {_or_unknown(self.main_exit_code)} status {_or_unknown(self.main_exit_status)}, "
+            f"restarts {_or_unknown(self.restart_count)}, "
+            f"became inactive {_age(self.seconds_since_inactive)}, "
+            f"last became active {_age(self.seconds_since_active)}; "
+            f"updater unit {_or_unknown(self.updater_active_state)} result {_or_unknown(self.updater_result)}, "
+            f"update run unfinished {_or_unknown(self.is_update_unfinished)}, "
+            f"updater state written {_age(self.seconds_since_update_state_changed)}; "
+            f"started package version {_or_unknown(self.started_package_version)}, "
+            f"installed package version {_or_unknown(self.installed_package_version)}"
+        )
+
+
+class DoorwayNotRunningError(DoorwayOwnerRequestError):
+    """Raised when a machine runs the doorway and its owner socket was not there to take a request, so nothing was sent.
+
+    The doorway's unit removes the socket's directory whenever it stops, so
+    this is a doorway that was stopped, restarting, or not yet listening at
+    that moment. Why is in :attr:`snapshot`: an OOM kill, a crash, or an
+    update's restart each leave a different one.
+    """
+
+    def __init__(self, machine_name: str, snapshot: DoorwayDownSnapshot) -> None:
+        self.machine_name = machine_name
+        self.snapshot = snapshot
+        super().__init__(f"the doorway of machine {machine_name} is not running ({snapshot.describe()})")
 
 
 class DoorwayPackageError(RemoteGatewayError):
