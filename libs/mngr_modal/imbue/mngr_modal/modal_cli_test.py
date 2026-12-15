@@ -1,9 +1,14 @@
+import importlib.metadata
 import json
+import os
+import subprocess
+from pathlib import Path
 from typing import Final
 
 import pytest
 
 from imbue.mngr_modal.errors import ModalCliOutputError
+from imbue.mngr_modal.modal_cli import modal_cli_command
 from imbue.mngr_modal.modal_cli import parse_modal_app_listings
 from imbue.mngr_modal.modal_cli import parse_modal_volume_listings
 
@@ -89,3 +94,26 @@ def test_parse_modal_app_listings_raises_when_the_payload_is_not_a_list() -> Non
 
 def test_parse_modal_app_listings_accepts_an_empty_listing() -> None:
     assert parse_modal_app_listings(json.loads("[]")) == ()
+
+
+def test_modal_cli_command_runs_the_installed_modal_without_modal_or_uv_on_path() -> None:
+    result = subprocess.run(
+        modal_cli_command("--version"),
+        env={**os.environ, "PATH": "/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == f"modal client version: {importlib.metadata.version('modal')}"
+
+
+@pytest.mark.parametrize("shadowing_module", ["modal.py", "token.py"])
+def test_modal_cli_command_ignores_modules_in_the_working_directory(tmp_path: Path, shadowing_module: str) -> None:
+    (tmp_path / shadowing_module).write_text('raise SystemExit("imported the project module")\n')
+
+    result = subprocess.run(modal_cli_command("--version"), cwd=tmp_path, capture_output=True, text=True, timeout=30)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == f"modal client version: {importlib.metadata.version('modal')}"

@@ -459,8 +459,7 @@ def test_mngr_create_with_default_dockerfile_on_modal(
 
     # Resolve repo root from this test file's location so the test does not
     # depend on the pytest cwd (offload sandboxes run pytest from a different
-    # cwd than /code/mngr, which is where .mngr/image_commit_hash and the
-    # make_tar_of_repo.sh script live).
+    # cwd than /code/mngr, which is where .mngr/image_commit_hash lives).
     repo_root = Path(__file__).resolve().parents[4]
 
     tar_dir = tmp_path / "tar_output"
@@ -476,7 +475,7 @@ def test_mngr_create_with_default_dockerfile_on_modal(
     subprocess.run(
         [
             "bash",
-            str(repo_root / "scripts" / "make_tar_of_repo.sh"),
+            str(importlib.resources.files(resources) / "make_tar_of_repo.sh"),
             commit_hash,
             str(tar_dir),
         ],

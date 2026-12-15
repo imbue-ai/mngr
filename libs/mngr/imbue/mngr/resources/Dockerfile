@@ -221,7 +221,7 @@ COPY . /code/mngr/
 
 # Bootstrap the source tree for the keyframe shape: if the COPY above
 # carried current.tar.gz + a .checkpoint marker (the keyframe
-# shape produced by scripts/make_tar_of_repo.sh), extract the tarball
+# shape produced by make_tar_of_repo.sh), extract the tarball
 # inline so the post-COPY RUN below can find the script it's trying
 # to invoke. We delete the tarball + checkpoint afterwards so the
 # script's own equivalent extraction step is a no-op when it runs

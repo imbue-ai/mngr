@@ -12,6 +12,7 @@ from imbue.mngr_schedule.implementations.modal.deploy import get_modal_app_name
 from imbue.mngr_schedule.testing import CHECKOUT_MNGR_COMMAND
 from imbue.mngr_schedule.testing import MODAL_APP_CLEANUP_RESERVE_SECONDS
 from imbue.mngr_schedule.testing import build_subprocess_env
+from imbue.mngr_schedule.testing import find_project_changes
 from imbue.mngr_schedule.testing import run_schedule_add_and_stop_app
 
 # Each test here deploys to Modal and stops the app afterwards, all
@@ -59,7 +60,6 @@ def test_schedule_add_with_verification(scheduled_project_dir: Path) -> None:
             "--verify",
             "quick",
             "--no-ensure-safe-commands",
-            "--no-auto-merge",
         ],
         app_name=app_name,
         env=env,
@@ -72,6 +72,7 @@ def test_schedule_add_with_verification(scheduled_project_dir: Path) -> None:
         assert app_name in result.stdout or app_name in result.stderr, (
             f"Expected app name '{app_name}' in output\nstdout: {result.stdout}\nstderr: {result.stderr}"
         )
+        assert find_project_changes(scheduled_project_dir) == []
 
 
 @pytest.mark.release
@@ -109,7 +110,6 @@ def test_schedule_add_with_full_verification(scheduled_project_dir: Path) -> Non
             "--verify",
             "full",
             "--no-ensure-safe-commands",
-            "--no-auto-merge",
         ],
         app_name=app_name,
         env=env,
@@ -122,3 +122,4 @@ def test_schedule_add_with_full_verification(scheduled_project_dir: Path) -> Non
         assert app_name in result.stdout or app_name in result.stderr, (
             f"Expected app name '{app_name}' in output\nstdout: {result.stdout}\nstderr: {result.stderr}"
         )
+        assert find_project_changes(scheduled_project_dir) == []

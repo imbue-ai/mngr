@@ -25,7 +25,7 @@ cd "$CODE_DIR"
 #
 # The typical end-user flow (.mngr/settings.toml's pre_command_scripts
 # hook for `mngr create`) ships a tarball produced by
-# scripts/make_tar_of_repo.sh as the Modal build context. Other paths
+# libs/mngr/imbue/mngr/resources/make_tar_of_repo.sh as the Modal build context. Other paths
 # (offload, the test_modal_create.py release test, mngr_schedule's
 # deploy) hand off a real source tree and this branch is a no-op.
 if [ -f current.tar.gz ]; then
@@ -60,10 +60,7 @@ else
     git -c user.email=ci@local -c user.name=ci commit -q -m 'sandbox-init'
 fi
 
-# Step 3: ensure origin remote is registered. The URL is only used to
-# derive a github.com base for packaged tarballs in mngr_schedule
-# release tests; the precise string doesn't matter, just that it
-# parses as a github.com URL.
+# Step 3: ensure an origin remote is registered.
 git remote get-url origin >/dev/null 2>&1 \
     || git remote add origin https://github.com/imbue-ai/mngr.git
 

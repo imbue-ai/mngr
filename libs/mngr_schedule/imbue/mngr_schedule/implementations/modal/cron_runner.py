@@ -5,11 +5,10 @@
 # env vars, building the image). The runtime function runs the configured mngr
 # command.
 #
-# IMPORTANT: This file must NOT import from imbue.* or any other 3rd-party packages
-# at module scope. Modal runs this file as a standalone app — its Python
-# interpreter does NOT inherit the uv-tool-managed mngr install's site-packages,
-# so `from imbue.mngr_schedule... import X` raises ModuleNotFoundError at deploy
-# time. Values that mirror imbue enums (RUNNING_STATES, VALID_VERIFY_MODES,
+# IMPORTANT: This file must NOT import from imbue.* or any other 3rd-party package
+# besides modal at module scope: the Modal container imports it with the image's
+# system Python, which cannot see the uv environment an editable mngr install
+# lives in. Values that mirror imbue enums (RUNNING_STATES, VALID_VERIFY_MODES,
 # AGENT_MISSING_STATE, RESULT_SENTINEL) must therefore be duplicated here as
 # bare literals; verification.py defines the deploy-side copies. Any changes
 # must be mirrored by hand in both files.

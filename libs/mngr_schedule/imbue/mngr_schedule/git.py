@@ -1,11 +1,22 @@
 """Shared git utilities for the mngr_schedule plugin."""
 
+import re
 from pathlib import Path
+from typing import Final
 
 from loguru import logger
 
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
+from imbue.imbue_common.pure import pure
 from imbue.mngr_schedule.errors import ScheduleDeployError
+
+# A GitHub remote URL, e.g. git@github.com:owner/repo.git.
+_GITHUB_REMOTE_URL_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"^(([a-z][a-z0-9+.-]*://)([^@/]*@)?github\.com(:[0-9]+)?/|([^@/]*@)?github\.com:)(.+)$"
+)
+
+# The user and password part of a URL with a scheme, e.g. `user:token@` in https://user:token@host/path.
+_URL_CREDENTIALS_PATTERN: Final[re.Pattern[str]] = re.compile(r"(?<=://)[^@/]*@")
 
 
 def resolve_git_ref(ref: str, cwd: Path | None = None) -> str:
@@ -22,34 +33,6 @@ def resolve_git_ref(ref: str, cwd: Path | None = None) -> str:
     if result.returncode != 0:
         raise ScheduleDeployError(f"Could not resolve git ref '{ref}': {result.stderr.strip()}") from None
     return result.stdout.strip()
-
-
-def ensure_current_branch_is_pushed(cwd: Path | None = None) -> None:
-    """Verify that the current branch has been pushed to the remote.
-
-    Checks that:
-    1. The current branch has a remote tracking branch
-    2. There are no unpushed commits (local is not ahead of remote)
-
-    Raises ScheduleDeployError if the branch is not fully pushed.
-    """
-    branch_name = resolve_current_branch_name(cwd=cwd)
-
-    # Check if there is anything unpushed on this branch:
-    with ConcurrencyGroup(name="git-upstream-check") as cg:
-        result = cg.run_process_to_completion(
-            ["git", "log", f"origin/{branch_name}..HEAD", "--oneline"],
-            cwd=cwd,
-            is_checked_after=False,
-        )
-    if result.returncode != 0:
-        raise ScheduleDeployError(
-            f"Branch '{branch_name}' has no remote tracking branch. Push it first with: git push -u origin {branch_name}"
-        ) from None
-    if result.stdout.strip():
-        raise ScheduleDeployError(
-            f"Branch '{branch_name}' has unpushed commits. Push them first with: git push"
-        ) from None
 
 
 def resolve_current_branch_name(cwd: Path | None = None) -> str:
@@ -82,3 +65,26 @@ def get_current_mngr_git_hash() -> str:
     except ScheduleDeployError:
         logger.warning("Could not determine mngr git hash (not in a git repository?)")
         return "unknown"
+
+
+def read_origin_url(cwd: Path) -> str | None:
+    """The URL of the origin remote of the repository at ``cwd``, or None when it has none."""
+    with ConcurrencyGroup(name="git-origin-url") as cg:
+        result = cg.run_process_to_completion(
+            ["git", "remote", "get-url", "origin"],
+            is_checked_after=False,
+            cwd=cwd,
+        )
+    if result.returncode != 0:
+        return None
+    return result.stdout.strip()
+
+
+@pure
+def is_github_remote_url(remote_url: str) -> bool:
+    return _GITHUB_REMOTE_URL_PATTERN.match(remote_url) is not None
+
+
+@pure
+def strip_url_credentials(remote_url: str) -> str:
+    return _URL_CREDENTIALS_PATTERN.sub("", remote_url)

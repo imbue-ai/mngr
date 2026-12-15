@@ -51,9 +51,8 @@ mngr schedule add [OPTIONS] [POSITIONAL_NAME]
 
 | Name | Type | Description | Default |
 | ---- | ---- | ----------- | ------- |
-| `--mngr-install-mode` | choice (`auto` &#x7C; `package` &#x7C; `editable` &#x7C; `skip`) | How to make mngr available in the deployed image: 'auto' detects based on current install, 'package' installs from PyPI, 'editable' packages local source, 'skip' assumes mngr is already in the base image. | `auto` |
+| `--mngr-install-mode` | choice (`auto` &#x7C; `package` &#x7C; `editable` &#x7C; `skip`) | How to make mngr available in the deployed image: 'auto' detects based on current install, 'package' installs from PyPI, 'editable' packages local source, 'skip' builds mngr from the project itself, which must be an mngr checkout. | `auto` |
 | `--snapshot` | text | Use an existing snapshot for code packaging instead of the git repo. | None |
-| `--full-copy` | boolean | Copy the entire codebase into the deployed function's storage. Simple but slow for large codebases. | `False` |
 | `--target-dir` | text | Directory inside the container where the target repo will be extracted. | `/code/project` |
 
 ## Deploy Files
@@ -78,8 +77,8 @@ mngr schedule add [OPTIONS] [POSITIONAL_NAME]
 | ---- | ---- | ----------- | ------- |
 | `--enabled`, `--disabled` | boolean | Whether the schedule is enabled. | None |
 | `--verify` | choice (`none` &#x7C; `quick` &#x7C; `full`) | Post-deploy verification: 'none' skips, 'quick' invokes and destroys agent, 'full' lets agent run to completion. | `quick` |
-| `--auto-merge`, `--no-auto-merge` | boolean | Fetch and merge the latest code from the target branch before each scheduled run. Requires GH_TOKEN in the environment (via --pass-env or --env-file). | `True` |
-| `--auto-merge-branch` | text | Branch to fetch and merge at runtime before running the command. Defaults to the current branch when --auto-merge is enabled. | None |
+| `--auto-merge`, `--no-auto-merge` | boolean | Fetch and merge the latest code of a branch from the project's origin before each scheduled run. Needs an origin remote on GitHub and GH_TOKEN in the deployed environment (via --pass-env or --env-file). | `False` |
+| `--auto-merge-branch` | text | Branch that --auto-merge fetches and merges. Defaults to the current branch. | None |
 
 ## Add-specific
 
@@ -224,9 +223,8 @@ mngr schedule update [OPTIONS] [POSITIONAL_NAME]
 
 | Name | Type | Description | Default |
 | ---- | ---- | ----------- | ------- |
-| `--mngr-install-mode` | choice (`auto` &#x7C; `package` &#x7C; `editable` &#x7C; `skip`) | How to make mngr available in the deployed image: 'auto' detects based on current install, 'package' installs from PyPI, 'editable' packages local source, 'skip' assumes mngr is already in the base image. | `auto` |
+| `--mngr-install-mode` | choice (`auto` &#x7C; `package` &#x7C; `editable` &#x7C; `skip`) | How to make mngr available in the deployed image: 'auto' detects based on current install, 'package' installs from PyPI, 'editable' packages local source, 'skip' builds mngr from the project itself, which must be an mngr checkout. | `auto` |
 | `--snapshot` | text | Use an existing snapshot for code packaging instead of the git repo. | None |
-| `--full-copy` | boolean | Copy the entire codebase into the deployed function's storage. Simple but slow for large codebases. | `False` |
 | `--target-dir` | text | Directory inside the container where the target repo will be extracted. | `/code/project` |
 
 ## Deploy Files
@@ -251,8 +249,8 @@ mngr schedule update [OPTIONS] [POSITIONAL_NAME]
 | ---- | ---- | ----------- | ------- |
 | `--enabled`, `--disabled` | boolean | Whether the schedule is enabled. | None |
 | `--verify` | choice (`none` &#x7C; `quick` &#x7C; `full`) | Post-deploy verification: 'none' skips, 'quick' invokes and destroys agent, 'full' lets agent run to completion. | `quick` |
-| `--auto-merge`, `--no-auto-merge` | boolean | Fetch and merge the latest code from the target branch before each scheduled run. Requires GH_TOKEN in the environment (via --pass-env or --env-file). | `True` |
-| `--auto-merge-branch` | text | Branch to fetch and merge at runtime before running the command. Defaults to the current branch when --auto-merge is enabled. | None |
+| `--auto-merge`, `--no-auto-merge` | boolean | Fetch and merge the latest code of a branch from the project's origin before each scheduled run. Needs an origin remote on GitHub and GH_TOKEN in the deployed environment (via --pass-env or --env-file). | `False` |
+| `--auto-merge-branch` | text | Branch that --auto-merge fetches and merges. Defaults to the current branch. | None |
 
 ## Common
 

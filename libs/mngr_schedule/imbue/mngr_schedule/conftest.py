@@ -4,9 +4,9 @@ Uses shared plugin test fixtures from mngr to avoid duplicating common
 fixture code across plugin libraries.
 """
 
-import shutil
 from collections.abc import Callable
 from pathlib import Path
+from typing import Final
 
 import pluggy
 import pytest
@@ -15,12 +15,19 @@ from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
 from imbue.mngr.config.data_types import MngrConfig
 from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.utils.plugin_testing import register_plugin_test_fixtures
-from imbue.mngr.utils.testing import run_git_command
+from imbue.mngr.utils.testing import commit_file
 from imbue.mngr_schedule.data_types import ScheduleTriggerDefinition
 from imbue.mngr_schedule.data_types import ScheduledMngrCommand
-from imbue.mngr_schedule.testing import REPO_ROOT
 
 register_plugin_test_fixtures(globals())
+
+_SCHEDULED_PROJECT_PYPROJECT: Final[str] = """\
+[project]
+name = "scheduled-project"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = []
+"""
 
 
 @pytest.fixture()
@@ -106,19 +113,9 @@ def make_test_trigger() -> Callable[..., ScheduleTriggerDefinition]:
 
 @pytest.fixture()
 def scheduled_project_dir(temp_git_repo: Path) -> Path:
-    """A small git project for `mngr schedule add --provider modal` to package.
+    """A plain git project for `mngr schedule add --provider modal` to package: no origin, no .mngr/.
 
-    Besides its README, it holds what that packaging needs from a project: the checkout's
-    `scripts/make_tar_of_repo.sh`, a github origin, and a committed `.mngr/image_commit_hash`.
+    Its committed pyproject.toml makes any `uv run` in the project leave a .venv and uv.lock behind.
     """
-    run_git_command(temp_git_repo, "remote", "add", "origin", "git@github.com:imbue-ai/example.git")
-    first_commit = run_git_command(temp_git_repo, "rev-parse", "HEAD").stdout.strip()
-    packaging_script = temp_git_repo / "scripts" / "make_tar_of_repo.sh"
-    packaging_script.parent.mkdir()
-    shutil.copy2(REPO_ROOT / "scripts" / "make_tar_of_repo.sh", packaging_script)
-    commit_hash_file = temp_git_repo / ".mngr" / "image_commit_hash"
-    commit_hash_file.parent.mkdir()
-    commit_hash_file.write_text(first_commit)
-    run_git_command(temp_git_repo, "add", ".")
-    run_git_command(temp_git_repo, "commit", "-m", "Add the schedule packaging script and image commit hash")
+    commit_file(temp_git_repo, "pyproject.toml", _SCHEDULED_PROJECT_PYPROJECT, "Add pyproject.toml")
     return temp_git_repo

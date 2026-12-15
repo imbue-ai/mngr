@@ -71,18 +71,25 @@ The function's base image is built from the `mngr` Dockerfile, which already inc
 
 ### 2. Code availability for `create` commands
 
-There are two modes for how the target repo is packaged:
+`mngr schedule add` packages the project it is run from:
 
-1. **incremental** (default): the current HEAD commit hash is resolved and reused across deploys from the same repo, so the project doesn't need to be repackaged and uploaded each time.
-2. **full**: the entire current HEAD state of the repo (or the whole folder, if not a git repo) is packaged and uploaded on each deploy. Pass `--full-copy` to enable.
+- Inside a git repository, it packages the commit at `HEAD` with its git history. Uncommitted changes are left out.
+- Outside git, it packages the whole folder. `mngr create` takes its source from the git repository it runs in, so a scheduled `create` there needs a source named with `--from` in its args.
+
+The project needs no files of its own for this, and no remote. A GitHub origin is packaged as its `https://github.com/<owner>/<repo>` URL, without any credentials in it; any other origin is left out. Each deploy packages `HEAD` again, and reuses the previous package when neither `HEAD` nor the packaged origin has changed.
+
+Without a GitHub origin, the agents a `create` schedule makes get the project label `project`, after the folder the package is extracted into. Pass `--project <name>` in `--args` to set it.
 
 #### Auto-merge at runtime
 
-For a git repo, the scheduled function fetches and merges the latest code from the deployed branch before each run, so the agent always works with up-to-date code.
+With `--auto-merge` (off by default), the scheduled function fetches and merges the latest code of a branch from the project's origin before each run, so the agent works with up-to-date code. The branch is the one checked out when you deploy, or the one given by `--auto-merge-branch <branch>`.
 
-This requires `GH_TOKEN` to be available in the deployed environment (via `--pass-env` or `--env-file`).
+Auto-merge needs:
 
-Use `--no-auto-merge` to disable this behavior, or `--auto-merge-branch <branch>` to merge from a specific branch (defaults to the current branch at deploy time).
+- An origin remote on GitHub.
+- `GH_TOKEN` in the deployed environment (via `--pass-env` or `--env-file`).
+
+`mngr schedule add --auto-merge` checks both before it packages anything. Auto-merge is for the Modal provider only; the local provider rejects `--auto-merge`.
 
 ### 3. Ensuring environment variable and file availability for remote execution
 

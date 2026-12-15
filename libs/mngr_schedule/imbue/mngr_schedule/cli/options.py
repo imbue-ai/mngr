@@ -16,7 +16,6 @@ class ScheduleUpdateCliOptions(CommonCliOptions):
     auto_merge_branch: str | None
     verify: str
     snapshot_id: str | None
-    full_copy: bool
     mngr_install_mode: str
     target_dir: str
     include_user_settings: bool | None

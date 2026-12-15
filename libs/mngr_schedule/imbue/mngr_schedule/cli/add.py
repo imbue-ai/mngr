@@ -29,14 +29,13 @@ from imbue.mngr_schedule.data_types import ScheduleTriggerDefinition
 from imbue.mngr_schedule.data_types import ScheduledMngrCommand
 from imbue.mngr_schedule.data_types import VerifyMode
 from imbue.mngr_schedule.errors import ScheduleDeployError
+from imbue.mngr_schedule.git import is_github_remote_url
+from imbue.mngr_schedule.git import read_origin_url
 from imbue.mngr_schedule.git import resolve_current_branch_name
+from imbue.mngr_schedule.git import strip_url_credentials
 from imbue.mngr_schedule.implementations.local.deploy import deploy_local_schedule
 from imbue.mngr_schedule.implementations.modal.deploy import deploy_schedule
 from imbue.mngr_schedule.implementations.modal.deploy import parse_upload_spec
-
-# =============================================================================
-# Auto-fix and safety check logic
-# =============================================================================
 
 
 @pure
@@ -169,11 +168,6 @@ def check_safe_create_command(args: str) -> str | None:
     )
 
 
-# =============================================================================
-# CLI command
-# =============================================================================
-
-
 @schedule.command(name="add")
 @add_trigger_options
 @optgroup.group("Add-specific")
@@ -243,6 +237,8 @@ def schedule_add(ctx: click.Context, **kwargs: Any) -> None:
     if opts.snapshot_id is not None:
         raise NotImplementedError("--snapshot is not yet implemented for schedule add")
 
+    auto_merge_branch = _resolve_auto_merge_branch(opts)
+
     # A schedule deploys into the provider's environment, which on Modal exists only
     # once a host has been created there; create it first, the way `mngr create` does.
     try:
@@ -281,18 +277,52 @@ def schedule_add(ctx: click.Context, **kwargs: Any) -> None:
     )
 
     if isinstance(provider, LocalProviderInstance):
-        if opts.full_copy:
-            logger.warning("--full-copy has no effect for the local provider (code is run from the current directory)")
         if opts.timezone is not None:
             raise click.UsageError(
                 "--timezone is only supported for the modal provider; the local provider runs "
                 "via the system crontab, which uses the machine's own local time."
             )
+        if opts.auto_merge:
+            raise click.UsageError(
+                "--auto-merge is only supported for the modal provider; the local provider runs "
+                "the command in the directory the schedule was added from."
+            )
         _deploy_local(trigger, mngr_ctx, opts)
     elif isinstance(provider, ModalProviderInstance):
-        _deploy_modal(trigger, mngr_ctx, opts, provider)
+        _deploy_modal(trigger, mngr_ctx, opts, provider, auto_merge_branch)
     else:
         assert_never(provider)
+
+
+def _resolve_auto_merge_branch(opts: ScheduleAddCliOptions) -> str | None:
+    """The branch to merge from the project's GitHub origin before each run, or None without --auto-merge."""
+    if not opts.auto_merge:
+        if opts.auto_merge_branch is not None:
+            raise click.UsageError("--auto-merge-branch only applies with --auto-merge.")
+        return None
+
+    origin_url = read_origin_url(Path.cwd())
+    if origin_url is None:
+        raise click.ClickException(
+            "--auto-merge fetches from the project's origin remote on GitHub, but the project has no origin remote."
+        )
+    if not is_github_remote_url(origin_url):
+        raise click.ClickException(
+            "--auto-merge fetches from the project's origin remote on GitHub, "
+            f"but origin is {strip_url_credentials(origin_url)}."
+        )
+
+    if opts.auto_merge_branch is not None:
+        auto_merge_branch = opts.auto_merge_branch
+    else:
+        try:
+            auto_merge_branch = resolve_current_branch_name()
+        except ScheduleDeployError as e:
+            raise click.ClickException(
+                f"--auto-merge requires a git branch, but could not resolve one: {e}. "
+                "Pass --auto-merge-branch to specify one."
+            ) from e
+    return auto_merge_branch
 
 
 def _deploy_local(
@@ -321,6 +351,7 @@ def _deploy_modal(
     mngr_ctx: MngrContext,
     opts: ScheduleAddCliOptions,
     provider: ModalProviderInstance,
+    auto_merge_branch: str | None,
 ) -> None:
     """Deploy a schedule to a Modal provider."""
     # Resolve verification mode from CLI option.
@@ -345,19 +376,7 @@ def _deploy_modal(
         except ValueError as e:
             raise click.UsageError(str(e)) from e
 
-    # Resolve auto-merge branch: default to current branch if --auto-merge is on
-    auto_merge_branch: str | None = None
-    if opts.auto_merge:
-        if opts.auto_merge_branch is not None:
-            auto_merge_branch = opts.auto_merge_branch
-        else:
-            try:
-                auto_merge_branch = resolve_current_branch_name()
-            except ScheduleDeployError as e:
-                raise click.ClickException(
-                    f"--auto-merge requires a git branch, but could not resolve one: {e}. "
-                    "Use --no-auto-merge or --auto-merge-branch to specify explicitly."
-                ) from e
+    if auto_merge_branch is not None:
         logger.info("Auto-merge enabled for branch '{}'", auto_merge_branch)
 
     try:
@@ -375,7 +394,6 @@ def _deploy_modal(
             mngr_install_mode=MngrInstallMode(opts.mngr_install_mode.upper()),
             target_repo_path=opts.target_dir,
             auto_merge_branch=auto_merge_branch,
-            is_full_copy=opts.full_copy,
             requested_timezone=opts.timezone,
         )
     except ScheduleDeployError as e:

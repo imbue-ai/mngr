@@ -9,7 +9,7 @@ End-to-end flow:
 4. Verify the echo output is returned (proves end-to-end execution)
 5. Remove the trigger via schedule remove
 6. Verify the trigger is gone from the list
-7. Verify the deploy logged each phase's time and step 2 listed the trigger's record
+7. Verify the deploy logged each phase's time, left the project untouched, and step 2 listed the trigger's record
 """
 
 import json
@@ -26,6 +26,7 @@ from imbue.mngr_schedule.testing import TEST_TRIGGER_SCHEDULE_CRON
 from imbue.mngr_schedule.testing import build_disable_plugin_args
 from imbue.mngr_schedule.testing import build_subprocess_env
 from imbue.mngr_schedule.testing import deploy_test_trigger
+from imbue.mngr_schedule.testing import find_project_changes
 from imbue.mngr_schedule.testing import remove_test_trigger
 from imbue.mngr_schedule.testing import run_command
 
@@ -168,6 +169,7 @@ def test_schedule_run_and_remove_modal_trigger(scheduled_project_dir: Path) -> N
             pattern for pattern in phase_timing_patterns if re.search(pattern, add_result.stderr) is None
         ]
         assert missing_patterns == [], f"Phase timing lines missing: {missing_patterns}\nstderr: {add_result.stderr}"
+        assert find_project_changes(scheduled_project_dir) == []
 
         assert list_result.returncode == 0, (
             f"schedule list failed\nstdout: {list_result.stdout}\nstderr: {list_result.stderr}"

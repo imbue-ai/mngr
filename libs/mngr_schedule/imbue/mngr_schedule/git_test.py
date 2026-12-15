@@ -5,11 +5,16 @@ from pathlib import Path
 
 import pytest
 
+from imbue.mngr.utils.testing import NON_GITHUB_ORIGIN_URLS
+from imbue.mngr.utils.testing import ORIGIN_URL_CREDENTIAL
+from imbue.mngr.utils.testing import PACKAGED_URL_BY_GITHUB_ORIGIN_URL
 from imbue.mngr_schedule.errors import ScheduleDeployError
-from imbue.mngr_schedule.git import ensure_current_branch_is_pushed
 from imbue.mngr_schedule.git import get_current_mngr_git_hash
+from imbue.mngr_schedule.git import is_github_remote_url
+from imbue.mngr_schedule.git import read_origin_url
 from imbue.mngr_schedule.git import resolve_current_branch_name
 from imbue.mngr_schedule.git import resolve_git_ref
+from imbue.mngr_schedule.git import strip_url_credentials
 
 
 def _init_git_repo(path: Path) -> None:
@@ -26,29 +31,6 @@ def _init_git_repo(path: Path) -> None:
     subprocess.run(["git", "-C", str(path), "commit", "-m", "init"], check=True, capture_output=True)
 
 
-def _init_repo_with_remote(tmp_path: Path) -> tuple[Path, Path]:
-    """Create a git repo with a bare remote and push to it.
-
-    Returns (repo_path, remote_path).
-    """
-    remote_path = tmp_path / "remote.git"
-    subprocess.run(["git", "init", "--bare", str(remote_path)], check=True, capture_output=True)
-
-    repo_path = tmp_path / "repo"
-    _init_git_repo(repo_path)
-    subprocess.run(
-        ["git", "-C", str(repo_path), "remote", "add", "origin", str(remote_path)],
-        check=True,
-        capture_output=True,
-    )
-    subprocess.run(
-        ["git", "-C", str(repo_path), "push", "-u", "origin", "master"],
-        check=True,
-        capture_output=True,
-    )
-    return repo_path, remote_path
-
-
 def test_resolve_git_ref_resolves_head(tmp_path: Path) -> None:
     """resolve_git_ref should resolve HEAD to a full SHA."""
     _init_git_repo(tmp_path)
@@ -62,52 +44,6 @@ def test_resolve_git_ref_raises_for_invalid_ref(tmp_path: Path) -> None:
     _init_git_repo(tmp_path)
     with pytest.raises(ScheduleDeployError, match="Could not resolve git ref"):
         resolve_git_ref("nonexistent-ref-xyz", cwd=tmp_path)
-
-
-def test_ensure_branch_is_pushed_succeeds_when_pushed(tmp_path: Path) -> None:
-    """ensure_current_branch_is_pushed should succeed when the branch is up to date."""
-    repo_path, _ = _init_repo_with_remote(tmp_path)
-    ensure_current_branch_is_pushed(cwd=repo_path)
-
-
-def test_ensure_branch_is_pushed_fails_when_ahead(tmp_path: Path) -> None:
-    """ensure_current_branch_is_pushed should raise when there are unpushed commits."""
-    repo_path, _ = _init_repo_with_remote(tmp_path)
-
-    # Make a new commit without pushing
-    (repo_path / "new_file.txt").write_text("new content")
-    subprocess.run(["git", "-C", str(repo_path), "add", "."], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(repo_path), "commit", "-m", "unpushed"], check=True, capture_output=True)
-
-    with pytest.raises(ScheduleDeployError, match="unpushed commit"):
-        ensure_current_branch_is_pushed(cwd=repo_path)
-
-
-def test_ensure_branch_is_pushed_fails_without_upstream(tmp_path: Path) -> None:
-    """ensure_current_branch_is_pushed should raise when there is no upstream tracking branch."""
-    repo_path = tmp_path / "repo"
-    _init_git_repo(repo_path)
-
-    with pytest.raises(ScheduleDeployError, match="no remote tracking branch"):
-        ensure_current_branch_is_pushed(cwd=repo_path)
-
-
-def test_ensure_branch_is_pushed_fails_on_detached_head(tmp_path: Path) -> None:
-    """ensure_current_branch_is_pushed should raise on a detached HEAD."""
-    repo_path = tmp_path / "repo"
-    _init_git_repo(repo_path)
-
-    # Detach HEAD
-    head_sha = subprocess.run(
-        ["git", "-C", str(repo_path), "rev-parse", "HEAD"],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
-    subprocess.run(["git", "-C", str(repo_path), "checkout", head_sha], check=True, capture_output=True)
-
-    with pytest.raises(ScheduleDeployError, match="detached HEAD"):
-        ensure_current_branch_is_pushed(cwd=repo_path)
 
 
 def test_resolve_current_branch_name_succeeds(tmp_path: Path) -> None:
@@ -153,3 +89,40 @@ def test_get_current_mngr_git_hash_returns_unknown_outside_repo(
     monkeypatch.chdir(tmp_path)
     result = get_current_mngr_git_hash()
     assert result == "unknown"
+
+
+def test_read_origin_url_returns_the_origin_remote_url(tmp_path: Path) -> None:
+    _init_git_repo(tmp_path)
+    subprocess.run(
+        ["git", "-C", str(tmp_path), "remote", "add", "origin", "git@gitlab.com:someone/proj.git"],
+        check=True,
+        capture_output=True,
+    )
+
+    assert read_origin_url(tmp_path) == "git@gitlab.com:someone/proj.git"
+
+
+def test_read_origin_url_returns_none_without_an_origin(tmp_path: Path) -> None:
+    _init_git_repo(tmp_path)
+
+    assert read_origin_url(tmp_path) is None
+
+
+@pytest.mark.parametrize("origin_url", PACKAGED_URL_BY_GITHUB_ORIGIN_URL)
+def test_is_github_remote_url_accepts_every_origin_packaging_keeps(origin_url: str) -> None:
+    assert is_github_remote_url(origin_url)
+
+
+@pytest.mark.parametrize("origin_url", NON_GITHUB_ORIGIN_URLS)
+def test_is_github_remote_url_rejects_every_origin_packaging_drops(origin_url: str) -> None:
+    assert not is_github_remote_url(origin_url)
+
+
+def test_strip_url_credentials_removes_the_user_and_password_of_a_url() -> None:
+    assert strip_url_credentials(f"https://oauth2:{ORIGIN_URL_CREDENTIAL}@gitlab.com/someone/proj.git") == (
+        "https://gitlab.com/someone/proj.git"
+    )
+
+
+def test_strip_url_credentials_keeps_an_scp_style_url() -> None:
+    assert strip_url_credentials("git@gitlab.com:someone/proj.git") == "git@gitlab.com:someone/proj.git"

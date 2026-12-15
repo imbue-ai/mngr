@@ -1,4 +1,4 @@
-"""Typed reads of the JSON that the Modal CLI's list commands print.
+"""Running the Modal CLI, and typed reads of the JSON that its list commands print.
 
 `modal app list --json` and `modal volume list --json` emit snake_case keys.
 Read as plain dicts, a key that is not there yields a default instead of an
@@ -11,6 +11,7 @@ one already treats it as; only a well-formed payload of the wrong shape lands
 here.
 """
 
+import sys
 from typing import Final
 
 from pydantic import ConfigDict
@@ -39,6 +40,12 @@ class ModalVolumeListing(FrozenModel):
     model_config = ConfigDict(extra="ignore")
 
     name: str = Field(description="The volume's name, unique within its Modal environment")
+
+
+def modal_cli_command(*args: str) -> list[str]:
+    """The command that runs the Modal CLI installed alongside mngr, e.g. `[sys.executable, "-P", "-m", "modal"]`."""
+    # -P keeps the working directory's modules (e.g. a project's token.py) from shadowing the ones Modal imports.
+    return [sys.executable, "-P", "-m", "modal", *args]
 
 
 _APP_LISTINGS_ADAPTER: Final[TypeAdapter[tuple[ModalAppListing, ...]]] = TypeAdapter(tuple[ModalAppListing, ...])

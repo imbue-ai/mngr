@@ -5,10 +5,6 @@ from click_option_group import optgroup
 
 from imbue.mngr.cli.default_command_group import DefaultCommandGroup
 
-# =============================================================================
-# Shared option decorator
-# =============================================================================
-
 
 def add_trigger_options(command: Any) -> Any:
     """Add trigger definition options shared by add and update commands.
@@ -27,16 +23,15 @@ def add_trigger_options(command: Any) -> Any:
         "--auto-merge-branch",
         "auto_merge_branch",
         default=None,
-        help="Branch to fetch and merge at runtime before running the command. "
-        "Defaults to the current branch when --auto-merge is enabled.",
+        help="Branch that --auto-merge fetches and merges. Defaults to the current branch.",
     )(command)
     command = optgroup.option(
         "--auto-merge/--no-auto-merge",
         "auto_merge",
-        default=True,
+        default=False,
         show_default=True,
-        help="Fetch and merge the latest code from the target branch before each scheduled run. "
-        "Requires GH_TOKEN in the environment (via --pass-env or --env-file).",
+        help="Fetch and merge the latest code of a branch from the project's origin before each scheduled run. "
+        "Needs an origin remote on GitHub and GH_TOKEN in the deployed environment (via --pass-env or --env-file).",
     )(command)
     command = optgroup.option(
         "--verify",
@@ -106,13 +101,6 @@ def add_trigger_options(command: Any) -> Any:
         help="Directory inside the container where the target repo will be extracted.",
     )(command)
     command = optgroup.option(
-        "--full-copy",
-        "full_copy",
-        is_flag=True,
-        default=False,
-        help="Copy the entire codebase into the deployed function's storage. Simple but slow for large codebases.",
-    )(command)
-    command = optgroup.option(
         "--snapshot",
         "snapshot_id",
         default=None,
@@ -128,7 +116,7 @@ def add_trigger_options(command: Any) -> Any:
         "'auto' detects based on current install, "
         "'package' installs from PyPI, "
         "'editable' packages local source, "
-        "'skip' assumes mngr is already in the base image.",
+        "'skip' builds mngr from the project itself, which must be an mngr checkout.",
     )(command)
     command = optgroup.group("Code Packaging")(command)
 
@@ -183,11 +171,6 @@ def resolve_positional_name(ctx: click.Context) -> None:
         raise click.UsageError("Cannot specify both a positional NAME and --name.")
     if positional:
         ctx.params["name"] = positional
-
-
-# =============================================================================
-# CLI Group
-# =============================================================================
 
 
 class _ScheduleGroup(DefaultCommandGroup):

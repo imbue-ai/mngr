@@ -24,6 +24,7 @@ from loguru import logger
 
 from imbue.imbue_common.pure import pure
 from imbue.mngr.utils.testing import generate_test_environment_name
+from imbue.mngr.utils.testing import run_git_command
 from imbue.mngr_modal.modal_cli import parse_modal_app_listings
 
 # Read the real home directory at import time, BEFORE any autouse fixture
@@ -50,6 +51,9 @@ REMOVE_TEST_TRIGGER_TIMEOUT_SECONDS: Final[int] = 60
 TEST_TRIGGER_SCHEDULE_CRON: Final[str] = "0 3 * * *"
 
 _KILLED_PROCESS_EXIT_WAIT_SECONDS: Final[float] = 10.0
+
+# Paths a deploy must not create in the project it packages.
+_DEPLOY_LEFTOVER_PATHS: Final[tuple[str, ...]] = (".venv", "uv.lock", ".mngr")
 
 
 @pure
@@ -99,6 +103,12 @@ def run_command(
             if process.returncode is None:
                 _kill_process_tree(process.pid)
     return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+
+def find_project_changes(project_dir: Path) -> list[str]:
+    """The project's `git status --porcelain` lines, then each of _DEPLOY_LEFTOVER_PATHS that exists in it."""
+    status_lines = run_git_command(project_dir, "status", "--porcelain").stdout.splitlines()
+    return [*status_lines, *(path for path in _DEPLOY_LEFTOVER_PATHS if (project_dir / path).exists())]
 
 
 def _get_all_plugin_names() -> frozenset[str]:
@@ -317,8 +327,6 @@ def deploy_test_trigger(
             TEST_TRIGGER_SCHEDULE_CRON,
             "--provider",
             provider,
-            "--no-auto-merge",
-            "--full-copy",
             "--exclude-user-settings",
             "--exclude-project-settings",
             "--verify",

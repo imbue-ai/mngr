@@ -14,6 +14,7 @@ with @pytest.mark.acceptance and are skipped by default. To run them:
     pytest -m acceptance --timeout=300 -k idle_shutdown
 """
 
+import importlib.resources
 import json
 import os
 import subprocess
@@ -21,6 +22,7 @@ from pathlib import Path
 
 import pytest
 
+from imbue.mngr import resources as mngr_resources
 from imbue.mngr.primitives import HostState
 from imbue.mngr.utils.polling import wait_for
 from imbue.mngr.utils.testing import ModalSubprocessTestEnv
@@ -140,8 +142,9 @@ def test_idle_shutdown_creates_both_initial_and_idle_snapshots(
     result = subprocess.run(
         [
             "bash",
-            "-c",
-            f"./scripts/make_tar_of_repo.sh {commit_hash} {temp_dir_with_tar}",
+            str(importlib.resources.files(mngr_resources) / "make_tar_of_repo.sh"),
+            commit_hash,
+            temp_dir_with_tar,
         ],
         capture_output=True,
         text=True,

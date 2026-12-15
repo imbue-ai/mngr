@@ -31,6 +31,7 @@ from pydantic import ValidationError
 
 import imbue.mngr.resources as mngr_resources
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
+from imbue.concurrency_group.errors import ProcessError
 from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.logging import info_span
 from imbue.imbue_common.logging import log_span
@@ -39,23 +40,23 @@ from imbue.imbue_common.pure import pure
 from imbue.mngr.cli.output_helpers import format_size
 from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.errors import MngrError
-from imbue.mngr.errors import UserInputError
 from imbue.mngr.primitives import LogLevel
 from imbue.mngr.providers.deploy_utils import MngrInstallMode
 from imbue.mngr.providers.deploy_utils import collect_deploy_files
 from imbue.mngr.providers.deploy_utils import detect_mngr_install_mode as _shared_detect_mngr_install_mode
 from imbue.mngr.providers.deploy_utils import resolve_mngr_install_mode as _shared_resolve_mngr_install_mode
+from imbue.mngr.utils.git_utils import find_git_worktree_root
 from imbue.mngr_modal.instance import DockerfileLayerPlan
 from imbue.mngr_modal.instance import ModalProviderInstance
 from imbue.mngr_modal.instance import plan_dockerfile_layers
+from imbue.mngr_modal.modal_cli import ModalAppListing
+from imbue.mngr_modal.modal_cli import modal_cli_command
 from imbue.mngr_modal.modal_cli import parse_modal_app_listings
 from imbue.mngr_schedule.data_types import ModalScheduleCreationRecord
 from imbue.mngr_schedule.data_types import ScheduleTriggerDefinition
 from imbue.mngr_schedule.data_types import VerifyMode
 from imbue.mngr_schedule.errors import ScheduleDeployError
 from imbue.mngr_schedule.errors import UploadSpecError
-from imbue.mngr_schedule.git import ensure_current_branch_is_pushed
-from imbue.mngr_schedule.git import get_current_mngr_git_hash
 from imbue.mngr_schedule.git import resolve_git_ref
 from imbue.mngr_schedule.implementations.modal.verification import verify_schedule_deployment
 
@@ -71,6 +72,9 @@ _MODAL_DEPLOY_TIMEOUT_SECONDS: Final[float] = 600.0
 
 # Format of the deploy's UTC start time that keys the mngr image's base layer
 _BASE_LAYER_REFRESH_KEY_FORMAT: Final[str] = "%Y-%m"
+
+# `modal app list`'s state for an app that is deployed and not stopped.
+_MODAL_DEPLOYED_APP_STATE: Final[str] = "deployed"
 
 # The line Modal's builder prints as it starts an image, e.g. `Building image im-AlttgJCUbktMhnXecOxLBC`.
 _MODAL_IMAGE_BUILD_START_PATTERN: Final[re.Pattern[str]] = re.compile(r"Building image (im-\w+)")
@@ -192,56 +196,36 @@ def resolve_cron_timezone(requested_timezone: str | None) -> str:
     return requested_timezone
 
 
-def get_repo_root() -> Path:
-    """Find the git repository root directory.
+def find_repo_root(cwd: Path) -> Path | None:
+    """The root of the git repository containing ``cwd``, or None when ``cwd`` is not in one.
 
-    Raises ScheduleDeployError if not inside a git repository.
+    Raises ScheduleDeployError when git cannot read a repository that is there.
     """
-    repo_root, error = _try_get_repo_root_with_error()
-    if repo_root is None:
-        base_message = "Could not find git repository root. Must be run from within a git repository."
-        # `error` is guaranteed to be a str when `repo_root` is None -- see
-        # _try_get_repo_root_with_error's contract. An empty string just
-        # means git ran but produced no stderr, which still warrants its
-        # own distinct message for triage.
-        if error:
-            raise ScheduleDeployError(f"{base_message} git stderr: {error}")
-        raise ScheduleDeployError(f"{base_message} git ran but produced no stderr.")
-    return repo_root
-
-
-def try_get_repo_root() -> Path | None:
-    """Try to find the git repository root directory.
-
-    Returns the repo root Path if inside a git repo, or None if not.
-    """
-    return _try_get_repo_root_with_error()[0]
-
-
-def _try_get_repo_root_with_error() -> tuple[Path | None, str | None]:
-    """Internal: like try_get_repo_root but also returns git stderr on failure.
-
-    On success returns ``(repo_root, None)``; on failure returns
-    ``(None, result.stderr.strip())`` where the stderr string may be empty.
-    The second tuple element is therefore always a ``str`` whenever the
-    first is ``None`` -- callers that see ``repo_root is None`` can treat
-    ``error`` as a plain (possibly empty) stderr string.
-    """
+    repo_root: Path | None = None
+    git_error: ProcessError | None = None
     with ConcurrencyGroup(name="git-toplevel") as cg:
-        result = cg.run_process_to_completion(
-            ["git", "rev-parse", "--show-toplevel"],
-            is_checked_after=False,
+        try:
+            repo_root = find_git_worktree_root(cwd, cg)
+        except ProcessError as e:
+            git_error = e
+    if git_error is not None:
+        raise ScheduleDeployError(
+            f"Could not read the git repository at {cwd}: {git_error.stderr.strip()}"
+        ) from git_error
+    if repo_root is None:
+        unread_git_entry = next(
+            (directory / ".git" for directory in (cwd, *cwd.parents) if os.path.lexists(directory / ".git")), None
         )
-    if result.returncode != 0:
-        return None, result.stderr.strip()
-    return Path(result.stdout.strip()), None
+        if unread_git_entry is not None:
+            raise ScheduleDeployError(f"Found {unread_git_entry}, but git does not read {cwd} as a repository.")
+    return repo_root
 
 
 def _ensure_modal_environment(environment_name: str) -> None:
     """Ensure a Modal environment exists, creating it if necessary."""
     with ConcurrencyGroup(name="modal-env-create") as cg:
         result = cg.run_process_to_completion(
-            ["uv", "run", "modal", "environment", "create", environment_name],
+            modal_cli_command("environment", "create", environment_name),
             is_checked_after=False,
         )
     # Exit code 0 = created. Non-zero with "same name" = already exists (OK).
@@ -252,15 +236,11 @@ def _ensure_modal_environment(environment_name: str) -> None:
 
 
 def package_repo_at_commit(commit_hash: str, dest_dir: Path, repo_root: Path) -> None:
-    """Package the repo at a specific commit into a tarball using make_tar_of_repo.sh.
+    """Package the repo at a commit, with its git history, as <dest_dir>/current.tar.gz.
 
-    The script creates <dest_dir>/current.tar.gz containing the repo at the specified commit.
     Raises ScheduleDeployError if packaging fails.
     """
-    script_path = repo_root / "scripts" / "make_tar_of_repo.sh"
-    if not script_path.exists():
-        raise ScheduleDeployError(f"Packaging script not found at {script_path}") from None
-
+    script_path = Path(str(importlib.resources.files(mngr_resources) / "make_tar_of_repo.sh"))
     dest_dir.mkdir(parents=True, exist_ok=True)
 
     with ConcurrencyGroup(name="package-repo") as cg:
@@ -301,26 +281,46 @@ def export_repo_tree_at_commit(commit_hash: str, dest_dir: Path, repo_root: Path
 
 
 def package_directory_as_tarball(source_dir: Path, dest_dir: Path) -> None:
-    """Package a directory into a tarball at dest_dir/current.tar.gz.
-
-    Unlike package_repo_at_commit(), this does not use git and simply
-    creates a tarball of the entire directory contents. Used for --full-copy
-    mode where we want to capture the current working tree state without
-    relying on git.
+    """Package a whole directory, without using git, as dest_dir/current.tar.gz.
 
     Raises ScheduleDeployError if packaging fails.
     """
     dest_dir.mkdir(parents=True, exist_ok=True)
+    for checkpoint in dest_dir.glob("*.checkpoint"):
+        checkpoint.unlink()
 
     with ConcurrencyGroup(name="package-directory") as cg:
         result = cg.run_process_to_completion(
-            ["tar", "-czf", str(dest_dir / "current.tar.gz"), "-C", str(source_dir), "."],
+            ["tar", "--no-xattrs", "-czf", str(dest_dir / "current.tar.gz"), "-C", str(source_dir), "."],
             is_checked_after=False,
+            env={**os.environ, "COPYFILE_DISABLE": "1"},
         )
     if result.returncode != 0:
         raise ScheduleDeployError(
             f"Failed to package directory {source_dir}: {(result.stdout + result.stderr).strip()}"
         ) from None
+
+
+def package_project(project_dir: Path, dest_dir: Path) -> str | None:
+    """Package the project as dest_dir/current.tar.gz and return the commit packaged.
+
+    A git project is packaged at HEAD with its git history. A directory outside git is packaged
+    whole, and None is returned.
+    """
+    if find_repo_root(project_dir) is None:
+        with info_span("Packaging project directory {}", project_dir):
+            package_directory_as_tarball(project_dir, dest_dir)
+        return None
+    try:
+        head_commit = resolve_git_ref("HEAD", cwd=project_dir)
+    except ScheduleDeployError as e:
+        raise ScheduleDeployError(
+            f"Cannot package the project at {project_dir}: HEAD is not a commit. "
+            "A new repository needs an initial commit first."
+        ) from e
+    with info_span("Packaging project at HEAD {}", head_commit):
+        package_repo_at_commit(head_commit, dest_dir, project_dir)
+    return head_commit
 
 
 def unpack_current_tarball_in_place(dest_dir: Path) -> None:
@@ -663,6 +663,17 @@ def _format_env_line(key: str, value: str) -> str:
     return f'{key}="{escaped}"'
 
 
+def _ensure_staged_env_has_gh_token(staging_dir: Path) -> None:
+    """Raise ScheduleDeployError unless the env staged for the deployed function sets GH_TOKEN."""
+    secrets_env_path = staging_dir / "secrets" / "env.json"
+    if secrets_env_path.exists() and "GH_TOKEN" in json.loads(secrets_env_path.read_text()):
+        return
+    raise ScheduleDeployError(
+        "Auto-merge is enabled but no GH_TOKEN was found in the deployed "
+        "environment. Pass it via --pass-env GH_TOKEN or include it in an --env-file."
+    )
+
+
 def _stage_consolidated_env(
     secrets_dir: Path,
     mngr_ctx: MngrContext,
@@ -808,6 +819,15 @@ def invoke_modal_trigger_function(record: ModalScheduleCreationRecord) -> str:
     return output
 
 
+@pure
+def _find_deployed_modal_app_id(apps: Sequence[ModalAppListing], app_name: str) -> str | None:
+    """The id of the deployed app named ``app_name``, skipping the stopped apps `modal run` leaves under that name."""
+    return next(
+        (app.app_id for app in apps if app.description == app_name and app.state == _MODAL_DEPLOYED_APP_STATE),
+        None,
+    )
+
+
 def remove_modal_schedule(
     provider: ModalProviderInstance,
     trigger_name: str,
@@ -823,10 +843,10 @@ def remove_modal_schedule(
     environment_name = provider.environment_name
 
     # 1. Stop the Modal app
-    # First find the app ID by listing apps and matching the description
+    # First find the deployed app's ID by listing apps
     with ConcurrencyGroup(name=f"modal-app-list-{trigger_name}") as cg:
         list_result = cg.run_process_to_completion(
-            ["uv", "run", "modal", "app", "list", "--json", "--env", environment_name],
+            modal_cli_command("app", "list", "--json", "--env", environment_name),
             is_checked_after=False,
             timeout=30.0,
         )
@@ -838,7 +858,7 @@ def remove_modal_schedule(
         # failed" or "no apps" (see the reverted commits 51151b405 and
         # 4212dadde for why that branching is not obviously correct).
         apps = parse_modal_app_listings(json.loads(list_result.stdout))
-        app_id = next((app.app_id for app in apps if app.description == app_name), None)
+        app_id = _find_deployed_modal_app_id(apps, app_name)
 
         if app_id is not None:
             with ConcurrencyGroup(name=f"modal-app-stop-{trigger_name}") as cg:
@@ -846,7 +866,7 @@ def remove_modal_schedule(
                     # --yes: newer Modal CLIs prompt to confirm `app stop` and
                     # abort with "no interactive terminal detected" when run
                     # non-interactively (e.g. from a deploy script).
-                    ["uv", "run", "modal", "app", "stop", app_id, "--env", environment_name, "--yes"],
+                    modal_cli_command("app", "stop", app_id, "--env", environment_name, "--yes"),
                     is_checked_after=False,
                     timeout=30.0,
                 )
@@ -855,7 +875,7 @@ def remove_modal_schedule(
             else:
                 logger.warning("Failed to stop Modal app '{}': {}", app_name, stop_result.stderr)
         else:
-            logger.warning("Modal app '{}' not found in environment '{}'", app_name, environment_name)
+            logger.warning("No deployed Modal app '{}' in environment '{}'", app_name, environment_name)
     else:
         logger.warning("Failed to list Modal apps: {}", list_result.stderr)
 
@@ -915,27 +935,6 @@ def _build_full_commandline(sys_argv: list[str]) -> str:
     return shlex.join(sys_argv)
 
 
-def resolve_commit_hash_for_deploy(commit_hash_file: Path, repo_root: Path) -> str:
-    if commit_hash_file.exists():
-        cached_hash = commit_hash_file.read_text().strip()
-        if cached_hash:
-            logger.info("Using cached commit hash: {}", cached_hash)
-            return cached_hash
-
-    # Resolve HEAD to full SHA
-    commit_hash = resolve_git_ref("HEAD", cwd=repo_root)
-
-    # Verify the branch is pushed before caching
-    ensure_current_branch_is_pushed(cwd=repo_root)
-
-    # Cache for future builds
-    commit_hash_file.write_text(commit_hash)
-
-    raise UserInputError(
-        "No cached commit was found, so created one. See output of git diff, add the file, commit, and try again"
-    )
-
-
 def deploy_schedule(
     trigger: ScheduleTriggerDefinition,
     mngr_ctx: MngrContext,
@@ -950,7 +949,6 @@ def deploy_schedule(
     mngr_install_mode: MngrInstallMode = MngrInstallMode.AUTO,
     target_repo_path: str = _DEFAULT_TARGET_REPO_PATH,
     auto_merge_branch: str | None = None,
-    is_full_copy: bool = False,
     requested_timezone: str | None = None,
 ) -> str:
     """Deploy a scheduled trigger to Modal, optionally verifying it works.
@@ -965,21 +963,13 @@ def deploy_schedule(
        extracted to target_repo_path (default /code/project), with WORKDIR set
        to that location.
 
-    Code packaging modes (controlled by is_full_copy):
-    - Incremental (default): resolves a cached git commit hash and packages
-      the repo at that commit. Requires a git repo with a pushed branch.
-    - Full copy (is_full_copy=True): packages the project at the current HEAD
-      commit (if in a git repo, which excludes gitignored files like venvs)
-      or tarballs the entire directory (if not in a git repo). Skips the
-      incremental caching and branch-push validation.
-
     Full deployment flow:
-    1. Find project root (git root, or cwd for full-copy outside a git repo)
+    1. Find project root (git root, or cwd outside a git repo)
     2. Resolve mngr install mode (auto-detect if needed)
-    3. Package target repo (incremental: via git commit, full-copy: entire directory)
-    4. Prepare the mngr base image's build context (EDITABLE: export the monorepo's files,
+    3. Stage deploy files (collected from plugins via hook) and env vars
+    4. Package the project (a git project at HEAD, otherwise the whole directory)
+    5. Prepare the mngr base image's build context (EDITABLE: export the monorepo's files,
        PACKAGE: modified Dockerfile) and write its image layer plan
-    5. Stage deploy files (collected from plugins via hook) and env vars
     6. Write deploy config as a single JSON file
     7. Run modal deploy cron_runner.py with --env for the correct Modal environment
     8. If verify_mode is not NONE, invoke the function once via modal run to verify
@@ -991,14 +981,7 @@ def deploy_schedule(
     deploy_started_at = time.monotonic()
     deploy_started_at_utc = datetime.now(timezone.utc)
     # FIXME: we really should have a source repo path in the CLI that is passed through into here (not just assuming it is the current directory), eg, these defaults should happen at a higher level
-    # Resolve the project root directory.
-    # In full-copy mode, fall back to cwd if not in a git repo.
-    if is_full_copy:
-        maybe_git_root = try_get_repo_root()
-        repo_root = maybe_git_root or Path.cwd()
-    else:
-        maybe_git_root = get_repo_root()
-        repo_root = maybe_git_root
+    repo_root = find_repo_root(Path.cwd()) or Path.cwd()
 
     app_name = get_modal_app_name(trigger.name)
     cron_timezone = resolve_cron_timezone(requested_timezone)
@@ -1014,34 +997,32 @@ def deploy_schedule(
 
     logger.info("Deploying schedule '{}' (app: {}, env: {})", trigger.name, app_name, modal_env_name)
 
-    # Resolve and package the target repo
+    # Stage deploy files (collected from plugins via hook)
+    staging_dir = deploy_build_path / "staging"
+    staging_started_at = time.monotonic()
+    with log_span("Staging deploy files"):
+        stage_deploy_files(
+            staging_dir,
+            mngr_ctx,
+            repo_root,
+            include_user_settings=include_user_settings,
+            include_project_settings=include_project_settings,
+            pass_env=pass_env,
+            env_files=env_files,
+            uploads=uploads,
+        )
+    logger.info("Staged deploy files in {:.1f}s", time.monotonic() - staging_started_at)
+
+    if auto_merge_branch is not None:
+        _ensure_staged_env_has_gh_token(staging_dir)
+
+    # Package the project
+    # FIXME: we should just complain for now (raise an exception) if the git repo is not completely clean (no uncommitted or untracked changes)
     target_repo_dir: Path | None = deploy_build_path / "target_repo"
     target_packaging_started_at = time.monotonic()
-
-    # FIXME: obviously full copy should be the default, please adjust CLI, docs, and code to account for that
-    if is_full_copy:
-        # Full-copy mode: skip the incremental caching and branch-push validation.
-        # If in a git repo, export at current HEAD (excludes gitignored files like
-        # venvs and node_modules). Otherwise, tar the whole directory.
-        if maybe_git_root is not None:
-            # FIXME: we should just complain for now (raise an exception) if the git repo is not completely clean (no uncommitted or untracked changes)
-            head_hash = resolve_git_ref("HEAD", cwd=repo_root)
-            trigger = trigger.model_copy(update={"git_image_hash": head_hash})
-            logger.info("Full-copy from git repo at HEAD ({})", head_hash)
-            with info_span("Packaging repo at HEAD {} (full copy)", head_hash):
-                package_repo_at_commit(head_hash, target_repo_dir, repo_root)
-        else:
-            logger.info("Full-copy from non-git directory {}", repo_root)
-            with info_span("Packaging project directory (full copy)"):
-                package_directory_as_tarball(repo_root, target_repo_dir)
-    else:
-        # Incremental mode: resolve commit hash and package via git.
-        commit_hash = resolve_commit_hash_for_deploy(repo_root / ".mngr" / "image_commit_hash", repo_root)
-        trigger = trigger.model_copy(update={"git_image_hash": commit_hash})
-        logger.info("Using commit {} for target repo packaging", commit_hash)
-        with info_span("Packaging target repo at commit {}", commit_hash):
-            package_repo_at_commit(commit_hash, target_repo_dir, repo_root)
-
+    packaged_commit = package_project(repo_root, target_repo_dir)
+    if packaged_commit is not None:
+        trigger = trigger.model_copy(update={"git_image_hash": packaged_commit})
     target_tarball = target_repo_dir / "current.tar.gz"
     if not target_tarball.exists():
         raise ScheduleDeployError(
@@ -1065,38 +1046,25 @@ def deploy_schedule(
     # For PACKAGE: use a modified Dockerfile that installs mngr from PyPI (no monorepo needed).
     mngr_dockerfile_path = get_mngr_dockerfile_path(resolved_install_mode)
 
-    # Stage deploy files (collected from plugins via hook)
-    staging_dir = deploy_build_path / "staging"
-    staging_started_at = time.monotonic()
-    with log_span("Staging deploy files"):
-        stage_deploy_files(
-            staging_dir,
-            mngr_ctx,
-            repo_root,
-            include_user_settings=include_user_settings,
-            include_project_settings=include_project_settings,
-            pass_env=pass_env,
-            env_files=env_files,
-            uploads=uploads,
-        )
-    logger.info("Staged deploy files in {:.1f}s", time.monotonic() - staging_started_at)
-
     mngr_build_dir = deploy_build_path / "mngr_build"
     mngr_build_dir.mkdir(parents=True, exist_ok=True)
     build_context_started_at = time.monotonic()
+    mngr_git_hash = "unknown"
 
     match resolved_install_mode:
         case MngrInstallMode.SKIP:
+            mngr_git_hash = packaged_commit or mngr_git_hash
             effective_dockerfile_path = mngr_dockerfile_path
             mngr_build_dir = target_repo_dir
             target_repo_dir = None
             # The shared mngr Dockerfile expects context_dir to be a real source
-            # tree. package_repo_at_commit produced current.tar.gz; unpack here
+            # tree. package_project produced current.tar.gz; unpack here
             # so the consumer side stays uniform with offload + local docker.
             unpack_current_tarball_in_place(mngr_build_dir)
         case MngrInstallMode.EDITABLE:
             mngr_repo_root = _get_mngr_repo_root()
             mngr_head_commit = resolve_git_ref("HEAD", cwd=mngr_repo_root)
+            mngr_git_hash = mngr_head_commit
             with info_span("Exporting mngr monorepo files at commit {}", mngr_head_commit):
                 export_repo_tree_at_commit(mngr_head_commit, mngr_build_dir, mngr_repo_root)
             effective_dockerfile_path = mngr_dockerfile_path
@@ -1119,21 +1087,6 @@ def deploy_schedule(
         time.monotonic() - build_context_started_at,
         _describe_directory_size(mngr_build_dir),
     )
-
-    # Validate that GH_TOKEN will be available at runtime when auto-merge is enabled.
-    # It must be present either in the consolidated env (via --pass-env or --env-file)
-    # or already staged into the secrets directory.
-    if auto_merge_branch is not None:
-        secrets_env_path = staging_dir / "secrets" / "env.json"
-        has_gh_token = False
-        if secrets_env_path.exists():
-            staged_env = json.loads(secrets_env_path.read_text())
-            has_gh_token = "GH_TOKEN" in staged_env
-        if not has_gh_token:
-            raise ScheduleDeployError(
-                "Auto-merge is enabled but no GH_TOKEN was found in the deployed "
-                "environment. Pass it via --pass-env GH_TOKEN or include it in an --env-file."
-            )
 
     # Plan the image layers the cron runner builds
     mngr_image_layers_path = deploy_build_path / "mngr_image_layers.json"
@@ -1163,7 +1116,7 @@ def deploy_schedule(
         env["SCHEDULE_TARGET_REPO_DIR"] = str(target_repo_dir)
 
     cron_runner_path = Path(__file__).parent / "cron_runner.py"
-    cmd = ["uv", "run", "modal", "deploy", "--env", modal_env_name, str(cron_runner_path)]
+    cmd = modal_cli_command("deploy", "--env", modal_env_name, str(cron_runner_path))
 
     with info_span("Deploying to Modal as app '{}' in env '{}'", app_name, modal_env_name):
         _run_modal_deploy(cmd, env, trigger.name, _MODAL_DEPLOY_TIMEOUT_SECONDS)
@@ -1200,7 +1153,7 @@ def deploy_schedule(
             full_commandline=_build_full_commandline(effective_sys_argv),
             hostname=platform.node(),
             working_directory=str(Path.cwd()),
-            mngr_git_hash=get_current_mngr_git_hash(),
+            mngr_git_hash=mngr_git_hash,
             created_at=datetime.now(timezone.utc),
             app_name=app_name,
             environment=modal_env_name,

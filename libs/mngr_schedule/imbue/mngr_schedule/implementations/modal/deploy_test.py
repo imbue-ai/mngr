@@ -21,9 +21,12 @@ from imbue.mngr import hookimpl
 from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.providers.deploy_utils import MngrInstallMode
 from imbue.mngr.utils.testing import capture_loguru
+from imbue.mngr.utils.testing import commit_file
+from imbue.mngr.utils.testing import git_output
 from imbue.mngr.utils.testing import init_git_repo
 from imbue.mngr.utils.testing import run_git_command
 from imbue.mngr_modal.instance import plan_dockerfile_layers
+from imbue.mngr_modal.modal_cli import ModalAppListing
 from imbue.mngr_schedule.data_types import ScheduleTriggerDefinition
 from imbue.mngr_schedule.data_types import ScheduledMngrCommand
 from imbue.mngr_schedule.errors import ScheduleDeployError
@@ -31,6 +34,8 @@ from imbue.mngr_schedule.implementations.modal.deploy import _build_full_command
 from imbue.mngr_schedule.implementations.modal.deploy import _build_package_mode_dockerfile
 from imbue.mngr_schedule.implementations.modal.deploy import _collect_deploy_files
 from imbue.mngr_schedule.implementations.modal.deploy import _describe_directory_size
+from imbue.mngr_schedule.implementations.modal.deploy import _ensure_staged_env_has_gh_token
+from imbue.mngr_schedule.implementations.modal.deploy import _find_deployed_modal_app_id
 from imbue.mngr_schedule.implementations.modal.deploy import _forward_output
 from imbue.mngr_schedule.implementations.modal.deploy import _get_mngr_repo_root
 from imbue.mngr_schedule.implementations.modal.deploy import _get_mngr_schedule_source_dir
@@ -41,18 +46,17 @@ from imbue.mngr_schedule.implementations.modal.deploy import build_deploy_config
 from imbue.mngr_schedule.implementations.modal.deploy import detect_local_timezone
 from imbue.mngr_schedule.implementations.modal.deploy import detect_mngr_install_mode
 from imbue.mngr_schedule.implementations.modal.deploy import export_repo_tree_at_commit
+from imbue.mngr_schedule.implementations.modal.deploy import find_repo_root
 from imbue.mngr_schedule.implementations.modal.deploy import get_mngr_dockerfile_path
 from imbue.mngr_schedule.implementations.modal.deploy import get_modal_app_name
-from imbue.mngr_schedule.implementations.modal.deploy import get_repo_root
 from imbue.mngr_schedule.implementations.modal.deploy import package_directory_as_tarball
+from imbue.mngr_schedule.implementations.modal.deploy import package_project
 from imbue.mngr_schedule.implementations.modal.deploy import package_repo_at_commit
 from imbue.mngr_schedule.implementations.modal.deploy import parse_upload_spec
 from imbue.mngr_schedule.implementations.modal.deploy import plan_mngr_image_layers
-from imbue.mngr_schedule.implementations.modal.deploy import resolve_commit_hash_for_deploy
 from imbue.mngr_schedule.implementations.modal.deploy import resolve_cron_timezone
 from imbue.mngr_schedule.implementations.modal.deploy import resolve_mngr_install_mode
 from imbue.mngr_schedule.implementations.modal.deploy import stage_deploy_files
-from imbue.mngr_schedule.implementations.modal.deploy import try_get_repo_root
 from imbue.mngr_schedule.implementations.modal.deploy import unpack_current_tarball_in_place
 
 
@@ -144,90 +148,27 @@ def test_resolve_cron_timezone_rejects_unknown_zone() -> None:
         resolve_cron_timezone("Pacific/Nowhere")
 
 
-def test_get_repo_root_returns_path_in_git_repo(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+def test_package_repo_at_commit_packages_a_project_without_scripts_or_origin_with_its_git_history(
+    temp_git_repo: Path, tmp_path: Path
 ) -> None:
-    """get_repo_root should return a Path when inside a git repository."""
-    repo_dir = tmp_path / "repo"
-    repo_dir.mkdir()
-    subprocess.run(["git", "init", str(repo_dir)], check=True, capture_output=True)
-    monkeypatch.chdir(repo_dir)
-    result = get_repo_root()
-    assert result.is_dir()
-
-
-def test_get_repo_root_raises_outside_git_repo(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """get_repo_root should raise ScheduleDeployError including git stderr when not inside a git repo."""
-    monkeypatch.chdir(tmp_path)
-    with pytest.raises(ScheduleDeployError, match="Could not find git repository root") as excinfo:
-        get_repo_root()
-    # The error must surface git's stderr for diagnostics -- this is the
-    # contract of `_try_get_repo_root_with_error`. We only assert on our own
-    # fixed prefix, not the variable git-version-specific stderr content.
-    assert "git stderr:" in str(excinfo.value)
-
-
-def test_package_repo_at_commit_succeeds_with_valid_script(tmp_path: Path) -> None:
-    """package_repo_at_commit should succeed when the packaging script exists."""
-    repo_root = tmp_path / "repo"
-    init_git_repo(repo_root)
-
-    scripts_dir = repo_root / "scripts"
-    scripts_dir.mkdir()
-    script = scripts_dir / "make_tar_of_repo.sh"
-    script.write_text("#!/bin/bash\ntouch $2/current.tar.gz\n")
-    script.chmod(0o755)
-    run_git_command(repo_root, "add", ".")
-    run_git_command(repo_root, "commit", "-m", "add script")
-
-    commit = subprocess.run(
-        ["git", "-C", str(repo_root), "rev-parse", "HEAD"],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
-
+    commit = commit_file(temp_git_repo, "feature.txt", "feature", "Add feature")
     dest_dir = tmp_path / "dest"
-    package_repo_at_commit(commit, dest_dir, repo_root)
-    assert (dest_dir / "current.tar.gz").exists()
+
+    package_repo_at_commit(commit, dest_dir, temp_git_repo)
+
+    packaged = tmp_path / "packaged"
+    with tarfile.open(dest_dir / "current.tar.gz", "r:gz") as tf:
+        tf.extractall(packaged, filter="data")
+    assert git_output(packaged, "rev-parse", "HEAD") == commit
+    assert git_output(packaged, "rev-list", "--count", "HEAD") == "2"
+    assert (packaged / "feature.txt").read_text() == "feature"
 
 
-def test_package_repo_at_commit_raises_when_script_fails(tmp_path: Path) -> None:
-    """package_repo_at_commit should raise when the packaging script exits non-zero."""
-    repo_root = tmp_path / "repo"
-    init_git_repo(repo_root)
+def test_package_repo_at_commit_raises_when_the_project_lacks_the_commit(temp_git_repo: Path, tmp_path: Path) -> None:
+    missing_commit = "0" * 40
 
-    scripts_dir = repo_root / "scripts"
-    scripts_dir.mkdir()
-    script = scripts_dir / "make_tar_of_repo.sh"
-    script.write_text("#!/bin/bash\nexit 1\n")
-    script.chmod(0o755)
-    run_git_command(repo_root, "add", ".")
-    run_git_command(repo_root, "commit", "-m", "add failing script")
-
-    commit = subprocess.run(
-        ["git", "-C", str(repo_root), "rev-parse", "HEAD"],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
-
-    dest_dir = tmp_path / "dest"
-    with pytest.raises(ScheduleDeployError, match="Failed to package repo"):
-        package_repo_at_commit(commit, dest_dir, repo_root)
-
-
-def test_package_repo_at_commit_raises_when_script_missing(tmp_path: Path) -> None:
-    """package_repo_at_commit should raise when the packaging script is missing."""
-    repo_root = tmp_path / "repo"
-    repo_root.mkdir()
-    dest_dir = tmp_path / "dest"
-    with pytest.raises(ScheduleDeployError, match="Packaging script not found"):
-        package_repo_at_commit("abc123", dest_dir, repo_root)
+    with pytest.raises(ScheduleDeployError, match=f"Failed to package repo at commit {missing_commit}"):
+        package_repo_at_commit(missing_commit, tmp_path / "dest", temp_git_repo)
 
 
 def test_build_deploy_config_returns_all_keys() -> None:
@@ -612,6 +553,36 @@ def test_stage_consolidated_env_merges_env_files_and_pass_env(
     result = (output_dir / ".env").read_text()
     assert 'FILE_KEY="from_file"' in result
     assert 'SHELL_KEY="from_shell"' in result
+
+
+def test_ensure_staged_env_has_gh_token_accepts_a_passed_gh_token(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    bare_temp_mngr_ctx: MngrContext,
+) -> None:
+    monkeypatch.setenv("GH_TOKEN", "gh-token-for-tests")
+    staging_dir = tmp_path / "staging"
+    (staging_dir / "secrets").mkdir(parents=True)
+    _stage_consolidated_env(staging_dir / "secrets", mngr_ctx=bare_temp_mngr_ctx, pass_env=["GH_TOKEN"])
+
+    _ensure_staged_env_has_gh_token(staging_dir)
+
+
+@pytest.mark.parametrize("pass_env", [[], ["OTHER_VAR"]])
+def test_ensure_staged_env_has_gh_token_raises_when_gh_token_is_not_staged(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    bare_temp_mngr_ctx: MngrContext,
+    pass_env: list[str],
+) -> None:
+    monkeypatch.setenv("GH_TOKEN", "gh-token-for-tests")
+    monkeypatch.setenv("OTHER_VAR", "other")
+    staging_dir = tmp_path / "staging"
+    (staging_dir / "secrets").mkdir(parents=True)
+    _stage_consolidated_env(staging_dir / "secrets", mngr_ctx=bare_temp_mngr_ctx, pass_env=pass_env)
+
+    with pytest.raises(ScheduleDeployError, match="--pass-env GH_TOKEN"):
+        _ensure_staged_env_has_gh_token(staging_dir)
 
 
 def test_stage_consolidated_env_skips_missing_pass_env(
@@ -1177,43 +1148,108 @@ def test_plan_mngr_image_layers_keys_the_base_layer_by_the_deploy_start_in_utc()
     assert plan.dockerfile_layers == plan_dockerfile_layers(dockerfile_contents)
 
 
-def test_resolve_commit_hash_reads_cached_file(tmp_path: Path) -> None:
-    """resolve_commit_hash_for_deploy returns the cached hash when the file exists."""
-    commit_hash_file = tmp_path / "commit_hash"
-    commit_hash_file.write_text("abc123def456")
-
-    result = resolve_commit_hash_for_deploy(commit_hash_file, repo_root=tmp_path)
-    assert result == "abc123def456"
-
-
-def test_resolve_commit_hash_ignores_empty_cached_file(tmp_path: Path) -> None:
-    """resolve_commit_hash_for_deploy ignores an empty cached file and resolves fresh."""
-    commit_hash_file = tmp_path / "commit_hash"
-    commit_hash_file.write_text("   \n")
-
-    # Will fail because tmp_path is not a git repo, proving it tried to resolve fresh
-    with pytest.raises(ScheduleDeployError):
-        resolve_commit_hash_for_deploy(commit_hash_file, repo_root=tmp_path)
-
-
-def test_try_get_repo_root_returns_path_in_git_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """try_get_repo_root returns a Path when inside a git repository."""
+def test_find_repo_root_returns_the_root_from_a_subdirectory(tmp_path: Path) -> None:
     repo_dir = tmp_path / "repo"
-    repo_dir.mkdir()
+    (repo_dir / "sub").mkdir(parents=True)
     subprocess.run(["git", "init", str(repo_dir)], check=True, capture_output=True)
-    monkeypatch.chdir(repo_dir)
 
-    result = try_get_repo_root()
+    result = find_repo_root(repo_dir / "sub")
+
     assert result is not None
-    assert result.is_dir()
-    assert (result / ".git").exists()
+    assert result.resolve() == repo_dir.resolve()
 
 
-def test_try_get_repo_root_returns_none_outside_git_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """try_get_repo_root returns None when not inside a git repository."""
-    monkeypatch.chdir(tmp_path)
-    result = try_get_repo_root()
-    assert result is None
+def test_find_repo_root_returns_none_outside_git_repo(tmp_path: Path) -> None:
+    assert find_repo_root(tmp_path) is None
+
+
+def test_package_project_raises_when_git_fails_inside_a_repository(temp_git_repo: Path, tmp_path: Path) -> None:
+    run_git_command(temp_git_repo, "config", "core.repositoryformatversion", "2")
+    dest_dir = tmp_path / "dest"
+
+    with pytest.raises(ScheduleDeployError, match="Could not read the git repository at"):
+        package_project(temp_git_repo, dest_dir)
+
+    assert not dest_dir.exists()
+
+
+def test_package_project_raises_for_a_git_entry_that_git_does_not_read(tmp_path: Path) -> None:
+    project_dir = tmp_path / "project"
+    project_dir.mkdir()
+    (project_dir / ".git").write_text(f"gitdir: {tmp_path / 'missing'}\n")
+    dest_dir = tmp_path / "dest"
+
+    with pytest.raises(ScheduleDeployError, match="but git does not read"):
+        package_project(project_dir, dest_dir)
+
+    assert not dest_dir.exists()
+
+
+def test_package_project_raises_for_a_repository_without_commits(tmp_path: Path) -> None:
+    project_dir = tmp_path / "project"
+    project_dir.mkdir()
+    run_git_command(project_dir, "init", "-q")
+    dest_dir = tmp_path / "dest"
+
+    with pytest.raises(ScheduleDeployError, match="HEAD is not a commit"):
+        package_project(project_dir, dest_dir)
+
+    assert not dest_dir.exists()
+
+
+def test_package_project_packages_head_of_a_git_project_and_leaves_the_project_untouched(
+    temp_git_repo: Path, tmp_path: Path
+) -> None:
+    (temp_git_repo / "uncommitted.txt").write_text("uncommitted")
+    run_git_command(temp_git_repo, "add", "uncommitted.txt")
+    head_commit = git_output(temp_git_repo, "rev-parse", "HEAD")
+    status_before = git_output(temp_git_repo, "status", "--porcelain")
+    dest_dir = tmp_path / "dest"
+
+    packaged_commit = package_project(temp_git_repo, dest_dir)
+
+    packaged = tmp_path / "packaged"
+    with tarfile.open(dest_dir / "current.tar.gz", "r:gz") as tf:
+        tf.extractall(packaged, filter="data")
+    assert packaged_commit == head_commit
+    assert git_output(packaged, "rev-parse", "HEAD") == head_commit
+    assert not (packaged / "uncommitted.txt").exists()
+    assert git_output(temp_git_repo, "status", "--porcelain") == status_before
+    assert not (temp_git_repo / ".mngr").exists()
+
+
+def test_package_project_packages_a_directory_outside_git_whole(tmp_path: Path) -> None:
+    project_dir = tmp_path / "project"
+    (project_dir / "sub").mkdir(parents=True)
+    (project_dir / "sub" / "file.txt").write_text("content")
+    dest_dir = tmp_path / "dest"
+
+    packaged_commit = package_project(project_dir, dest_dir)
+
+    assert packaged_commit is None
+    with tarfile.open(dest_dir / "current.tar.gz", "r:gz") as tf:
+        assert sorted(tf.getnames()) == [".", "./sub", "./sub/file.txt"]
+        header_keys = {key for member in tf.getmembers() for key in member.pax_headers}
+    assert [key for key in header_keys if "xattr" in key] == []
+
+
+def test_package_project_packages_head_again_after_a_directory_was_packaged_whole(
+    temp_git_repo: Path, tmp_path: Path
+) -> None:
+    head_commit = git_output(temp_git_repo, "rev-parse", "HEAD")
+    dest_dir = tmp_path / "dest"
+    package_project(temp_git_repo, dest_dir)
+    plain_dir = tmp_path / "plain"
+    plain_dir.mkdir()
+    (plain_dir / "file.txt").write_text("content")
+    package_project(plain_dir, dest_dir)
+
+    package_project(temp_git_repo, dest_dir)
+
+    packaged = tmp_path / "packaged"
+    with tarfile.open(dest_dir / "current.tar.gz", "r:gz") as tf:
+        tf.extractall(packaged, filter="data")
+    assert git_output(packaged, "rev-parse", "HEAD") == head_commit
 
 
 def test_package_directory_as_tarball_creates_tarball(tmp_path: Path) -> None:
@@ -1337,3 +1373,19 @@ def test_unpack_current_tarball_in_place_raises_when_tarball_missing(tmp_path: P
     dest_dir.mkdir()
     with pytest.raises(ScheduleDeployError, match="Expected tarball at"):
         unpack_current_tarball_in_place(dest_dir)
+
+
+def test_find_deployed_modal_app_id_skips_a_stopped_app_of_the_same_name() -> None:
+    apps = (
+        ModalAppListing(app_id="ap-verify-run", description="mngr-schedule-nightly", state="stopped"),
+        ModalAppListing(app_id="ap-cron", description="mngr-schedule-nightly", state="deployed"),
+        ModalAppListing(app_id="ap-other", description="mngr-schedule-other", state="deployed"),
+    )
+
+    assert _find_deployed_modal_app_id(apps, "mngr-schedule-nightly") == "ap-cron"
+
+
+def test_find_deployed_modal_app_id_returns_none_when_every_match_is_stopped() -> None:
+    apps = (ModalAppListing(app_id="ap-verify-run", description="mngr-schedule-nightly", state="stopped"),)
+
+    assert _find_deployed_modal_app_id(apps, "mngr-schedule-nightly") is None

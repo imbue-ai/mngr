@@ -31,6 +31,7 @@ from loguru import logger
 
 from imbue.imbue_common.pure import pure
 from imbue.mngr.primitives import AgentLifecycleState
+from imbue.mngr_modal.modal_cli import modal_cli_command
 from imbue.mngr_schedule.data_types import VerifyMode
 from imbue.mngr_schedule.errors import ScheduleDeployError
 
@@ -83,17 +84,14 @@ def build_modal_run_command(
     knows whether to skip verify, destroy the created agent, or wait for it
     to finish.
     """
-    return [
-        "uv",
-        "run",
-        "modal",
+    return modal_cli_command(
         "run",
         "--env",
         modal_env_name,
         f"{cron_runner_path}::run_scheduled_trigger",
         "--verify-mode",
         verify_mode.value.lower(),
-    ]
+    )
 
 
 @pure

@@ -1431,6 +1431,20 @@ def run_git_command(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
     return result
 
 
+def git_output(repo: Path, *args: str) -> str:
+    """Run git in ``repo`` and return its stripped stdout."""
+    return run_git_command(repo, *args).stdout.strip()
+
+
+def commit_file(repo: Path, path: str, content: str, message: str) -> str:
+    """Write ``content`` to ``path`` and commit it with ``message``; returns the new commit."""
+    (repo / path).parent.mkdir(parents=True, exist_ok=True)
+    (repo / path).write_text(content)
+    run_git_command(repo, "add", "-A")
+    run_git_command(repo, "commit", "-q", "-m", message)
+    return git_output(repo, "rev-parse", "HEAD")
+
+
 def init_git_repo(path: Path, initial_commit: bool = True) -> None:
     """Initialize a git repository with local git config.
 
@@ -2235,6 +2249,28 @@ RAW_LINE_SEPARATOR_BY_NAME: Final[Mapping[str, str]] = {
     "line_separator": "\u2028",
     "paragraph_separator": "\u2029",
 }
+
+# A credential that origin remote URLs below carry and no packaged repository may.
+ORIGIN_URL_CREDENTIAL: Final[str] = "origin-url-credential-for-tests"
+
+# GitHub origin remote URLs, each with the credential-free URL make_tar_of_repo.sh packages it as.
+PACKAGED_URL_BY_GITHUB_ORIGIN_URL: Final[Mapping[str, str]] = {
+    "git@github.com:someone/proj.git": "https://github.com/someone/proj.git",
+    "ssh://git@github.com/someone/proj.git": "https://github.com/someone/proj.git",
+    "ssh://git@github.com:22/someone/proj.git": "https://github.com/someone/proj.git",
+    "https://github.com/someone/proj": "https://github.com/someone/proj",
+    f"https://x-access-token:{ORIGIN_URL_CREDENTIAL}@github.com/someone/proj.git": "https://github.com/someone/proj.git",
+}
+
+# Origin remote URLs off GitHub, which make_tar_of_repo.sh drops.
+NON_GITHUB_ORIGIN_URLS: Final[tuple[str, ...]] = (
+    "git@gitlab.com:someone/proj.git",
+    f"https://oauth2:{ORIGIN_URL_CREDENTIAL}@gitlab.com/someone/proj.git",
+    f"https://github.com:{ORIGIN_URL_CREDENTIAL}@gitlab.com/someone/proj.git",
+    "https://notgithub.com/someone/proj.git",
+    "https://gitlab.com/github.com/proj.git",
+    "/srv/git/proj.git",
+)
 
 # A turn_end file's line and the turn end mngr reads from it.
 FAILED_TURN_END_LINE: Final[str] = "ended:1767355200 kind:FAILED native_type:model_not_found"

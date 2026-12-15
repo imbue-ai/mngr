@@ -11,6 +11,8 @@ from click.testing import CliRunner
 
 import imbue.mngr_schedule.cli.remove as remove_module
 from imbue.mngr.config.data_types import MngrContext
+from imbue.mngr.utils.testing import ORIGIN_URL_CREDENTIAL
+from imbue.mngr.utils.testing import run_git_command
 from imbue.mngr_schedule.cli.commands import schedule
 from imbue.mngr_schedule.data_types import ScheduleTriggerDefinition
 from imbue.mngr_schedule.data_types import ScheduledMngrCommand
@@ -103,8 +105,11 @@ def test_schedule_add_rejects_unsupported_provider(
 def test_schedule_add_rejects_timezone_for_local_provider(
     cli_runner: CliRunner,
     plugin_manager: pluggy.PluginManager,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Test that --timezone is rejected for the local provider (modal-only option)."""
+    _prepend_failing_crontab_to_path(tmp_path / "stub-bin", monkeypatch)
     result = cli_runner.invoke(
         schedule,
         [
@@ -124,6 +129,37 @@ def test_schedule_add_rejects_timezone_for_local_provider(
     )
     assert result.exit_code != 0
     assert "only supported for the modal provider" in result.output
+
+
+def test_schedule_add_rejects_auto_merge_for_local_provider(
+    cli_runner: CliRunner,
+    plugin_manager: pluggy.PluginManager,
+    temp_git_repo_cwd: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_git_command(temp_git_repo_cwd, "remote", "add", "origin", "git@github.com:someone/proj.git")
+    _prepend_failing_crontab_to_path(tmp_path / "stub-bin", monkeypatch)
+
+    result = cli_runner.invoke(
+        schedule,
+        [
+            "add",
+            "--command",
+            "create",
+            "--args",
+            "--reuse",
+            "--schedule",
+            "0 2 * * *",
+            "--provider",
+            "local",
+            "--auto-merge",
+        ],
+        obj=plugin_manager,
+    )
+
+    assert result.exit_code == 2
+    assert "--auto-merge is only supported for the modal provider" in result.output
 
 
 def test_schedule_update_raises_not_implemented(
@@ -325,11 +361,99 @@ def test_schedule_add_snapshot_raises_not_implemented(
     assert "--snapshot is not yet implemented" in str(result.exception)
 
 
-def test_schedule_add_full_copy_accepted(
+def test_schedule_add_with_default_flags_from_a_detached_head_reaches_the_provider(
+    cli_runner: CliRunner,
+    plugin_manager: pluggy.PluginManager,
+    temp_git_repo_cwd: Path,
+) -> None:
+    run_git_command(temp_git_repo_cwd, "checkout", "-q", "--detach")
+
+    result = cli_runner.invoke(
+        schedule,
+        ["add", "--command", "create", "--schedule", "0 2 * * *", "--provider", "modal"],
+        obj=plugin_manager,
+    )
+
+    assert result.exit_code != 0
+    assert "Failed to load provider 'modal'" in result.output
+
+
+def test_schedule_add_auto_merge_without_a_github_origin_fails_before_loading_the_provider(
+    cli_runner: CliRunner,
+    plugin_manager: pluggy.PluginManager,
+    temp_git_repo_cwd: Path,
+) -> None:
+    origin_url = f"https://oauth2:{ORIGIN_URL_CREDENTIAL}@gitlab.com/someone/proj.git"
+    run_git_command(temp_git_repo_cwd, "remote", "add", "origin", origin_url)
+
+    result = cli_runner.invoke(
+        schedule,
+        ["add", "--command", "create", "--schedule", "0 2 * * *", "--provider", "modal", "--auto-merge"],
+        obj=plugin_manager,
+    )
+
+    assert result.exit_code != 0
+    assert "but origin is https://gitlab.com/someone/proj.git." in result.output
+    assert ORIGIN_URL_CREDENTIAL not in result.output
+    assert "Failed to load provider" not in result.output
+
+
+def test_schedule_add_auto_merge_without_an_origin_fails_before_loading_the_provider(
+    cli_runner: CliRunner,
+    plugin_manager: pluggy.PluginManager,
+    temp_git_repo_cwd: Path,
+) -> None:
+    result = cli_runner.invoke(
+        schedule,
+        ["add", "--command", "create", "--schedule", "0 2 * * *", "--provider", "modal", "--auto-merge"],
+        obj=plugin_manager,
+    )
+
+    assert result.exit_code != 0
+    assert "but the project has no origin remote." in result.output
+    assert "Failed to load provider" not in result.output
+
+
+def test_schedule_add_auto_merge_with_a_github_origin_on_a_branch_reaches_the_provider(
+    cli_runner: CliRunner,
+    plugin_manager: pluggy.PluginManager,
+    temp_git_repo_cwd: Path,
+) -> None:
+    run_git_command(temp_git_repo_cwd, "remote", "add", "origin", "git@github.com:someone/proj.git")
+
+    result = cli_runner.invoke(
+        schedule,
+        ["add", "--command", "create", "--schedule", "0 2 * * *", "--provider", "modal", "--auto-merge"],
+        obj=plugin_manager,
+    )
+
+    assert result.exit_code != 0
+    assert "Failed to load provider 'modal'" in result.output
+
+
+def test_schedule_add_auto_merge_from_a_detached_head_fails_before_loading_the_provider(
+    cli_runner: CliRunner,
+    plugin_manager: pluggy.PluginManager,
+    temp_git_repo_cwd: Path,
+) -> None:
+    run_git_command(temp_git_repo_cwd, "remote", "add", "origin", "git@github.com:someone/proj.git")
+    run_git_command(temp_git_repo_cwd, "checkout", "-q", "--detach")
+
+    result = cli_runner.invoke(
+        schedule,
+        ["add", "--command", "create", "--schedule", "0 2 * * *", "--provider", "modal", "--auto-merge"],
+        obj=plugin_manager,
+    )
+
+    assert result.exit_code != 0
+    assert "--auto-merge requires a git branch" in result.output
+    assert "Failed to load provider" not in result.output
+
+
+def test_schedule_add_auto_merge_branch_without_auto_merge_is_a_usage_error(
     cli_runner: CliRunner,
     plugin_manager: pluggy.PluginManager,
 ) -> None:
-    """Test that --full-copy is accepted and does not raise NotImplementedError."""
     result = cli_runner.invoke(
         schedule,
         [
@@ -340,19 +464,14 @@ def test_schedule_add_full_copy_accepted(
             "0 2 * * *",
             "--provider",
             "modal",
-            "--full-copy",
-            "--no-auto-merge",
+            "--auto-merge-branch",
+            "main",
         ],
         obj=plugin_manager,
     )
-    # Should fail at deploy (provider loading), not NotImplementedError
-    assert result.exit_code != 0
-    assert not isinstance(result.exception, NotImplementedError)
 
-
-# =============================================================================
-# schedule remove CLI tests
-# =============================================================================
+    assert result.exit_code == 2
+    assert "--auto-merge-branch only applies with --auto-merge." in result.output
 
 
 def _prepend_stub_uv_to_path(stub_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -369,6 +488,15 @@ def _prepend_stub_uv_to_path(stub_dir: Path, monkeypatch: pytest.MonkeyPatch) ->
     stub_uv = stub_dir / "uv"
     stub_uv.write_text(f"#!/bin/sh\nexit {_STUB_UV_EXIT_CODE}\n")
     stub_uv.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{stub_dir}{os.pathsep}{os.environ['PATH']}")
+
+
+def _prepend_failing_crontab_to_path(stub_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Shadow the real ``crontab`` with a stub that fails, so a local deploy installs no cron entry."""
+    stub_dir.mkdir()
+    stub_crontab = stub_dir / "crontab"
+    stub_crontab.write_text("#!/bin/sh\nexit 1\n")
+    stub_crontab.chmod(0o755)
     monkeypatch.setenv("PATH", f"{stub_dir}{os.pathsep}{os.environ['PATH']}")
 
 
@@ -516,11 +644,6 @@ def test_schedule_remove_local_force_dispatches_to_provider_remove(
     assert dispatched == ["dispatch-target"]
 
 
-# =============================================================================
-# schedule run CLI tests
-# =============================================================================
-
-
 def test_schedule_run_requires_name(
     cli_runner: CliRunner,
     plugin_manager: pluggy.PluginManager,
@@ -582,11 +705,6 @@ def test_schedule_run_local_deployed_trigger(
     )
 
     assert result.exit_code == _STUB_UV_EXIT_CODE, f"run failed: {result.output}"
-
-
-# =============================================================================
-# schedule list CLI tests
-# =============================================================================
 
 
 def test_schedule_list_local_empty(
