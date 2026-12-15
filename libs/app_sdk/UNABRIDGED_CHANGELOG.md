@@ -6,6 +6,12 @@ For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
 ## 2026-12-14
 
+`ErrorResponse` carries three optional fields beside `detail`: `user_facing_message`, a sentence written for the person using the workspace that its frontends show as written; `routine`, whether the refusal is ordinary operation that sentence fully explains (an app still starting), so nothing is broken and the frontends offer no help with it (unset, the frontends treat the failure as owing help); and `kind`, which case of refusal it was, for a frontend that offers different controls per case. `error_response` takes all three. Each is left out of the JSON when unset, so a route that sends none answers exactly `{"detail": ...}` as before, and every route may send them without listing a richer failure model. The package now needs pydantic 2.12 or later.
+
+The README's "Dependencies and versioning" section says what a version step means while the library is 0.x: a release that adds to or changes the API raises the minor version, and a patch release does not change the API.
+
+## 2026-12-14
+
 The package now ships its own `py.typed` marker, so type checkers treat `imbue.app_sdk` as typed even when `imbue-common` is not installed. The README lists the `shell_client`, `primitives` and `errors` modules.
 
 ## 2026-12-02

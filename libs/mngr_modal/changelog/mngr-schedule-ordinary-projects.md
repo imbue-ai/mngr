@@ -1,1 +1,0 @@
-Adds `modal_cli_command` in `imbue.mngr_modal.modal_cli`, the command that runs the Modal CLI installed alongside mngr (`python -P -m modal` with mngr's interpreter, so modules in the working directory cannot shadow Modal's). The Modal tests that package the repo run `make_tar_of_repo.sh` from the `imbue-mngr` package.

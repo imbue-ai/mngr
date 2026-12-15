@@ -6,6 +6,15 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+### Added
+
+- Added: A host whose SSH host key differs from the pinned one fails with `HostKeyMismatchError` (a `HostConnectionError`), named in `--format jsonl` error records, for host operations and the Modal sandbox sshd wait.
+
+### Changed
+
+- Changed: `make_tar_of_repo.sh` ships in the package (`imbue/mngr/resources/`), no longer needs an `origin` remote, packages only a credential-free GitHub origin URL (dropping other origins), and packs only reachable git objects.
+- Changed: The hook shell libraries (`mngr_log.sh`, `mngr_background_task_lib.sh`, transcript poll wait) start far fewer processes under bash 5, speeding turn ends on gVisor hosts; adds `_json_escape_into`.
+
 ## [v0.4.0] - 2026-12-14
 
 ### Added

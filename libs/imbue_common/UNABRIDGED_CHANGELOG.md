@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-14
+
+ty 1.0 renamed several rules, so `ty: ignore` comments use the new names: `invalid-explicit-return` for `invalid-return-type` in `FrozenModel` and `MutableModel`, and `missing-attribute` for `unresolved-attribute` in the pytest subprocess budget. The type-check gate's test expects ty to report the renamed `invalid-explicit-return`. Type-checker-only; behavior is unchanged.
+
 ## 2026-12-13
 
 `PUBLIC_EMAIL_DOMAINS` gains `privaterelay.appleid.com` and `private.icloud.com`, the domains of the relay addresses Apple gives people who choose Hide My Email when they sign in with Apple (the second is the one Apple has announced for new addresses). Everyone on a relay address shares one of the two domains, so a whole-domain share grant on either would admit them all: the desktop and the connector now refuse such a grant, and the connector never lists a share to a recipient through one.

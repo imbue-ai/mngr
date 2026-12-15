@@ -1,1 +1,0 @@
-The next deployment's checklist asks for `VISITOR_KEY_SECRET` in each tier's `sharing` Vault entry before the services deploy that carries the web journey analytics, and for a check that a referral link sets the attribution cookie; and for `SITE_EVENTS_SECRET` in the same entry and the marketing site's Netlify environment before the site reports page views and waitlist signups.

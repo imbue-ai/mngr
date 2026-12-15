@@ -1,3 +1,0 @@
-`AgentObserver._discovery_stream_process` no longer defaults to an empty dict, which ty 1.0 reports against its `RunningProcess` annotation. It is assigned when the discovery stream starts, before anything reads it, so observing is unchanged; a read before that point now raises `AttributeError`.
-
-ty 1.0 renamed several rules, so `ty: ignore` comments use the new names (`missing-attribute`, `incompatible-attribute-override`, `incompatible-mutable-override`, `incompatible-property-override`), and the suppression on the option help-record patch, which 1.0 no longer needs, is removed. A host test's `SFTPClient` double accepts paramiko's `bytes | str` remote path. Otherwise type-checker-only.

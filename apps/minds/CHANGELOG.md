@@ -6,6 +6,23 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+### Added
+
+- Added: A workspace's Report a bug attaches the failure it was pressed on (`minds:open-help` takes optional `errorDetails`), and the desktop app announces it can open the bug report via `opensHelp` on `minds:embedder-capabilities` (embed contract v22); workspaces show Report a bug only to embedders that say so.
+
+### Changed
+
+- Changed: A workspace created without a name is named for its account's owner ("Gleb's Workspace", "Gleb's Workspace 2", ...) on desktop and web, or "Workspace", "Workspace 2" without an account, skipping numbers other workspaces' names already use; the first-run welcome uses the same name.
+- Changed: Get help opened from a workspace offers "Have an agent help fix the problem" while the workspace is responding.
+- Changed: When recovery fails because the machine's SSH host key is not trusted by this device, the recovery card, badge, band and notification say the workspace can't be reached from this device and offer Report a bug instead of a restart that cannot help; recovery's `mngr stop` / `mngr start` run with `--format jsonl` to classify the failure.
+- Changed: Settings shows plan names as the sign-up pages do: `explorer` is Contributor (was Explorer) and `free` is Explorer (was Limited), including the plan picker and the Contributor agreement text.
+- Changed: A workspace create that fails because the template pins private `mngr-internal` without a credential is logged at info rather than reported as an error, except for the public default template.
+- Changed: Operator docs: deploy runbooks describe lock-waiting migrations and failed staging/production deploys that roll back code but never restore the database; the share-certificate guide covers ZeroSSL as a third CA; the Bugsink runbook covers Seer's forwarding-only tunnel and `just deploy-bugsink`; a new reference covers setting up operational Slack notifications.
+
+### Fixed
+
+- Fixed: Picking a dropdown suggestion or autofill entry no longer raises an error in the app window (a key-less keydown is no longer read as a keystroke).
+
 ## [minds-v0.11.7] - 2026-12-14
 
 Imbue Studio 0.11.7 is a patch release over 0.11.6. A workspace's Color setting has a color picker, and color swatches keep a visible outline in dark mode. Signing up for an Imbue account on the web follows a new journey: a start screen, a plan step and an account step, then a download page that fits the device you are on. The share panel refuses a whole-domain grant at about 900 more domains where anyone can get an address, such as free email providers and private relay services. The bundled latchkey moves to 3.33.2, which fixes the browser sign-in to Linear.

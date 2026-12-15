@@ -6,6 +6,14 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+### Added
+
+- Added: `ErrorResponse` and `error_response` take optional `user_facing_message`, `routine` and `kind` fields, omitted from the JSON when unset.
+
+### Changed
+
+- Changed: Requires pydantic 2.12 or later.
+
 ## [v0.1.0] - 2026-12-14
 
 ### Added

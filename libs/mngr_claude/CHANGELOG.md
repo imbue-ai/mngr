@@ -6,6 +6,16 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+### Changed
+
+- Changed: A claude agent's turn ends about 3.5 seconds sooner: the Stop hook no longer sleeps 3 seconds but waits for the final reply and sibling Stop hooks, and the turn-end transcript flush no longer re-reads the whole transcript. `HOOK_GRACE_PERIOD` and `HOOK_POLL_INTERVAL` are replaced by `HOOK_FINAL_MESSAGE_MAX_WAIT`, `HOOK_SIBLING_START_WINDOW` and `HOOK_POLL_SCHEDULE`.
+
+### Fixed
+
+- Fixed: The Stop hook actually waits (up to 120 s) for the turn end's other Stop hooks; its sibling check matched none on current Claude Code, so a slow blocking hook left the agent reading WAITING while it worked.
+- Fixed: An agent no longer reads WAITING through a continuation when a Stop hook blocks the turn end after mngr's hook marked it idle; `stream_transcript.sh` marks it active again (`stop_hook_block_heal`).
+- Fixed: After code-guardian passes, the hook uploads the autofix issue file of the commit the success marker names, not whatever is checked out.
+
 ## [v0.4.0] - 2026-12-14
 
 ### Added

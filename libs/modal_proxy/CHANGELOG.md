@@ -6,6 +6,10 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+### Changed
+
+- Changed: `DirectModalInterface.deploy` raises `ModalProxyDeployFunctionNotFoundError` (carrying the function id) instead of `ModalProxyAppLockedError` for a `Function fu-<id> not found` refusal, and `find_deploy_missing_function_id` replaces `is_deploy_function_vanished_error`.
+
 ## [v0.3.0] - 2026-12-14
 
 ### Added

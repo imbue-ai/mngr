@@ -1,1 +1,0 @@
-The README's "Dependencies and versioning" section says what a version step means while the library is 0.x: a release that adds to or changes the API raises the minor version, and a patch release does not change the API.

@@ -1,1 +1,0 @@
-ty 1.0 renamed several rules, so `ty: ignore` comments use the new names: `invalid-explicit-return` for `invalid-return-type` in `FrozenModel` and `MutableModel`, and `missing-attribute` for `unresolved-attribute` in the pytest subprocess budget. The type-check gate's test expects ty to report the renamed `invalid-explicit-return`. Type-checker-only; behavior is unchanged.

@@ -6,6 +6,12 @@ For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
 ## 2026-12-14
 
+`mngr create` on Modal no longer spends its whole deploy budget re-deploying the snapshot endpoint into an app whose deploys Modal refuses over a function it cannot find (`Function fu-<id> not found`). A deploy reuses the function ids of the app's current deployment, so when a deploy is refused over the same id a second time, the create fails at once with `ModalDeployRefusedForMissingFunctionMngrError`, which names the app, the environment and the function id. A refusal over a different id, which is what a deploy that lost a race to a concurrent one reports, is still re-attempted.
+
+Adds `modal_cli_command` in `imbue.mngr_modal.modal_cli`, the command that runs the Modal CLI installed alongside mngr (`python -P -m modal` with mngr's interpreter, so modules in the working directory cannot shadow Modal's). The Modal tests that package the repo run `make_tar_of_repo.sh` from the `imbue-mngr` package.
+
+## 2026-12-14
+
 A test session's own Modal environment is deleted with a few seconds of retries at session end, so a delete that Modal refuses once and accepts a moment later no longer fails the run as a leaked environment. The session-end leak report now says what a failed delete of a leftover volume or environment reported.
 
 ## 2026-12-13

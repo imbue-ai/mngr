@@ -6,6 +6,10 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed: Starting, restoring or snapshotting a Docker host no longer drops the work and source dirs recorded in the container's own `data.json`, so `mngr destroy` on agents created by an in-container mngr removes their worktrees again.
+
 ## [v0.2.0] - 2026-12-14
 
 ### Added

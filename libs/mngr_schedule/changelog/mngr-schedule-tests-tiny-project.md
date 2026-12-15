@@ -1,3 +1,0 @@
-The Modal release tests for `mngr schedule` (`test_schedule_add_with_verification`, `test_schedule_add_with_full_verification` and `test_schedule_run_and_remove_modal_trigger`) schedule a small throwaway git project instead of the mngr monorepo, so `mngr schedule add` no longer packages and uploads the monorepo with its whole git store as the project. In back-to-back runs on one commit, the project tarball went from 784 MB to 14 KB, and the run test's deploy from 216 s to 65 s.
-
-The deployed mngr is still the checkout's: the tests run it with `uv run --project <checkout>`, and its editable install builds the image from the checkout.

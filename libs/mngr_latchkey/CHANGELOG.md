@@ -6,6 +6,10 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+### Added
+
+- Added: A doorway request that finds the owner socket missing or refusing connections fails with `DoorwayNotRunningError` and reports the doorway and updater units' state, restart count and installed versus started package version.
+
 ## [v0.3.0] - 2026-12-14
 
 ### Added

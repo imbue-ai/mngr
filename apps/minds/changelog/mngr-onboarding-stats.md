@@ -1,1 +1,0 @@
-The next deployment's checklist lists the onboarding statistics' deploy steps: the analytics reader grants, merging the template's onboarding events first, draining a lake's log-ingest backlog by hand after an analytics deploy, and filling in the new signals' data-start dates.

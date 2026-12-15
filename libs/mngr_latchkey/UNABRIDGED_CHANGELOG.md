@@ -6,6 +6,18 @@ For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
 ## 2026-12-14
 
+A request to a machine's doorway (such as this computer's periodic announcement) that finds the doorway's owner socket missing, or refusing connections (curl exit status 7), now fails with `DoorwayNotRunningError`, a `DoorwayOwnerRequestError`. Before, it failed with a bare `mktemp` or curl message. The same remote command reports what the machine says about the doorway at that moment:
+
+- the `imbue-doorway` unit's state, result, last exit code and status, restart count, and how long ago it went inactive and last became active
+
+- the `imbue-doorway-update` unit's state and result, whether an update run was left unfinished, and how long ago the updater last wrote its state
+
+- the package version the doorway was last started under, next to the version dpkg has installed
+
+The discovery handler's error report carries all of these fields, which tells an OOM kill, a crash and an update's restart apart. How the error is classified does not change: it is still reported at error level the first time it happens.
+
+## 2026-12-14
+
 - The latchkey version installed on remote hosts moves to 3.33.2, and so does the minimum version of a locally installed latchkey CLI (`LATCHKEY_MIN_VERSION`, previously 3.33.1), which follows the release the doorway loads. Nothing this package runs as a command needs the new release.
 
 - The bundled `services.json` is regenerated from detent 1.20.2, which the release ships: the descriptions of three Granola permissions (`granola-mcp-read-all`, `granola-mcp-read-meetings`, `granola-mcp-read-transcripts`) now mention search. No scope or permission is added or removed.

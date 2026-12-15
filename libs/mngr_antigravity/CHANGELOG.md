@@ -6,6 +6,10 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed: `mngr message` to an antigravity agent confirms promptly when the model refuses a prompt without entering a busy state, instead of timing out after 90s.
+
 ## [v0.3.0] - 2026-12-14
 
 ### Added

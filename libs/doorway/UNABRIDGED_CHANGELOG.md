@@ -6,6 +6,14 @@ For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
 ## 2026-12-14
 
+- A machine's gateway reads request bodies of up to 64 MiB (was 32 MiB), and still answers a larger one a 413. The unit's memory limit stays at 384 MiB. The doorway is version 0.1.5, which carries the change: 0.1.4 is released, and keeps 32 MiB. Nothing is released by this change.
+
+- The limit follows from a measurement on a machine with latchkey 3.33.2, which streams a request's body into curl: a body with a stated length costs the doorway about one and a half times its size and a chunked one about twice, where both cost 3 to 4 times. The README's "The machine's package" has the figures.
+
+`released-inputs.json` records doorway 0.1.5 as released, built by `doorway-release.yml` run 49483612236 at `d44c12365b`. From here the doorway's tests refuse a checkout that names 0.1.5 and reads anything else: the next change to the doorway raises its version.
+
+## 2026-12-14
+
 - The doorway is version 0.1.4, which loads latchkey 3.33.2 as its library, with detent 1.20.2. Nothing is released by this change.
 
 - Latchkey 3.33.2 streams a request's body into curl, and the README's account of a machine's memory says so. The figures there are still the ones measured with 3.33.1, and a machine's request body limit stays at 32 MiB.

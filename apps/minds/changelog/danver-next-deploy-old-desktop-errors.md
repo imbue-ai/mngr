@@ -1,1 +1,0 @@
-The next-deployment checklist (`docs/deploy/next_deploy.md`) no longer says a desktop from before 0.10.6 is silent once its machine moves to the doorway: its announcement to the machine fails on every discovery cycle (`mngr-latchkey: not found`) and is reported to Sentry as an error.

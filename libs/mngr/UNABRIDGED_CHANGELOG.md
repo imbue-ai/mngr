@@ -6,6 +6,24 @@ For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
 ## 2026-12-14
 
+`AgentObserver._discovery_stream_process` no longer defaults to an empty dict, which ty 1.0 reports against its `RunningProcess` annotation. It is assigned when the discovery stream starts, before anything reads it, so observing is unchanged; a read before that point now raises `AttributeError`.
+
+ty 1.0 renamed several rules, so `ty: ignore` comments use the new names (`missing-attribute`, `incompatible-attribute-override`, `incompatible-mutable-override`, `incompatible-property-override`), and the suppression on the option help-record patch, which 1.0 no longer needs, is removed. A host test's `SFTPClient` double accepts paramiko's `bytes | str` remote path. Otherwise type-checker-only.
+
+Connecting to a host whose SSH host key differs from the one pinned for it now fails with `HostKeyMismatchError`, a subclass of `HostConnectionError`. This applies to host operations (commands, file transfer, `mngr start` and `mngr stop`), which used to raise a plain `HostConnectionError`, and to the wait for a new Modal sandbox's sshd, which used to raise a plain `MngrError`. The message is unchanged, and callers that catch `HostConnectionError` or `MngrError` still catch it. Under `--format jsonl` the error record names the new class, so a caller can tell this failure, which no retry or restart fixes, from an ordinary connection failure.
+
+`make_tar_of_repo.sh` ships in the `imbue-mngr` package (`imbue/mngr/resources/`), moved from the monorepo's `scripts/`, so `mngr schedule` finds it from any installed mngr. It no longer needs an `origin` remote: a GitHub origin is packaged as its credential-free `https://github.com/<owner>/<repo>` URL, and any other origin is left out of the package instead of being rewritten to a bogus `https://github.com/...` URL that could carry a credential. A previous package is reused only when its tarball is there and both the commit and the packaged origin match. The script also works when git's `clone.defaultRemoteName` is set.
+
+The shell libraries that agents' hooks and transcript scripts source start fewer processes, which matters at the end of every agent turn on a sandboxed (gVisor) host, where each process start costs several milliseconds.
+
+- Under bash 5.1 or later, a `mngr_log.sh` log line reads the clock, makes its event id and escapes its message without starting a process (it used to start `date`, `head`, `xxd`, `dirname` and `mkdir`, plus two subshells). Older shells log as before. `_json_escape_into <variable> <string>` is new, for callers that want the escaped text without a subshell.
+
+- Under bash 5, `mngr_background_task_lib.sh` reads the clock without starting `date`.
+
+- `mngr_common_transcript_poll_wait` takes a fraction of a second (`0.05`). Under bash 5 that wait starts no process either; an older bash sleeps through it.
+
+## 2026-12-14
+
 The Modal test utilities can record what a failed delete of a test volume or environment reported (`record_modal_test_cleanup_failure`), which the Modal plugin's session-end leak report prints beside the leftover resource.
 
 ## 2026-12-12

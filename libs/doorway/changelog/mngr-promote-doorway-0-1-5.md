@@ -1,1 +1,0 @@
-`released-inputs.json` records doorway 0.1.5 as released, built by `doorway-release.yml` run 49483612236 at `d44c12365b`. From here the doorway's tests refuse a checkout that names 0.1.5 and reads anything else: the next change to the doorway raises its version.

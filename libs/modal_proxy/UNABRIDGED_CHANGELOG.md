@@ -4,6 +4,14 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-14
+
+ty 1.0 renamed `invalid-return-type` to `invalid-explicit-return`, so the direct client's `ty: ignore` comment uses the new name. Type-checker-only; behavior is unchanged.
+
+`DirectModalInterface.deploy` raises `ModalProxyDeployFunctionNotFoundError`, which carries the function id, when Modal refuses a deploy because it cannot find a function id (`Function fu-<id> not found`). It used to raise `ModalProxyAppLockedError`; both are `ModalProxyDeployRetryableError`s.
+
+`find_deploy_missing_function_id` replaces `is_deploy_function_vanished_error`, and returns the id instead of a bool.
+
 ## 2026-12-07
 
 `ModalInterface.deploy` returns what `modal deploy` printed, where it used to return nothing, so a caller can explain a deploy that reported success and left nothing to look up.

@@ -1,3 +1,0 @@
-A workspace created without a name is now named for its account's owner: "Gleb's Workspace", then "Gleb's Workspace 2", "Gleb's Workspace 3", and so on, on both the desktop app and the web. The owner's name is the first word of the account's display name, or, when the account has none, the start of its email address with a capital letter. A workspace created without an account is "Workspace", then "Workspace 2", instead of `workspace-1`, `workspace-2`. Automatic names skip numbers that another workspace's host name or display name already uses.
-
-The first-run welcome greets an account with no display name by the same name its workspaces get: `gleb.k@...` is welcomed as "Gleb" rather than "Gleb.k".

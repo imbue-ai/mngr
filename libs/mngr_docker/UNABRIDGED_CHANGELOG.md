@@ -4,6 +4,12 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-14
+
+ty 1.0 renamed `unresolved-attribute` to `missing-attribute`, so the disconnect test's `ty: ignore` comment uses the new name, and the comment beside it that repeated the rule's name is removed. Type-checker-only; behavior is unchanged.
+
+Starting a stopped Docker host, restoring one from its snapshot, and creating or deleting a snapshot of a running one keep the work and source dirs listed in the container's own `data.json`. An mngr running inside the container (a workspace's `local` provider) records the worktrees it creates only in that file, and each of these used to overwrite the file with the provider's copy, which never had them. Afterwards, `mngr destroy` on such an agent left its worktree on disk, since garbage collection removes only dirs the file lists, and the branch the worktree held could not be deleted. They now take those two lists from the container's file when the file's `host_id` is the host's own, so the provider's record learns them too. A missing or unparseable file, or one another host wrote (such as in the image a new host is created from), keeps the record's. The name, snapshots and every other field still come from the provider's record.
+
 ## 2026-12-01
 
 New logs for a docker provider whose daemon is reached over `ssh://`:

@@ -4,6 +4,12 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-14
+
+ty 1.0 renamed `unresolved-attribute` to `missing-attribute`, so the proto-schema test's `ty: ignore` comments use the new name. Type-checker-only; behavior is unchanged.
+
+`mngr message` to an antigravity agent confirms promptly when the model refuses a prompt immediately without entering a busy state, instead of timing out after 90s.
+
 ## 2026-12-11
 
 Antigravity's transcript pipeline marks directly invoked subagent conversations as ATIF sidechains (`extra.is_sidechain: true`, with `extra.parent_conversation_id` when known) instead of flattening them into the root conversation's main lane:

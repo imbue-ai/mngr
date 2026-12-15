@@ -6,6 +6,24 @@ For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
 ## 2026-12-14
 
+The code-guardian, fixme-fairy and skill-provisioned agents drop the `ty: ignore` on their `agent_config` narrowing: ty 1.0 models a per-field `Field(frozen=True)` as read-only, so it no longer reports it. The stream-JSON stop-reason suppression names `invalid-explicit-return`, ty 1.0's name for `invalid-return-type`. Type-checker-only; behavior is unchanged.
+
+A claude agent no longer reads WAITING for a whole continuation when a Stop hook blocks the turn end after mngr's own Stop hook has marked the agent idle. That happens when mngr's hook did not wait for the blocking hook: Claude Code started it late, or the 120-second wait for it ran out. No hook fires as Claude goes back to work, so the idle state used to stand until the continuation ended. `wait_for_stop_hook.sh` now leaves how many blocks it had seen (`stop_hook_blocks_seen` in the agent's state dir), and `stream_transcript.sh`, which reads the session file about once a second, marks the agent active again when the file records a block that count does not cover, removing `idle_since` and `turn_end` as a prompt does. The restore emits an activity event with reason `stop_hook_block_heal`.
+
+After code-guardian's Stop hook passes, mngr's hook uploads the autofix issue file of the commit code-guardian's success marker names, not of whatever commit is checked out when the upload runs. The two differ when the marker was written after mngr's hook had already looked for it and the agent has committed since.
+
+A claude agent's turn ends about 3.5 seconds sooner. mngr's Stop hook (`wait_for_stop_hook.sh`) slept 3 seconds before doing anything, and Claude Code holds the next turn until the hook exits. It now waits only for what the sleep stood in for: the turn's final reply reaching the session file, and the turn end's other Stop hooks exiting. On a sandboxed (gVisor) workspace the hook alone went from 4.6 s to 0.8 s.
+
+The hook now really waits for the other Stop hooks. Its check for them matched none on current Claude Code, so after the sleep it marked the agent idle whether or not they had finished. An agent now reports RUNNING until its other Stop hooks exit (120 seconds at most), so a hook that blocks the turn end after more than 3 seconds no longer leaves the agent reading WAITING while it works. A Stop hook that Claude Code starts after mngr's hook has looked for the others is still not waited for; that happens only under heavy CPU load, when Claude Code can start one turn end's hooks a second or more apart.
+
+The turn-end transcript flush no longer re-reads the whole raw transcript: `stream_transcript.sh` reconciles its offsets against it only after a crash, for a session it has not streamed before, or for a session file shorter than its offset. With a 12 MB transcript the hook took 6 s and now takes 0.9 s.
+
+`HOOK_GRACE_PERIOD` is gone. `HOOK_FINAL_MESSAGE_MAX_WAIT` (default 3 seconds) bounds the wait for the final reply and is how long the hook waits when a payload names no final reply, `HOOK_SIBLING_START_WINDOW` (default 1 second) is how far apart two hooks may start and still count as Stop hooks of the same turn end, and `HOOK_POLL_SCHEDULE` replaces `HOOK_POLL_INTERVAL`: while it waits the hook checks every 0.1 seconds for the first second, every second for the next five, and every 5 seconds after that.
+
+A new release test, marked `harness_internals(harness="claude")`, pins what the hook reads from Claude Code: the Stop payload's `last_assistant_message`, and how the Stop hooks of one turn end are started.
+
+## 2026-12-14
+
 Removed the release test that read claude's background-task label table out of the installed binary. Claude Code 2.1.341 and later ship without their JavaScript source, so the table can no longer be read and the latest-Claude release job failed on every run. The live release tests still check that a backgrounded command and a backgrounded subagent are recorded as SHELL and SUBAGENT work.
 
 ## 2026-12-08

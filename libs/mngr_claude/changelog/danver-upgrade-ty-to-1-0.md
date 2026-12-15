@@ -1,1 +1,0 @@
-The code-guardian, fixme-fairy and skill-provisioned agents drop the `ty: ignore` on their `agent_config` narrowing: ty 1.0 models a per-field `Field(frozen=True)` as read-only, so it no longer reports it. The stream-JSON stop-reason suppression names `invalid-explicit-return`, ty 1.0's name for `invalid-return-type`. Type-checker-only; behavior is unchanged.

@@ -6,6 +6,14 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+### Added
+
+- Added: `modal_cli.modal_cli_command`, running the Modal CLI with mngr's own interpreter (`python -P -m modal`).
+
+### Fixed
+
+- Fixed: `mngr create` fails at once with `ModalDeployRefusedForMissingFunctionMngrError` when Modal refuses the snapshot endpoint deploy twice over the same missing function id, instead of retrying until the deploy budget runs out.
+
 ## [v0.4.0] - 2026-12-14
 
 ### Added

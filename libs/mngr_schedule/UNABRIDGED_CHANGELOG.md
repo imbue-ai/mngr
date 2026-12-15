@@ -4,6 +4,26 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-14
+
+With mngr installed from a source checkout, `mngr schedule add --provider modal` deploys any project, not only the mngr monorepo. Every other git project used to fail: packaging ran `<project>/scripts/make_tar_of_repo.sh`, which only the monorepo has, and the default incremental mode also needed a pushed branch and a committed `.mngr/image_commit_hash`. The image for an mngr installed from PyPI (`--mngr-install-mode package`) is unchanged and still copies a file that only the monorepo has.
+
+- A git project is packaged at `HEAD` with its git history on every deploy, and a folder outside git is packaged whole (a scheduled `create` there still needs `--from`, since `mngr create` otherwise requires a git repository). A repository that git cannot read fails the deploy instead of being packaged whole. Incremental mode and `--full-copy` are gone, and a committed `.mngr/image_commit_hash` is ignored.
+
+- The project needs no origin. A GitHub origin is packaged as its credential-free `https://github.com/<owner>/<repo>` URL; any other origin is left out, so a credential in it no longer reaches the Modal image.
+
+- `--auto-merge` is off by default: a schedule that relied on the old default stops auto-merging when it is next deployed, unless you pass `--auto-merge`. With it, `schedule add` checks for a GitHub origin and a staged `GH_TOKEN` before packaging. `--auto-merge-branch` alone used to turn auto-merge on from that branch; it is now a usage error without `--auto-merge`. `--auto-merge` with the local provider, which ignored it, is a usage error too.
+
+- Modal CLI calls run as `python -P -m modal` with mngr's own interpreter instead of `uv run modal`, so they work from a `uv tool` install and no longer create `.venv` and `uv.lock` in the project.
+
+- `mngr schedule remove --provider modal` stops the deployed cron app. It used to stop the first app with the schedule's name, which can be the already-stopped app a verification run leaves behind, so the cron app kept running.
+
+- A Modal schedule's creation record stores mngr's own commit as `mngr_git_hash` (`unknown` for a PyPI install), not the project's `HEAD`.
+
+The Modal release tests for `mngr schedule` (`test_schedule_add_with_verification`, `test_schedule_add_with_full_verification` and `test_schedule_run_and_remove_modal_trigger`) schedule a small throwaway git project instead of the mngr monorepo, so `mngr schedule add` no longer packages and uploads the monorepo with its whole git store as the project. In back-to-back runs on one commit, the project tarball went from 784 MB to 14 KB, and the run test's deploy from 216 s to 65 s.
+
+The deployed mngr is still the checkout's: the tests run it with `uv run --project <checkout>`, and its editable install builds the image from the checkout.
+
 ## 2026-12-13
 
 `mngr schedule add --provider modal` builds the runner's mngr image as a chain of Modal image layers, one per `RUN`, `COPY` or `ADD` step of the Dockerfile together with the settings before it, instead of one image identified by its whole build context. Modal reuses each layer across deploys in the same workspace until its instructions, the files it copies or an earlier layer change, so a deploy of a new commit from a source checkout rebuilds only the four layers from copying in mngr's source on (about 90 s). The first deploy of each UTC month in a Modal workspace rebuilds every layer, refreshing the `python:3.12-slim` base image, the unpinned apt and `gh` packages, and the other downloads and tool installs; setting `MODAL_FORCE_BUILD=1` for a deploy rebuilds every layer on demand, and the deploy's verification run reuses that build.

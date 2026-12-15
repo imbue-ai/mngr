@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-14
+
+ty 1.0 renamed several rules, so `ty: ignore` comments use the new names (`missing-attribute`, `incompatible-method-override`). Type-checker-only; behavior is unchanged.
+
 ## 2026-12-10
 
 `mngr forward` on macOS no longer turns away requests when a page opens many connections to one remote agent at once.

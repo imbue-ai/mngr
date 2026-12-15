@@ -4,6 +4,58 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-15
+
+The next deployment's checklist lists the onboarding statistics' deploy steps: the analytics reader grants, merging the template's onboarding events first, draining a lake's log-ingest backlog by hand after an analytics deploy, and filling in the new signals' data-start dates.
+
+The next deployment's checklist asks for `VISITOR_KEY_SECRET` in each tier's `sharing` Vault entry before the services deploy that carries the web journey analytics, and for a check that a referral link sets the attribution cookie; and for `SITE_EVENTS_SECRET` in the same entry and the marketing site's Netlify environment before the site reports page views and waitlist signups.
+
+## 2026-12-14
+
+The Bugsink runbook (`docs/deploy/setup/bugsink.md`) gains the operator steps for Seer's forwarding-only tunnel: make the keypair, store it in the tier's `bugsink` Vault entry, redeploy in place with `just deploy-bugsink <ip>`, record the host's public key, check the access from the generator's image, and what to update when the instance is replaced. It also says dependency-only requirement changes, such as a certifi bump, are re-deployed in place, and that a bare `ssh debian@<ip>` needs the tier's Bugsink deploy key from Vault, which the `just` recipes load themselves.
+
+The next-deployment checklist (`docs/deploy/next_deploy.md`) no longer says a desktop from before 0.10.6 is silent once its machine moves to the doorway: its announcement to the machine fails on every discovery cycle (`mngr-latchkey: not found`) and is reported to Sentry as an error.
+
+ty 1.0 renamed several rules, so `ty: ignore` comments use the new names (`incompatible-attribute-override`, `incompatible-method-override`, and, in `scripts/visual_diff.py`, `lost-keyword-for-regular-parameter`). The suppression on the WebDAV `wsgi_app` mount is removed, since ty 1.0 no longer reports that assignment. Type-checker-only; behavior is unchanged.
+
+The desktop app's bundled Python project (`electron/pyproject`) drops its `certifi` exception to the 14-day cooldown, which has admitted certifi 2026.10.19 since 2026-11-03.
+
+It also drops its `paramiko==5.0.1` override: the window now admits pyinfra 3.11, which allows paramiko 5 itself. A packaged build relocks this project from scratch and already resolves pyinfra 3.11.2 with paramiko 5.0.1, so what ships is unchanged; the committed lock moves pyinfra from 3.7 to 3.11.2.
+
+A workspace created without a name is now named for its account's owner: "Gleb's Workspace", then "Gleb's Workspace 2", "Gleb's Workspace 3", and so on, on both the desktop app and the web. The owner's name is the first word of the account's display name, or, when the account has none, the start of its email address with a capital letter. A workspace created without an account is "Workspace", then "Workspace 2", instead of `workspace-1`, `workspace-2`. Automatic names skip numbers that another workspace's host name or display name already uses.
+
+The first-run welcome greets an account with no display name by the same name its workspaces get: `gleb.k@...` is welcomed as "Gleb" rather than "Gleb.k".
+
+The desktop app now tells a workspace it can open its bug report, with a new optional `opensHelp` field on the `minds:embedder-capabilities` message (embed contract v22). A workspace shows its Report a bug buttons only to an embedder that says so, so the hosted web client, which does not yet open the bug report, shows none.
+
+- A workspace's Report a bug attaches the failure it was pressed on: `minds:open-help` takes an optional `errorDetails` (the sentence the user saw and the details under it, at most 16384 characters), which the report form shows under "Details attached to this report" and sends with the report, as the desktop app's own error displays do.
+
+- Get help opened from a workspace offers "Have an agent help fix the problem" while that workspace is responding, as the titlebar's bug button does, instead of always calling it unavailable.
+
+When a workspace's recovery fails because its machine serves an SSH host key this device does not trust, the recovery card no longer offers "Restart workspace". A restart changes neither the machine's key nor the key this device pinned, so it only interrupted the workspace and ended on the same error. The card now says "Can't connect to <workspace> from this device", explains that Imbue Studio can't fix this automatically, and offers "Report a bug", with the error behind "See details". The workspace's badge reads "Can't connect from this device", and the band over it reads "Can't connect to this workspace from this device". The notification for the failed recovery asks you to report a bug rather than to restart it.
+
+The recovery's `mngr stop` and `mngr start` now run with `--format jsonl`, so a failed step reports the class of the error it failed on.
+
+The operator guide for share certificates (`docs/deploy/setup/acme-accounts.md`) covers ZeroSSL as a third certificate authority: how to register a tier's account, the order to list the CAs in (Google Trust Services, Let's Encrypt, ZeroSSL; ZeroSSL first on dev), what differs about ZeroSSL (six labels at most, a missed DNS check that is silent, certificates dated at midnight), and the metrics that say whether its orders are at risk. It also says that Google Trust Services' limit of 100 orders an hour cannot be raised. The deploy checklist (`docs/deploy/next_deploy.md`) queues the rollout: register each tier's ZeroSSL account and add it to the tier's list once the connector that answers ZeroSSL safely is deployed there.
+
+The services runbook describes the new deploy behaviour: migrations wait for table locks and retry, a migration that is running is stopped by cancelling its session in the database and not by stopping the deploy, a failed staging or production deploy rolls back code and never restores the database, and the pre-deploy snapshot is kept for a restore by hand. The Vault setup and tier bringup runbooks say the same of the tier's Neon token and snapshot, and the default-key rotation runbook says which tiers a failed deploy restores. The next-deploy checklist gains the one-time `analytics_reader` timeout and a deliberate failed deploy on staging.
+
+Settings shows the plans under the names the sign-up pages use: the plan that shares product data from your Imbue-hosted workspaces (stored as `explorer`) is now Contributor, where it read Explorer, and the private plan (stored as `free`) is now Explorer, where it read Limited. This applies to the account's current plan, the plan picker and the message when a switch fails. The agreement to switch to Contributor now reads "I agree to the privacy policy for the Contributor edition, which includes sharing product data from my workspace with Imbue."
+
+The next deploy's checklist lists migrations 086 to 089 beside 085 (the referral waitlist survey's nullable `name`, `referral_waitlist_visitor_responses`, `referral_link_interests`, and a nullable `name` on `plan_interests`), says that a spent IP lookup budget now refuses at Create account, and adds post-deploy checks of the download page's form (the account's address as text it cannot change, and a submission with no name), the early referral waitlist check from inside and outside the U.S., the used-up invite link's form, and Notify me's name.
+
+Promoted minds 0.11.7 on production: the alpha desktop channel serves build `261214cys5vsbj1`, web creates on every channel start at `minds-v0.11.7`, and alpha workspaces update to `minds-v0.11.7`. Beta and stable desktops, and their workspaces' update pins, are unchanged.
+
+Doorway 0.1.5 is promoted to the `stable`, `beta` and `alpha` channels in `apps/minds/release-channels.toml`, with the digests of its packages. On it a machine's gateway reads request bodies of up to 64 MiB (was 32 MiB). A machine takes it when its workspace is updated to a template release that names it.
+
+Recorded the minds 0.11.7 release in `docs/deploy/history/minds-v0.11.7.md` and reset `docs/deploy/next_deploy.md` after its production rollout. The release runbook now builds the sign-in sandbox image from the template release branch beside the release suites, before anything is tagged. The services runbook says how to check for a lock holder before a deploy that applies a migration and when not to start a smoke run by hand, and the observability runbook says what to do when a quiesce waits on stale write-ahead files.
+
+A workspace create that fails because the template pins mngr to the private `mngr-internal` repo and no credential for it was found is logged at info instead of being reported to the error tracker, unless the template is the public default template that releases ship from. Elsewhere this is an operator's dev setup, and the creating page already shows the remedy. A private pin on the public default template would be a broken release, so it is still reported as an error. That check uses the public template URL, not the `MINDS_WORKSPACE_GIT_URL` override, which under `just minds-start` points the default at the operator's local template worktree.
+
+- Picking a suggestion from a field's dropdown list (such as the AWS profile in the Cloud accounts dialog) or picking an autofill entry no longer raises an error in the app window. Chromium sends a keydown with no key for those picks, and the pointer-hiding-while-typing listener and the workspace switcher's browser shortcut both read the key without checking it was there; they now treat such a keydown as no keystroke, so the pointer stays visible.
+
+The operator docs gain a reference on setting up a new operational Slack notification.
+
 ## 2026-12-14
 
 Each tier's `deploy.toml` gains an `[ff_referral_waitlist]` block (`DeployEnvConfig.ff_referral_waitlist`): the referral waitlist's flag, `is_enabled`, and `countries_allowlisted`, the countries whose requests pass its gate (`specs/referral-waitlist/spec.md`). Production and staging commit it on, dev and ci off, each allowlisting `["US"]`. The allowlist is required whenever the block is present, and loading a `deploy.toml` fails on an entry that is not two uppercase letters. No route calls the gate yet, so nothing behaves differently.

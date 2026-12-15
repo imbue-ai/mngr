@@ -1,1 +1,0 @@
-Doorway 0.1.5 is promoted to the `stable`, `beta` and `alpha` channels in `apps/minds/release-channels.toml`, with the digests of its packages. On it a machine's gateway reads request bodies of up to 64 MiB (was 32 MiB). A machine takes it when its workspace is updated to a template release that names it.

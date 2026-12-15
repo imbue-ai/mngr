@@ -6,6 +6,17 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+### Changed
+
+- Changed: `mngr schedule add --provider modal` deploys any project from a source-checkout mngr: a git project is packaged at `HEAD` with history (a non-git folder whole), no origin is required, and only a credential-free GitHub origin is kept. Incremental mode, `--full-copy` and `.mngr/image_commit_hash` are gone.
+- Changed: `--auto-merge` is off by default and required for `--auto-merge-branch`; it is a usage error with the local provider.
+- Changed: Modal CLI calls run as `python -P -m modal` with mngr's interpreter instead of `uv run modal`, so they work from a `uv tool` install and leave no `.venv` / `uv.lock` in the project.
+- Changed: A Modal schedule's creation record stores mngr's own commit as `mngr_git_hash`.
+
+### Fixed
+
+- Fixed: `mngr schedule remove --provider modal` stops the deployed cron app rather than the first app with the schedule's name.
+
 ## [v0.3.0] - 2026-12-14
 
 ### Changed
