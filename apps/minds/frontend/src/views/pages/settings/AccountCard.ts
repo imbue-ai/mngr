@@ -30,6 +30,7 @@ import {
   removalBlockerLabel,
 } from "../../../models/masterPassword";
 import { MAX_DISPLAY_NAME_LENGTH } from "../../../platform/connector/profile";
+import { PLAN_DISPLAY_NAME_BY_NAME } from "../../../platform/account/planView";
 import { Avatar } from "../../components/Avatar";
 import { Button, ButtonSubmit } from "../../components/Button";
 import { ErrorNotice, restartAppActions, updateAppActions } from "../../components/ErrorDisplay";
@@ -71,12 +72,9 @@ const PLAN_DESCRIPTION_BY_NAME: Record<string, string> = {
     "and secure.",
 };
 
-// The stored plan name "free" is shown to people as "Limited".
-const PLAN_LABEL_BY_NAME: Record<string, string> = { free: "Limited" };
-
 function planLabel(planName: string): string {
   return (
-    PLAN_LABEL_BY_NAME[planName] ??
+    PLAN_DISPLAY_NAME_BY_NAME[planName] ??
     planName.charAt(0).toUpperCase() + planName.slice(1)
   );
 }
@@ -84,7 +82,7 @@ function planLabel(planName: string): string {
 // Switching TO explorer is the analytics consent, so it needs an explicit
 // affirmative agreement, not just a dropdown pick.
 const EXPLORER_AGREEMENT_COPY =
-  "I agree to the privacy policy for the Explorer edition, which includes sharing product data " +
+  "I agree to the privacy policy for the Contributor edition, which includes sharing product data " +
   "from my workspace with Imbue.";
 
 function pendingPlanDetails(

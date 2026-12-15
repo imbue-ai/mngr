@@ -11,6 +11,7 @@ import {
   clearAppContextForTests,
   registerAppContext,
 } from "../../../app-context";
+import { PLAN_DISPLAY_NAME_BY_NAME } from "../../../platform/account/planView";
 import type { OwnProfile } from "../../../platform/account/profile";
 import type { UiAccountEntry } from "../../../platform/feed/messages";
 import type { AccountReadFailure } from "../../../models/accountsDetail";
@@ -61,7 +62,7 @@ function modelOnPlan(
   state.isLoaded = true;
   state.planView = {
     plan_name: planName,
-    plan_display_name: planName.charAt(0).toUpperCase() + planName.slice(1),
+    plan_display_name: PLAN_DISPLAY_NAME_BY_NAME[planName] ?? planName,
     available_plans: ["free", "explorer"],
     usage_rows: [],
     is_over_storage_quota: false,
@@ -211,7 +212,7 @@ describe("a cached plan being refreshed", () => {
 
     const root = render();
     expect(refreshIndicator(root)).toBeDefined();
-    expect(collectText(root).join(" ")).toContain("Limited");
+    expect(collectText(root).join(" ")).toContain("Explorer");
 
     model.planStateFor(ACCOUNT.user_id).isRefreshing = false;
     expect(refreshIndicator(render())).toBeUndefined();
@@ -230,7 +231,7 @@ describe("a cached plan being refreshed", () => {
     vnodeButtonLabelled(root, "Try again").click();
 
     expect(text).toContain("Couldn't refresh -- these figures may be out of date.");
-    expect(text).toContain("Limited");
+    expect(text).toContain("Explorer");
     expect(reads).toEqual([ACCOUNT.user_id]);
   });
 });
@@ -379,17 +380,27 @@ describe("plan and notification reads that failed", () => {
 });
 
 describe("the plan switcher's plan names", () => {
-  it("offers the free plan as Limited and keeps its stored name", () => {
+  it("offers the free plan as Explorer and the explorer plan as Contributor, keeping their stored names", () => {
     const render = mountCard(modelOnPlan("explorer"));
-    const options = collectVnodes(render()).filter(
+    const root = render();
+    const options = collectVnodes(root).filter(
       (node) => node.tag === "option",
     );
-    const freeOption = options.find((node) => attrsOf(node).value === "free");
-    expect(freeOption).toBeDefined();
-    expect(collectText(freeOption).join("").trim()).toBe("Limited");
-    expect(
-      options.map((node) => collectText(node).join("").trim()),
-    ).not.toContain("Free");
+    const labelOf = (value: string): string =>
+      collectText(required(options.find((node) => attrsOf(node).value === value))).join("").trim();
+
+    expect(labelOf("free")).toBe("Explorer");
+    expect(labelOf("explorer")).toBe("Contributor");
+    expect(collectText(root).join(" ")).toContain("Plan:  Contributor");
+  });
+
+  it("names the Contributor edition in the agreement to switch to explorer", () => {
+    const render = mountCard(modelOnPlan("free"));
+    pickPlan(render(), "explorer");
+
+    expect(collectText(render()).join(" ")).toContain(
+      "I agree to the privacy policy for the Contributor edition, which includes sharing product data from my workspace with Imbue.",
+    );
   });
 });
 
