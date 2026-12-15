@@ -296,6 +296,7 @@ def _with_transcript_streamer(tmp_path: Path, hook: _StopHook, final_reply: str 
     session_file.parent.mkdir(parents=True)
     hook.transcript.rename(session_file)
     (agent_state_dir / "claude_session_id_history").write_text(f"{session_id} startup\n")
+    (agent_state_dir / "claude_session_id").write_text(f"{session_id}\n")
     hook_input = {**json.loads(hook.hook_input), "transcript_path": str(session_file)}
     if final_reply is not None:
         hook_input["last_assistant_message"] = final_reply
@@ -448,6 +449,91 @@ def test_stop_hook_stops_waiting_for_a_final_reply_that_never_reaches_the_transc
     assert "the final reply did not reach the transcript" in result.stderr
     assert len(_raw_transcript_of(hook).read_text().splitlines()) == 1
     _assert_marked_idle(hook)
+
+
+def _run_transcript_streamer_pass(hook: _StopHook) -> None:
+    """Run one pass of the streamer ``_with_transcript_streamer`` installed, as its daemon does once a second."""
+    result = subprocess.run(
+        ["bash", str(hook.active_marker.parent / "commands" / _STREAM_TRANSCRIPT_PATH.name), "--single-pass"],
+        capture_output=True,
+        text=True,
+        timeout=_HOOK_TIMEOUT_SECONDS,
+        env=hook.env,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+_TURN_WITH_NO_BLOCK_BEFORE_IT: Final[tuple[dict[str, Any], ...]] = (_prompt("go"), _reply("done"))
+_TURN_WITH_A_BLOCK_BEFORE_IT: Final[tuple[dict[str, Any], ...]] = (
+    _prompt("go"),
+    _stop_hook_feedback(),
+    _stop_hook_summary(),
+    _reply("done"),
+)
+
+
+@pytest.mark.parametrize(
+    "records_of_the_turn",
+    [
+        pytest.param(_TURN_WITH_NO_BLOCK_BEFORE_IT, id="the_sessions_first_block"),
+        pytest.param(_TURN_WITH_A_BLOCK_BEFORE_IT, id="a_block_earlier_in_the_session"),
+    ],
+)
+def test_agent_reads_active_again_when_a_stop_hook_blocks_the_turn_end_after_this_hook_marked_it_idle(
+    tmp_path: Path, records_of_the_turn: tuple[dict[str, Any], ...]
+) -> None:
+    """A stop hook this one did not wait for can still block the turn end, and no hook fires as claude goes back to work."""
+    hook = _with_transcript_streamer(tmp_path, _prepare_stop_hook(tmp_path, list(records_of_the_turn)), "done")
+    result = _run_prepared_stop_hook(hook, tmp_path)
+    assert result.returncode == 0, result.stderr
+    _assert_marked_idle(hook)
+
+    with hook.transcript.open("a") as transcript:
+        transcript.write(json.dumps(_stop_hook_feedback()) + "\n" + json.dumps(_stop_hook_summary()) + "\n")
+    _run_transcript_streamer_pass(hook)
+
+    assert hook.active_marker.exists()
+    assert not hook.idle_since.exists()
+    assert _turn_end_after(hook) is None
+    reasons = [json.loads(line).get("reason") for line in hook.activity_events.read_text().splitlines()]
+    assert reasons == [None, "stop_hook_block_heal"]
+
+
+def test_agent_stays_idle_when_the_turn_ends_with_no_block_after_one_earlier_in_the_session(tmp_path: Path) -> None:
+    hook = _with_transcript_streamer(
+        tmp_path, _prepare_stop_hook(tmp_path, list(_TURN_WITH_A_BLOCK_BEFORE_IT)), "done"
+    )
+    result = _run_prepared_stop_hook(hook, tmp_path)
+    assert result.returncode == 0, result.stderr
+
+    with hook.transcript.open("a") as transcript:
+        transcript.write(json.dumps(_stop_hook_summary()) + "\n")
+    _run_transcript_streamer_pass(hook)
+
+    _assert_marked_idle(hook)
+    assert _turn_end_after(hook) is not None
+
+
+def test_agent_stays_idle_when_the_stop_hook_cannot_count_the_blocks_after_an_earlier_turn_end_counted_fewer(
+    tmp_path: Path,
+) -> None:
+    """A count from an earlier turn end does not describe this one, so the streamer must have none to go by."""
+    hook = _with_transcript_streamer(
+        tmp_path, _prepare_stop_hook(tmp_path, list(_TURN_WITH_A_BLOCK_BEFORE_IT)), "done"
+    )
+    (hook.active_marker.parent / "stop_hook_blocks_seen").write_text(f"0\n{hook.transcript.name}\n")
+    payload_without_a_transcript = {
+        key: value for key, value in json.loads(hook.hook_input).items() if key != "transcript_path"
+    }
+    result = _run_prepared_stop_hook(hook, tmp_path, hook_input=json.dumps(payload_without_a_transcript))
+    assert result.returncode == 0, result.stderr
+
+    with hook.transcript.open("a") as transcript:
+        transcript.write(json.dumps(_stop_hook_summary()) + "\n")
+    _run_transcript_streamer_pass(hook)
+
+    _assert_marked_idle(hook)
+    assert _turn_end_after(hook) is not None
 
 
 def test_stop_hook_flushes_the_transcript_again_when_a_signal_cuts_its_first_flush_short(tmp_path: Path) -> None:

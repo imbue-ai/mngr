@@ -18,9 +18,9 @@
 #   3. Run post-completion actions:
 #        - If the code-guardian orchestrator wrote
 #          .reviewer/outputs/orchestrator_success at the project root
-#          ($CLAUDE_PROJECT_DIR), upload this commit's
-#          autofix issue file
-#          (.reviewer/outputs/autofix/issues/${HEAD_hash}.jsonl) to the
+#          ($CLAUDE_PROJECT_DIR), upload the autofix issue file of the commit
+#          that marker names
+#          (.reviewer/outputs/autofix/issues/${commit_hash}.jsonl) to the
 #          code-review-json Modal volume and remove the marker.
 #        - Invoke notify_user (best-effort; silently skipped if the command
 #          is not defined).
@@ -41,7 +41,9 @@
 #   lists the others once its own waits are done, and again each time every hook
 #   it found has exited. A hook that starts after the last listing, or further
 #   than SIBLING_START_WINDOW from this one, is not waited for: the agent is
-#   marked idle while that hook still runs.
+#   marked idle while that hook still runs. If that hook then blocks the turn
+#   end, stream_transcript.sh marks the agent active again (see
+#   stop_hook_blocks_seen).
 #
 # This hook runs at the end of every turn and Claude Code holds the next turn
 # until it exits, so it starts as few processes as it can: each one costs
@@ -339,7 +341,8 @@ wait_for_other_stop_hooks() {
     done
 }
 
-# Report what keeps the agent working past this turn end: "queued", "blocked" or nothing
+# Report what keeps the agent working past this turn end ("queued", "blocked" or
+# nothing) and, on a second line, how many stop hook blocks the transcript records
 #
 # A queued prompt is about to start the next turn
 # Claude Code fires UserPromptSubmit -- which touches the `active` marker -- when
@@ -374,6 +377,8 @@ read_turn_continuation() {
     fi
     grep -E '"(queue-operation|stop_hook_summary)"|"isApiErrorMessage": *true|Stop hook feedback:' "$TRANSCRIPT_PATH" 2>/dev/null \
         | jq -R -s -r --arg event "$HOOK_EVENT_NAME" '
+            def is_block_feedback:
+                .type == "user" and .isMeta == true and ((.message.content // "") | tostring | startswith("Stop hook feedback:"));
             [split("\n")[] | fromjson? | select(type == "object")] as $records
             | (if $event == "StopFailure" then [$records[] | select(.isApiErrorMessage == true) | .timestamp // empty] | last else null end) as $cutoff
             | ([$records[]
@@ -385,12 +390,13 @@ read_turn_continuation() {
                 | last // "") as $latest_queue_record
             | ([$records[]
                 | if .subtype == "stop_hook_summary" then "turn-end"
-                  elif .type == "user" and .isMeta == true and ((.message.content // "") | tostring | startswith("Stop hook feedback:")) then "blocked"
+                  elif is_block_feedback then "blocked"
                   else empty end]
                 | last // "") as $latest_block_record
-            | if $latest_queue_record == "enqueue" then "queued"
-              elif $event != "StopFailure" and $latest_block_record == "blocked" then "blocked"
-              else "" end' 2>/dev/null || true
+            | (if $latest_queue_record == "enqueue" then "queued"
+               elif $event != "StopFailure" and $latest_block_record == "blocked" then "blocked"
+               else "" end),
+              ([$records[] | select(is_block_feedback)] | length)' 2>/dev/null || true
 }
 
 # Rewrite this hook's records: one per background task the Stop payload lists without a terminal status.
@@ -418,11 +424,37 @@ write_background_task_records() {
 
 # Whether the agent keeps working past this turn end: a queued prompt starts the
 # next turn, or (except on an interrupt, $1 non-empty) another stop hook blocked it
+# Sets STOP_HOOK_BLOCKS_SEEN to the number of blocks the transcript recorded when it was read,
+# or to nothing when it could not be read.
+STOP_HOOK_BLOCKS_SEEN=""
 is_turn_continuing() {
-    local continuation
-    continuation=$(read_turn_continuation)
+    local reading continuation
+    reading=$(read_turn_continuation)
+    continuation="${reading%%$'\n'*}"
+    STOP_HOOK_BLOCKS_SEEN=""
+    case "$reading" in
+        *$'\n'*[!0-9]*) ;;
+        *$'\n'?*) STOP_HOOK_BLOCKS_SEEN="${reading#*$'\n'}" ;;
+    esac
     [ "$continuation" = "queued" ] && return 0
     [ -z "${1:-}" ] && [ "$continuation" = "blocked" ]
+}
+
+# Leave, for the transcript streamer, how many stop hook blocks this hook had
+# seen in which session file when it marked the agent idle. A stop hook this
+# one did not wait for can still block the turn end after that, and no hook
+# fires when Claude goes back to work: the streamer restores the marker when
+# the session file records a block this count does not cover (see the stop
+# hook block heal in stream_transcript.sh). With no count, an earlier turn end's
+# is removed: held against this turn end, it would restore the marker of an idle agent.
+write_stop_hook_blocks_seen() {
+    if [ -z "$TRANSCRIPT_PATH" ] || [ -z "$STOP_HOOK_BLOCKS_SEEN" ]; then
+        if [ -e "$MNGR_AGENT_STATE_DIR/stop_hook_blocks_seen" ]; then
+            rm -f "$MNGR_AGENT_STATE_DIR/stop_hook_blocks_seen"
+        fi
+        return 0
+    fi
+    printf '%s\n%s\n' "$STOP_HOOK_BLOCKS_SEEN" "${TRANSCRIPT_PATH##*/}" > "$MNGR_AGENT_STATE_DIR/stop_hook_blocks_seen"
 }
 
 # Record how this turn ended: FAILED with the payload's error name on a StopFailure, else COMPLETED.
@@ -479,6 +511,7 @@ mark_inactive() {
         return 0
     fi
     write_turn_end || true
+    write_stop_hook_blocks_seen || true
     rm -f "$MNGR_AGENT_STATE_DIR/active"
     # A prompt submitted just before the clear had its marker removed by it, and
     # its enqueue record may not have reached the transcript yet (nor a block's
@@ -487,9 +520,10 @@ mark_inactive() {
     sleep "$REQUEUE_RECHECK_DELAY"
     if is_turn_continuing "$reason"; then
         touch "$MNGR_AGENT_STATE_DIR/active"
-        rm -f "$MNGR_AGENT_STATE_DIR/turn_end"
+        rm -f "$MNGR_AGENT_STATE_DIR/turn_end" "$MNGR_AGENT_STATE_DIR/stop_hook_blocks_seen"
         return 0
     fi
+    write_stop_hook_blocks_seen || true
     print_utc_timestamp > "$MNGR_AGENT_STATE_DIR/idle_since"
     if [ ! -d "$MNGR_HOST_DIR/events/mngr/activity" ]; then
         mkdir -p "$MNGR_HOST_DIR/events/mngr/activity"
@@ -503,13 +537,17 @@ mark_inactive() {
 }
 
 # Post-completion: upload autofix issues to Modal volume (best-effort)
-# Uploads only the current commit's issue file (autofix writes one file per
-# commit at .reviewer/outputs/autofix/issues/{hash}.jsonl). Files from prior
-# commits are ignored so that each commit's upload contains exactly its own
-# issues.
+# Uploads only the issue file of the commit the orchestrator passed, $1 (autofix
+# writes one file per commit at .reviewer/outputs/autofix/issues/{hash}.jsonl).
+# That is the commit its success marker names, which is no longer HEAD when the
+# marker was written after an earlier turn end's check for it; a marker that
+# names none stands for HEAD. Files from other commits are ignored so that each
+# commit's upload contains exactly its own issues.
 upload_autofix_issues() {
-    local commit
-    commit=$(git rev-parse HEAD 2>/dev/null) || return 0
+    local commit="${1:-}"
+    case "$commit" in
+        '' | *[!0-9a-f]*) commit=$(git rev-parse HEAD 2>/dev/null) || return 0 ;;
+    esac
     [ -n "$commit" ] || return 0
 
     local issues_file=".reviewer/outputs/autofix/issues/${commit}.jsonl"
@@ -580,7 +618,9 @@ run_post_completion() {
     if [ -f "${CLAUDE_PROJECT_DIR:-.}/.reviewer/outputs/orchestrator_success" ]; then
         (
             cd "${CLAUDE_PROJECT_DIR:-.}" || exit 0
-            upload_autofix_issues
+            passed_commit=""
+            IFS= read -r passed_commit 2>/dev/null < ".reviewer/outputs/orchestrator_success" || true
+            upload_autofix_issues "$passed_commit"
             rm -f ".reviewer/outputs/orchestrator_success"
         )
     fi

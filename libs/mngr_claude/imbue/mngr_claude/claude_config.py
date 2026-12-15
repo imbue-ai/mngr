@@ -934,9 +934,9 @@ def build_readiness_hooks_config(*, is_permission_auto_allow_enabled: bool) -> d
     - Notification (permission_prompt), only with ``is_permission_auto_allow_enabled``: creates
       'permissions_waiting' file (a permission prompt has been on screen for a few seconds)
     - Stop: runs wait_for_stop_hook.sh which waits for all other stop hooks to
-      finish, then runs post-completion actions (uploads the current commit's
-      autofix issue file to the Modal code-review-json volume when the
-      code-guardian orchestrator wrote .reviewer/outputs/orchestrator_success
+      finish, then runs post-completion actions (uploads the autofix issue file
+      of the commit the code-guardian orchestrator's
+      .reviewer/outputs/orchestrator_success names, when it wrote that marker
       at the project root, and invokes notify_user best-effort), and finally writes 'turn_end',
       removes 'active' and 'permissions_waiting' and emits an activity event -- except that it leaves
       'active' in place while the session transcript shows a queued prompt
@@ -963,6 +963,10 @@ def build_readiness_hooks_config(*, is_permission_auto_allow_enabled: bool) -> d
       boundary rather than the agent's last work, and it is one of the sources
       ``get_agent_idle_since`` resolves rather than the idle epoch itself.
     - turn_end: how the last turn ended, e.g. ``ended:1792575895 kind:FAILED native_type:model_not_found``.
+    - stop_hook_blocks_seen: how many stop hook blocks the Stop hook had seen in which session file
+      when it removed 'active', e.g. ``2`` then ``<session id>.jsonl``. stream_transcript.sh creates
+      'active' again when that file records a block the count does not cover: a stop hook the Stop
+      hook did not wait for blocked the turn end, and no hook fires as Claude goes back to work.
     - activity/agent: a derived view of the whole "is this agent working" condition, projected
       into the time domain -- the agent's activity clock, refreshed by
       claude_background_tasks.sh for as long as that loop counts the agent as working, and so

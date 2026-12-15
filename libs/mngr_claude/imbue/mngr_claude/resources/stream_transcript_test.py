@@ -38,6 +38,7 @@ from imbue.mngr.utils.testing import read_turn_end_in
 from imbue.mngr.utils.testing import wait_for_a_pass_after_the_first
 from imbue.mngr.utils.testing import write_spawn_logging_path
 from imbue.mngr_claude.claude_config import encode_claude_project_dir_name
+from imbue.mngr_claude.resources.testing import make_user_record
 
 # Helpers
 
@@ -74,6 +75,18 @@ def _make_interrupt_sentinel_line(
 ) -> str:
     """Create a raw session line for the `user` record claude appends when a turn is interrupted."""
     return _make_user_record_line([{"type": "text", "text": sentinel_text}], timestamp_epoch)
+
+
+def _make_stop_hook_block_feedback_line(timestamp_epoch: float) -> str:
+    """Create a raw session line for the `user` record claude appends itself when a stop hook blocks the turn end."""
+    return json.dumps(
+        make_user_record(
+            uuid4().hex,
+            text="Stop hook feedback:\n[check.sh]: Not done yet.\n",
+            is_meta=True,
+            timestamp=_iso_z_timestamp(timestamp_epoch),
+        )
+    )
 
 
 def _make_assistant_record_line(timestamp_epoch: float) -> str:
@@ -284,6 +297,16 @@ class ScriptRunner:
         marker.touch()
         os.utime(marker, (mtime_epoch, mtime_epoch))
         return marker
+
+    def mark_idle_as_the_stop_hook_does(
+        self, turn_end_kind: TurnEndKind | None, blocks_seen: int, session_id: str
+    ) -> None:
+        """Leave the state dir as the Stop hook leaves it at a turn end, when it had seen ``blocks_seen``
+        stop hook blocks in ``session_id``'s file; None for ``turn_end_kind`` leaves no turn end, as after a prompt."""
+        if turn_end_kind is not None:
+            (self.agent_state_dir / "turn_end").write_text(f"ended:{int(time.time())} kind:{turn_end_kind}\n")
+        (self.agent_state_dir / "idle_since").write_text("2026-01-01T00:00:00.000000000Z\n")
+        (self.agent_state_dir / "stop_hook_blocks_seen").write_text(f"{blocks_seen}\n{session_id}.jsonl\n")
 
     def get_activity_event_lines(self) -> list[str]:
         return _read_lines(self.host_dir / "events" / "mngr" / "activity" / "events.jsonl")
@@ -1498,3 +1521,76 @@ def test_single_pass_keeps_marker_while_a_second_interrupt_flushes_before_the_fi
     marker = runner.create_active_marker(now - 2.5)
 
     _assert_single_pass_leaves_marker(runner, marker)
+
+
+@_REQUIRES_JQ
+def test_single_pass_marks_the_agent_active_again_when_a_stop_hook_blocked_after_it_was_marked_idle(
+    tmp_path: Path, stub_mngr_log_sh: str, mngr_transcript_lib_sh: str
+) -> None:
+    """The Stop hook did not wait for a hook that went on to block the turn end, and no hook fires as claude resumes."""
+    runner = ScriptRunner(tmp_path, stub_mngr_log_sh, mngr_transcript_lib_sh)
+    now = time.time()
+    session_file = runner.add_session("sess-cur", [_make_assistant_record_line(now - 5.0)])
+    runner.set_current_session("sess-cur")
+    runner.mark_idle_as_the_stop_hook_does(TurnEndKind.COMPLETED, blocks_seen=0, session_id="sess-cur")
+    _append_lines(session_file, [_make_stop_hook_block_feedback_line(now), _make_assistant_record_line(now + 1.0)])
+
+    result = runner.run_single_pass()
+    assert result.returncode == 0, f"stderr: {result.stderr}"
+
+    assert (runner.agent_state_dir / "active").exists()
+    assert read_turn_end_in(runner.agent_state_dir) is None
+    # Like a turn's start, so idle-time consumers (auto-compaction) do not take the agent for idle.
+    assert not (runner.agent_state_dir / "idle_since").exists()
+    assert [json.loads(line)["reason"] for line in runner.get_activity_event_lines()] == ["stop_hook_block_heal"]
+
+    # The restored marker is cleared by whatever ends the continuation, and this block does not restore it again.
+    (runner.agent_state_dir / "active").unlink()
+    assert runner.run_single_pass().returncode == 0
+    assert not (runner.agent_state_dir / "active").exists()
+
+
+@_REQUIRES_JQ
+@pytest.mark.parametrize(
+    ("turn_end_kind", "blocks_seen", "counted_session_id", "later_record"),
+    [
+        pytest.param(TurnEndKind.COMPLETED, 1, "sess-cur", "block", id="a_block_the_stop_hook_had_seen"),
+        pytest.param(TurnEndKind.INTERRUPTED, 0, "sess-cur", "block", id="a_turn_an_interrupt_ended_since"),
+        pytest.param(TurnEndKind.FAILED, 0, "sess-cur", "block", id="a_turn_that_failed"),
+        pytest.param(None, 0, "sess-cur", "block", id="a_prompt_submitted_since"),
+        pytest.param(TurnEndKind.COMPLETED, 0, "sess-earlier", "block", id="a_count_from_another_session"),
+        pytest.param(TurnEndKind.COMPLETED, 0, "sess-cur", "quoted", id="a_tool_result_that_quotes_the_feedback"),
+    ],
+)
+def test_single_pass_leaves_the_agent_idle_without_a_stop_hook_block_the_stop_hook_had_not_seen(
+    tmp_path: Path,
+    stub_mngr_log_sh: str,
+    mngr_transcript_lib_sh: str,
+    turn_end_kind: TurnEndKind | None,
+    blocks_seen: int,
+    counted_session_id: str,
+    later_record: str,
+) -> None:
+    runner = ScriptRunner(tmp_path, stub_mngr_log_sh, mngr_transcript_lib_sh)
+    now = time.time()
+    session_file = runner.add_session("sess-cur", [_make_assistant_record_line(now - 5.0)])
+    runner.set_current_session("sess-cur")
+    runner.mark_idle_as_the_stop_hook_does(turn_end_kind, blocks_seen=blocks_seen, session_id=counted_session_id)
+    later_line = (
+        _make_stop_hook_block_feedback_line(now)
+        if later_record == "block"
+        else _make_user_record_line(
+            [{"type": "tool_result", "tool_use_id": "tool-1", "content": "Stop hook feedback:\n[check.sh]: quoted"}],
+            now,
+        )
+    )
+    _append_lines(session_file, [later_line])
+
+    result = runner.run_single_pass()
+    assert result.returncode == 0, f"stderr: {result.stderr}"
+
+    assert not (runner.agent_state_dir / "active").exists()
+    assert (runner.agent_state_dir / "idle_since").exists()
+    assert runner.get_activity_event_lines() == []
+    turn_end = read_turn_end_in(runner.agent_state_dir)
+    assert (turn_end.kind if turn_end is not None else None) == turn_end_kind

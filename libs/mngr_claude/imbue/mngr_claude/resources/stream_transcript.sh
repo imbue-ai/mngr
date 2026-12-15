@@ -30,7 +30,9 @@
 # next instance to start reconciles.
 #
 # Each pass also clears the 'active' marker a terminal interrupt strands
-# (see "Interrupt-stranded marker heal" below).
+# (see "Interrupt-stranded marker heal" below), and restores one the Stop hook
+# cleared ahead of a stop hook that then blocked the turn end (see "Stop hook
+# block heal").
 #
 # Usage: stream_transcript.sh
 #
@@ -510,6 +512,14 @@ _initialize() {
 # written, and the Stop hook's single-pass flush; a turn that reached Stop did
 # not end on an interrupt, so that pass never heals.
 
+# Append an activity event, which makes `mngr observe` re-probe promptly, with
+# the reason $1.
+_emit_activity_event() {
+    mkdir -p "$MNGR_HOST_DIR/events/mngr/activity" &&
+        echo '{"source": "mngr/activity", "type": "activity", "event_id": "evt-'"$(head -c 16 /dev/urandom | xxd -p)"'", "timestamp": "'"$(date -u +"%Y-%m-%dT%H:%M:%S.000000000Z")"'", "reason": "'"$1"'"}' \
+            >> "$MNGR_HOST_DIR/events/mngr/activity/events.jsonl"
+}
+
 # Shared opening of both sentinel shapes ("[Request interrupted by user]" and
 # the mid-tool "[Request interrupted by user for tool use]" variant).
 _INTERRUPT_SENTINEL_PREFIX='[Request interrupted by user'
@@ -639,17 +649,95 @@ _heal_interrupt_stranded_marker() {
     fi
     # The same clear, idle stamp and activity event the idle hooks run (see
     # _CLEAR_ACTIVE_MARKERS_AND_EMIT_ACTIVITY_EVENT in claude_config.py and
-    # mark_inactive in wait_for_stop_hook.sh); the event makes `mngr observe`
-    # re-probe promptly. The event write is best-effort: the markers are
-    # already cleared, so a failure only delays observers until their next poll.
+    # mark_inactive in wait_for_stop_hook.sh). The event write is best-effort:
+    # the markers are already cleared, so a failure only delays observers until
+    # their next poll.
     rm -f "$marker" "$MNGR_AGENT_STATE_DIR/permissions_waiting"
     date -u +"%Y-%m-%dT%H:%M:%S.000000000Z" > "$MNGR_AGENT_STATE_DIR/idle_since"
-    {
-        mkdir -p "$MNGR_HOST_DIR/events/mngr/activity" &&
-            echo '{"source": "mngr/activity", "type": "activity", "event_id": "evt-'"$(head -c 16 /dev/urandom | xxd -p)"'", "timestamp": "'"$(date -u +"%Y-%m-%dT%H:%M:%S.000000000Z")"'", "reason": "interrupt_heal"}' \
-                >> "$MNGR_HOST_DIR/events/mngr/activity/events.jsonl"
-    } || log_warn "Failed to emit activity event after healing interrupt-stranded marker"
+    _emit_activity_event interrupt_heal ||
+        log_warn "Failed to emit activity event after healing interrupt-stranded marker"
     log_info "Cleared active marker stranded by a terminal interrupt (session $sid)"
+}
+
+# Stop hook block heal
+#
+# The Stop hook marks the agent idle once the turn end's other stop hooks have
+# exited, but it can miss one: Claude Code started it late, or the hook's wait
+# for it ran out. If that hook then blocks the turn end, Claude goes back to
+# work and no hook fires, so the agent would read WAITING until the
+# continuation ends. The feedback record Claude appends for the block is the
+# evidence, and the Stop hook leaves the number of them it had seen when it
+# cleared the marker (stop_hook_blocks_seen). More than that, while the
+# turn end that hook recorded still stands (turn_end COMPLETED: no prompt, no
+# interrupt and no failed turn since), means the turn went on, and the heal
+# does what UserPromptSubmit does at a turn's start.
+
+_STOP_HOOK_BLOCK_FEEDBACK_PREFIX='Stop hook feedback:'
+
+# Print how many stop hook blocks a session file records: `user` records
+# Claude wrote itself (isMeta) whose content opens with the feedback prefix,
+# never a prompt or a tool result that quotes it.
+_count_stop_hook_blocks() {
+    grep -F "$_STOP_HOOK_BLOCK_FEEDBACK_PREFIX" "$1" 2>/dev/null | jq -R -s -r --arg prefix "$_STOP_HOOK_BLOCK_FEEDBACK_PREFIX" '
+        [split("\n")[] | fromjson? | objects
+            | select(.type == "user" and .isMeta == true and ((.message.content // "") | tostring | startswith($prefix)))]
+        | length' 2>/dev/null
+}
+
+_heal_marker_cleared_ahead_of_a_stop_hook_block() {
+    local marker="$MNGR_AGENT_STATE_DIR/active"
+    local blocks_seen_file="$MNGR_AGENT_STATE_DIR/stop_hook_blocks_seen"
+    if [ -z "${MNGR_HOST_DIR:-}" ] || [ -e "$marker" ] || [ ! -f "$blocks_seen_file" ]; then
+        return 0
+    fi
+
+    local turn_end=""
+    IFS= read -r turn_end 2>/dev/null < "$MNGR_AGENT_STATE_DIR/turn_end" || true
+    case "$turn_end" in
+        *" kind:COMPLETED" | *" kind:COMPLETED "*) ;;
+        *) return 0 ;;
+    esac
+
+    local blocks_seen="" session_file_name=""
+    { IFS= read -r blocks_seen && IFS= read -r session_file_name; } 2>/dev/null < "$blocks_seen_file" || return 0
+    case "$blocks_seen" in
+        '' | *[!0-9]*) return 0 ;;
+    esac
+
+    # The count is of the session the Stop hook ran in, so only that session's
+    # file can be held against it.
+    local sid=""
+    read -r sid 2>/dev/null < "$MNGR_AGENT_STATE_DIR/claude_session_id" || true
+    if [ -z "$sid" ] || [ "$session_file_name" != "$sid.jsonl" ]; then
+        return 0
+    fi
+    local session_file="${_FILE_BY_SID[$sid]:-}"
+    if [ -z "$session_file" ] || [ ! -f "$session_file" ]; then
+        return 0
+    fi
+    # A session file not written since the Stop hook counted holds nothing new.
+    if [ "$blocks_seen_file" -nt "$session_file" ]; then
+        return 0
+    fi
+
+    local blocks
+    blocks=$(_count_stop_hook_blocks "$session_file") || return 0
+    case "$blocks" in
+        '' | *[!0-9]*) return 0 ;;
+    esac
+    if [ "$blocks" -le "$blocks_seen" ]; then
+        return 0
+    fi
+
+    # What MARK_ACTIVE_AND_EMIT_ACTIVITY_EVENT in claude_config.py does, except
+    # that a permissions_waiting stays: the Stop hook removed it, so one there
+    # now is the continuation's. The event write is best-effort: the marker is
+    # already back, so a failure only delays observers until their next poll.
+    touch "$marker"
+    rm -f "$MNGR_AGENT_STATE_DIR/idle_since" "$MNGR_AGENT_STATE_DIR/turn_end" "$blocks_seen_file"
+    _emit_activity_event stop_hook_block_heal ||
+        log_warn "Failed to emit activity event after restoring the marker a stop hook block outlived"
+    log_info "Restored the active marker: a stop hook blocked the turn end after the agent was marked idle (session $sid)"
 }
 
 # Poll cycle (shared by main loop and single-pass mode)
@@ -675,6 +763,7 @@ _run_one_cycle() {
     done
 
     _heal_interrupt_stranded_marker
+    _heal_marker_cleared_ahead_of_a_stop_hook_block
 }
 
 # Whether the daemon's cycle has anything to do: a forced pass, a session file
