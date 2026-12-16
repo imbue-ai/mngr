@@ -11,6 +11,7 @@ from imbue.minds.envs.vault_reader import VaultPath
 from imbue.minds.envs.vault_reader import admin_key_from_supertokens_secret
 from imbue.minds.envs.vault_reader import read_ssh_ca_public_key
 from imbue.minds.envs.vault_reader import read_vault_kv
+from imbue.minds.envs.vault_reader import read_vault_kv_leaf
 from imbue.minds.envs.vault_reader import sign_ssh_public_key
 from imbue.minds.envs.vault_reader import write_vault_kv
 
@@ -297,3 +298,58 @@ def test_write_vault_kv_keeps_the_value_off_argv_and_on_stdin(tmp_path: Path) ->
     assert "value=-" in argv
     assert all(secret not in argument for argument in argv)
     assert stdin_path.read_text() == secret
+
+
+def test_read_vault_kv_leaf_reads_directly_without_listing(tmp_path: Path) -> None:
+    # Make `kv list` fail with a nested-directory error to prove read_vault_kv_leaf never calls it.
+    fake = _make_branching_vault_binary(
+        tmp_path,
+        list_stdout='["nested/"]',
+        get_stdout=json.dumps({"data": {"data": {"value": "sk-direct"}}}),
+    )
+
+    result = read_vault_kv_leaf(VaultPath("secrets/mngr/ci"), "ANTHROPIC_API_KEY", vault_binary=str(fake))
+
+    assert result == "sk-direct"
+
+
+def test_read_vault_kv_leaf_not_found_raises_secret_not_found(tmp_path: Path) -> None:
+    fake = _make_branching_vault_binary(
+        tmp_path,
+        list_stdout="[]",
+        get_stdout="{}",
+        get_exit=2,
+        get_stderr="No value found at secrets/data/mngr/ci/MISSING_KEY",
+    )
+
+    with pytest.raises(VaultSecretNotFoundError):
+        read_vault_kv_leaf(VaultPath("secrets/mngr/ci"), "MISSING_KEY", vault_binary=str(fake))
+
+
+def test_read_vault_kv_leaf_soft_deleted_raises_secret_not_found(tmp_path: Path) -> None:
+    fake = _make_split_vault_binary(tmp_path, {}, deleted_keys=("GEMINI_API_KEY",))
+
+    with pytest.raises(VaultSecretNotFoundError, match="soft-deleted"):
+        read_vault_kv_leaf(VaultPath("secrets/mngr/ci"), "GEMINI_API_KEY", vault_binary=str(fake))
+
+
+def test_read_vault_kv_leaf_propagates_non_not_found_cli_failure(tmp_path: Path) -> None:
+    fake = _make_branching_vault_binary(
+        tmp_path,
+        list_stdout="[]",
+        get_stdout="",
+        get_exit=1,
+        get_stderr="permission denied",
+    )
+
+    with pytest.raises(VaultReadError) as exc_info:
+        read_vault_kv_leaf(VaultPath("secrets/mngr/ci"), "ANTHROPIC_API_KEY", vault_binary=str(fake))
+    assert not isinstance(exc_info.value, VaultSecretNotFoundError)
+
+
+@pytest.mark.parametrize("bad_key", ["", "nested/key"])
+def test_read_vault_kv_leaf_rejects_invalid_key_segment(tmp_path: Path, bad_key: str) -> None:
+    fake = _make_branching_vault_binary(tmp_path, list_stdout="[]")
+
+    with pytest.raises(VaultReadError, match="single non-empty segment"):
+        read_vault_kv_leaf(VaultPath("secrets/mngr/ci"), bad_key, vault_binary=str(fake))
