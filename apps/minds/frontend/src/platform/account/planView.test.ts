@@ -72,7 +72,7 @@ describe("the plan view", () => {
       ),
     );
 
-    expect(view.plan_display_name).toBe("Contributor");
+    expect(view.plan_display_name).toBe("Pioneer");
     expect(view.available_plans).toEqual(["explorer", "paid"]);
     expect(
       view.usage_rows.map((row) => [row.label, row.used, row.limit]),
@@ -93,7 +93,7 @@ describe("the plan view", () => {
     const view = accountPlanViewOf(explorerInfo());
 
     expect(view.plan_name).toBe("explorer");
-    expect(view.plan_display_name).toBe("Contributor");
+    expect(view.plan_display_name).toBe("Pioneer");
     expect(rowOf(view, "Backup storage")).toMatchObject({
       used: "1.5 GB",
       limit: "50.0 GB",
@@ -132,11 +132,11 @@ describe("the plan view", () => {
     expect(spent(12.13)).toBe("$12.13");
   });
 
-  it("shows the free plan as Explorer, and reads a missing number as none", () => {
+  it("shows the free plan as Basic, and reads a missing number as none", () => {
     const view = accountPlanViewOf(info({}, {}, "free"));
 
     expect(view.plan_name).toBe("free");
-    expect(view.plan_display_name).toBe("Explorer");
+    expect(view.plan_display_name).toBe("Basic");
     expect(view.usage_rows[0]).toMatchObject({ used: "0", limit: "0" });
     // No room for a repository is the cap reached.
     expect(view.is_at_bucket_quota).toBe(true);

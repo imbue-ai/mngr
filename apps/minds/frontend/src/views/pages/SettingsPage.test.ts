@@ -1174,7 +1174,7 @@ describe("Settings › Account", () => {
       harness.page.onbeforeupdate();
       const shown = allText(renderDeep(content(harness.draw())));
 
-      expect(shown).toContain("Contributor");
+      expect(shown).toContain("Pioneer");
       expect(shown).not.toContain("Loading plan and usage");
     });
 
@@ -1198,7 +1198,7 @@ describe("Settings › Account", () => {
       const shown = allText(renderDeep(content(harness.draw())));
 
       expect(shownAccount(harness.draw())).toBe(ALICE.user_id);
-      expect(shown).toContain("Contributor");
+      expect(shown).toContain("Pioneer");
       expect(shown).not.toContain("Loading plan and usage");
     });
   });

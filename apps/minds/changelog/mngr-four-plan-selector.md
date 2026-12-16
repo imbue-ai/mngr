@@ -1,0 +1,1 @@
+Settings shows the stored plans `explorer` and `free` as Pioneer and Basic, the sign-up journey's final names (until now Contributor and Explorer), and the agreement to switch to `explorer` names the Pioneer edition.

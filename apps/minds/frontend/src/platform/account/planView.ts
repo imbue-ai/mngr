@@ -8,8 +8,8 @@ const BYTES_PER_GB = 1024 ** 3;
 
 /** The name a person is shown for a stored plan name, where the two differ. */
 export const PLAN_DISPLAY_NAME_BY_NAME: Readonly<Record<string, string>> = {
-  explorer: "Contributor",
-  free: "Explorer",
+  explorer: "Pioneer",
+  free: "Basic",
 };
 
 /** `value` with `digits` decimals, a value exactly half way between two of

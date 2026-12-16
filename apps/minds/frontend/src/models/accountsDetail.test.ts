@@ -203,13 +203,13 @@ describe("AccountsDetailModel", () => {
       (callback) => callback(),
     );
 
-    await model.switchPlan("user-1", "person@example.com", "free", "Explorer");
+    await model.switchPlan("user-1", "person@example.com", "free", "Basic");
     const planError = model.actionError;
     await model.logOut("user-1", "person@example.com");
 
     expect(planError).toEqual({
       message:
-        "Couldn't switch person@example.com to the Explorer plan. Try again. If this persists, report a bug.",
+        "Couldn't switch person@example.com to the Basic plan. Try again. If this persists, report a bug.",
       details: "HTTP 502\nImbue Cloud could not record the plan",
     });
     expect(model.actionError).toEqual({
@@ -258,7 +258,7 @@ describe("AccountsDetailModel", () => {
       (callback) => callback(),
     );
 
-    await model.switchPlan("user-1", "person@example.com", "explorer", "Contributor");
+    await model.switchPlan("user-1", "person@example.com", "explorer", "Pioneer");
 
     expect(sent).toEqual([
       { url: PLAN_SWITCH_URL, method: "POST", body: { plan: "explorer" } },
@@ -644,10 +644,10 @@ describe("plan-switch busy state", () => {
       (callback) => callback(),
     );
 
-    const switchDone = model.switchPlan("user-1", "alice@example.com", "explorer", "Contributor");
+    const switchDone = model.switchPlan("user-1", "alice@example.com", "explorer", "Pioneer");
     expect(model.isSwitchingPlan("user-1")).toBe(true);
     // A second click while busy is swallowed (no extra POST).
-    await model.switchPlan("user-1", "alice@example.com", "explorer", "Contributor");
+    await model.switchPlan("user-1", "alice@example.com", "explorer", "Pioneer");
     await vi.waitFor(() => expect(switchPostCount).toBe(1));
 
     releaseSwitch(planSwitched("explorer"));

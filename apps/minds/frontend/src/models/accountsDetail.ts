@@ -419,7 +419,7 @@ export class AccountsDetailModel {
     return this.loggingOutUserIds.has(userId);
   }
 
-  /** `planLabel` is the plan as the page names it ("Explorer" for free). */
+  /** `planLabel` is the plan as the page names it ("Basic" for free). */
   async switchPlan(
     userId: string,
     email: string,

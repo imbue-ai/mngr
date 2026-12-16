@@ -82,7 +82,7 @@ function planLabel(planName: string): string {
 // Switching TO explorer is the analytics consent, so it needs an explicit
 // affirmative agreement, not just a dropdown pick.
 const EXPLORER_AGREEMENT_COPY =
-  "I agree to the privacy policy for the Contributor edition, which includes sharing product data " +
+  "I agree to the privacy policy for the Pioneer edition, which includes sharing product data " +
   "from my workspace with Imbue.";
 
 function pendingPlanDetails(

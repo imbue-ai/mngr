@@ -212,7 +212,7 @@ describe("a cached plan being refreshed", () => {
 
     const root = render();
     expect(refreshIndicator(root)).toBeDefined();
-    expect(collectText(root).join(" ")).toContain("Explorer");
+    expect(collectText(root).join(" ")).toContain("Plan:  Basic");
 
     model.planStateFor(ACCOUNT.user_id).isRefreshing = false;
     expect(refreshIndicator(render())).toBeUndefined();
@@ -231,7 +231,7 @@ describe("a cached plan being refreshed", () => {
     vnodeButtonLabelled(root, "Try again").click();
 
     expect(text).toContain("Couldn't refresh -- these figures may be out of date.");
-    expect(text).toContain("Explorer");
+    expect(text).toContain("Plan:  Basic");
     expect(reads).toEqual([ACCOUNT.user_id]);
   });
 });
@@ -380,7 +380,7 @@ describe("plan and notification reads that failed", () => {
 });
 
 describe("the plan switcher's plan names", () => {
-  it("offers the free plan as Explorer and the explorer plan as Contributor, keeping their stored names", () => {
+  it("offers the free plan as Basic and the explorer plan as Pioneer, keeping their stored names", () => {
     const render = mountCard(modelOnPlan("explorer"));
     const root = render();
     const options = collectVnodes(root).filter(
@@ -389,17 +389,17 @@ describe("the plan switcher's plan names", () => {
     const labelOf = (value: string): string =>
       collectText(required(options.find((node) => attrsOf(node).value === value))).join("").trim();
 
-    expect(labelOf("free")).toBe("Explorer");
-    expect(labelOf("explorer")).toBe("Contributor");
-    expect(collectText(root).join(" ")).toContain("Plan:  Contributor");
+    expect(labelOf("free")).toBe("Basic");
+    expect(labelOf("explorer")).toBe("Pioneer");
+    expect(collectText(root).join(" ")).toContain("Plan:  Pioneer");
   });
 
-  it("names the Contributor edition in the agreement to switch to explorer", () => {
+  it("names the Pioneer edition in the agreement to switch to explorer", () => {
     const render = mountCard(modelOnPlan("free"));
     pickPlan(render(), "explorer");
 
     expect(collectText(render()).join(" ")).toContain(
-      "I agree to the privacy policy for the Contributor edition, which includes sharing product data from my workspace with Imbue.",
+      "I agree to the privacy policy for the Pioneer edition, which includes sharing product data from my workspace with Imbue.",
     );
   });
 });
