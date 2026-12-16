@@ -4,7 +4,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ShellState } from "./shell-state";
 import { LocalPageNotice } from "./LocalPageNotice";
 import { NoticeBand } from "./NoticeBand";
+import { PhoneMenu } from "./PhoneMenu";
+import { setPhoneLayoutForTests } from "./phone";
 import { Shell } from "./Shell";
+import { Titlebar } from "./Titlebar";
 import { ToastLayer } from "./ToastLayer";
 import { RecoveryModal } from "../recovery/RecoveryModal";
 import { DialogCloseButton } from "../components/Modal";
@@ -40,6 +43,7 @@ const SETTINGS_PATH = "/settings";
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  setPhoneLayoutForTests(null);
 });
 
 /** Every OverlayShell vnode the Shell floated: at most one in its single
@@ -1764,5 +1768,44 @@ describe("Shell auto-update prompt", () => {
     expect(home()).toBe(false);
     override = null;
     expect(home()).toBe(true);
+  });
+});
+
+describe("Shell on a phone", () => {
+  function hasTitlebar(root: AnyVnode): boolean {
+    return collectVnodes(root).some((vnode) => vnode.tag === Titlebar);
+  }
+
+  it("puts the bar away while the workspace on screen asks for its room, and only then", () => {
+    setPhoneLayoutForTests(true);
+    const { state } = makeShell();
+    const workspacePath = `/workspace/${WORKSPACE_ID}`;
+    expect(hasTitlebar(renderShell(state, workspacePath, null))).toBe(true);
+
+    state.isTitlebarHiddenByWorkspace = true;
+    expect(hasTitlebar(renderShell(state, workspacePath, null))).toBe(false);
+    // Settings over that workspace is not the workspace's own route: the bar comes back with it.
+    expect(hasTitlebar(renderShell(state, SETTINGS_PATH, m("div"), { workspaceParam: null }))).toBe(true);
+
+    state.isTitlebarHiddenByWorkspace = false;
+    expect(hasTitlebar(renderShell(state, workspacePath, null))).toBe(true);
+  });
+
+  it("keeps the bar on a wide window whatever the workspace asks", () => {
+    setPhoneLayoutForTests(false);
+    const { state } = makeShell();
+    state.isTitlebarHiddenByWorkspace = true;
+
+    expect(hasTitlebar(renderShell(state, `/workspace/${WORKSPACE_ID}`, null))).toBe(true);
+  });
+
+  it("draws the More menu on a phone alone", () => {
+    const { state } = makeShell();
+    const hasMenu = (): boolean =>
+      collectVnodes(renderShell(state, `/workspace/${WORKSPACE_ID}`, null)).some((vnode) => vnode.tag === PhoneMenu);
+
+    expect(hasMenu()).toBe(false);
+    setPhoneLayoutForTests(true);
+    expect(hasMenu()).toBe(true);
   });
 });

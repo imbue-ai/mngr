@@ -652,8 +652,26 @@ test('embedder endpoint takes an open-help error details string up to its bound,
   assert.deepStrictEqual(seen, ["Docs couldn't save.\n\nHTTP 500", longest, '', undefined]);
 });
 
-test('the contract is at version 24', () => {
-  assert.strictEqual(contract.CONTRACT_VERSION, '24');
+test('the contract is at version 25', () => {
+  assert.strictEqual(contract.CONTRACT_VERSION, '25');
+});
+
+test('embedder endpoint takes a titlebar-wanted report only with a boolean isWanted', () => {
+  const frameWin = makeWindowDouble();
+  const seen = [];
+  contract.createEmbedderEndpoint({
+    getFrameWindow: () => frameWin,
+    isExpectedOrigin: () => true,
+    handlers: { [contract.TITLEBAR_WANTED]: (msg) => seen.push(msg.isWanted) },
+  });
+  const report = (payload) =>
+    win.deliver({ source: frameWin, origin: 'https://agent-1.localhost', data: { type: contract.TITLEBAR_WANTED, ...payload } });
+  report({ isWanted: false });
+  report({ isWanted: true });
+  report({});
+  report({ isWanted: 'no' });
+  report({ isWanted: 0 });
+  assert.deepStrictEqual(seen, [false, true]);
 });
 
 test('embedder endpoint takes an immersive request only with a window id and a boolean on', () => {

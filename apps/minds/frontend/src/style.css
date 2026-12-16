@@ -453,6 +453,11 @@ body:has(#minds-titlebar.titlebar-surface) #local-page-scroll {
   --titlebar-height: 44px;
   --notice-band-height: 0px;
 }
+/* A phone's workspace asked for the bar's room: the Shell zeroes --titlebar-height on the root for as long (it
+   is declared once here, as the bar's own height), and the surface, which then runs edge to edge, is square. */
+:root[data-titlebar-hidden] .workspace-surface {
+  border-radius: 0;
+}
 .workspace-surface {
   position: fixed;
   left: 0;

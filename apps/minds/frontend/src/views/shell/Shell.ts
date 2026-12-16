@@ -32,6 +32,8 @@ import type { OverlayShellAttrs } from "./OverlayShell";
 import { ANCHORED_CARD_CLASS, OverlayShell } from "./OverlayShell";
 import { WorkspaceSwitcherMenu } from "./WorkspaceSwitcher";
 import { AccountSwitcherMenu } from "./AccountSwitcher";
+import { BugReportContactDialog, PhoneMenu } from "./PhoneMenu";
+import { isPhoneLayout } from "./phone";
 import { Titlebar } from "./Titlebar";
 import { ToastLayer } from "./ToastLayer";
 import { FirstRunCover } from "./FirstRunCover";
@@ -186,6 +188,29 @@ export function Shell(): m.Component<ShellAttrs> {
     void shell.autoUpdatePrompt.load(shell.accountId);
   }
 
+  /** Whether the bar is put away: a phone's workspace asked for its room, and that workspace's frame is what the
+   * window shows. A pulled-out window has a bar of its own, which stays. */
+  function isTitlebarHidden({ shell, routePath, workspaceParam }: ShellAttrs): boolean {
+    return (
+      shell.isTitlebarHiddenByWorkspace &&
+      isPhoneLayout() &&
+      workspaceParam !== null &&
+      popoutFromPath(routePath) === null
+    );
+  }
+
+  /** Give the bar's room to everything laid out under it (the workspace surface, the notice band, the toasts):
+   * they all place themselves by --titlebar-height, which is zero on the root while the bar is away. */
+  function markTitlebarHidden(attrs: ShellAttrs): void {
+    // vitest's node environment has no document.
+    const root = typeof document === "undefined" ? undefined : document.documentElement;
+    if (root === undefined || root === null) return;
+    const isHidden = isTitlebarHidden(attrs);
+    root.toggleAttribute("data-titlebar-hidden", isHidden);
+    if (isHidden) root.style.setProperty("--titlebar-height", "0px");
+    else root.style.removeProperty("--titlebar-height");
+  }
+
   // Escape is handled by the app's single in-document listener (index.ts),
   // which routes through ShellState.handleEscape -- not here, so the Shell
   // never competes with it for the same keypress.
@@ -193,9 +218,11 @@ export function Shell(): m.Component<ShellAttrs> {
     oncreate(vnode) {
       if (getPlatform().capabilities.hasAppUpdates) watchUpdateStatus(() => m.redraw());
       loadAutoUpdatePrompt(vnode.attrs);
+      markTitlebarHidden(vnode.attrs);
     },
     onupdate(vnode) {
       loadAutoUpdatePrompt(vnode.attrs);
+      markTitlebarHidden(vnode.attrs);
     },
     view(vnode) {
       const {
@@ -440,9 +467,12 @@ export function Shell(): m.Component<ShellAttrs> {
 
       return m("div", { style: "display: contents" }, [
         popout === null
-          ? m(Titlebar, { shell, routePath })
+          ? isTitlebarHidden(vnode.attrs)
+            ? null
+            : m(Titlebar, { shell, routePath })
           : m(PopoutChrome, { shell, workspaceAnyId: popout.workspaceAnyId, windowId: popout.windowId }),
         popout === null ? m(WorkspaceSwitcherMenu, { shell }) : null,
+        popout === null && isPhoneLayout() ? m(PhoneMenu, { shell, routePath }) : null,
         popout === null &&
         (getPlatform().capabilities.hasMultipleAccounts || getPlatform().capabilities.hasAccountChoicePage)
           ? m(AccountSwitcherMenu, { shell })
@@ -567,6 +597,7 @@ export function Shell(): m.Component<ShellAttrs> {
         // After the overlay slot, which shares its z-[110], so it paints over
         // the Settings that opened it.
         m(WebLoginModal, { backdrop: routePath === "/start" ? "wash" : "dim" }),
+        m(BugReportContactDialog, { shell }),
         // Main's question about the workspace underneath (may its pages use
         // the microphone?), whose request waits on the answer. Last of the
         // z-[110] surfaces, so it paints over every other one, the sign-in

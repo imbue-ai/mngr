@@ -148,6 +148,8 @@ export interface EmbedHandlerDeps {
   openExternalLink: ((url: string) => void) | null;
   /** Ring one of the chrome's own controls while the workspace's tour talks about it, or clear the ring (null). */
   highlightChrome: (anchor: ChromeAnchor | null) => void;
+  /** The workspace said whether it wants the chrome's title bar on screen. */
+  setTitlebarWanted: (isWanted: boolean) => void;
   /** Where the chrome control an anchor names is drawn, in the workspace frame's own viewport; null when the chrome
    * does not show it. */
   locateChromeAnchor: (anchor: ChromeAnchor) => ChromeAnchorBox | null;
@@ -364,6 +366,7 @@ export function buildEmbedHandlers(
   // The contract's list is the one source of anchor names: anything else clears the ring, and is not located.
   handlers[contract.HIGHLIGHT_CHROME] = (message) =>
     deps.highlightChrome(knownChromeAnchor(contract, message.anchor));
+  handlers[contract.TITLEBAR_WANTED] = (message) => deps.setTitlebarWanted(message.isWanted === true);
   handlers[contract.LOCATE_CHROME_ANCHOR] = (message) => {
     const anchor = knownChromeAnchor(contract, message.anchor);
     if (anchor === null) return;
@@ -774,6 +777,14 @@ export function WorkspaceFrame(): m.Component<WorkspaceFrameAttrs> {
     m.redraw();
   };
 
+  /** A frame the chrome sends somewhere starts with the title bar wanted. The draw in hand may have been made
+   * without the bar, so the bar gets one of its own. */
+  function wantTitlebarAgain(shell: ShellState): void {
+    if (!shell.isTitlebarHiddenByWorkspace) return;
+    shell.isTitlebarHiddenByWorkspace = false;
+    m.redraw();
+  }
+
   /** Whether the workspace's frame is given the microphone. One whose row has
    * not arrived has no decision to read, so only a gate gives it. */
   function isMicrophoneGivenTo(shell: ShellState, workspaceAnyId: string): boolean {
@@ -840,6 +851,7 @@ export function WorkspaceFrame(): m.Component<WorkspaceFrameAttrs> {
       openedWorkspace?.pageLeft();
       immersive?.frameNavigated();
       shell.highlightedChromeAnchor = null;
+      wantTitlebarAgain(shell);
       navigateFrame(frameElement, shell, workspaceAnyId, expected);
     }
     linkHandling.frameArmed(
@@ -864,6 +876,7 @@ export function WorkspaceFrame(): m.Component<WorkspaceFrameAttrs> {
     openedWorkspace?.pageLeft();
     immersive?.frameNavigated();
     shell.highlightedChromeAnchor = null;
+    wantTitlebarAgain(shell);
     navigateFrame(
       frameElement,
       shell,
@@ -1116,6 +1129,10 @@ export function WorkspaceFrame(): m.Component<WorkspaceFrameAttrs> {
             : { request: (on) => immersive?.request(on) },
         currentWorkspaceColor: () =>
           workspaceColor.pageReady(mountedWorkspaceColorHex()),
+        setTitlebarWanted: (isWanted) => {
+          shell.isTitlebarHiddenByWorkspace = !isWanted;
+          m.redraw();
+        },
         microphone: {
           isHeldBack: () => !isArmedMicrophoneGiven,
           request: () => {
@@ -1269,6 +1286,9 @@ export function WorkspaceFrame(): m.Component<WorkspaceFrameAttrs> {
       const addressBefore = armedWorkspaceAnyId === workspaceAnyId ? frameElement?.getAttribute("src") : null;
       armFrame(shell, workspaceAnyId, soloWindowId, isSoloReopened);
       const isUnanswered = isAddressUnanswered(shell, workspaceAnyId);
+      // The chrome's own notice covers the frame, so the page under it has no say on the bar. The frame is loaded
+      // anew once the address answers, and that page says where it stands.
+      if (isUnanswered) wantTitlebarAgain(shell);
       // Not a frame the arming just sent somewhere new, which is loading already.
       const isHoldingTheSameAddress = addressBefore != null && addressBefore === frameElement?.getAttribute("src");
       const isReloadOwed =
@@ -1314,6 +1334,7 @@ export function WorkspaceFrame(): m.Component<WorkspaceFrameAttrs> {
       if (vnode.attrs.shell.workspaceFrame === frameHandle) {
         vnode.attrs.shell.workspaceFrame = null;
         vnode.attrs.shell.highlightedChromeAnchor = null;
+        vnode.attrs.shell.isTitlebarHiddenByWorkspace = false;
         linkHandling.unmounted();
       }
       frameHandle = null;

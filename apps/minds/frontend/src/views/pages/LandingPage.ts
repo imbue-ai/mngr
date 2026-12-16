@@ -93,6 +93,7 @@ import {
 import { Spinner } from "../components/Spinner";
 import { accountSwitcherRows } from "../shell/AccountSwitcher";
 import { hubPagePath } from "../shell/classify";
+import { isPhoneLayout } from "../shell/phone";
 import type { UpdateBadge } from "../../models/updates";
 import {
   bulkUpdateRefusal,
@@ -120,8 +121,11 @@ const UPDATE_BADGE_CLASS =
 /** A card's height, which the Add workspace card matches. */
 const CARD_MIN_HEIGHT_CLASS = "min-h-24";
 
-/** The two-column grid every card section lays out in. */
-const CARD_GRID_CLASS = "grid gap-3 grid-cols-2";
+/** The grid every card section lays out in: two columns, and one on a phone, where half the width cuts a
+ * card's name short. */
+function cardGridClass(): string {
+  return isPhoneLayout() ? "grid gap-3 grid-cols-1" : "grid gap-3 grid-cols-2";
+}
 
 const NO_ADDRESS_MESSAGE = "The workspace has not registered its address yet";
 // What a shared row shows from its open's click until the frame takes over (specs/shared-with-me, 4.7).
@@ -1449,8 +1453,10 @@ export const LandingPage: m.ClosureComponent = () => {
     );
   }
 
-  /** Studio settings, in the first section head of the active tab (specs/home-screen-redesign, D9). */
+  /** Studio settings, in the first section head of the active tab (specs/home-screen-redesign, D9). Not on a
+   * phone, whose bar's More menu already leads there and whose section head has no room beside its title. */
   function studioSettingsButton(): m.Children {
+    if (isPhoneLayout()) return null;
     const { shell } = getAppContext();
     return m(
       TitlebarButton,
@@ -1531,7 +1537,12 @@ export const LandingPage: m.ClosureComponent = () => {
       m("input", {
         type: "url",
         id: kind === "workspace" ? "shared-with-me-link" : "shared-with-me-app-link",
-        placeholder: kind === "workspace" ? "Paste a workspace link you were given" : "Paste an app link you were given",
+        // A placeholder is cut off where it runs out of room, so a phone's field gets the short one.
+        placeholder: isPhoneLayout()
+          ? `Paste ${kind === "workspace" ? "a workspace" : "an app"} link`
+          : kind === "workspace"
+            ? "Paste a workspace link you were given"
+            : "Paste an app link you were given",
         class: "h-[34px] px-3 rounded-full type-body bg-fill-subtle text-primary flex-1 min-w-0",
         value: state.sharedLinkDraft,
         oninput: (event: InputEvent) => {
@@ -1565,7 +1576,7 @@ export const LandingPage: m.ClosureComponent = () => {
     return m("section", { id: "landing-shared-with-me", "data-home-section": "shared-workspaces" }, [
       sectionHead("Workspaces shared with you"),
       workspaceShares.length > 0
-        ? m("div", { class: CARD_GRID_CLASS }, workspaceShares.map((entry) => guestCard(entry)))
+        ? m("div", { class: cardGridClass() }, workspaceShares.map((entry) => guestCard(entry)))
         : // A listing nothing has answered yet is not an empty one, and the workspaces list can arrive before it.
           getAppContext().stores.workspaces.isSharedListingRead
           ? emptyBox("Nothing has been shared with you yet.")
@@ -1890,7 +1901,7 @@ export const LandingPage: m.ClosureComponent = () => {
             : isDiscovering
               ? m("p", { class: "text-tertiary text-center py-6", id: "landing-discovering" }, "Discovering workspaces...")
               : null,
-          m("div", { class: CARD_GRID_CLASS }, [workspaceCards, createCard()]),
+          m("div", { class: cardGridClass() }, [workspaceCards, createCard()]),
           m(
             "div",
             { class: "mt-3" },

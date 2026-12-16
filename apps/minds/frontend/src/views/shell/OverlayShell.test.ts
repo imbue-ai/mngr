@@ -200,6 +200,8 @@ describe("OverlayShell as an anchored flyout", () => {
       expect(attrsOf(card(nodes)).style).toBeUndefined();
       expect(classTokensOf(card(nodes))).not.toContain("rounded-tr-none");
       expect(classTokensOf(region(nodes))).toEqual(expect.arrayContaining(["items-center", "justify-center"]));
+      // With no button of its own to be put away by (a phone's bar keeps none), it has the close X.
+      expect(closeButton(nodes)).toBeDefined();
       // Still a flyout: the strip is asked for, and takes over once the bar can be measured.
       expect((attrsOf(required(strip(nodes))) as unknown as RaisedTitlebarIconsAttrs).selected).toBe("settings");
     }

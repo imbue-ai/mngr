@@ -143,6 +143,16 @@ export function trailWorkspaceFor(shell: ShellState, anyId: string | null): Trai
   return { name: sharedApp.name, accent, owner, isSharedApp: true };
 }
 
+/** Whether the bar offers Share: on one of the account's own workspaces, and on the page that is making one.
+ * Never on someone else's workspace, which a guest cannot share on (specs/shared-with-me, S12). */
+export function isShareOffered(shell: ShellState, routePath: string): boolean {
+  const context = classifyRoute(routePath, shell.currentRouteSearch());
+  if (context.kind === "creating") return true;
+  if (context.kind !== "workspace") return false;
+  const entry = shell.stores.workspaces.entryByAnyId(context.workspaceAnyId ?? "");
+  return entry === null || !isSharedEntry(entry);
+}
+
 /** Whose it is, after a name: in the muted text colour. */
 function ownerAside(owner: string): m.Children {
   return m("span", { class: "text-secondary font-normal" }, ` (${owner})`);

@@ -11,6 +11,7 @@ import { SharedWithMeError } from "../../models/sharedWithMe";
 import { ICONS_16 } from "../components/icons";
 import type { RaisedTitlebarIconsAttrs } from "./RaisedTitlebarIcons";
 import { RaisedTitlebarIcons } from "./RaisedTitlebarIcons";
+import { setPhoneLayoutForTests } from "./phone";
 import { ShellState } from "./shell-state";
 import { WorkspaceSwitcherMenu, statusIcon, workspaceSwitcherRows } from "./WorkspaceSwitcher";
 import {
@@ -137,6 +138,7 @@ afterEach(() => {
   delete window.mindsNative;
   delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
   vi.restoreAllMocks();
+  setPhoneLayoutForTests(null);
 });
 
 /** A shell whose account lists `workspaces`, showing `displayed` (null for a hub page), with its shortcut reading
@@ -1253,5 +1255,42 @@ describe("the workspace menu's raised strip", () => {
 
     attrs.onDismiss();
     expect(shell.isWorkspaceSwitcherOpen).toBe(false);
+  });
+});
+
+describe("WorkspaceSwitcherMenu on a phone", () => {
+  it("leads its rows with the way to Studio's home, and runs the window's width", async () => {
+    setPhoneLayoutForTests(true);
+    const shell = makeShell([ALPHA, BRAVO], ALPHA.id);
+    const routeToHub = vi.spyOn(shell, "routeToHub").mockImplementation(() => undefined);
+    const menu = await openMenu(shell);
+
+    const navKeys = [...menu.querySelectorAll<HTMLElement>("[data-nav-key]")].map((row) => row.dataset.navKey);
+    expect(navKeys.slice(0, 2)).toEqual(["home", `ws:${ALPHA.id}`]);
+    expect(row("home").textContent).toBe("Studio home");
+    expect(menu.style.left).toBe("8px");
+    expect(menu.style.right).toBe("8px");
+    // Focus would raise the keyboard over the rows.
+    expect(document.activeElement).not.toBe(searchField());
+
+    row("home").click();
+    expect(routeToHub).toHaveBeenCalledOnce();
+    expect(shell.isWorkspaceSwitcherOpen).toBe(false);
+  });
+
+  it("drops that row while a search narrows the list", async () => {
+    setPhoneLayoutForTests(true);
+    await openMenu(makeShell([ALPHA, BRAVO], ALPHA.id));
+
+    typeInSearch("bra");
+
+    expect(document.querySelector("#workspace-switcher-home")).toBeNull();
+  });
+
+  it("has no such row on a wide window, whose bar's wordmark is the way Home", async () => {
+    const menu = await openMenu(makeShell([ALPHA, BRAVO], ALPHA.id));
+
+    expect(menu.querySelector("#workspace-switcher-home")).toBeNull();
+    expect(document.activeElement).toBe(searchField());
   });
 });

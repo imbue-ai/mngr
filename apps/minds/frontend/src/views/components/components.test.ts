@@ -10,7 +10,7 @@ import type { IconName } from "./icons";
 import { Modal } from "./Modal";
 import { Notice, noticeClass } from "./Notice";
 import { spinnerClass } from "./Spinner";
-import { navEntryClass, splitPane } from "./SplitPane";
+import { PHONE_NAV_ID, navEntryClass, splitPane } from "./SplitPane";
 import { statusBadgeClass } from "./StatusBadge";
 import { titlebarButtonClass } from "./TitlebarButton";
 import * as current from "../../platform/current";
@@ -288,6 +288,39 @@ describe("splitPane", () => {
     expect(nav.attrs["aria-label"]).toBe("Settings sections");
     expect((nav as unknown as m.Vnode).children).toContain(entry);
     expect(tokensOf(content)).toContain("flex-1");
+  });
+
+  it("folds the nav into one line on a phone, over a panel that scrolls on its own", () => {
+    const entry = m("button", { "data-entry": "one" });
+    const head = m("select", { "data-head": "picker" });
+    let toggles = 0;
+    const pane = (isOpen: boolean): m.Vnode =>
+      splitPane({
+        navLabel: "Settings sections",
+        nav: entry,
+        content: "panel",
+        phoneNav: { head, summary: "General", isOpen, onToggle: () => (toggles += 1) },
+      }) as m.Vnode;
+
+    const [headBox, fold, content] = pane(false).children as unknown as ElementVnode[];
+    expect(tokensOf(pane(false))).toEqual(expect.arrayContaining(["flex", "flex-col", "flex-1", "min-h-0"]));
+    // The picker stays in view above the fold, whether or not the entries are.
+    expect((headBox as unknown as m.Vnode).children).toContain(head);
+    expect(fold.attrs).toMatchObject({ id: PHONE_NAV_ID, isOpen: false, summary: "General" });
+    expect(tokensOf(content)).toEqual(expect.arrayContaining(["flex-1", "min-h-0", "overflow-y-auto"]));
+
+    // The entries are the fold's panel, under the nav's own label.
+    const nav = (fold as unknown as m.Vnode).children as unknown as ElementVnode[];
+    expect((nav[0] as unknown as { tag: string }).tag).toBe("nav");
+    expect(nav[0].attrs["aria-label"]).toBe("Settings sections");
+    expect((nav[0] as unknown as m.Vnode).children).toContain(entry);
+
+    // Choosing an entry folds the list again; a picker among the entries is not a choice of one.
+    const choose = nav[0].attrs.onclick as (event: unknown) => void;
+    choose({ target: { closest: (selector: string) => (selector === "button, a" ? {} : null) } });
+    expect(toggles).toBe(1);
+    choose({ target: { closest: () => null } });
+    expect(toggles).toBe(1);
   });
 
   it("appends extra classes as whole literals the Tailwind scan can see", () => {

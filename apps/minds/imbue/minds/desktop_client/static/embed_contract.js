@@ -31,7 +31,7 @@
 // types, or by adding optional fields to an existing type. CONTRACT_VERSION
 // below tracks doc revisions only.
 
-export const CONTRACT_VERSION = "24";
+export const CONTRACT_VERSION = "25";
 
 // workspace -> embedder: open the shell's permission-request modal focused on
 // one request. Payload: { requestId }.
@@ -187,6 +187,15 @@ export const IMMERSIVE_REQUEST = "minds:immersive-request";
 // again with the microphone given. Fire-and-forget (no ack): a refusal changes
 // nothing, and a later request may ask again.
 export const REQUEST_MICROPHONE = "minds:request-microphone";
+// workspace -> embedder: whether the workspace wants the chrome's title bar
+// on screen. Payload: { isWanted }. A workspace's phone layout sends `false`
+// while a window fills the screen, where the bar's room is worth more than
+// the bar, and `true` on its home screen; it sends where it stands when it is
+// first drawn. A chrome that draws a phone layout of its own gives the bar's
+// room to the workspace frame while `false` stands; any other ignores it. A
+// frame the chrome navigates or reloads starts with the bar wanted, and a
+// page the workspace loads itself says where it stands as any page does.
+export const TITLEBAR_WANTED = "minds:titlebar-wanted";
 
 // embedder -> workspace: the user pressed the close-tab shortcut while this
 // workspace was displayed; close the focused window. Payload: {}.
@@ -508,6 +517,9 @@ const WORKSPACE_TO_EMBEDDER_VALIDATORS = {
   },
   [IMMERSIVE_REQUEST]: function (data) {
     return isWindowIdValid(data.windowId) && typeof data.on === 'boolean';
+  },
+  [TITLEBAR_WANTED]: function (data) {
+    return typeof data.isWanted === 'boolean';
   },
   [OPEN_LOCAL_FILES]: function () {
     return true;

@@ -5,6 +5,7 @@ import { getReferralsModel, resetReferralsModelForTests } from "../../models/ref
 import { forgetWarmedPermissionsOverview, readWarmedPermissionsOverview } from "../../models/permissionsPrefetch";
 import { MonogramTile } from "../components/MonogramTile";
 import { DeviceResourceWarning } from "./ResourceWarning";
+import { setPhoneLayoutForTests } from "./phone";
 import { ShellState } from "./shell-state";
 import type { ChromeAnchor } from "./shell-state";
 import { SHARE_NOT_YET_CREATED_MESSAGE, Titlebar } from "./Titlebar";
@@ -61,6 +62,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   resetReferralsModelForTests();
+  setPhoneLayoutForTests(null);
 });
 
 /** A shell on a Mac whose account owns "alpha" and is making "gamma". `window` is stubbed because the Electron
@@ -783,5 +785,67 @@ describe("the bar's new-referrals gift", () => {
     expect(ids(renderBar(shell, HOME_PATH))).not.toContain(
       "new-referrals-toggle",
     );
+  });
+});
+
+describe("Titlebar on a phone", () => {
+  /** The ids of the wide bar's controls that a phone's bar keeps in its More menu instead. */
+  const WIDE_ONLY = ["account-switcher-btn", "notifications-toggle", "help-toggle", "settings-btn", "share-btn"];
+
+  it("is the wordmark and More on Home, with none of the wide bar's buttons", () => {
+    setPhoneLayoutForTests(true);
+    const shell = makeShell();
+    const nodes = renderBar(shell, HOME_PATH);
+
+    expect(attrsOf(barButton(nodes, "home-btn"))["aria-label"]).toBe("Home");
+    expect(barButton(nodes, "phone-menu-btn")).toBeDefined();
+    expect(ids(nodes)).not.toContain("workspace-switcher-btn");
+    for (const id of WIDE_ONLY) expect(ids(nodes)).not.toContain(id);
+  });
+
+  it("is a back arrow to Studio's home, the workspace's button and More in a workspace", () => {
+    setPhoneLayoutForTests(true);
+    const shell = makeShell();
+    const routeToHub = vi.spyOn(shell, "routeToHub").mockImplementation(() => undefined);
+    const nodes = renderBar(shell, WORKSPACE_PATH);
+
+    const back = barButton(nodes, "home-btn");
+    expect(attrsOf(back)["aria-label"]).toBe("Studio home");
+    expect(iconNames(back)).toEqual(["chevron-left"]);
+    press(nodes, "home-btn");
+    expect(routeToHub).toHaveBeenCalledOnce();
+
+    expect(allText(barButton(nodes, "workspace-switcher-btn"))).toContain(OWNED.name);
+    expect(barButton(nodes, "phone-menu-btn")).toBeDefined();
+    for (const id of WIDE_ONLY) expect(ids(nodes)).not.toContain(id);
+  });
+
+  it("opens the More menu, and puts it away on a second press", () => {
+    setPhoneLayoutForTests(true);
+    const shell = makeShell();
+
+    press(renderBar(shell, HOME_PATH), "phone-menu-btn");
+    expect(shell.isPhoneMenuOpen).toBe(true);
+    const open = renderBar(shell, HOME_PATH);
+    expect(attrsOf(barButton(open, "phone-menu-btn"))["aria-expanded"]).toBe("true");
+    press(open, "phone-menu-btn");
+    expect(shell.isPhoneMenuOpen).toBe(false);
+  });
+
+  it("dots More while a notification waits, and not otherwise", () => {
+    setPhoneLayoutForTests(true);
+    const shell = makeShell();
+    expect(ids(renderBar(shell, HOME_PATH))).not.toContain("phone-menu-badge");
+
+    shell.stores.notifications.applyNotificationsMessage({ entries: [], unresolved_count: 1 });
+    expect(ids(renderBar(shell, HOME_PATH))).toContain("phone-menu-badge");
+  });
+
+  it("keeps the wide bar on a wide window", () => {
+    setPhoneLayoutForTests(false);
+    const nodes = renderBar(makeShell(), WORKSPACE_PATH);
+
+    expect(ids(nodes)).not.toContain("phone-menu-btn");
+    expect(ids(nodes)).toEqual(expect.arrayContaining(["settings-btn", "share-btn", "workspace-switcher-btn"]));
   });
 });

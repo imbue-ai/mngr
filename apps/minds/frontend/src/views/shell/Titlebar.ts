@@ -4,6 +4,10 @@
 // gift, the notification bell, Report a bug, the Settings gear, Share, and the
 // non-mac window controls. The start flow's bar is the centered mark alone.
 //
+// On a phone the bar is the way Home (the wordmark, or a back arrow in a
+// workspace), the workspace button, and More, whose menu (PhoneMenu.ts) holds
+// what the wide bar spreads along its right.
+//
 // The bell counts notification reminders. The gear separately stays badged
 // while the workspace on screen has unanswered permission requests, even
 // after the user opens or clears their reminders.
@@ -17,7 +21,6 @@ import { Modal } from "../components/Modal";
 import { TitlebarButton } from "../components/TitlebarButton";
 import { TrafficLights } from "./TrafficLights";
 import { electronBridge } from "../../electron-bridge";
-import { isSharedEntry } from "../../models/sharedWithMe";
 import type { ShellState } from "./shell-state";
 import { chromeAnchorRingClass } from "./chrome-anchors";
 import { classifyRoute } from "./classify";
@@ -30,12 +33,15 @@ import {
   isTitlebarFlyoutOpen,
   shareButtonContent,
 } from "./RaisedTitlebarIcons";
+import { PHONE_MENU_BUTTON_ID } from "./PhoneMenu";
+import { isPhoneLayout } from "./phone";
 import { TitlebarStatusPill } from "./titlebar-status";
 import {
   ACCOUNT_BUTTON_ID,
   TRAIL_BUTTON_INSET,
   WORKSPACE_BUTTON_ID,
   accountButtonContent,
+  isShareOffered,
   trailSeparator,
   trailWorkspaceFor,
   workspaceButtonContent,
@@ -78,6 +84,10 @@ export function leftWindowControls(shell: ShellState): m.Children {
   if (shell.isTrafficLightsDrawn) return m(TrafficLights);
   return shell.isMac ? trafficLightSpacer() : null;
 }
+
+/** A bar button's touch area on a phone: the button keeps its face, and an unseen layer around it takes the taps
+ * a thumb lands beside it. */
+const PHONE_TOUCH_CLASS = "relative after:absolute after:-inset-x-1 after:-inset-y-2 after:content-['']";
 
 /** What Share's dialog says on a creation page, where the workspace does not exist yet. */
 export const SHARE_NOT_YET_CREATED_MESSAGE = "Check back here after the workspace is created to share it.";
@@ -124,6 +134,11 @@ function trailButtonExtra(isOpen: boolean, extra: string): string {
 
 export function Titlebar(): m.Component<TitlebarAttrs> {
   return {
+    // The accent is painted ahead of each draw, onto the bar that is there: a bar this draw made was not, and would
+    // wear the accent with the app's own text colours until the next one.
+    oncreate(vnode) {
+      vnode.attrs.shell.repaintAccentForCurrentRoute();
+    },
     view(vnode) {
       const { shell, routePath } = vnode.attrs;
       const context = classifyRoute(routePath, shell.currentRouteSearch());
@@ -137,10 +152,6 @@ export function Titlebar(): m.Component<TitlebarAttrs> {
       // entering the workspace, the home button) takes it down with the page.
       if (!isCreating) shell.isShareNotYetCreatedDialogOpen = false;
       const isWorkspace = context.kind === "workspace" || isCreating;
-      // Someone else's workspace (specs/shared-with-me, S12): a guest cannot share it on.
-      const workspaceEntry =
-        context.kind === "workspace" ? workspaces.entryByAnyId(context.workspaceAnyId ?? "") : null;
-      const isShared = workspaceEntry !== null && isSharedEntry(workspaceEntry);
       // The permission badge tracks pending requests, not dismissible reminders.
       const currentWorkspaceAgentId =
         context.kind === "workspace" ? workspaces.toAgentScopedId(context.workspaceAnyId ?? "") : null;
@@ -164,7 +175,94 @@ export function Titlebar(): m.Component<TitlebarAttrs> {
       const isWorkspaceMenuOpen = shell.isWorkspaceSwitcherOpen;
       const capabilities = getPlatform().capabilities;
 
-      const bar = m(
+      // The arrow and the wordmark are one button, the way Home.
+      const homeButton = m(
+        TitlebarButton,
+        {
+          id: "home-btn",
+          "aria-label": "Home",
+          "data-tooltip": "Home",
+          variant: "trail",
+          // The arrow's glyph has 6px of air in its own box, which is the button's left inset where it is drawn.
+          extra:
+            "pr-1.5 py-1 gap-[3px] shrink-0 " +
+            (isHomeSelected ? "ml-0.5 pl-1.5" : "ml-2 pl-0 opacity-90 hover:opacity-100"),
+          onclick: () => shell.routeToHub(),
+        },
+        // The trail's own chevron, turned to point back. Not on Home, where there is nowhere to go back to.
+        isHomeSelected ? null : m(Icon16, { name: "chevron-down-small", extra: "shrink-0 rotate-90 text-tertiary" }),
+        // Drawn in the bar's text colour (the artwork's own is fixed), so it reads on every workspace accent.
+        m("span", {
+          role: "img",
+          "aria-label": "Imbue Studio",
+          class: "block h-4 w-[56px] bg-current text-primary",
+          style:
+            `mask: url("${lockupUrl}") no-repeat center / contain;` +
+            ` -webkit-mask: url("${lockupUrl}") no-repeat center / contain;`,
+        }),
+      );
+      const workspaceButton = (extra: string): m.Children =>
+        m(
+          TitlebarButton,
+          {
+            id: WORKSPACE_BUTTON_ID,
+            "aria-label": isWorkspace ? "Switch workspace" : "Open a workspace",
+            "data-tooltip": isWorkspace ? "Switch workspace" : "Open a workspace",
+            "aria-haspopup": "menu",
+            "aria-expanded": isWorkspaceMenuOpen ? "true" : "false",
+            variant: "trail",
+            extra: trailButtonExtra(
+              isWorkspaceMenuOpen,
+              popupHiddenClass + chromeAnchorRingClass(shell, WORKSPACE_BUTTON_ID) + extra,
+            ),
+            onclick: () => (isWorkspaceMenuOpen ? shell.closeWorkspaceSwitcher() : shell.openWorkspaceSwitcher()),
+          },
+          workspaceButtonContent(isWorkspace ? trailWorkspaceFor(shell, context.workspaceAnyId) : null, {
+            isOpen: isWorkspaceMenuOpen,
+            isOnBar: true,
+            nameId: "workspace-switcher-name",
+          }),
+        );
+      // Hidden like the buttons while a flyout raises its copy over the bar.
+      const statusPill = status !== null ? m(TitlebarStatusPill, { status, extra: popupHiddenClass }) : null;
+      const pageCrumbName =
+        context.kind === "page"
+          ? m("span#page-crumb-name", { class: "type-label text-primary truncate max-w-[240px] px-1.5" }, context.pageLabel)
+          : null;
+
+      const phoneBar = (): m.Children =>
+        m(
+          "div#minds-titlebar",
+          { style: CHROME_BAR_STYLE, class: CHROME_BAR_CLASS, "data-titlebar-kind": "phone" },
+          m("div", { class: "flex-1 flex items-center gap-1 min-w-0" }, [
+            leftWindowControls(shell),
+            // In a workspace the name takes the wordmark's room, and a back arrow is the way Home.
+            isWorkspace
+              ? m(
+                  TitlebarButton,
+                  {
+                    id: "home-btn",
+                    "aria-label": "Studio home",
+                    extra: "shrink-0 " + PHONE_TOUCH_CLASS,
+                    onclick: () => shell.routeToHub(),
+                  },
+                  m(Icon16, { name: "chevron-left" }),
+                )
+              : homeButton,
+            m(
+              "div#ws-crumb",
+              { class: "flex items-center gap-1 min-w-0", hidden: !isWorkspace },
+              isWorkspace ? [workspaceButton(" " + PHONE_TOUCH_CLASS), statusPill] : null,
+            ),
+            m("div#page-crumb", { class: "flex items-center min-w-0", hidden: context.kind !== "page" }, pageCrumbName),
+          ]),
+          m("div", { class: "flex items-center justify-end shrink-0 gap-2 pr-1" }, [
+            newReferralsGift(shell, popupHiddenClass),
+            phoneMenuButton(shell, hasCurrentWorkspaceRequest),
+          ]),
+        );
+
+      const bar = isPhoneLayout() ? phoneBar() : m(
         "div#minds-titlebar",
         {
           style: CHROME_BAR_STYLE,
@@ -172,32 +270,7 @@ export function Titlebar(): m.Component<TitlebarAttrs> {
         },
         m("div", { class: "flex-1 flex items-center min-w-0" }, [
           leftWindowControls(shell),
-          // The arrow and the wordmark are one button, the way Home.
-          m(
-            TitlebarButton,
-            {
-              id: "home-btn",
-              "aria-label": "Home",
-              "data-tooltip": "Home",
-              variant: "trail",
-              // The arrow's glyph has 6px of air in its own box, which is the button's left inset where it is drawn.
-              extra:
-                "pr-1.5 py-1 gap-[3px] shrink-0 " +
-                (isHomeSelected ? "ml-0.5 pl-1.5" : "ml-2 pl-0 opacity-90 hover:opacity-100"),
-              onclick: () => shell.routeToHub(),
-            },
-            // The trail's own chevron, turned to point back. Not on Home, where there is nowhere to go back to.
-            isHomeSelected ? null : m(Icon16, { name: "chevron-down-small", extra: "shrink-0 rotate-90 text-tertiary" }),
-            // Drawn in the bar's text colour (the artwork's own is fixed), so it reads on every workspace accent.
-            m("span", {
-              role: "img",
-              "aria-label": "Imbue Studio",
-              class: "block h-4 w-[56px] bg-current text-primary",
-              style:
-                `mask: url("${lockupUrl}") no-repeat center / contain;` +
-                ` -webkit-mask: url("${lockupUrl}") no-repeat center / contain;`,
-            }),
-          ),
+          homeButton,
           capabilities.hasMultipleAccounts || capabilities.hasAccountChoicePage
             ? [
                 trailSeparator(),
@@ -224,30 +297,8 @@ export function Titlebar(): m.Component<TitlebarAttrs> {
             isWorkspaceButtonShown
               ? [
                   trailSeparator(),
-                  m(
-                    TitlebarButton,
-                    {
-                      id: WORKSPACE_BUTTON_ID,
-                      "aria-label": isWorkspace ? "Switch workspace" : "Open a workspace",
-                      "data-tooltip": isWorkspace ? "Switch workspace" : "Open a workspace",
-                      "aria-haspopup": "menu",
-                      "aria-expanded": isWorkspaceMenuOpen ? "true" : "false",
-                      variant: "trail",
-                      extra: trailButtonExtra(
-                        isWorkspaceMenuOpen,
-                        popupHiddenClass + chromeAnchorRingClass(shell, WORKSPACE_BUTTON_ID),
-                      ),
-                      onclick: () =>
-                        isWorkspaceMenuOpen ? shell.closeWorkspaceSwitcher() : shell.openWorkspaceSwitcher(),
-                    },
-                    workspaceButtonContent(isWorkspace ? trailWorkspaceFor(shell, context.workspaceAnyId) : null, {
-                      isOpen: isWorkspaceMenuOpen,
-                      isOnBar: true,
-                      nameId: "workspace-switcher-name",
-                    }),
-                  ),
-                  // Hidden like the buttons while a flyout raises its copy over the bar.
-                  status !== null ? m(TitlebarStatusPill, { status, extra: popupHiddenClass }) : null,
+                  workspaceButton(""),
+                  statusPill,
                 ]
               : null,
           ),
@@ -258,10 +309,7 @@ export function Titlebar(): m.Component<TitlebarAttrs> {
               hidden: context.kind !== "page",
             },
             context.kind === "page"
-              ? [
-                  trailSeparator(),
-                  m("span#page-crumb-name", { class: "type-label text-primary truncate max-w-[240px] px-1.5" }, context.pageLabel),
-                ]
+              ? [trailSeparator(), pageCrumbName]
               : null,
           ),
         ]),
@@ -321,7 +369,7 @@ export function Titlebar(): m.Component<TitlebarAttrs> {
             ],
           ),
           // Sharing, the workspace's one action in the bar. Not in someone else's workspace.
-          isWorkspace && !isShared
+          isShareOffered(shell, routePath)
             ? m(
                 "button",
                 {
@@ -394,6 +442,34 @@ export function Titlebar(): m.Component<TitlebarAttrs> {
       return [bar, resourceWarning, dialog];
     },
   };
+}
+
+/** The phone bar's More button, dotted while its menu holds something that waits: a notification reminder, or a
+ * request of the workspace on screen. */
+function phoneMenuButton(shell: ShellState, hasCurrentWorkspaceRequest: boolean): m.Children {
+  const isOpen = shell.isPhoneMenuOpen;
+  const isSomethingWaiting = shell.stores.notifications.unresolvedCount > 0 || hasCurrentWorkspaceRequest;
+  return m(
+    TitlebarButton,
+    {
+      id: PHONE_MENU_BUTTON_ID,
+      "aria-label": "More",
+      "aria-haspopup": "menu",
+      "aria-expanded": isOpen ? "true" : "false",
+      extra: PHONE_TOUCH_CLASS + (isOpen ? " bg-fill-active" : ""),
+      onclick: () => (isOpen ? shell.closePhoneMenu() : shell.openPhoneMenu()),
+    },
+    [
+      m(Icon16, { name: "more" }),
+      isSomethingWaiting
+        ? m(
+            "span",
+            { class: "pointer-events-none absolute top-0.5 right-0.5 flex" },
+            m(Badge, { id: "phone-menu-badge" }),
+          )
+        : null,
+    ],
+  );
 }
 
 /** The gift that announces referrals the window's account has not looked at

@@ -3072,6 +3072,31 @@ describe("ShellState.handleEscape", () => {
     expect(shell.handleEscape()).toBe(false);
   });
 
+  it("puts the phone bar's More menu away, and nothing under it", () => {
+    displaying(shell, AGENT);
+    shell.openRecoveryModal(AGENT);
+    shell.openPhoneMenu();
+
+    expect(shell.handleEscape()).toBe(true);
+
+    expect(shell.isPhoneMenuOpen).toBe(false);
+    expect(shell.isRecoveryModalOpenFor(AGENT)).toBe(true);
+  });
+
+  it("shows one of the bar's menus at a time", () => {
+    shell.openWorkspaceSwitcher();
+    shell.openPhoneMenu();
+    expect(shell.isWorkspaceSwitcherOpen).toBe(false);
+    expect(shell.isPhoneMenuOpen).toBe(true);
+
+    shell.openWorkspaceSwitcher();
+    expect(shell.isPhoneMenuOpen).toBe(false);
+
+    shell.openPhoneMenu();
+    shell.openAccountSwitcher();
+    expect(shell.isPhoneMenuOpen).toBe(false);
+  });
+
   it("gives the key to the workspace menu over an open card", () => {
     // The menu sits over every other surface, the card included, so it has to
     // be asked first -- and the card must survive the keypress.

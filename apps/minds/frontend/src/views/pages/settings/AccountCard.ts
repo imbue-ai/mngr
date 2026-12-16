@@ -52,6 +52,7 @@ import {
   MAX_REQUESTED_REFERRALS,
 } from "../../../models/referrals";
 import type { ReferralsModel } from "../../../models/referrals";
+import { isPhoneLayout } from "../../shell/phone";
 import { ProfilePictureDialog } from "./ProfilePictureDialog";
 
 interface AccountCardAttrs {
@@ -232,7 +233,7 @@ function planSection(
     selectedPlan === "explorer" && selectedPlan !== view.plan_name;
   const isSwitchingPlan = model.isSwitchingPlan(account.user_id);
   return m("div", [
-    m("div", { class: "flex items-center justify-between mb-2" }, [
+    m("div", { class: "flex flex-wrap items-center justify-between gap-x-4 gap-y-2 mb-2" }, [
       m("div", { class: "flex items-center gap-2 type-label text-secondary" }, [
         m("span", [
           "Plan: ",
@@ -922,9 +923,12 @@ function profileBlock(
   const shown = profile.shown(account);
   const isBusy = profile.busy !== null;
   const label = shown.displayName || account.email;
+  // A phone has no room for the picture's column beside the name's field: the picture and its buttons take a
+  // row, and the field the full width under it.
+  const isPhone = isPhoneLayout();
   return m("div", { id: "account-profile", class: "flex flex-col gap-3" }, [
-    m("div", { class: "flex items-start gap-4" }, [
-      m("div", { class: "flex shrink-0 flex-col items-center gap-2" }, [
+    m("div", { class: isPhone ? "flex flex-col gap-3" : "flex items-start gap-4" }, [
+      m("div", { class: isPhone ? "flex flex-wrap items-center gap-2" : "flex shrink-0 flex-col items-center gap-2" }, [
         m(Avatar, { id: "profile-picture", src: shown.pictureUrl || null, label, size: 64 }),
         m("input", {
           id: PROFILE_PICTURE_FILE_INPUT_ID,
@@ -1039,10 +1043,11 @@ export function AccountCard(): m.Component<AccountCardAttrs> {
             profile.refusePicture(sentence);
           },
         }),
-        m("div", { class: "flex items-start justify-between gap-4" }, [
+        // On a phone, Log out goes under the profile, which needs the whole width.
+        m("div", { class: isPhoneLayout() ? "flex flex-col gap-3" : "flex items-start justify-between gap-4" }, [
           m(
             "div",
-            { class: "min-w-0 flex-1" },
+            { class: isPhoneLayout() ? "min-w-0" : "min-w-0 flex-1" },
             profileBlock(profile, account, (file) => {
               profile.refusePicture("");
               pictureToCrop = file;

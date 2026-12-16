@@ -34,6 +34,7 @@ export interface EmbedContractModule {
   OPEN_EXTERNAL: string;
   IMMERSIVE_REQUEST: string;
   IMMERSIVE_CHANGED: string;
+  TITLEBAR_WANTED: string;
   OPEN_LOCAL_FILES: string;
   OPEN_WORKSPACE_SETTINGS: string;
   HIGHLIGHT_CHROME: string;

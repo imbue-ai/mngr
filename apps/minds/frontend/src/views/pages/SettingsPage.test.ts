@@ -52,6 +52,9 @@ import {
   workspaceOptionsData,
   workspacesMessage,
 } from "../../testing";
+import { Collapsible } from "../components/Collapsible";
+import { PHONE_NAV_ID } from "../components/SplitPane";
+import { setPhoneLayoutForTests } from "../shell/phone";
 import { ShellState } from "../shell/shell-state";
 import type { PickableRow } from "./SettingsPage";
 import { SettingsPage, pickableRows, pickedRow } from "./SettingsPage";
@@ -253,6 +256,7 @@ afterEach(() => {
   getAppQueryClient().clear();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  setPhoneLayoutForTests(null);
 });
 
 function queryOf(route: string): Record<string, string> {
@@ -2170,5 +2174,59 @@ describe("Settings › Workspace & apps: a workspace or app shared with the acco
     expect(unregister).toHaveBeenCalledTimes(1);
     // What the window shows is still alpha; only Settings moved.
     expect(queryOf(harness.route.current).workspace).toBe(ALPHA);
+  });
+});
+
+describe("Settings on a phone", () => {
+  /** The line the section list folds into. */
+  function fold(view: AnyVnode[]): AnyVnode {
+    const found = required(byId(view, PHONE_NAV_ID));
+    expect(found.tag).toBe(Collapsible);
+    return found;
+  }
+
+  it("folds a workspace's sections into a line naming the one shown, under the picker, and opens them in place", () => {
+    setPhoneLayoutForTests(true);
+    const harness = openSettings(`${OVER_ALPHA}&tab=workspace&group=backup`);
+    const view = harness.draw();
+
+    expect(attrsOf(fold(view)).isOpen).toBe(false);
+    expect(allText(attrsOf(fold(view)).summary)).toBe("Backup");
+    // The picker stays in view above the line, whether or not the sections are.
+    const drawn = collectVnodes(view);
+    expect(drawn.indexOf(picker(view))).toBeLessThan(drawn.indexOf(fold(view)));
+    expect(byId(fold(view).children, "settings-workspace-select")).toBeUndefined();
+    expect(
+      withAttr(fold(view).children, "data-settings-group").map((entry) => [
+        attrsOf(entry)["data-settings-group"],
+        attrsOf(entry)["aria-pressed"],
+      ]),
+    ).toEqual(expect.arrayContaining([["general", "false"], ["backup", "true"]]));
+
+    (attrsOf(fold(view)).onToggle as () => void)();
+    expect(attrsOf(fold(harness.draw())).isOpen).toBe(true);
+  });
+
+  it("names the Studio section shown, with no picker above the line", () => {
+    setPhoneLayoutForTests(true);
+    const view = openSettings(`/settings?account=${ALICE.user_id}&section=display`).draw();
+
+    expect(allText(attrsOf(fold(view)).summary)).toBe("Display");
+    expect(byId(view, "settings-workspace-select")).toBeUndefined();
+    expect(withAttr(fold(view).children, "data-settings-section").length).toBeGreaterThan(1);
+  });
+
+  it("draws a shared entry's About on the line and in the list as vnodes of their own", () => {
+    setPhoneLayoutForTests(true);
+    const view = openSettings(`/settings?account=${ALICE.user_id}&tab=workspace&settings_workspace=${ORCHARD_KEY}`, {
+      entries: [ALPHA_ENTRY, orchard()],
+    }).draw();
+
+    const onLine = collectVnodes(attrsOf(fold(view)).summary);
+    const inList = collectVnodes(fold(view).children);
+    expect(allText(attrsOf(fold(view)).summary)).toBe("About");
+    expect(allText(inList.filter((vnode) => vnode.tag === "button"))).toBe("About");
+    // Mithril keeps a vnode's element on the vnode: one drawn in both places would be updated in only one of them.
+    expect(onLine.filter((vnode) => inList.includes(vnode))).toEqual([]);
   });
 });

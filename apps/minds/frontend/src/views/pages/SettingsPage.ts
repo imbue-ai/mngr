@@ -43,6 +43,7 @@ import { Icon16 } from "../components/Icon";
 import type { IconName } from "../components/icons";
 import { Spinner } from "../components/Spinner";
 import { navEntryClass, splitPane } from "../components/SplitPane";
+import { isPhoneLayout } from "../shell/phone";
 import { AccountCard } from "./settings/AccountCard";
 import { ErrorReportingSection } from "./settings/ErrorReportingSection";
 import { AccountProviders } from "./settings/Providers";
@@ -174,6 +175,11 @@ function navEntry(isSelected: boolean, onclick: () => void, children: m.Children
   );
 }
 
+/** A rail entry's icon and name. Built anew for each place that draws them: a vnode stands in one place only. */
+function entryFace(icon: IconName, label: string): m.Children[] {
+  return [m(Icon16, { name: icon, extra: "shrink-0" }), m("span", { class: "truncate flex-1" }, label)];
+}
+
 function nestedNav(id: string, children: m.Children): m.Children {
   return m(`div#${id}`, { class: "ml-4 pl-2 my-1 border-l border-subtle flex flex-col gap-0.5" }, children);
 }
@@ -196,6 +202,8 @@ export function SettingsPage(): m.Component {
   let appliedShareTarget: string | null = null;
   // The `coach` value last handed to the share model.
   let appliedShareCoachMark: string | null = null;
+  // Whether a phone's folded section list is open.
+  let isPhoneNavOpen = false;
 
   function dropWorkspaceModels(): void {
     if (permissions !== null) getAppContext().shell.unregisterWaitingRequestList(permissions);
@@ -461,8 +469,7 @@ export function SettingsPage(): m.Component {
         entry.id === group,
         () => rememberSettingsPlace({ group: entry.id, focus: null }),
         [
-          m(Icon16, { name: entry.icon, extra: "shrink-0" }),
-          m("span", { class: "truncate flex-1" }, entry.label),
+          ...entryFace(entry.icon, entry.label),
           entry.id === "updates" ? updatesNavDot(agentId) : null,
           entry.id === "timezone" ? timezoneNavDot(agentId) : null,
           // Its agents are waiting on an answer.
@@ -594,27 +601,28 @@ export function SettingsPage(): m.Component {
         (entry) => isOffered(entry.needs) && (entry.id !== "workspace" || picked !== null),
       );
 
+      const isPhone = isPhoneLayout();
+      let railHead: m.Children = null;
       let rail: m.Children = null;
+      // What a phone's folded section list says: the section shown.
+      let railSummary: m.Children = null;
       let content: m.Children = null;
       let isContentColumn = false;
       if (tab === "studio") {
-        const section =
-          studio.visibleSections.find((entry) => entry.name === place.section)?.name ?? studio.visibleSections[0].name;
+        const shown = studio.visibleSections.find((entry) => entry.name === place.section) ?? studio.visibleSections[0];
+        const section = shown.name;
         if (studio.activeSection !== section) studio.selectSection(section);
         rail = studioRail(section);
+        railSummary = shown.label;
         content = studioPanel();
       } else if (tab === "account") {
         content = accountPanel();
       } else if (picked !== null) {
         if (isSharedEntry(picked.entry)) {
           dropWorkspaceModels();
-          rail = [
-            workspacePicker(rows, picked),
-            navEntry(true, () => undefined, [
-              m(Icon16, { name: "info", extra: "shrink-0" }),
-              m("span", { class: "truncate flex-1" }, "About"),
-            ]),
-          ];
+          railHead = workspacePicker(rows, picked);
+          rail = navEntry(true, () => undefined, entryFace("info", "About"));
+          railSummary = entryFace("info", "About");
           content = m("div", { key: `about:${picked.entry.id}` }, m(SharedWorkspaceAbout, { entry: picked.entry }));
         } else {
           const agentId = picked.entry.id;
@@ -630,7 +638,10 @@ export function SettingsPage(): m.Component {
           // mounted under the request popup and the page is never re-created on the way back.
           if (currentPermissions.status === "ready")
             void currentPermissions.refreshIfPendingChanged(stores.requests.requestIds);
-          rail = [workspacePicker(rows, picked), ownedWorkspaceRail(agentId, group, place)];
+          const shownEntry = WORKSPACE_ENTRIES.find((entry) => entry.id === group) ?? WORKSPACE_ENTRIES[0];
+          railHead = workspacePicker(rows, picked);
+          rail = ownedWorkspaceRail(agentId, group, place);
+          railSummary = entryFace(shownEntry.icon, shownEntry.label);
           content = ownedWorkspacePanel(agentId, group, place);
           isContentColumn = group === "permissions" || group === "sharing";
         }
@@ -647,7 +658,8 @@ export function SettingsPage(): m.Component {
             role: "tablist",
             "aria-label": "Settings",
             // The rule under the tabs runs the card's full width, past its padding.
-            class: "flex shrink-0 items-center gap-1 -mx-6 px-6 pb-4 mb-6 border-b border-subtle",
+            // Wrapping, for a window too narrow for the tabs in a row.
+            class: "flex flex-wrap shrink-0 items-center gap-1 -mx-6 px-6 pb-4 mb-6 border-b border-subtle",
           },
           shownTabs.map((entry) =>
             m(
@@ -674,7 +686,16 @@ export function SettingsPage(): m.Component {
           ? m("section#settings-account", { class: ACCOUNT_COLUMN_CLASS }, content)
           : splitPane({
               navLabel: "Settings",
-              nav: m("div", { class: "flex flex-col gap-0.5" }, rail),
+              // A phone keeps the picker above its folded list; a wide window heads the list with it.
+              nav: m("div", { class: "flex flex-col gap-0.5" }, isPhone ? rail : [railHead, rail]),
+              phoneNav: isPhone
+                ? {
+                    head: railHead,
+                    summary: railSummary,
+                    isOpen: isPhoneNavOpen,
+                    onToggle: () => (isPhoneNavOpen = !isPhoneNavOpen),
+                  }
+                : null,
               // A keyed child needs every sibling keyed, so the page is the column's one child.
               content: [content],
               // The Permissions and Sharing pages are flex columns, with room under the last control when scrolled

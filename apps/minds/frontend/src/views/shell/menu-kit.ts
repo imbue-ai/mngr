@@ -1,7 +1,7 @@
-// What the bar's two menus (the account menu and the workspace menu) share:
-// one highlight that the arrow keys and the mouse both move, the mark of the
-// row for what the window already shows, the row and rule classes, and where
-// a menu hangs from its button.
+// What the menus that hang from the bar share: one highlight that the arrow
+// keys and the mouse both move, the mark of the row for what the window
+// already shows, the row and rule classes, and where a menu hangs from its
+// button.
 
 import m from "mithril";
 import { Icon16 } from "../components/Icon";
@@ -9,6 +9,9 @@ import type { IconName } from "../components/icons";
 import { type AnchorRect, readAnchorRect } from "./RaisedTitlebarIcons";
 
 export const MENU_MIN_WIDTH_PX = 260;
+
+/** What a phone's menu keeps clear at each side of the window. */
+const PHONE_MENU_GUTTER_PX = 8;
 
 // As tall as the window allows, then it scrolls; its rows and rules never shrink to fit (squeezed, a rule vanishes
 // and a two-line row overlaps). Its top-left corner is square, where it joins the raised button it hangs from.
@@ -52,6 +55,13 @@ export function menuStyle(
   return options.isFittedToContent === true
     ? `left: ${left}px; top: ${top}; width: max-content; min-width: ${least}px; max-width: calc(100vw - ${left}px - 8px);`
     : `left: ${left}px; top: ${top}; width: ${flushWidth(rect) ?? least}px;`;
+}
+
+/** Where a menu hangs on a phone: under its button (under the bar with none), the window's width less a gutter. */
+export function phoneMenuStyle(anchorId: string): string {
+  const rect = readAnchorRect(anchorId);
+  const top = rect === null ? "var(--titlebar-height)" : `${rect.y + rect.height}px`;
+  return `left: ${PHONE_MENU_GUTTER_PX}px; right: ${PHONE_MENU_GUTTER_PX}px; top: ${top};`;
 }
 
 /** A menu's rule: across the whole menu, past its padding, with 8px clear above and below. */

@@ -256,6 +256,14 @@ export class ShellState {
   accountId: string = LOCAL_PROFILE_USER_ID;
   /** The bar's workspace menu, local state like the feed. */
   isWorkspaceSwitcherOpen = false;
+  /** The phone bar's More menu, local state like the feed. */
+  isPhoneMenuOpen = false;
+  /** The dialog that says how to reach Imbue about a bug, where the app cannot file a report itself. */
+  isBugReportContactOpen = false;
+  /** Whether the workspace on screen asked for the bar to be put away (its phone layout does while a window fills
+   * the screen). Reset whenever the chrome navigates or reloads the frame, so a page that never asks keeps the bar,
+   * and while the chrome's own notice covers a frame whose address nothing answers at. */
+  isTitlebarHiddenByWorkspace = false;
   /** Share's "check back after the workspace is created" dialog, raised on a creation page. */
   isShareNotYetCreatedDialogOpen = false;
   /** The workspace whose CONTENT is displayed (null on hub pages). */
@@ -508,7 +516,27 @@ export class ShellState {
 
   openAccountSwitcher(): void {
     this.isWorkspaceSwitcherOpen = false;
+    this.isPhoneMenuOpen = false;
     this.isAccountSwitcherOpen = true;
+  }
+
+  openPhoneMenu(): void {
+    this.isAccountSwitcherOpen = false;
+    this.isWorkspaceSwitcherOpen = false;
+    this.isPhoneMenuOpen = true;
+  }
+
+  closePhoneMenu(): void {
+    this.isPhoneMenuOpen = false;
+  }
+
+  openBugReportContact(): void {
+    this.isPhoneMenuOpen = false;
+    this.isBugReportContactOpen = true;
+  }
+
+  closeBugReportContact(): void {
+    this.isBugReportContactOpen = false;
   }
 
   closeAccountSwitcher(): void {
@@ -1493,7 +1521,7 @@ export class ShellState {
    * listener registration order (which follows mount order, not z-order).
    *
    * The error dialog leads: it is drawn above every other surface, the
-   * two menus included. Then the menus (z-[200]), then the layer a service's
+   * bar's menus included. Then the menus (z-[200]), then the layer a service's
    * browser sign-in is shown in, which the Shell emits last of all the
    * z-[110] surfaces: it keeps the key, spending it on nothing but a help
    * dialog of its own, since a stray Escape meant for the streamed browser
@@ -1522,6 +1550,10 @@ export class ShellState {
     }
     if (this.isAccountSwitcherOpen) {
       this.closeAccountSwitcher();
+      return true;
+    }
+    if (this.isPhoneMenuOpen) {
+      this.closePhoneMenu();
       return true;
     }
     if (this.shownSignIn() !== null) {
@@ -1630,6 +1662,7 @@ export class ShellState {
       else this.isAccountSwitcherOpen = false;
       if (this.isWorkspaceSwitcherArmed) this.isWorkspaceSwitcherArmed = false;
       else this.isWorkspaceSwitcherOpen = false;
+      this.isPhoneMenuOpen = false;
     }
     // The dismissal navigation has landed; clear the closeAppOverlay guard.
     // Gated on an actual navigation, like the panel below: history.back() does
@@ -1963,6 +1996,7 @@ export class ShellState {
 
   openWorkspaceSwitcher(): void {
     this.isAccountSwitcherOpen = false;
+    this.isPhoneMenuOpen = false;
     this.isWorkspaceSwitcherOpen = true;
   }
 

@@ -1,9 +1,9 @@
 import m from "mithril";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { monogramColor } from "../../models/monogram";
-import { allText, attrsOf, classesOf, collectVnodes, renderRoot, required, withAttr } from "../../testing";
+import { allText, attrsOf, classTokensOf, classesOf, collectVnodes, renderRoot, required, withAttr } from "../../testing";
 import { Avatar } from "./Avatar";
-import { CardMenu } from "./CardMenu";
+import { CardMenu, cardMenuOverhangPx, cardMenuPlacement } from "./CardMenu";
 import { HomeAppIcon } from "./HomeAppIcon";
 import { HomeBadge, homeBadgeClass } from "./HomeBadge";
 import { MonogramTile } from "./MonogramTile";
@@ -208,5 +208,60 @@ describe("CardMenu", () => {
     (attrsOf(items[0]).onclick as (event: unknown) => void)({ stopPropagation: vi.fn() });
     expect(onSelect).toHaveBeenCalledTimes(1);
     expect(withAttr(render(), "data-menu-item")).toHaveLength(0);
+  });
+
+  it("opens beside its button where the window has room to the right, and below it where it has none", () => {
+    // 220px of menu, 4px from the button, 8px clear of the window's edge.
+    expect(cardMenuPlacement(700, 1024)).toBe("beside");
+    expect(cardMenuPlacement(792, 1024)).toBe("beside");
+    expect(cardMenuPlacement(793, 1024)).toBe("below");
+    // A phone's full-width card puts the button at the window's right edge.
+    expect(cardMenuPlacement(360, 390)).toBe("below");
+  });
+
+  it("ends a menu under its button at the button's right edge, or as far past it as keeps its left edge in the window", () => {
+    expect(cardMenuOverhangPx(360)).toBe(0);
+    expect(cardMenuOverhangPx(228)).toBe(0);
+    expect(cardMenuOverhangPx(227)).toBe(1);
+    // The first app tile of a narrow phone's row: the menu's 220px would start 110px left of the window.
+    expect(cardMenuOverhangPx(110)).toBe(118);
+  });
+
+  it("is placed by where its button stands as it opens, and never past either edge of the window", () => {
+    vi.stubGlobal("document", { addEventListener: vi.fn(), removeEventListener: vi.fn() });
+    const menuOpenedAt = (
+      buttonRightPx: number,
+      windowWidthPx: number,
+    ): { placement: unknown; tokens: string[]; style: unknown } => {
+      vi.stubGlobal("window", { innerWidth: windowWidthPx });
+      const menu = CardMenu();
+      const attrs = { items: [{ icon: "settings" as const, label: "Workspace settings", onSelect: vi.fn() }] };
+      const render = () => (menu.view as unknown as (v: unknown) => unknown).call(menu, { attrs });
+      const toggle = required(collectVnodes(render()).find((v) => attrsOf(v)["aria-expanded"] !== undefined));
+      const button = { parentElement: null, getBoundingClientRect: () => ({ right: buttonRightPx }) };
+      (attrsOf(toggle).onclick as (event: unknown) => void)({ stopPropagation: vi.fn(), currentTarget: button });
+      const [panel] = withAttr(render(), "role").filter((v) => attrsOf(v).role === "menu");
+      return {
+        placement: attrsOf(panel)["data-card-menu-placement"],
+        tokens: classTokensOf(panel),
+        style: attrsOf(panel).style,
+      };
+    };
+
+    const wide = menuOpenedAt(600, 1280);
+    expect(wide.placement).toBe("beside");
+    expect(wide.tokens).toEqual(expect.arrayContaining(["left-full", "top-0"]));
+    expect(wide.style).toBeUndefined();
+
+    const phone = menuOpenedAt(360, 390);
+    expect(phone.placement).toBe("below");
+    expect(phone.tokens).toContain("top-full");
+    expect(phone.tokens).not.toContain("left-full");
+    expect(phone.style).toBe("right: 0px;");
+
+    // A button at the left of a narrow window: right edges in line would put the menu's left edge at -110px.
+    const leftOfNarrow = menuOpenedAt(110, 320);
+    expect(leftOfNarrow.placement).toBe("below");
+    expect(leftOfNarrow.style).toBe("right: -118px;");
   });
 });

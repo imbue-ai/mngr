@@ -1,6 +1,6 @@
 # The Imbue Studio embed contract
 
-Version: 24 (tracks `CONTRACT_VERSION` in
+Version: 25 (tracks `CONTRACT_VERSION` in
 `apps/minds/imbue/minds/desktop_client/static/embed_contract.js`)
 
 The Imbue Studio chrome (the "embedder") displays workspace content in a
@@ -57,7 +57,7 @@ Payloads that carry ids are validated against conservative server-issued
 shapes on receive (and re-validated by anything that builds a URL from them);
 see the `*_PATTERN` constants in the module.
 
-## Message inventory (v24)
+## Message inventory (v25)
 
 ### workspace -> embedder
 
@@ -85,6 +85,7 @@ see the `*_PATTERN` constants in the module.
 | `minds:locate-chrome-anchor` | `{ anchor }` | Say where one of the chrome's own controls is drawn: `anchor` is one of the anchors `minds:highlight-chrome` takes, and names the same control. The embedder answers with `minds:chrome-anchor-box`. The workspace's tour asks while a card is up, so that a card about the control points at it wherever the chrome draws it. Sent only to an embedder whose `embedder-capabilities` carries `locatesChromeAnchors: true`; with any other, the workspace guesses the control's place. |
 | `minds:immersive-request` | `{ windowId, on }` | Enter (`on: true`) or leave (`on: false`) immersive mode for this window: the chrome takes the workspace frame Fullscreen-API fullscreen, locks the keyboard so every key reaches the frame (Escape included; holding Escape is Chromium's own way out), and silences its own accelerators and key relays while it lasts (`specs/screen-studio-integration/spec.md`). Sent only to a chrome whose `minds:embedder-capabilities` carried `immersive: true`, and synchronously from the user's click when entering, so the chrome receives it inside the gesture's transient activation. The chrome answers with `minds:immersive-changed`. |
 | `minds:request-microphone` | `{}` | A page of the workspace asked for the microphone, and its frame refused it (the page's permissions policy does not allow `microphone`). A page sends it where the embedder said `grantsMicrophoneOnRequest: true`, and from a frame the embedder frames directly, which hears no capabilities; an embedder that gave the frame the microphone drops it. The embedder decides the workspace's microphone: with no answer kept for the workspace it asks the user in its own prompt, naming the workspace; an Allow, asked or kept, loads the workspace's frame again with the microphone given, so the page that asked is replaced by one that has it; a kept Don't allow turns the page down with a notice of where to change the answer, which is not stacked while one is still showing. On a refusal nothing more happens, and a later request may ask again. Fire-and-forget (no ack). |
+| `minds:titlebar-wanted` | `{ isWanted }` | Whether the workspace wants the chrome's title bar on screen. A workspace's phone layout sends `false` while a window fills the screen, and `true` on its home screen; it sends where it stands when it is first drawn, and again whenever that changes. A chrome drawing its own phone layout gives the bar's room to the workspace frame while `false` stands, and puts the bar back on `true`; a chrome on a wider window ignores the message. A frame the chrome navigates or reloads starts with the bar wanted, and so does one the chrome covers with its own notice that nothing answers at the workspace's address (stopped, starting), which it loads anew once something does; a page the workspace loads itself says where it stands when it is first drawn, as any page does, and until it does the chrome keeps what the page before it said. A value that is not a boolean rejects the message. |
 
 ### embedder -> workspace
 
@@ -424,3 +425,9 @@ payloads -- to the console.
   A v24 workspace facing an older chrome never hears the capability and never
   asks; a v24 chrome facing an older workspace is never asked, and that
   workspace's dictation finds its frame without the microphone.
+- **25** -- added `titlebar-wanted` (workspace -> embedder): a workspace's
+  phone layout says whether it wants the chrome's title bar, so a chrome on a
+  phone gives the bar's room to a window that fills the screen and shows the
+  bar again on the workspace's home screen. An older chrome ignores the
+  unknown type and keeps its bar; a chrome facing an older workspace never
+  hears it and keeps its bar too.

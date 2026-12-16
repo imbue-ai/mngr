@@ -6,6 +6,7 @@ import {
   allText,
   attrsOf,
   byId,
+  classTokensOf,
   collectVnodes,
   jsonResponse,
   recordingFetch,
@@ -16,6 +17,7 @@ import {
 } from "../../testing";
 import { CardMenu, type CardMenuItem } from "../components/CardMenu";
 import { HomeBadge } from "../components/HomeBadge";
+import { setPhoneLayoutForTests } from "../shell/phone";
 import { homeTabsFor } from "./LandingPage";
 import {
   appIcons,
@@ -33,6 +35,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   clearAppContextForTests();
+  setPhoneLayoutForTests(null);
 });
 
 beforeEach(() => {
@@ -94,6 +97,24 @@ describe("the home tabs", () => {
     const appsSection = required(withAttr(apps, "data-home-section")[0]);
     expect(attrsOf(appsSection)["data-home-section"]).toBe("own-apps");
     expect(byId(appsSection, "landing-minds-settings")).toBeDefined();
+  });
+
+  it("gives each card a row of its own on a phone, where Studio settings is the bar's to offer", () => {
+    const gridColumns = (page: unknown): string[] =>
+      collectVnodes(page)
+        .map((vnode) => classTokensOf(vnode))
+        .filter((tokens) => tokens.includes("grid"))
+        .map((tokens) => required(tokens.find((token) => token.startsWith("grid-cols-"))));
+
+    const wide = initPage().view();
+    expect(gridColumns(wide)).toEqual(["grid-cols-2"]);
+    expect(byId(wide, "landing-minds-settings")).toBeDefined();
+    clearAppContextForTests();
+
+    setPhoneLayoutForTests(true);
+    const phone = initPage().view();
+    expect(gridColumns(phone)).toEqual(["grid-cols-1"]);
+    expect(byId(phone, "landing-minds-settings")).toBeUndefined();
   });
 
   it("keeps the destroyed link, under the account's own grid, under the Workspaces tab alone, and draws no providers panel under either tab", () => {

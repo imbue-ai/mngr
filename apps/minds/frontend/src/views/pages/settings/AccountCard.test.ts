@@ -19,6 +19,7 @@ import { AccountsDetailModel } from "../../../models/accountsDetail";
 import type { ErrorAction, UserFacingError } from "../../../models/errors";
 import { createEmptyStores } from "../../../models/boot";
 import { webLogin } from "../../../models/webLogin";
+import { setPhoneLayoutForTests } from "../../shell/phone";
 import { ShellState } from "../../shell/shell-state";
 import type { AnyVnode } from "../../../testing";
 import {
@@ -27,6 +28,7 @@ import {
   answeringInTurn,
   attrsOf,
   byId,
+  classTokensOf,
   collectText,
   collectVnodes,
   connectorPassthroughUrl,
@@ -92,6 +94,7 @@ afterEach(() => {
   clearAppContextForTests();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  setPhoneLayoutForTests(null);
 });
 
 function switchPlanButton(root: m.Vnode): AnyVnode {
@@ -656,6 +659,36 @@ describe("the profile block", () => {
   function disabledOf(root: m.Vnode, ids: readonly string[]): unknown[] {
     return ids.map((id) => attrsOf(required(byId(root, id))).disabled);
   }
+
+  it("stacks the picture over the name's field, and Log out under both, on a phone", () => {
+    /** The class tokens of the row holding the profile and Log out, and of the row holding the picture and the form. */
+    const rows = (root: m.Vnode): { header: string[]; profile: string[] } => {
+      const nodes = collectVnodes(root);
+      const block = required(byId(root, "account-profile"));
+      const blockParent = required(
+        nodes.find((node) => Array.isArray(node.children) && (node.children as unknown[]).includes(block)),
+      );
+      const header = required(
+        nodes.find((node) => Array.isArray(node.children) && (node.children as unknown[]).includes(blockParent)),
+      );
+      const form = required(byId(block, "profile-name-form"));
+      const profile = required(
+        collectVnodes(block).find((node) => Array.isArray(node.children) && (node.children as unknown[]).includes(form)),
+      );
+      return { header: classTokensOf(header), profile: classTokensOf(profile) };
+    };
+
+    const wide = rows(cardOver(PICTURED).render());
+    expect(wide.header).toContain("justify-between");
+    expect(wide.profile).not.toContain("flex-col");
+    clearAppContextForTests();
+
+    setPhoneLayoutForTests(true);
+    const phone = rows(cardOver(PICTURED).render());
+    expect(phone.header).toContain("flex-col");
+    expect(phone.header).not.toContain("justify-between");
+    expect(phone.profile).toContain("flex-col");
+  });
 
   it("heads the card with the picture at 64px, the name in its field, the email and the workspace count", () => {
     const root = cardOver(PICTURED).render();

@@ -12,9 +12,10 @@
 //             joined to it, with no close X: it is put away by its own
 //             button, by Escape, or by a click on the dimmed window.
 //
-// A flyout whose bar shows no button to hang it from (a cold-start deep link
-// drawn before the bar, or vitest's node environment) falls back to centered
-// rather than drawing at a guessed rect.
+// A flyout whose bar shows no button to hang it from (a phone's bar, which
+// keeps its flyouts in the More menu; a cold-start deep link drawn before the
+// bar; vitest's node environment) is drawn centered rather than at a guessed
+// rect, and with the close X, since it has no button to be put away by.
 
 import m from "mithril";
 import type { ShellState } from "./shell-state";
@@ -193,6 +194,7 @@ export function OverlayShell(): m.Component<OverlayShellAttrs> {
     children: m.Children,
     extraCardClass: string,
     cardStyle: string | undefined,
+    isHungFromButton: boolean,
   ): m.Children {
     const { shell, selected } = attrs;
     return [
@@ -203,8 +205,8 @@ export function OverlayShell(): m.Component<OverlayShellAttrs> {
           style: cardStyle,
         },
         [
-          // A flyout is put away by its own button; only a centered card needs an X.
-          attrs.placement === "centered"
+          // A flyout is put away by its own button; a card with no button to hang from needs an X.
+          !isHungFromButton
             ? m(DialogCloseButton, {
                 id: attrs.closeButtonId,
                 onClose: attrs.onDismiss,
@@ -238,7 +240,7 @@ export function OverlayShell(): m.Component<OverlayShellAttrs> {
         class:
           "fixed inset-0 flex items-center justify-center p-4 pointer-events-none",
       },
-      cardAndStrip(attrs, children, CENTERED_BOUNDS, undefined),
+      cardAndStrip(attrs, children, CENTERED_BOUNDS, undefined, false),
     );
   }
 
@@ -294,6 +296,7 @@ export function OverlayShell(): m.Component<OverlayShellAttrs> {
             children,
             corner,
             `position: fixed; top: ${rect.y + rect.height}px; right: ${rightPx}px; max-width: ${maxWidth}`,
+            true,
           ),
         );
       }

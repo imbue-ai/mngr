@@ -156,6 +156,7 @@ function makeHandlers(
   const externalLinks: string[] = [];
   const immersiveRequests: boolean[] = [];
   const highlights: (string | null)[] = [];
+  const titlebarWanted: boolean[] = [];
   const helpOpens: [string, string | null][] = [];
   const located: string[] = [];
   let microphoneRequestCount = 0;
@@ -194,6 +195,7 @@ function makeHandlers(
         ? (url) => externalLinks.push(url)
         : null,
     highlightChrome: (anchor) => highlights.push(anchor),
+    setTitlebarWanted: (isWanted) => titlebarWanted.push(isWanted),
     locateChromeAnchor: (anchor) => {
       located.push(anchor);
       return anchor === "share" ? SHARE_BOX : null;
@@ -248,6 +250,7 @@ function makeHandlers(
     externalLinks,
     immersiveRequests,
     highlights,
+    titlebarWanted,
     located,
     microphoneRequestCount: () => microphoneRequestCount,
   };
@@ -688,6 +691,13 @@ describe("buildEmbedHandlers", () => {
     handlers[contract.OPEN_AI_KEYS_PAGE]({});
     expect(navigations).toEqual([]);
     expect(acks).toEqual([contract.OPEN_AI_KEYS_ACK]);
+  });
+
+  it("takes the workspace's word on whether it wants the title bar", () => {
+    const { contract, handlers, titlebarWanted } = makeHandlers();
+    handlers[contract.TITLEBAR_WANTED]({ isWanted: false });
+    handlers[contract.TITLEBAR_WANTED]({ isWanted: true });
+    expect(titlebarWanted).toEqual([false, true]);
   });
 
   it("rings the chrome control a tour names, and clears the ring on null or on an anchor it does not know", () => {

@@ -53,6 +53,7 @@ import { AccountSwitcherMenu } from "./AccountSwitcher";
 import type { ShellAttrs } from "./Shell";
 import { Shell } from "./Shell";
 import { SignInLayer } from "./SignInLayer";
+import { setPhoneLayoutForTests } from "./phone";
 import { ShellState } from "./shell-state";
 import { Titlebar } from "./Titlebar";
 import { WorkspaceFrame, buildEmbedHandlers } from "./WorkspaceFrame";
@@ -114,6 +115,11 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
   running.platform = null;
+  setPhoneLayoutForTests(null);
+  document.documentElement.removeAttribute("data-titlebar-hidden");
+  document.documentElement.style.removeProperty("--titlebar-height");
+  document.documentElement.style.removeProperty("--titlebar-bg");
+  document.documentElement.style.removeProperty("--workspace-accent");
 });
 
 function renderBar(shell: ShellState): AnyVnode[] {
@@ -307,6 +313,21 @@ describe("the shell around a workspace with no computer", () => {
     );
   }
 
+  /** The page in the mounted frame saying whether it wants the bar, as its message reaches the window from the
+   * workspace's own origin, and the draw the frame asks for. */
+  function frameSaysTitlebarWanted(root: HTMLElement, isWanted: boolean): void {
+    const frame = root.querySelector<HTMLIFrameElement>("#content-frame");
+    if (frame === null) throw new Error("no workspace frame is mounted");
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: { type: embedContract.TITLEBAR_WANTED, isWanted },
+        origin: `http://${WORKSPACE.id}.localhost`,
+        source: frame.contentWindow,
+      }),
+    );
+    m.redraw.sync();
+  }
+
   it("draws the bar and the workspace's frame, with no account menu and no offer of an app setting", () => {
     const shell = shellWithoutComputer();
 
@@ -324,6 +345,83 @@ describe("the shell around a workspace with no computer", () => {
     );
 
     expect(tree.some((vnode) => vnode.tag === AccountSwitcherMenu)).toBe(true);
+  });
+
+  it("gives the bar's room to the page while a phone's workspace asks for it, and takes it back", () => {
+    setPhoneLayoutForTests(true);
+    const shell = shellWithoutComputer({ hasMachinePermissions: true });
+    const root = mountInBody(() => m(Shell, shellAttrsOnWorkspace(shell)));
+    const html = document.documentElement;
+    expect(root.querySelector("#minds-titlebar")).not.toBeNull();
+    expect(html.hasAttribute("data-titlebar-hidden")).toBe(false);
+
+    frameSaysTitlebarWanted(root, false);
+    expect(root.querySelector("#minds-titlebar")).toBeNull();
+    // Everything under the bar places itself by this, which the stylesheet declares once, as the bar's height.
+    expect(html.style.getPropertyValue("--titlebar-height")).toBe("0px");
+    expect(html.hasAttribute("data-titlebar-hidden")).toBe(true);
+
+    frameSaysTitlebarWanted(root, true);
+    expect(root.querySelector("#minds-titlebar")).not.toBeNull();
+    expect(html.style.getPropertyValue("--titlebar-height")).toBe("");
+    expect(html.hasAttribute("data-titlebar-hidden")).toBe(false);
+    m.mount(root, null);
+  });
+
+  it("draws the bar that comes back on the workspace's color, as the one put away was", () => {
+    setPhoneLayoutForTests(true);
+    const shell = shellWithoutComputer({ hasMachinePermissions: true });
+    // The router paints the accent ahead of each draw, as here.
+    const root = mountInBody(() => {
+      shell.repaintAccentForCurrentRoute();
+      return m(Shell, shellAttrsOnWorkspace(shell));
+    });
+    const isOnAccent = (): boolean | undefined =>
+      root.querySelector("#minds-titlebar")?.classList.contains("titlebar-surface");
+    expect(isOnAccent()).toBe(true);
+
+    shell.isTitlebarHiddenByWorkspace = true;
+    m.redraw.sync();
+    expect(isOnAccent()).toBeUndefined();
+
+    shell.isTitlebarHiddenByWorkspace = false;
+    m.redraw.sync();
+    expect(isOnAccent()).toBe(true);
+  });
+
+  it("draws the bar again once the frame is loaded anew, without waiting for its page to ask", () => {
+    setPhoneLayoutForTests(true);
+    const shell = shellWithoutComputer({ hasMachinePermissions: true });
+    const root = mountInBody(() => m(Shell, shellAttrsOnWorkspace(shell)));
+    shell.isTitlebarHiddenByWorkspace = true;
+    m.redraw.sync();
+    expect(root.querySelector("#minds-titlebar")).toBeNull();
+    const redrawNow = m.redraw.sync;
+    const redraw = vi.spyOn(m, "redraw").mockImplementation(() => undefined);
+
+    shell.workspaceFrame?.reload();
+
+    expect(shell.isTitlebarHiddenByWorkspace).toBe(false);
+    expect(redraw).toHaveBeenCalledTimes(1);
+    redrawNow();
+    expect(root.querySelector("#minds-titlebar")).not.toBeNull();
+  });
+
+  it("draws the bar again over a workspace that stops, whose frame the chrome's own notice covers", () => {
+    setPhoneLayoutForTests(true);
+    const shell = shellWithoutComputer({ hasMachinePermissions: true });
+    const root = mountInBody(() => m(Shell, shellAttrsOnWorkspace(shell)));
+    frameSaysTitlebarWanted(root, false);
+    expect(root.querySelector("#minds-titlebar")).toBeNull();
+
+    republishAt(shell, "STOPPED");
+    // One draw puts the notice up; the frame asks for the next, which is the bar's.
+    m.redraw.sync();
+    m.redraw.sync();
+
+    expect(root.querySelector("#forward-page-overlay")?.textContent).toContain("This workspace is stopped");
+    expect(root.querySelector("#minds-titlebar")).not.toBeNull();
+    m.mount(root, null);
   });
 
   it("hangs the notification feed from the bell, the bar having no Report a bug to align it to", () => {
@@ -648,6 +746,7 @@ describe("what a workspace's own page may ask the chrome for", () => {
       onFirstRunProviderStep: () => undefined,
       openExternalLink: null,
       highlightChrome: () => undefined,
+      setTitlebarWanted: () => undefined,
       locateChromeAnchor: () => null,
       popout: null,
       immersive: null,

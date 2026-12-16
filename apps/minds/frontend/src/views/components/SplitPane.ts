@@ -3,6 +3,10 @@
 // view however far down the panel you read. Settings draws its three tabs in
 // it.
 //
+// A phone has no room for two columns, so there the pane is one: the list
+// folds into a line naming the section shown, which opens it in place, over
+// the panel, which scrolls under it.
+//
 // The pane deliberately does NOT scroll as a whole -- one scroller around both
 // columns takes the nav down with the panel, which is the bug this exists to
 // prevent. It expects to sit in a height-bounded flex column (Settings'
@@ -20,6 +24,7 @@
 // classes).
 
 import m from "mithril";
+import { Collapsible } from "./Collapsible";
 
 // One nav width everywhere: both cards this lands in are 880px wide, so a
 // second width would only make the same layout read as two different ones.
@@ -42,6 +47,16 @@ export function navEntryClass(isSelected: boolean): string {
   return isSelected ? NAV_ENTRY_SELECTED_CLASS : NAV_ENTRY_CLASS;
 }
 
+/** A phone's stand-in for the nav column: one line, which opens the nav's entries under it. */
+export interface PhoneNav {
+  /** What stays in view above the line, folded or not: a picker of what the entries are about. */
+  head: m.Children;
+  /** What the line says: the section shown. */
+  summary: m.Children;
+  isOpen: boolean;
+  onToggle: () => void;
+}
+
 export interface SplitPaneOptions {
   /** aria-label for the <nav>: what this list of sections is. */
   navLabel: string;
@@ -59,10 +74,51 @@ export interface SplitPaneOptions {
    * is itself a flex column needs this; the rest stay block containers, where
    * adjacent margins still collapse. */
   contentExtra?: string;
+  /** Set on a phone, where the pane is one column and the nav folds into this. */
+  phoneNav?: PhoneNav | null;
+}
+
+export const PHONE_NAV_ID = "split-pane-phone-nav";
+
+// The panel's scrollbar sits out at the card's px-6 edge, as the wide pane's content column's does.
+const PHONE_CONTENT_CLASS = "flex-1 min-w-0 min-h-0 overflow-y-auto pt-4 pb-1.5 px-6 -mb-1.5 -mx-6";
+
+function phoneSplitPane(options: SplitPaneOptions, phoneNav: PhoneNav): m.Child {
+  const { navLabel, nav, content, extra = "", contentExtra = "" } = options;
+  return m("div", { class: "flex flex-col flex-1 min-h-0 " + extra }, [
+    phoneNav.head === null ? null : m("div", { class: "shrink-0" }, phoneNav.head),
+    m(
+      Collapsible,
+      {
+        id: PHONE_NAV_ID,
+        isOpen: phoneNav.isOpen,
+        onToggle: phoneNav.onToggle,
+        summary: phoneNav.summary,
+        extra: "shrink-0 rounded-md border border-subtle",
+        triggerExtra: "flex w-full min-h-11 items-center gap-2 px-2 text-left type-body font-semibold text-primary",
+        // The entries can outnumber the room (a workspace's connections), so they scroll within the fold.
+        panelExtra: "max-h-[45vh] overflow-y-auto border-t border-subtle p-1.5",
+      },
+      m(
+        "nav",
+        {
+          class: "flex flex-col gap-0.5",
+          "aria-label": navLabel,
+          // Choosing an entry is what the list was opened for, so it folds again; a picker inside it is not one.
+          onclick: (event: MouseEvent) => {
+            if ((event.target as Element).closest("button, a") !== null) phoneNav.onToggle();
+          },
+        },
+        nav,
+      ),
+    ),
+    m("div", { class: PHONE_CONTENT_CLASS + " " + contentExtra }, content),
+  ]);
 }
 
 export function splitPane(options: SplitPaneOptions): m.Child {
-  const { navLabel, nav, content, extra = "", contentExtra = "" } = options;
+  const { navLabel, nav, content, extra = "", contentExtra = "", phoneNav = null } = options;
+  if (phoneNav !== null) return phoneSplitPane(options, phoneNav);
   return m("div", { class: "flex gap-8 flex-1 min-h-0 " + extra }, [
     m("nav", { class: NAV_CLASS, "aria-label": navLabel }, nav),
     m("div", { class: CONTENT_CLASS + " " + contentExtra }, content),

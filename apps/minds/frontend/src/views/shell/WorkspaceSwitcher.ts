@@ -32,7 +32,9 @@ import {
   menuDivider,
   menuSectionHeading,
   menuStyle,
+  phoneMenuStyle,
 } from "./menu-kit";
+import { isPhoneLayout } from "./phone";
 import type { ShellState } from "./shell-state";
 import { WORKSPACE_BUTTON_ID, displayedSharedEntry, workspaceSwatch } from "./trail";
 
@@ -324,6 +326,8 @@ export function WorkspaceSwitcherMenu(): m.Component<WorkspaceSwitcherMenuAttrs>
       const currentOwnedId = rows.currentOwnedId;
       const displayedShared = displayedSharedEntry(shell);
       const hasButton = readAnchorRect(WORKSPACE_BUTTON_ID) !== null;
+      const isPhone = isPhoneLayout();
+      const anchorId = hasButton ? WORKSPACE_BUTTON_ID : PAGE_CRUMB_ID;
       const isAnyListed = rows.owned.length + rows.sharedWorkspaces.length + rows.sharedApps.length > 0;
 
       return m(
@@ -340,11 +344,17 @@ export function WorkspaceSwitcherMenu(): m.Component<WorkspaceSwitcherMenuAttrs>
             {
               role: "menu",
               "aria-label": "Workspaces",
-              style: menuStyle(hasButton ? WORKSPACE_BUTTON_ID : PAGE_CRUMB_ID),
+              style: isPhone ? phoneMenuStyle(anchorId) : menuStyle(anchorId),
               // With no button to join, every corner is round; flush with a wide one, the top-right is square too.
+              // A phone's menu runs the window's width, so its button stands inside its top edge and no corner
+              // meets it.
               class:
                 MENU_CLASS +
-                (!hasButton ? " !rounded-tl-lg" : isMenuFlushWithAnchor(WORKSPACE_BUTTON_ID) ? " rounded-tr-none" : ""),
+                (!hasButton || isPhone
+                  ? " !rounded-tl-lg"
+                  : isMenuFlushWithAnchor(WORKSPACE_BUTTON_ID)
+                    ? " rounded-tr-none"
+                    : ""),
               // The arrow keys' row stays in view in a menu that scrolls.
               onupdate: ({ dom }: m.VnodeDOM) =>
                 dom.querySelector("[data-highlighted]")?.scrollIntoView({ block: "nearest" }),
@@ -369,7 +379,10 @@ export function WorkspaceSwitcherMenu(): m.Component<WorkspaceSwitcherMenuAttrs>
                     class:
                       "min-w-0 flex-1 bg-transparent type-helper text-primary placeholder:text-tertiary outline-none",
                     value: query,
-                    oncreate: ({ dom }: m.VnodeDOM) => (dom as HTMLInputElement).focus(),
+                    // Not on a phone, where focus raises the keyboard over the rows before anything is typed.
+                    oncreate: ({ dom }: m.VnodeDOM) => {
+                      if (!isPhone) (dom as HTMLInputElement).focus();
+                    },
                     oninput: (event: Event) => {
                       query = (event.target as HTMLInputElement).value;
                       highlight.key = null;
@@ -407,6 +420,22 @@ export function WorkspaceSwitcherMenu(): m.Component<WorkspaceSwitcherMenuAttrs>
                     { class: "px-2 py-1.5 type-helper text-tertiary" },
                     "No workspaces or apps match.",
                   )
+                : null,
+              // A phone's bar has no wordmark beside the workspace's name, so the way Home is here too.
+              isPhone && query.trim() === ""
+                ? [
+                    menuActionRow(highlight, {
+                      id: "workspace-switcher-home",
+                      navKey: "home",
+                      icon: "home",
+                      label: "Studio home",
+                      onclick: () => {
+                        close();
+                        shell.routeToHub();
+                      },
+                    }),
+                    menuDivider(),
+                  ]
                 : null,
               menuSectionHeading("Your workspaces"),
               m("div#workspace-switcher-owned", { class: "flex flex-col gap-0.5" }, [
