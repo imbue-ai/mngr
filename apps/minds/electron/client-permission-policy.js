@@ -10,8 +10,7 @@
 // refuses a page. A workspace someone else shared with the user is asked about
 // every time and nothing is stored for it (section 5.4). Kept free of any
 // `electron` import so it can be unit-tested under plain node; main.js
-// supplies the backend call, the mount lookup, the shared workspaces and the
-// sends.
+// supplies the rest as createClientPermissionGate's deps.
 
 const { isHostUnderSharedDomain } = require('./account-partitions');
 const { isAliasOfMount, workspaceIdOfUrl } = require('./link-routing');

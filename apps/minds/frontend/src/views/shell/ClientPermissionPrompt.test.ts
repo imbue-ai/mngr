@@ -97,7 +97,7 @@ describe("ClientPermissionPrompt", () => {
     model.show(clientPermissionAsk({ workspaceName: "Research notes" }));
     const text = allText(draw(model));
     expect(text).toContain(
-      "This workspace's pages want to listen to an audio input. A remembered answer holds for your account, in every browser you use Imbue Studio in.",
+      "This workspace's pages want to listen to an audio input. We'll remember your answer for every browser.",
     );
     expect(text).toContain("Remember for this workspace");
     expect(text).not.toContain("on this computer");
@@ -113,7 +113,7 @@ describe("ClientPermissionPrompt", () => {
     model.show(clientPermissionAsk({ isRememberable: false }));
     const text = allText(draw(model));
     expect(text).toContain("This workspace's pages want to listen to an audio input.");
-    expect(text).not.toContain("your account");
+    expect(text).not.toContain("remember your answer");
     expect(text).not.toContain("Remember for this workspace");
   });
 

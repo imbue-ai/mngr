@@ -276,8 +276,8 @@ export interface ClientPermissionPromptModelOptions {
 export class ClientPermissionPromptModel {
   /** The ask on screen, or null. */
   current: ClientPermissionAsk | null = null;
-  /** Whether the answer is to be stored for this workspace on this computer.
-   * Starts checked on every ask that may be remembered (D11), and stays
+  /** Whether the answer is to be stored for this workspace, where `keptIn`
+   * says. Starts checked on every ask that may be remembered (D11), and stays
    * unchecked on one that may not. */
   isRemembered = true;
   /** The answer being stored, while its write is in flight. */

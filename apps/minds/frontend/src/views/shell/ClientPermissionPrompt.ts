@@ -38,8 +38,7 @@ const PROMPT_USES: Record<ClientPermissionName, string> = {
 /** Where the answer applies, by where a remembered one is kept. */
 const ANSWER_REACH: Record<ClientPermissionKeeper, string> = {
   computer: "The answer applies only on this computer.",
-  account:
-    "A remembered answer holds for your account, in every browser you use Imbue Studio in.",
+  account: "We'll remember your answer for every browser.",
 };
 
 /** The prompt's body: what the page wants, and where the answer applies,
