@@ -8,6 +8,7 @@
 import type { ConnectorClient } from "../../connector/client";
 import type { RequestResult } from "../../result";
 import type { WorkspaceRoutes } from "../../workspace/routes";
+import { savedShareLinkFrom } from "../../workspace/sharing";
 import type { WorkspaceSharing } from "../../workspace/sharing";
 import {
   newerWorkspaceSharingFailure,
@@ -60,6 +61,36 @@ export function createDesktopSharing(
           newerWorkspaceSharingFailure(routes.gettingCurrent),
         notReached: () => shared.readLocalUnreached(subject),
       }),
+    savedLink: async (workspaceId) => {
+      const result = await transport.json(
+        `${workspaceSharingPath(workspaceId)}/saved-link`,
+      );
+      if (!result.ok) {
+        console.warn(
+          `Could not read the kept share link of ${workspaceId} (HTTP ${result.status})`,
+          result.body,
+        );
+        return undefined;
+      }
+      return savedShareLinkFrom(
+        (result.body as { link?: unknown } | null)?.link,
+      );
+    },
+    saveLink: async (workspaceId, link) => {
+      const result = await transport.json(
+        `${workspaceSharingPath(workspaceId)}/saved-link`,
+        {
+          method: "PUT",
+          headers: JSON_HEADERS,
+          body: JSON.stringify({ link }),
+        },
+      );
+      if (!result.ok)
+        console.warn(
+          `Could not keep the share link of ${workspaceId} (HTTP ${result.status})`,
+          result.body,
+        );
+    },
     readiness: (workspaceId) =>
       transport.json(`${workspaceSharingPath(workspaceId)}/readiness`),
     publish: (workspaceId) =>

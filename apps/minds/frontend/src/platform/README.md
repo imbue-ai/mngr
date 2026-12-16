@@ -1261,6 +1261,11 @@ The desktop's local forward does not reach the gateway, so the desktop runs the 
 
 On the desktop, `desktop/workspace/sharing.ts` chooses between these methods and the backend's handlers with `routeOrOlderPath` (see "What a client asks of a workspace").
 
+A client also keeps each workspace's share link across launches (`savedLink`, `saveLink`), so the share panel can draw the link and its code at once while its first read of the share is still out.
+The panel writes it from every document Imbue Cloud answered: a published share's address and its targets' labels replace the kept copy, and a share that is off clears it; a document only the workspace answered, or one that could not tell, changes nothing.
+It holds nothing about who the share admits, and a copy that cannot be read or written costs only the wait it saves, so neither is shown, only logged to the console.
+The desktop keeps it in a file of the backend's (`GET` and `PUT /api/v1/workspace-sharing/<workspace>/saved-link`), because the page's own storage is lost with the port each launch takes; the web keeps it in the browser's `localStorage`.
+
 ## What is shared with an account, and the shares it holds
 
 Both are groups of the connector client, written once against the connector's own routes.

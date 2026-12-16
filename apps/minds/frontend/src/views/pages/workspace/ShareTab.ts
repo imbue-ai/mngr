@@ -118,6 +118,7 @@ const ADD_UNKNOWN_TOOLTIP =
 
 const STATUS_UNCHECKED_TOOLTIP = "Sharing status couldn't be checked.";
 const STATUS_CHECKING_LINE = "Checking whether sharing is enabled";
+const LINK_REFRESHING_LABEL = "Checking for changes";
 
 const LIST_UNREAD_LINE = "The list of who has access couldn't be read.";
 
@@ -1678,11 +1679,12 @@ function renderLinkSection(
   const target = share.currentTarget;
   // The link is shown only once it can actually be opened: a workspace still
   // being brought up has an address that answers nothing yet, and an app that
-  // has not registered one has no address at all.
+  // has not registered one has no address at all. Until a read says where the
+  // share stands, the link kept from an earlier open stands in for it.
   const url =
-    !share.isPublished || share.isAwaitingLink || share.isAwaitingLabel(target)
+    (!share.isPublished || share.isAwaitingLink || share.isAwaitingLabel(target)
       ? null
-      : share.targetUrl(target);
+      : share.targetUrl(target)) ?? share.savedTargetUrl(target);
   const copied = local.copied;
   const isCopied =
     copied !== null &&
@@ -1731,6 +1733,19 @@ function renderLinkSection(
                       },
                       m(Icon16, { name: isCopied ? "check" : "copy" }),
                     ),
+                    share.isStatusReadInFlight
+                      ? m(
+                          "span",
+                          {
+                            id: "ws-share-link-refreshing",
+                            role: "status",
+                            "aria-label": LINK_REFRESHING_LABEL,
+                            "data-tooltip": LINK_REFRESHING_LABEL,
+                            class: "shrink-0 inline-flex",
+                          },
+                          m(Spinner, { size: "sm" }),
+                        )
+                      : null,
                   ]
                 : share.isCheckingPublication
                   ? // Neither "off" nor "preparing" is known to be true until Imbue Cloud has answered.

@@ -89,6 +89,8 @@ from imbue.minds.desktop_client.api_models import PatchWorkspaceRequest
 from imbue.minds.desktop_client.api_models import RemoteExecutionRequest
 from imbue.minds.desktop_client.api_models import RestartOperationStatusResponse
 from imbue.minds.desktop_client.api_models import RestartWorkspaceRequest
+from imbue.minds.desktop_client.api_models import SavedShareLinkRequest
+from imbue.minds.desktop_client.api_models import SavedShareLinkResponse
 from imbue.minds.desktop_client.api_models import SharingReadinessResponse
 from imbue.minds.desktop_client.api_models import SshConnectionResponse
 from imbue.minds.desktop_client.api_models import TimezoneResponse
@@ -248,6 +250,12 @@ _ROUTE_MODELS: Final[Mapping[tuple[str, str], _RouteModels]] = {
     ("GET", "/api/v1/workspace-sharing/{workspace_id}/local"): _RouteModels(response_model=MachineSharingResponse),
     ("GET", "/api/v1/workspace-sharing/{workspace_id}/readiness"): _RouteModels(
         response_model=SharingReadinessResponse
+    ),
+    ("GET", "/api/v1/workspace-sharing/{workspace_id}/saved-link"): _RouteModels(
+        response_model=SavedShareLinkResponse
+    ),
+    ("PUT", "/api/v1/workspace-sharing/{workspace_id}/saved-link"): _RouteModels(
+        request_model=SavedShareLinkRequest, response_model=SavedShareLinkResponse
     ),
     ("POST", "/api/v1/workspace-sharing/{workspace_id}/invitations"): _RouteModels(
         request_model=InviteGranteeRequest, response_model=InvitationResultResponse

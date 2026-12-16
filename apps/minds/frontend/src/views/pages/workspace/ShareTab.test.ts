@@ -14,6 +14,7 @@ import {
   renderRoot,
   required,
   settle,
+  SAVED_SHARE_LINK_SUFFIX,
   SHARE_PANEL_OWNER_ACCOUNT_ID,
   SHARING_LOCAL_READ_SUFFIX,
   UNVERIFIED_REFUSAL,
@@ -944,6 +945,97 @@ describe("ShareTab link section", () => {
     expect(share.isPublished).toBe(false);
     expect(byId(renderTab(share), "ws-share-link")).toBeUndefined();
     expect(byId(renderTab(share), "ws-share-link-off")).toBeDefined();
+  });
+});
+
+describe("ShareTab with a link kept from an earlier run", () => {
+  const KEPT_COPY = { url: "https://m.relay.example/", service_labels: { system_interface: "shell-r4nd" } };
+  const KEPT_LINK = "https://shell-r4nd.m.relay.example/";
+  const EMPTY_GRANTS = { workspace: { emails: [], email_domains: [] }, services: {} };
+
+  /** A panel whose kept link is `kept` and whose read of the share answers
+   * only when the test resolves it. */
+  function panelWithKeptLink(kept: unknown): {
+    share: SharePanelModel;
+    resolveRead: (body: MachineSharingResponse) => void;
+  } {
+    let resolveRead: (body: MachineSharingResponse) => void = () => undefined;
+    const read = new Promise<RequestResult>((resolve) => {
+      resolveRead = (body) => resolve({ ok: true, status: 200, body });
+    });
+    const share = new SharePanelModel(
+      sharePanelOptions(
+        {
+          fetchJson: (url: string) =>
+            url.endsWith(SAVED_SHARE_LINK_SUFFIX)
+              ? Promise.resolve({ ok: true, status: 200, body: { link: kept } })
+              : read,
+        },
+        { isSavedLinkServed: true },
+      ),
+    );
+    return { share, resolveRead };
+  }
+
+  it("draws the kept link, its code and its copy control at once, with a spinner while the read is out", async () => {
+    const { share, resolveRead } = panelWithKeptLink(KEPT_COPY);
+    const loading = share.load();
+    await settle();
+
+    const root = renderTab(share);
+    const section = byId(root, "ws-share-open-elsewhere");
+    expect(collectVnodes(section).some((vnode) => attrsOf(vnode).value === KEPT_LINK)).toBe(true);
+    expect(attrsOf(qrCodeOf(section)).value).toBe(KEPT_LINK);
+    expect(byId(root, "ws-share-copy")).toBeDefined();
+    expect(byId(root, "ws-share-link-checking")).toBeUndefined();
+    expect(attrsOf(byId(root, "ws-share-link-refreshing") as AnyVnode)["aria-label"]).toBe("Checking for changes");
+    // Everything else waits on the read, as it does with nothing kept.
+    expect(byId(root, "ws-share-publish-unknown")).toBeDefined();
+
+    resolveRead({ enabled: true, url: "https://m.relay.example/", grants: EMPTY_GRANTS });
+    await loading;
+    await settle();
+
+    const settled = renderTab(share);
+    expect(attrsOf(qrCodeOf(settled)).value).toBe(KEPT_LINK);
+    expect(byId(settled, "ws-share-link-refreshing")).toBeUndefined();
+  });
+
+  it("draws none once the read says sharing is off", async () => {
+    const { share, resolveRead } = panelWithKeptLink(KEPT_COPY);
+    const loading = share.load();
+    await settle();
+    expect(attrsOf(qrCodeOf(renderTab(share))).value).toBe(KEPT_LINK);
+
+    resolveRead({ enabled: false, url: null, grants: EMPTY_GRANTS });
+    await loading;
+    await settle();
+
+    const root = renderTab(share);
+    expect(attrsOf(qrCodeOf(root)).value).toBeNull();
+    expect(byId(root, "ws-share-copy")).toBeUndefined();
+    expect(byId(root, "ws-share-link-off")).toBeDefined();
+  });
+
+  it("spins beside the link an earlier panel read while this one reads it again", async () => {
+    const queryClient = createAppQueryClient();
+    const document = { enabled: true, url: "https://m.relay.example/", grants: EMPTY_GRANTS };
+    const earlier = new SharePanelModel(
+      sharePanelOptions({
+        queryClient,
+        fetchJson: () => Promise.resolve({ ok: true, status: 200, body: document }),
+      }),
+    );
+    await earlier.load();
+    earlier.dispose();
+    const share = new SharePanelModel(
+      sharePanelOptions({ queryClient, fetchJson: () => new Promise(() => undefined) }),
+    );
+    void share.load();
+
+    const root = renderTab(share);
+    expect(attrsOf(qrCodeOf(root)).value).toBe(KEPT_LINK);
+    expect(byId(root, "ws-share-link-refreshing")).toBeDefined();
   });
 });
 

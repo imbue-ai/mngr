@@ -32,6 +32,7 @@ from imbue.imbue_common.sentry.testing import recording_s3_bucket
 from imbue.imbue_common.sentry.testing import registered_attachments_uploader
 from imbue.minds.config.data_types import InstallationPaths
 from imbue.minds.desktop_client.agent_creator import AgentCreator
+from imbue.minds.desktop_client.api_models import SavedShareLink
 from imbue.minds.desktop_client.app import _build_remote_tile_states
 from imbue.minds.desktop_client.app import _build_requests_payload
 from imbue.minds.desktop_client.app import _build_workspace_list
@@ -87,6 +88,8 @@ from imbue.minds.desktop_client.minds_config import WorkspaceAutoUpdateMode
 from imbue.minds.desktop_client.minds_config import WorkspaceAutoUpdateOverride
 from imbue.minds.desktop_client.mock_agent_creator_test import InFlightCreateAttempt
 from imbue.minds.desktop_client.mock_agent_creator_test import make_in_flight_agent_creator
+from imbue.minds.desktop_client.saved_share_links import SAVED_SHARE_LINKS_FILENAME
+from imbue.minds.desktop_client.saved_share_links import SavedShareLinkStore
 from imbue.minds.desktop_client.session_store import MultiAccountSessionStore
 from imbue.minds.desktop_client.settings.schema import ClientPermissionDecision
 from imbue.minds.desktop_client.settings.schema import ClientPermissionName
@@ -982,7 +985,7 @@ def test_destroying_marker_includes_ids_with_live_destroy(tmp_path: Path) -> Non
     # The pid is alive, so the record is RUNNING regardless of host state; an
     # empty resolver is enough to drive the helper.
     backend_resolver = StaticBackendResolver(url_by_agent_and_service={})
-    marker = _finalize_and_mark_destroying(paths, backend_resolver, None, None, None, None)
+    marker = _finalize_and_mark_destroying(paths, backend_resolver, None, None, None, None, None)
     assert marker == {str(agent_id): "running"}
 
 
@@ -990,7 +993,9 @@ def test_destroying_marker_returns_empty_when_paths_is_none() -> None:
     """The test-server helper builds a minimal app without InstallationPaths;
     the helper must tolerate that without raising."""
     assert (
-        _finalize_and_mark_destroying(None, StaticBackendResolver(url_by_agent_and_service={}), None, None, None, None)
+        _finalize_and_mark_destroying(
+            None, StaticBackendResolver(url_by_agent_and_service={}), None, None, None, None, None
+        )
         == {}
     )
 
@@ -1021,7 +1026,7 @@ def test_finalize_and_mark_destroying_finalizes_when_host_gone(tmp_path: Path) -
     # gone -> the destroy is DONE.
     backend_resolver = StaticBackendResolver(url_by_agent_and_service={})
 
-    marker = _finalize_and_mark_destroying(paths, backend_resolver, session_store, cli, None, None)
+    marker = _finalize_and_mark_destroying(paths, backend_resolver, session_store, cli, None, None, None)
 
     assert marker == {}
     assert not (paths.data_dir / "destroying" / str(agent_id)).exists()
@@ -1045,7 +1050,7 @@ def test_a_removed_workspace_forgets_its_own_auto_update_setting(tmp_path: Path)
     minds_config.set_workspace_auto_update_override(str(kept_agent_id), manual)
 
     _finalize_and_mark_destroying(
-        paths, StaticBackendResolver(url_by_agent_and_service={}), None, None, minds_config, None
+        paths, StaticBackendResolver(url_by_agent_and_service={}), None, None, minds_config, None, None
     )
 
     assert minds_config.get_workspace_auto_update_overrides() == {str(kept_agent_id): manual}
@@ -1061,11 +1066,32 @@ def test_a_removed_workspace_forgets_its_client_permissions(tmp_path: Path) -> N
     for agent_id in (removed_agent_id, kept_agent_id):
         store.set_client_permission(str(agent_id), ClientPermissionName.MICROPHONE, ClientPermissionDecision.GRANTED)
 
-    _finalize_and_mark_destroying(paths, StaticBackendResolver(url_by_agent_and_service={}), None, None, None, store)
+    _finalize_and_mark_destroying(
+        paths, StaticBackendResolver(url_by_agent_and_service={}), None, None, None, store, None
+    )
 
     assert store.read(str(removed_agent_id)).client_permissions == {}
     assert not (store.records_dir / f"{removed_agent_id}.json").exists()
     assert store.read(str(kept_agent_id)).client_permissions == {"microphone": ClientPermissionDecision.GRANTED}
+
+
+def test_a_removed_workspace_forgets_its_saved_share_link(tmp_path: Path) -> None:
+    paths = InstallationPaths(data_dir=tmp_path)
+    removed_agent_id = AgentId.generate()
+    kept_agent_id = AgentId.generate()
+    write_dead_destroy_marker(paths, removed_agent_id, HostId.generate())
+    store = SavedShareLinkStore(path=tmp_path / SAVED_SHARE_LINKS_FILENAME)
+    link = SavedShareLink(url="https://m.relay.example/", service_labels={"system_interface": "shell-r4nd"})
+    for agent_id in (removed_agent_id, kept_agent_id):
+        store.write(str(agent_id), link)
+
+    _finalize_and_mark_destroying(
+        paths, StaticBackendResolver(url_by_agent_and_service={}), None, None, None, None, store
+    )
+
+    reread = SavedShareLinkStore(path=tmp_path / SAVED_SHARE_LINKS_FILENAME)
+    assert reread.read(str(removed_agent_id)) is None
+    assert reread.read(str(kept_agent_id)) == link
 
 
 @pytest.mark.parametrize("watch_dirname", [BACKUP_SETUP_WATCH_DIRNAME, BACKUP_RUN_WATCH_DIRNAME])
@@ -1084,7 +1110,9 @@ def test_a_removed_workspace_forgets_what_was_kept_of_its_failing_backup_setup_a
             BackupFailureWatch(failing_since=1_000_000.0, is_notice_raised=True).model_dump_json()
         )
 
-    _finalize_and_mark_destroying(paths, StaticBackendResolver(url_by_agent_and_service={}), None, None, None, None)
+    _finalize_and_mark_destroying(
+        paths, StaticBackendResolver(url_by_agent_and_service={}), None, None, None, None, None
+    )
 
     assert [path.name for path in watch_dir.iterdir()] == [f"{kept_agent_id}.json"]
 
@@ -1098,7 +1126,7 @@ def test_an_unreadable_config_does_not_hold_up_finalizing_a_removed_workspace(tm
     (minds_config.data_dir / "config.toml").write_text("not = [valid toml\n")
 
     marker = _finalize_and_mark_destroying(
-        paths, StaticBackendResolver(url_by_agent_and_service={}), None, None, minds_config, None
+        paths, StaticBackendResolver(url_by_agent_and_service={}), None, None, minds_config, None, None
     )
 
     assert marker == {}
@@ -1128,7 +1156,7 @@ def test_finalize_and_mark_destroying_keeps_failed_when_host_still_up(tmp_path: 
     # Resolver still lists the workspace agent as active -> host still up -> FAILED.
     backend_resolver = StaticBackendResolver(url_by_agent_and_service={str(agent_id): {}})
 
-    marker = _finalize_and_mark_destroying(paths, backend_resolver, session_store, cli, None, None)
+    marker = _finalize_and_mark_destroying(paths, backend_resolver, session_store, cli, None, None, None)
 
     assert marker == {str(agent_id): "failed"}
     assert (paths.data_dir / "destroying" / str(agent_id)).exists()
@@ -1155,7 +1183,7 @@ def test_finalize_and_mark_destroying_keeps_a_finished_destroy_confirming_while_
     )
     backend_resolver = StaticBackendResolver(url_by_agent_and_service={str(agent_id): {}})
 
-    marker = _finalize_and_mark_destroying(paths, backend_resolver, session_store, cli, None, None)
+    marker = _finalize_and_mark_destroying(paths, backend_resolver, session_store, cli, None, None, None)
 
     assert marker == {str(agent_id): "confirming"}
     assert (paths.data_dir / "destroying" / str(agent_id)).exists()
@@ -2876,7 +2904,7 @@ def test_finalize_and_mark_destroying_deletes_the_machines_share(tmp_path: Path)
     )
     backend_resolver = StaticBackendResolver(url_by_agent_and_service={})
 
-    _finalize_and_mark_destroying(paths, backend_resolver, session_store, cli, None, None)
+    _finalize_and_mark_destroying(paths, backend_resolver, session_store, cli, None, None, None)
 
     assert cli.deleted_share_host_ids == [str(host_id)]
     assert cli.get_share_status(account="a@b.com", host_id=str(host_id)) is None
@@ -2907,7 +2935,7 @@ def test_finalize_and_mark_destroying_tombstones_even_if_the_share_delete_fails(
     )
     backend_resolver = StaticBackendResolver(url_by_agent_and_service={})
 
-    marker = _finalize_and_mark_destroying(paths, backend_resolver, session_store, cli, None, None)
+    marker = _finalize_and_mark_destroying(paths, backend_resolver, session_store, cli, None, None, None)
 
     assert marker == {}
     assert not (paths.data_dir / "destroying" / str(agent_id)).exists()

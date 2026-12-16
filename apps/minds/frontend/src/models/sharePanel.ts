@@ -26,6 +26,7 @@ import { connectorFailureOf } from "../platform/connector/failure";
 import { inviteAfterSendingGrants } from "../platform/connector/shareInvitations";
 import { getPlatform } from "../platform/current";
 import type { WorkspaceClient } from "../platform/workspace/client";
+import type { SavedShareLink } from "../platform/workspace/sharing";
 import { sharingOutcomeOfConnector } from "../platform/workspace/sharingFailures";
 import type { SharingFailureReason } from "../platform/workspace/sharingFailures";
 import {
@@ -556,6 +557,14 @@ export class SharePanelModel {
   private outcomesRequestCount = 0;
   private adoptedOutcomesSequence = 0;
   private grantsSyncRetryTimerId: TimerHandle | null = null;
+  // The link kept from an earlier open, drawn while the read that says where
+  // the share stands is still out; null when none is kept, and once a read
+  // Imbue Cloud answered has said.
+  private savedLink: SavedShareLink | null = null;
+  private isSavedLinkAsked = false;
+  // The kept copy, as linkSignature spells it, so a read that confirms the
+  // link already kept writes nothing; undefined until it is known.
+  private keptLinkSignature: string | null | undefined = undefined;
 
   constructor(options: SharePanelModelOptions) {
     this.options = options;
@@ -1027,25 +1036,17 @@ export class SharePanelModel {
    * forever with no way out. The publish widget's own error notice carries
    * that case. */
   get isSharingDocumentLoading(): boolean {
-    return (
-      !this.isSharingDocumentKnown &&
-      this.statusQuery.getCurrentResult().isFetching
-    );
+    return !this.isSharingDocumentKnown && this.isStatusReadInFlight;
   }
 
   /** Nothing is known yet, and the read that will say is still out. */
   get isCheckingPublication(): boolean {
-    return (
-      !this.isPublicationKnown && this.statusQuery.getCurrentResult().isFetching
-    );
+    return !this.isPublicationKnown && this.isStatusReadInFlight;
   }
 
   /** An earlier answer is on screen while a fresh read runs behind it. */
   get isRevalidating(): boolean {
-    return (
-      this.adoptedStatusSequence !== null &&
-      this.statusQuery.getCurrentResult().isFetching
-    );
+    return this.adoptedStatusSequence !== null && this.isStatusReadInFlight;
   }
 
   get wholeService(): string {
@@ -1370,18 +1371,31 @@ export class SharePanelModel {
     return this.identities[userId] ?? null;
   }
 
-  /** Only `<label>.<domain>` origins route, so there is no fallback to the
-   * bare domain. */
+  /** The target's link, or null while the share has no address or the target
+   * no label. */
   targetUrl(target: string): string | null {
     if (this.machineUrl === null) return null;
-    let host: string;
-    try {
-      host = new URL(this.machineUrl).host;
-    } catch {
-      return null;
-    }
-    const label = this.serviceLabels[target];
-    return label ? `https://${label}.${host}/` : null;
+    return linkUnder(this.machineUrl, this.serviceLabels[target]);
+  }
+
+  /** The target's link as the copy kept from an earlier open has it, for the
+   * pane to draw while the read that says where the share stands is still
+   * out; null once that read has said, when nothing is kept, and when the
+   * workspace itself already says it is not shared. The address the
+   * workspace itself holds wins over the kept one. */
+  savedTargetUrl(target: string): string | null {
+    const saved = this.savedLink;
+    if (saved === null || !this.isCheckingPublication) return null;
+    if (this.isSharingDocumentKnown && !this.isPublished) return null;
+    return linkUnder(
+      this.machineUrl ?? saved.url,
+      this.serviceLabels[target] || saved.service_labels[target],
+    );
+  }
+
+  /** Whether a read of the share is out behind what the pane draws. */
+  get isStatusReadInFlight(): boolean {
+    return this.statusQuery.getCurrentResult().isFetching;
   }
 
   /** An app that has not registered an address yet has no link to show. */
@@ -1418,7 +1432,9 @@ export class SharePanelModel {
    * fresh one behind it. With nothing cached, the local read is asked for
    * beside the fresh one: it answers without waiting on Imbue Cloud, and the
    * pane draws the link and the list from it while the switch stays undrawn
-   * (isCheckingPublication) until the fresh read answers.
+   * (isCheckingPublication) until the fresh read answers. The panel's first
+   * load also asks for the link kept from an earlier open, which stands in for
+   * the link until a read says where the share stands.
    */
   async load(): Promise<void> {
     await this.platform.span("share_panel.load", async () => {
@@ -1430,6 +1446,7 @@ export class SharePanelModel {
       // happened too, so a fresh look at the panel starts over.
       for (const [target, state] of this.mobileLinkByTarget)
         if (state.state !== "sending") this.mobileLinkByTarget.delete(target);
+      if (!this.isSavedLinkAsked) void this.readSavedLink();
       const cached = this.statusQuery.getCurrentResult().data;
       if (cached !== undefined && this.adoptedStatusSequence === null)
         this.adoptLoadedDocument(cached, this.nextStatusSequence());
@@ -1492,6 +1509,54 @@ export class SharePanelModel {
     // A link the local read can build was published before this panel opened.
     if (!isProvisioningElsewhere) this.isLive = this.isPublished;
     this.redraw();
+  }
+
+  private async readSavedLink(): Promise<void> {
+    this.isSavedLinkAsked = true;
+    const link = await this.workspace.sharing.savedLink(this.coordinate);
+    // A copy that could not be read leaves the kept one unknown, so the next
+    // confirmed document is written whatever it says. A confirmed document
+    // that came first has already replaced the kept copy.
+    if (
+      this.isDisposed ||
+      link === undefined ||
+      this.keptLinkSignature !== undefined
+    )
+      return;
+    this.keptLinkSignature = linkSignature(link);
+    // A switch already thrown decides; the kept link is only for the wait
+    // before something has said where the share stands.
+    if (!this.isPublicationKnown) {
+      this.savedLink = link;
+      this.redraw();
+    }
+  }
+
+  /** Keep the link a document Imbue Cloud answered says the share has, or
+   * forget the kept one for a share it says is off, so the next open, after a
+   * restart too, draws it at once. A document only the workspace answered, or
+   * one that could not tell, says neither. */
+  private keepConfirmedLink(data: MachineSharingResponse): void {
+    if (
+      data.is_connector_pending === true ||
+      (data.publication_unknown_reason ?? null) !== null
+    )
+      return;
+    this.savedLink = null;
+    const link: SavedShareLink | null =
+      data.enabled && data.url
+        ? {
+            url: data.url,
+            service_labels: {
+              ...this.serviceLabels,
+              ...nonEmptyLabels(data.service_labels),
+            },
+          }
+        : null;
+    const signature = linkSignature(link);
+    if (signature === this.keptLinkSignature) return;
+    this.keptLinkSignature = signature;
+    void this.workspace.sharing.saveLink(this.coordinate, link);
   }
 
   private failedPublicationsFromEarlierPanels(): Mutation[] {
@@ -2449,6 +2514,7 @@ export class SharePanelModel {
     this.publicationUnknownReason = data.publication_unknown_reason ?? null;
     this.isPublicationUnconfirmed = data.is_connector_pending === true;
     this.isAddressMoveBroken = false;
+    this.keepConfirmedLink(data);
   }
 
   /** The newest throw of this workspace's switch, from any panel, answered or
@@ -2552,10 +2618,7 @@ export class SharePanelModel {
   }
 
   private mergeServiceLabels(labels: Record<string, string> | undefined): void {
-    if (!labels) return;
-    for (const [target, label] of Object.entries(labels)) {
-      if (label) this.serviceLabels[target] = label;
-    }
+    Object.assign(this.serviceLabels, nonEmptyLabels(labels));
   }
 
   /** Replace the settled rows from the document, keeping the edits that have
@@ -2628,6 +2691,38 @@ export class SharePanelModel {
   private redraw(): void {
     (this.options.redraw ?? m.redraw)();
   }
+}
+
+/** A target's link under a share's base URL, or null while the target has no
+ * label: only `<label>.<domain>` origins route, so there is no fallback to the
+ * bare domain. */
+function linkUnder(baseUrl: string, label: string | undefined): string | null {
+  if (!label) return null;
+  let host: string;
+  try {
+    host = new URL(baseUrl).host;
+  } catch {
+    return null;
+  }
+  return `https://${label}.${host}/`;
+}
+
+function nonEmptyLabels(
+  labels: Record<string, string> | undefined,
+): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(labels ?? {}).filter(([, label]) => Boolean(label)),
+  );
+}
+
+/** A kept link as one comparable value; null for none. Labels are sorted, so
+ * the same link in another order reads as the same. */
+function linkSignature(link: SavedShareLink | null): string | null {
+  if (link === null) return null;
+  const labels = Object.entries(link.service_labels).sort(([one], [other]) =>
+    one.localeCompare(other),
+  );
+  return JSON.stringify([link.url, labels]);
 }
 
 function normalizeGrantValue(kind: GrantKind, value: string): string {

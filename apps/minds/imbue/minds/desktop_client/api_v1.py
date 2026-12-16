@@ -147,6 +147,8 @@ from imbue.minds.desktop_client.api_models import PreviousBackupRepository
 from imbue.minds.desktop_client.api_models import RemoteExecutionRequest
 from imbue.minds.desktop_client.api_models import RestartOperationStatusResponse
 from imbue.minds.desktop_client.api_models import RestartWorkspaceRequest
+from imbue.minds.desktop_client.api_models import SavedShareLinkRequest
+from imbue.minds.desktop_client.api_models import SavedShareLinkResponse
 from imbue.minds.desktop_client.api_models import SharingGrantsDocument
 from imbue.minds.desktop_client.api_models import SharingReadinessResponse
 from imbue.minds.desktop_client.api_models import SshConnectionResponse
@@ -382,6 +384,7 @@ from imbue.minds.errors import ConnectionUpdateInProgressError
 from imbue.minds.errors import InvalidAppSourceError
 from imbue.minds.errors import MngrCommandError
 from imbue.minds.errors import RemoteCommandRequestError
+from imbue.minds.errors import SavedShareLinkStoreError
 from imbue.minds.errors import SettingValueError
 from imbue.minds.errors import SettingsRecordTooNewError
 from imbue.minds.errors import WorkspaceNameInUseError
@@ -4549,6 +4552,50 @@ def _handle_workspace_sharing_delete(workspace_id: str) -> MachineSharingRespons
     return _unpublish_workspace_core(host_id)
 
 
+def _is_sharing_coordinate(workspace_id: str) -> bool:
+    """Whether ``workspace_id`` names a workspace as the share panel knows it: its id, or its host's legacy one."""
+    try:
+        if workspace_id.startswith(f"{HostId.PREFIX}-"):
+            HostId(workspace_id)
+        else:
+            AgentId(workspace_id)
+    except InvalidRandomIdError:
+        return False
+    return True
+
+
+@require_api_or_cookie_auth
+@API_SPEC.validate(resp=json_response_model(SavedShareLinkResponse))
+def _handle_workspace_sharing_saved_link_get(workspace_id: str) -> SavedShareLinkResponse | Response:
+    """The share link this computer last saw the workspace's share confirmed at; null when it keeps none.
+
+    Answered from this computer alone, without the workspace or Imbue Cloud, so the share panel can draw the
+    link at once while its read of the share is still out.
+    """
+    if not _is_sharing_coordinate(workspace_id):
+        return _unknown_sharing_workspace_response(workspace_id)
+    store = get_state().saved_share_link_store
+    return SavedShareLinkResponse(link=store.read(workspace_id) if store is not None else None)
+
+
+@require_api_or_cookie_auth
+@API_SPEC.validate(json=SavedShareLinkRequest, resp=json_response_model(SavedShareLinkResponse))
+def _handle_workspace_sharing_saved_link_put(workspace_id: str) -> SavedShareLinkResponse | Response:
+    """Keep a share link for the workspace, or forget the kept one. Body: ``{"link": <link> | null}``."""
+    if not _is_sharing_coordinate(workspace_id):
+        return _unknown_sharing_workspace_response(workspace_id)
+    store = get_state().saved_share_link_store
+    if store is None:
+        return _json_response({"error": "This app keeps no share links"}, status_code=503)
+    body = SavedShareLinkRequest.model_validate(request.get_json(silent=True, force=True) or {})
+    try:
+        store.write(workspace_id, body.link)
+    except SavedShareLinkStoreError as exc:
+        logger.warning("Could not keep the share link for workspace {}: {}", workspace_id, exc)
+        return _json_response({"error": str(exc)}, status_code=500)
+    return SavedShareLinkResponse(link=body.link)
+
+
 def _email_not_verified_response(exc: ImbueCloudEmailNotVerifiedCliError) -> Response:
     """The 409 for a send the connector refused until the account's email is verified."""
     return _json_response({"error": "email_not_verified", "message": str(exc), "email": exc.email}, status_code=409)
@@ -6694,6 +6741,16 @@ def create_api_v1_blueprint() -> Blueprint:
         "/workspace-sharing/<workspace_id>/readiness",
         view_func=_handle_workspace_sharing_readiness,
         methods=["GET"],
+    )
+    blueprint.add_url_rule(
+        "/workspace-sharing/<workspace_id>/saved-link",
+        view_func=_handle_workspace_sharing_saved_link_get,
+        methods=["GET"],
+    )
+    blueprint.add_url_rule(
+        "/workspace-sharing/<workspace_id>/saved-link",
+        view_func=_handle_workspace_sharing_saved_link_put,
+        methods=["PUT"],
     )
     blueprint.add_url_rule(
         "/workspace-sharing/<workspace_id>",

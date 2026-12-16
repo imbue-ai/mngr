@@ -1488,6 +1488,30 @@ class MachineSharingResponse(FrozenModel):
     )
 
 
+class SavedShareLink(FrozenModel):
+    """A workspace's share link as the share panel last saw Imbue Cloud confirm it."""
+
+    # Kept on disk, so a link a newer build wrote must stay readable after a downgrade.
+    model_config = ConfigDict(extra="ignore")
+
+    url: str = Field(description="The share's base URL (https://<workspace_domain>/), as the sharing document has it")
+    service_labels: dict[str, str] = Field(
+        default_factory=dict, description="Public origin label per share target, as the same document had them"
+    )
+
+
+class SavedShareLinkResponse(FrozenModel):
+    """The share link this computer keeps for a workspace."""
+
+    link: SavedShareLink | None = Field(description="The kept link; null when none is kept")
+
+
+class SavedShareLinkRequest(ApiRequestModel):
+    """Body for replacing the share link this computer keeps for a workspace."""
+
+    link: SavedShareLink | None = Field(description="The link to keep; null forgets the kept one")
+
+
 class StopStateContainerResponse(FrozenModel):
     """Result of stopping the local mngr Docker state container."""
 

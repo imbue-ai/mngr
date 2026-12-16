@@ -152,6 +152,8 @@ from imbue.minds.desktop_client.responses import make_newer_workspace_response
 from imbue.minds.desktop_client.responses import make_redirect_response
 from imbue.minds.desktop_client.responses import make_response
 from imbue.minds.desktop_client.responses import safe_local_redirect_path
+from imbue.minds.desktop_client.saved_share_links import SAVED_SHARE_LINKS_FILENAME
+from imbue.minds.desktop_client.saved_share_links import SavedShareLinkStore
 from imbue.minds.desktop_client.session_store import AccountSession
 from imbue.minds.desktop_client.session_store import MultiAccountSessionStore
 from imbue.minds.desktop_client.session_store import get_owning_account_id_for_workspace
@@ -265,6 +267,7 @@ from imbue.minds.desktop_client.workspace_update_state import WorkspaceUpdateDet
 from imbue.minds.desktop_client.workspace_update_state import WorkspaceUpdateStateStore
 from imbue.minds.desktop_client.workspace_view_refresh import WorkspaceViewRefresher
 from imbue.minds.errors import MindsConfigError
+from imbue.minds.errors import SavedShareLinkStoreError
 from imbue.minds.errors import WorkspaceInstallSettingsStoreError
 from imbue.minds.errors import WorkspaceRecordLeaseActiveError
 from imbue.minds.errors import WorkspaceRecordTooNewError
@@ -973,6 +976,7 @@ def _finalize_and_mark_destroying(
     imbue_cloud_cli: ImbueCloudCli | None,
     minds_config: MindsConfig | None,
     workspace_install_settings_store: WorkspaceInstallSettingsStore | None,
+    saved_share_link_store: SavedShareLinkStore | None,
 ) -> dict[str, str]:
     """Walk ``<paths.data_dir>/destroying/``, finalize DONE records, return marker map.
 
@@ -998,7 +1002,13 @@ def _finalize_and_mark_destroying(
     for agent_id, record in records.items():
         if record.status == DestroyingStatus.DONE:
             _finalize_destroyed_workspace(
-                agent_id, paths, session_store, imbue_cloud_cli, minds_config, workspace_install_settings_store
+                agent_id,
+                paths,
+                session_store,
+                imbue_cloud_cli,
+                minds_config,
+                workspace_install_settings_store,
+                saved_share_link_store,
             )
             continue
         marker[str(agent_id)] = destroy_row_state(record.status)
@@ -1012,6 +1022,7 @@ def _finalize_destroyed_workspace(
     imbue_cloud_cli: ImbueCloudCli | None,
     minds_config: MindsConfig | None,
     workspace_install_settings_store: WorkspaceInstallSettingsStore | None,
+    saved_share_link_store: SavedShareLinkStore | None,
 ) -> None:
     """Tombstone a fully-destroyed workspace's record, drop what this device kept for it alone, then delete the
     destroying marker.
@@ -1060,6 +1071,11 @@ def _finalize_destroyed_workspace(
             workspace_install_settings_store.forget_workspace(str(agent_id))
         except WorkspaceInstallSettingsStoreError as e:
             logger.warning("Could not drop destroyed agent {}'s client permissions: {}", agent_id, e)
+    if saved_share_link_store is not None:
+        try:
+            saved_share_link_store.write(str(agent_id), None)
+        except SavedShareLinkStoreError as e:
+            logger.warning("Could not drop destroyed agent {}'s saved share link: {}", agent_id, e)
     forget_backup_failure_watch(paths.data_dir / BACKUP_SETUP_WATCH_DIRNAME, agent_id)
     forget_backup_failure_watch(paths.data_dir / BACKUP_RUN_WATCH_DIRNAME, agent_id)
     delete_destroying(agent_id, paths)
@@ -2084,6 +2100,7 @@ def _derive_ui_workspaces_message(
             get_state().imbue_cloud_cli,
             get_state().minds_config,
             get_state().workspace_install_settings_store,
+            get_state().saved_share_link_store,
         )
         # Workspaces shared with each signed-in account ride the same list,
         # flagged ``is_owned=False`` and carrying their share, so a window
@@ -2895,6 +2912,7 @@ def create_desktop_client(
     workspace_profile_writer: WorkspaceProfileWriter | None = None,
     shared_with_me_store: SharedWithMeStore | None = None,
     workspace_install_settings_store: WorkspaceInstallSettingsStore | None = None,
+    saved_share_link_store: SavedShareLinkStore | None = None,
     configured_host_name_base: HostName | None = None,
 ) -> Flask:
     """Create the bare-origin Imbue Studio Flask application.
@@ -3184,6 +3202,11 @@ def create_desktop_client(
         if workspace_install_settings_store is not None or paths is None
         else WorkspaceInstallSettingsStore(records_dir=paths.data_dir / "workspace_install_settings")
     )
+    resolved_saved_share_link_store = (
+        saved_share_link_store
+        if saved_share_link_store is not None or paths is None
+        else SavedShareLinkStore(path=paths.data_dir / SAVED_SHARE_LINKS_FILENAME)
+    )
 
     state = DesktopClientState(
         auth_store=auth_store,
@@ -3260,6 +3283,7 @@ def create_desktop_client(
         workspace_facts_cache=workspace_facts_cache,
         workspace_profile_writer=workspace_profile_writer,
         workspace_install_settings_store=resolved_workspace_install_settings_store,
+        saved_share_link_store=resolved_saved_share_link_store,
         ui_channel_broadcaster=ui_channel_broadcaster,
         ui_publisher=ui_publisher,
         machine_stop_kind_tracker=machine_stop_kind_tracker,

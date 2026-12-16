@@ -52,6 +52,7 @@ Feature: Reaching and reading the Sharing pages
   @sharing-page-does-not-wait-for-imbue-cloud
   Scenario: A Sharing page draws at once and fills in as each answer arrives
     Given Settings is opened on a Sharing page for the first time since the app started
+    And Imbue Cloud has never confirmed that workspace's link to this computer
     Then the page's title and every section are drawn at once
     And the link's place reads "Checking whether sharing is enabled" beside an empty box for the code
     When the workspace has answered what it holds, before Imbue Cloud has answered
@@ -60,6 +61,15 @@ Feature: Reaching and reading the Sharing pages
     And the page says neither that sharing is on nor that it is off
     When Imbue Cloud has answered
     Then the switch shows whether sharing is on, and each person's row shows their invitation's status
+
+  @kept-link-drawn-at-once
+  Scenario: A link Imbue Cloud confirmed before is drawn at once, after a restart of the app too
+    Given Imbue Cloud has confirmed a workspace's link to this computer, in this run of the app or an earlier one
+    When Settings is opened on a Sharing page of that workspace
+    Then the page draws that target's link, a control that copies it, and a code that encodes it at once, beside a spinner
+    And everything else on the page waits on its reads, as it does for a workspace whose link was never confirmed
+    When Imbue Cloud has answered
+    Then the spinner is gone, and the page shows the link Imbue Cloud answered, or none if sharing is off
 
   @sharing-switch-on-the-full-workspace-page
   Scenario: Sharing is turned on and off on the "Full workspace" page alone

@@ -63,6 +63,7 @@ from imbue.minds.desktop_client.program_resolution import LoginShellPath
 from imbue.minds.desktop_client.provider_relay import ProviderRelayRegistry
 from imbue.minds.desktop_client.region_preference import GeoLocationCache
 from imbue.minds.desktop_client.request_handler import RequestEventHandler
+from imbue.minds.desktop_client.saved_share_links import SavedShareLinkStore
 from imbue.minds.desktop_client.session_store import MultiAccountSessionStore
 from imbue.minds.desktop_client.share_materials_injection import MachineSharingLockRegistry
 from imbue.minds.desktop_client.share_materials_injection import ShareGatewayStatusCache
@@ -268,6 +269,14 @@ class DesktopClientState(MutableModel):
         description=(
             "What this install holds per workspace: this computer's client-permission decisions. None for an app "
             "built without a data directory, whose client-permission routes answer 503"
+        ),
+    )
+    saved_share_link_store: SavedShareLinkStore | None = Field(
+        default=None,
+        frozen=True,
+        description=(
+            "The share link this computer last saw each workspace's share confirmed at. None for an app built "
+            "without a data directory, which keeps none"
         ),
     )
     workspace_profile_writer: WorkspaceProfileWriter | None = Field(

@@ -4908,6 +4908,24 @@ def test_machine_sharing_readiness_ready_when_shell_label_origin_answers(tmp_pat
     assert probed_hosts == [f"system_interface-shl1.{_active_share().workspace_domain}"]
 
 
+def test_workspace_sharing_saved_link_outlives_the_app_and_is_forgotten_when_cleared(tmp_path: Path) -> None:
+    agent_id = AgentId()
+    url = f"/api/v1/workspace-sharing/{agent_id}/saved-link"
+    link = {"url": "https://m.relay.example/", "service_labels": {"system_interface": "shell-r4nd"}}
+    first_run = _build_client(tmp_path, make_resolver_with_data(make_agents_json(agent_id)))
+    kept = first_run.put(url, headers=_auth_header(), json={"link": link})
+    assert kept.status_code == 200, kept.data
+
+    # A later launch over the same data directory, which has asked nobody anything yet.
+    next_run = _build_client(tmp_path, make_resolver_with_data(make_agents_json(agent_id)))
+    assert json.loads(next_run.get(url, headers=_auth_header()).data) == {"link": link}
+
+    cleared = next_run.put(url, headers=_auth_header(), json={"link": None})
+    assert cleared.status_code == 200, cleared.data
+    final_run = _build_client(tmp_path, make_resolver_with_data(make_agents_json(agent_id)))
+    assert json.loads(final_run.get(url, headers=_auth_header()).data) == {"link": None}
+
+
 def test_workspace_sharing_local_get_answers_from_the_workspace_alone_without_asking_imbue_cloud(
     tmp_path: Path,
 ) -> None:

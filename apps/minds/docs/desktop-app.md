@@ -388,6 +388,7 @@ The tree below shows the macOS paths; the Linux roots hold the same contents.
   external-link-permissions.json  # Per workspace, the link schemes chosen to "Always allow" opening in another app
   shell-client-ids.json   # Per workspace shell hostname, the id every window of this install names its browser by to that shell
   workspace_install_settings/  # Per workspace, this computer's client permissions (microphone), one JSON file per workspace
+  saved_share_links.json  # Per workspace, the share link the Sharing page last saw Imbue Cloud confirm, drawn at once on its next open
   latchkey/               # Shared latchkey credential store
   mngr/                   # mngr host directory (MNGR_HOST_DIR)
     agents/               # per-agent state managed by mngr

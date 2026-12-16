@@ -680,6 +680,12 @@ class WorkspaceInstallSettingsStoreError(MindError):
     ...
 
 
+class SavedShareLinkStoreError(MindError):
+    """Raised when the file of the share links this computer last saw cannot be written."""
+
+    ...
+
+
 class WorkspaceInstallSettingsTooNewError(MindError):
     """Raised when a write targets a workspace's install-held record whose settings_format postdates this app.
 

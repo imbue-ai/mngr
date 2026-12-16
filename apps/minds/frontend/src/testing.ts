@@ -562,6 +562,9 @@ export function chromeMissingOutcome(): BrowserImportResult {
 /** The suffix of the share panel's local read, which answers without Imbue Cloud. */
 export const SHARING_LOCAL_READ_SUFFIX = "/local";
 
+/** The suffix of the route that keeps a workspace's share link on the desktop. */
+export const SAVED_SHARE_LINK_SUFFIX = "/saved-link";
+
 /** The account `sharePanelOptions` shares its workspace from, as which the
  * panel asks the connector. */
 export const SHARE_PANEL_OWNER_ACCOUNT_ID = "owner-user-id";
@@ -577,22 +580,26 @@ export type SharePanelOptionOverrides = Partial<SharePanelModelOptions> & { fetc
  * and the panel is handed the desktop's adapter over it.
  * The panel's local read goes unanswered (a 404 the panel ignores) unless
  * `isLocalReadServed`, so a test of the fresh read's document is not handed
- * that document twice.
+ * that document twice. The kept share link is answered as none, and keeping
+ * one answers nothing, unless `isSavedLinkServed`: a test of anything else
+ * neither sees those requests nor has to answer them.
  */
 export function sharePanelOptions(
   { fetchJson, ...overrides }: SharePanelOptionOverrides = {},
-  { isLocalReadServed = false }: { isLocalReadServed?: boolean } = {},
+  {
+    isLocalReadServed = false,
+    isSavedLinkServed = false,
+  }: { isLocalReadServed?: boolean; isSavedLinkServed?: boolean } = {},
 ): SharePanelModelOptions {
   if (fetchJson !== undefined)
     overrides = {
-      platform: platformOverJson(
-        isLocalReadServed
-          ? fetchJson
-          : (url, init) =>
-              url.endsWith(SHARING_LOCAL_READ_SUFFIX)
-                ? Promise.resolve({ ok: false, status: 404, body: null })
-                : fetchJson(url, init),
-      ),
+      platform: platformOverJson((url, init) => {
+        if (!isLocalReadServed && url.endsWith(SHARING_LOCAL_READ_SUFFIX))
+          return Promise.resolve({ ok: false, status: 404, body: null });
+        if (!isSavedLinkServed && url.endsWith(SAVED_SHARE_LINK_SUFFIX))
+          return Promise.resolve({ ok: true, status: 200, body: { link: null } });
+        return fetchJson(url, init);
+      }),
       ...overrides,
     };
   return {
@@ -1047,10 +1054,13 @@ export function primaryButtonLabels(root: ParentNode): string[] {
     .map((button) => button.textContent?.trim() ?? "");
 }
 
-/** An in-memory stand-in for the sticky-preference `localStorage`, injected
- * through the models' `storage` option (tests run under node, which has no
- * `localStorage` at all). `values` exposes what was written. */
-export function memoryStorage(): Pick<Storage, "getItem" | "setItem"> & {
+/** An in-memory stand-in for `localStorage`, injected through the option
+ * that names the storage (tests run under node, which has no `localStorage`
+ * at all). `values` exposes what was written. */
+export function memoryStorage(): Pick<
+  Storage,
+  "getItem" | "setItem" | "removeItem"
+> & {
   values: Map<string, string>;
 } {
   const values = new Map<string, string>();
@@ -1059,6 +1069,9 @@ export function memoryStorage(): Pick<Storage, "getItem" | "setItem"> & {
     getItem: (key: string) => values.get(key) ?? null,
     setItem: (key: string, value: string) => {
       values.set(key, value);
+    },
+    removeItem: (key: string) => {
+      values.delete(key);
     },
   };
 }

@@ -4,6 +4,7 @@ import { clearAppContextForTests } from "../app-context";
 import {
   fakeProfilingEnvironment,
   postedProfileEvents,
+  SAVED_SHARE_LINK_SUFFIX,
   settle,
   SHARING_LOCAL_READ_SUFFIX,
   sharePanelOptions,
@@ -71,7 +72,7 @@ function deferred(): Deferred {
 function makeSharePanel(
   responder: Responder,
   overrides: Partial<SharePanelModelOptions> = {},
-  localRead: { isLocalReadServed?: boolean } = {},
+  served: { isLocalReadServed?: boolean; isSavedLinkServed?: boolean } = {},
 ): { model: SharePanelModel; requests: RecordedRequest[] } {
   const requests: RecordedRequest[] = [];
   const model = new SharePanelModel(
@@ -90,7 +91,7 @@ function makeSharePanel(
       },
       ...overrides,
       },
-      localRead,
+      served,
     ),
   );
   return { model, requests };
@@ -1144,6 +1145,193 @@ describe("SharePanelModel target selection", () => {
     expect(model.targetUrl(WHOLE)).toBe("https://shell-r4nd.m.relay.example/");
     expect(model.hasLink("docs")).toBe(false);
     expect(model.targetUrl("docs")).toBeNull();
+  });
+});
+
+/** What the desktop keeps of a workspace's share link, answered the way its
+ * route answers: `answer` takes the panel's requests to it and leaves every
+ * other request to the test. */
+function keptLinkRoute(kept: unknown = null): {
+  readonly kept: () => unknown;
+  readonly writes: unknown[];
+  answer: (url: string, init?: RequestInit) => FetchResult | null;
+} {
+  let current = kept;
+  const writes: unknown[] = [];
+  return {
+    kept: () => current,
+    writes,
+    answer: (url, init) => {
+      if (!url.endsWith(SAVED_SHARE_LINK_SUFFIX)) return null;
+      if (init?.method === "PUT") {
+        current = (JSON.parse(init.body as string) as { link: unknown }).link;
+        writes.push(current);
+      }
+      return okResult({ link: current });
+    },
+  };
+}
+
+/** A panel whose kept link `route` answers, and whose every other request
+ * `otherwise` answers. */
+function panelOverKeptLink(
+  route: ReturnType<typeof keptLinkRoute>,
+  otherwise: Responder,
+  { isLocalReadServed = false }: { isLocalReadServed?: boolean } = {},
+): SharePanelModel {
+  return makeSharePanel(
+    (url, init) => route.answer(url, init) ?? otherwise(url, init),
+    {},
+    { isLocalReadServed, isSavedLinkServed: true },
+  ).model;
+}
+
+describe("SharePanelModel's kept link", () => {
+  const KEPT_LINK = {
+    url: "https://m.relay.example/",
+    service_labels: { web: "web-r4nd", system_interface: "shell-r4nd" },
+  };
+
+  it("draws the link an earlier run confirmed while a later run's first read is out, then keeps the one that read says", async () => {
+    const route = keptLinkRoute();
+    const earlier = panelOverKeptLink(route, () => okResult(sharingResponse()));
+    await earlier.load();
+    await settle();
+    earlier.dispose();
+    expect(route.kept()).toEqual(KEPT_LINK);
+
+    // A later run: nothing in memory (each panel brings a query client of its own), and its read held open.
+    const read = deferred();
+    const model = panelOverKeptLink(route, () => read.promise);
+    const loading = model.load();
+    await settle();
+
+    expect(model.isPublicationKnown).toBe(false);
+    expect(model.isStatusReadInFlight).toBe(true);
+    expect(model.targetUrl(WHOLE)).toBeNull();
+    expect(model.savedTargetUrl(WHOLE)).toBe("https://shell-r4nd.m.relay.example/");
+    expect(model.savedTargetUrl("web")).toBe("https://web-r4nd.m.relay.example/");
+    expect(model.savedTargetUrl("docs")).toBeNull();
+
+    read.resolve(okResult(sharingResponse({ url: "https://moved.relay.example/" })));
+    await loading;
+    await settle();
+
+    expect(model.isStatusReadInFlight).toBe(false);
+    expect(model.savedTargetUrl(WHOLE)).toBeNull();
+    expect(model.targetUrl(WHOLE)).toBe("https://shell-r4nd.moved.relay.example/");
+    expect(route.kept()).toEqual({ ...KEPT_LINK, url: "https://moved.relay.example/" });
+  });
+
+  it("forgets the kept link once a read Imbue Cloud answered says sharing is off, and writes nothing for a link it already keeps", async () => {
+    const route = keptLinkRoute(KEPT_LINK);
+    const confirming = panelOverKeptLink(route, () => okResult(sharingResponse()));
+    await confirming.load();
+    await settle();
+    confirming.dispose();
+    expect(route.writes).toEqual([]);
+
+    const read = deferred();
+    const model = panelOverKeptLink(route, () => read.promise);
+    const loading = model.load();
+    read.resolve(okResult(sharingResponse({ enabled: false, url: null })));
+    await loading;
+    await settle();
+
+    expect(model.savedTargetUrl(WHOLE)).toBeNull();
+    expect(route.kept()).toBeNull();
+    expect(route.writes).toEqual([null]);
+  });
+
+  it("forgets the kept link for a share that is off even when the kept copy could not be read", async () => {
+    const route = keptLinkRoute(KEPT_LINK);
+    const { model } = makeSharePanel(
+      (url, init) =>
+        url.endsWith(SAVED_SHARE_LINK_SUFFIX) && init?.method !== "PUT"
+          ? { ok: false, status: 500, body: null }
+          : (route.answer(url, init) ??
+            okResult(sharingResponse({ enabled: false, url: null }))),
+      {},
+      { isSavedLinkServed: true },
+    );
+    await model.load();
+    await settle();
+
+    expect(route.kept()).toBeNull();
+    expect(route.writes).toEqual([null]);
+  });
+
+  it("draws no kept copy that answers after Imbue Cloud has said, even while a later read is out", async () => {
+    const keptRead = deferred();
+    let statusRead: Responder = () =>
+      okResult(sharingResponse({ enabled: false, url: null }));
+    const { model } = makeSharePanel(
+      (url, init) => {
+        if (!url.endsWith(SAVED_SHARE_LINK_SUFFIX)) return statusRead(url, init);
+        return init?.method === "PUT"
+          ? okResult({ link: null })
+          : keptRead.promise;
+      },
+      {},
+      { isSavedLinkServed: true },
+    );
+    await model.load();
+    statusRead = () =>
+      okResult(sharingResponse({ publication_unknown_reason: "UNREADABLE" }));
+    await model.load();
+    statusRead = () => new Promise<FetchResult>(() => undefined);
+    void model.load();
+    keptRead.resolve(okResult({ link: KEPT_LINK }));
+    await settle();
+
+    expect(model.isCheckingPublication).toBe(true);
+    expect(model.savedTargetUrl(WHOLE)).toBeNull();
+  });
+
+  it("leaves the kept link alone for a read only the workspace answered, and draws none once the workspace says it holds no share", async () => {
+    const route = keptLinkRoute(KEPT_LINK);
+    const model = panelOverKeptLink(
+      route,
+      (url) =>
+        url.endsWith(SHARING_LOCAL_READ_SUFFIX)
+          ? okResult(sharingResponse({ enabled: false, url: null, is_connector_pending: true }))
+          : new Promise<FetchResult>(() => undefined),
+      { isLocalReadServed: true },
+    );
+    void model.load();
+    await settle();
+
+    expect(model.isCheckingPublication).toBe(true);
+    expect(model.savedTargetUrl(WHOLE)).toBeNull();
+    expect(route.writes).toEqual([]);
+  });
+
+  it("draws a label only the kept copy has under the address the workspace says the share has moved to", async () => {
+    const route = keptLinkRoute({
+      ...KEPT_LINK,
+      service_labels: { ...KEPT_LINK.service_labels, docs: "docs-r4nd" },
+    });
+    const model = panelOverKeptLink(
+      route,
+      (url) =>
+        url.endsWith(SHARING_LOCAL_READ_SUFFIX)
+          ? okResult(
+              sharingResponse({
+                url: "https://moved.relay.example/",
+                is_connector_pending: true,
+              }),
+            )
+          : new Promise<FetchResult>(() => undefined),
+      { isLocalReadServed: true },
+    );
+    void model.load();
+    await settle();
+
+    expect(model.isCheckingPublication).toBe(true);
+    expect(model.isAwaitingLabel("docs")).toBe(true);
+    expect(model.savedTargetUrl("docs")).toBe(
+      "https://docs-r4nd.moved.relay.example/",
+    );
   });
 });
 
@@ -4873,13 +5061,15 @@ describe("SharePanelModel on a workspace that serves the sharing routes", () => 
         notes: { label: "notes-r4nd", display_name: "Notes" },
       },
     });
-    // The backend's own handler is not asked for a workspace that serves the route. Readiness is the backend's for
-    // every workspace, so the check of the already-shared link may ask it.
+    // The backend's own handler is not asked for a workspace that serves the route. Readiness and the kept link
+    // are the backend's for every workspace, so the check of the already-shared link and the panel's open may ask
+    // them.
     expect(
       sent.some(
         (request) =>
           request.line.includes("/api/v1/workspace-sharing/") &&
-          !request.line.endsWith("/readiness"),
+          !request.line.endsWith("/readiness") &&
+          !request.line.endsWith(SAVED_SHARE_LINK_SUFFIX),
       ),
     ).toBe(false);
   });
