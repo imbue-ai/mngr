@@ -16,7 +16,7 @@ const IDENTITY_PATH = "/accounts/api/me";
 const SIGN_OUT_PATH = "/accounts/api/signout";
 const SIGN_IN_PATH = "/login";
 // The accounts pages' wait for an emailed verification link to be followed
-// (apps/remote_service_connector/frontend/src/UtilityPages.ts).
+// (apps/remote_service_connector/frontend/src/journey/VerificationPages.ts).
 const VERIFY_EMAIL_PATH = "/check-inbox";
 // What asks the sign-in page for its choice of account
 // (apps/remote_service_connector/frontend/src/flow.ts reads it).

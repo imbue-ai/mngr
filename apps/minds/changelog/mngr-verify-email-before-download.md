@@ -1,0 +1,1 @@
+The hosted sign-up deployment test (`test_hosted_pages_signup_via_playwright`) expects a password sign-up to stop at `/check-inbox`, showing the new address and leading back to the download page, since the download page now asks an unverified account to verify its email first.
