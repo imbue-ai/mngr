@@ -40,7 +40,6 @@ function built(overrides: Partial<FiledBugReport> = {}) {
   });
 }
 
-/** The document a built event holds under `extra.bug_report`. */
 function documentOf(event: ReturnType<typeof built>): Record<string, unknown> {
   return (event.extra as { bug_report: Record<string, unknown> }).bug_report;
 }
@@ -76,7 +75,6 @@ describe("buildBugReportEvent", () => {
     expect(event).toMatchObject({
       level: "info",
       message: "[bug report] The rename did nothing.",
-      // A report is its own issue: nothing groups two people's reports.
       fingerprint: ["manual-bug-report", EVENT_ID],
       tags: { manually_submitted: "true", client: "web" },
       user: { id: DESTINATION.userId },

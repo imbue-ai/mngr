@@ -93,9 +93,8 @@ const SHARE_CONFIRM_PATH = "/share/confirm";
 const BEHIND_SENTENCE =
   "A newer version of this page is available. Reload to keep changing your workspaces from here.";
 
-// What every page the connector serves can do. Whether a bug report can be
-// filed is the build's to say: it names where its tier reports to, or
-// nowhere.
+// Whether a bug report can be filed is the build's to say: it names where
+// its tier reports to, or nowhere.
 const WEB_CAPABILITIES: Omit<Capabilities, "hasBugReports"> = {
   hasComputer: false,
   hasDeviceAccount: false,
@@ -391,8 +390,6 @@ export function createWebAdapter(
     },
   };
 
-  // A bug report is filed by the page itself, to where the build reports
-  // to, whatever the account said about reports of the page's own failures.
   const bugReports = createWebBugReports({
     built,
     deployId,

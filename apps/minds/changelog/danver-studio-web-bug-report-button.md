@@ -5,3 +5,5 @@
 - The recovery card's "Report a problem" opens the form on the web, where it led to "Page not found".
 
 - Filing a bug report is a group of the front end's platform adapter (`bugReports`) with a capability of its own (`hasBugReports`). The desktop files one through its backend as before.
+
+- A crispy-comments pass over the front-end code of the web's bug report (PR #4157): the comments that restated a name or a signature are gone, and a reason two files gave is kept in one. No behaviour changes.

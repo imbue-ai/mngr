@@ -24,8 +24,8 @@ function bytesOf(body: unknown): Uint8Array {
   throw new Error("an envelope is sent as text or as bytes");
 }
 
-/** An envelope's header and items. An item that names its length is read by
- * it, since an attachment's bytes may hold a line break. */
+/** An item that names its length is read by it, since an attachment's bytes
+ * may hold a line break. */
 export function readEnvelope(
   body: unknown,
 ): Pick<ReceivedEnvelope, "header" | "items"> {
@@ -58,8 +58,6 @@ export function readEnvelope(
   return { header, items };
 }
 
-/** A `fetch` that keeps each envelope it was handed, and answers each with
- * what `answer` gives: a success when left out. */
 export function fakeSentry(
   answer: () => Promise<Response> = async () => new Response("{}"),
 ): { envelopes: ReceivedEnvelope[]; fetch: typeof fetch } {
@@ -78,7 +76,6 @@ export function fakeSentry(
   };
 }
 
-/** The event an envelope carries. */
 export function eventOf(envelope: ReceivedEnvelope): Record<string, unknown> {
   const item = envelope.items.find((each) => each.header.type === "event");
   if (item === undefined) throw new Error("the envelope carries no event");

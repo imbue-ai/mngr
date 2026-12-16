@@ -228,8 +228,7 @@ export class HelpModel {
   }
 
   // A browser may refuse a page its storage, on the name itself or on each
-  // read and write. The form then opens with each box as it is first drawn,
-  // and keeps a change for as long as it is open.
+  // read and write.
 
   private readSticky(key: string): string | null {
     try {
@@ -260,21 +259,17 @@ export class HelpModel {
     return this.launch.errorWorkspaceAgentId || this.launch.workspaceAgentId;
   }
 
-  /** Whether help from an agent in the workspace is something this platform
-   * has at all: the user's computer starts the agent. */
+  /** The user's computer starts the agent. */
   get isAgentHelpOffered(): boolean {
     return this.platform().capabilities.hasComputer;
   }
 
-  /** Whether a report can carry a workspace's logs and recent chats. The
-   * user's computer collects both, so a platform without one offers neither
-   * and asks for neither. */
+  /** Whether a report can carry a workspace's logs and recent chats: the
+   * user's computer collects both. */
   get isDiagnosticsCollected(): boolean {
     return this.platform().capabilities.hasComputer;
   }
 
-  /** Whether the form offers those two for this report: only a report about
-   * a workspace has any to collect. */
   get isWorkspaceDiagnosticsOffered(): boolean {
     return this.reportWorkspaceAgentId !== "" && this.isDiagnosticsCollected;
   }

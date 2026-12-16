@@ -3,16 +3,14 @@
 // parts of an event may leave the page for one. The second is a list of what
 // is kept, as it is for a report of a failure (`errorReports/event.ts`).
 //
-// A bug report is found the way the desktop's are: the tag
-// `manually_submitted`, a title that begins `[bug report]`, and one document
-// under `extra.bug_report` whose members are named as the desktop's backend
+// A bug report is found the way the desktop's are: its tag, its title and
+// the document it holds under `extra` are named as the desktop's backend
 // names them (`report_collector.py`).
 
 import type { Event as SentryEvent } from "@sentry/browser";
 import { cutAddresses, sendableCommonParts } from "../../errorReports/event";
 import type { ReportDestination } from "../../errorReports/platform";
 
-/** The workspace a report is about. */
 export interface ReportedWorkspace {
   readonly agentId: string;
   /** What the account's record says of it; null for a workspace the page
@@ -24,7 +22,6 @@ export interface ReportedWorkspace {
   } | null;
 }
 
-/** One bug report as the page files it. */
 export interface FiledBugReport {
   /** What the person wrote; "" for a report sent on an error's details alone. */
   readonly description: string;
@@ -41,7 +38,6 @@ export interface FiledBugReport {
   readonly workspace: ReportedWorkspace | null;
 }
 
-/** A file that travels beside the event. */
 export interface BugReportAttachment {
   readonly filename: string;
   readonly data: string;
@@ -50,7 +46,6 @@ export interface BugReportAttachment {
 
 export const DESCRIPTION_FILE = "description.txt";
 export const ERROR_DETAILS_FILE = "error-details.txt";
-/** The files a bug report may attach, and no other. */
 export const BUG_REPORT_ATTACHMENT_NAMES: ReadonlySet<string> = new Set([
   DESCRIPTION_FILE,
   ERROR_DETAILS_FILE,
@@ -70,8 +65,6 @@ const DOCUMENT_KEY = "bug_report";
 const NO_ARCHIVE_NOTE =
   "a report filed from the web client carries no workspace archive";
 
-/** A report's title: the first line of what the person wrote, else of what
- * the error held, as the desktop's backend titles one. */
 export function bugReportTitle(
   description: string,
   errorDetails: string,
@@ -91,7 +84,6 @@ function inlineCopy(text: string, file: string): string {
 
 export interface BuildBugReportDeps {
   readonly userAgent: string;
-  /** The id the event is sent under. */
   readonly eventId: string;
 }
 
@@ -159,8 +151,6 @@ export function buildBugReportEvent(
   };
 }
 
-/** What a report attaches: what the person wrote and what the error held,
- * each whole and as written. */
 export function bugReportAttachments(
   report: FiledBugReport,
 ): BugReportAttachment[] {

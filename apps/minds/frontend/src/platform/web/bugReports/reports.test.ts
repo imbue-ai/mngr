@@ -93,8 +93,6 @@ describe("createWebBugReports", () => {
           environment: "staging",
           release: "minds-web@deploy-9",
           client: "web",
-          // The id the browser's reports of failures carry too, so that
-          // the two are found together.
           userId: storage.getItem(BROWSER_ID_KEY),
           tags: {},
         },
@@ -189,8 +187,6 @@ describe("createWebBugReports", () => {
     expect(await reports.file(bugReport())).toEqual({
       ok: false,
       status: 0,
-      // A content blocker stops a request to Sentry as a lost connection
-      // does, and only the first is the reader's to change.
       body: {
         error:
           "The report couldn't be sent. If a content blocker is on in this browser, allow this page to reach sentry.io, then try again.",

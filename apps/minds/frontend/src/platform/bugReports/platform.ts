@@ -17,7 +17,7 @@ export interface BugReport {
 }
 
 export interface PlatformBugReports {
-  /** File a bug report with Imbue. A report that was filed answers the id it
-   * can be quoted by under `event_id`, or null there when it has none. */
+  /** A report that was filed answers the id it can be quoted by under
+   * `event_id`, or null there when it has none. */
   file(report: BugReport): Promise<RequestResult>;
 }

@@ -4,9 +4,8 @@
 // transport that lets through the report this code built, cut to the parts
 // `event.ts` lists, and nothing the SDK adds on its own account.
 //
-// Unlike a report of a failure, a bug report is sent because someone asked
-// for it to be, so nothing is asked about the choice on automatic reports,
-// and whoever asked is told how the send ended.
+// Unlike a report of a failure, someone waits on a bug report, so whoever
+// sent it is told how the send ended.
 
 import {
   BrowserClient,
@@ -43,17 +42,13 @@ const TEXT_CONTENT_TYPE = "text/plain";
 // How deep the SDK keeps what an event's `extra` holds before it replaces
 // the rest with a placeholder: deeper than the report's document goes.
 const DOCUMENT_DEPTH = 8;
-/** What stands for the status of a request no answer came to. */
 const NO_ANSWER = 0;
 
-/** How long a send waits for Sentry's answer. Someone is waiting on it, and
- * a report travels with its files, so it is given longer than a report of a
- * failure is. */
+/** Someone waits on a send, and a report travels with its files, so it is
+ * given longer than a report of a failure is. */
 export const BUG_REPORT_SEND_TIMEOUT_MS = 30_000;
 
-/** How a send ended. */
 export type BugReportSendOutcome =
-  /** Sentry took the report, which is found by `eventId`. */
   | { readonly kind: "SENT"; readonly eventId: string }
   /** Sentry answered, and did not take the report. */
   | { readonly kind: "REFUSED"; readonly status: number }
@@ -68,7 +63,7 @@ export type BugReportSendOutcome =
  * `NO_ANSWER`. */
 type AnswerListener = (status: number) => void;
 
-/** Sends one bug report to where `destination` says. It never rejects. */
+/** Never rejects: a send that failed resolves to how it ended. */
 export type SendBugReport = (
   report: FiledBugReport,
   destination: ReportDestination,
@@ -142,13 +137,11 @@ function approvedBugReport(
  * everything else the SDK hands it as sent without sending it.
  *
  * Each report goes out on a transport of its own, which `makeInner` makes.
- * The SDK's transport remembers what Sentry said of the requests before, and
- * holds back the parts of a later envelope that Sentry said to wait with: a
- * report would then leave without its event, or not at all, and whoever sent
- * it could not be told which.
+ * The SDK's transport remembers the rate limits Sentry answered with, and
+ * would send a later report without its event, or not at all.
  *
  * `awaitedAnswers` holds whoever waits for a report's answer, by the
- * report's id, and each is told the status Sentry answered with. */
+ * report's id. */
 export function gatedBugReportTransport(
   makeInner: () => Transport,
   approvedEventIds: Set<string>,
@@ -181,7 +174,6 @@ function isSuccess(status: number): boolean {
 export function createBugReportSender(
   deps: BugReportSenderDeps,
 ): SendBugReport {
-  // One client for each project, release and tier a report was sent to.
   const clients = new Map<string, BrowserClient>();
   const send = reportFetch(deps.fetch);
   const schedule = deps.schedule ?? browserSchedule;

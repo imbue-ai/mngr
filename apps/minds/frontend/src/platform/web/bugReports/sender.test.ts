@@ -225,8 +225,7 @@ describe("createBugReportSender", () => {
 
   it("sends a report whole whatever Sentry said of the one before, and answers each as Sentry answered it", async () => {
     // Sentry refuses the first report and says to send no error for a
-    // minute. The SDK's own transport would then hold back the event of the
-    // next report and send its files alone, which Sentry takes.
+    // minute.
     const answers = [
       new Response("{}", {
         status: 429,
@@ -298,9 +297,6 @@ describe("gatedBugReportTransport", () => {
   const ID = "a".repeat(32);
   const OTHER_ID = "b".repeat(32);
 
-  /** A gate over transports that each answer what `answer` gives, a
-   * success when left out, with `awaited` as the reports whose answer
-   * someone waits for: every approved one when left out. */
   function gate(
     approved: string[],
     answer: () => Promise<{ statusCode?: number }> = async () => ({

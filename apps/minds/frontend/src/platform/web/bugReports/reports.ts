@@ -24,12 +24,9 @@ const HTTP_BAD_REQUEST = 400;
 // change, so the sentence names it.
 const NOT_REACHED_SENTENCE =
   "The report couldn't be sent. If a content blocker is on in this browser, allow this page to reach sentry.io, then try again.";
-// A request that is still under way may yet be answered, so sending the
-// report again can file it twice.
 const TIMED_OUT_SENTENCE =
   "Sending the report is taking too long, and it may still arrive. Check your connection before you send it again.";
 
-/** A report nothing answered, with the sentence the form shows for it. */
 function unanswered(sentence: string): RequestResult {
   return {
     ok: false,

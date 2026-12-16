@@ -356,7 +356,6 @@ describe("a link that carries a report of its own", () => {
   const LINK =
     "#!/help?agent_report=1&workspace_name=Prod&description=written%20by%20the%20link";
 
-  /** Arrive at `LINK` cold, as someone who followed it does. */
   async function followLink(): Promise<void> {
     shellWithTwoMachines();
     window.history.replaceState(null, "", LINK);
