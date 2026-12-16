@@ -376,13 +376,12 @@ def test_numbered_sql_migrations_have_unique_numbers() -> None:
 # from one place: its consumers are an Electron page loaded off disk (which
 # cannot fetch a sibling file), two Vite bundles with different roots, and a
 # wheel that ships no assets. apps/minds' SVG is the drawing of record.
-# CLEANUP: the hosted journey (apps/remote_service_connector/frontend/src/journey/studioLetters.ts)
-# still draws the previous lettering; list it here once its pages are redrawn.
 _WORDMARK_SOURCE = Path("apps/minds/frontend/src/assets/studio-wordmark.svg")
 _WORDMARK_COPIES: tuple[Path, ...] = (
     Path("apps/minds/electron/assets/studio-wordmark.svg"),
     Path("apps/minds/electron/intro-letters.js"),
     Path("apps/remote_service_connector/frontend/src/components.ts"),
+    Path("apps/remote_service_connector/frontend/src/journey/studioLetters.ts"),
     Path("libs/mngr_imbue_cloud/imbue/mngr_imbue_cloud/cli/auth.py"),
 )
 # A path's outline, in any of the forms the copies write it: an SVG `d`
