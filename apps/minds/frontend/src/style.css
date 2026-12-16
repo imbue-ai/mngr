@@ -200,10 +200,11 @@
  * Type faces -- the brand's: ABC Diatype for everything read (font-sans, the
  * page's default), Diatype Mono for literal text (font-mono), Diatype Semi-Mono
  * for a button drawn as the workspace draws its own (font-control) and Caslon
- * Ionic for the first run's headline (font-display). The build fetches the files
- * (scripts/fetch-fonts.mjs) and index.ts imports their @font-face rules; Diatype
- * has no SemiBold, so its Bold answers for 600. A build that could not fetch
- * them falls back to the system's faces, which end each stack.
+ * Ionic for the first run's headline and titles (font-display). The build
+ * fetches the files (scripts/fetch-fonts.mjs) and index.ts imports their
+ * @font-face rules; Diatype has no SemiBold, so its Bold answers for 600. A
+ * build that could not fetch them falls back to the system's faces, which end
+ * each stack.
  */
 @theme {
   --font-sans:
@@ -1277,12 +1278,13 @@ html.typing-hides-cursor * {
 /*
  * The first run's pages (views/pages/StartPage.ts, the creation page's welcome):
  * a warm cream ground in the brand's brown. The sign-in page's headline is in
- * Caslon Ionic; every page after it takes the type of the workspace's own
- * first-run page (FirstRunProvidersPage in default-workspace-template), so the
- * run reads as one: a title in that page's display role (first-run-title) and
- * the line under it at 17px in the regular weight (first-run-lead), which
- * stands 8px under the title (mt-2) with what follows 48px under that, the
- * space the provider page keeps over its tiles.
+ * Caslon Ionic at its own large size (first-run-headline); every page after it
+ * takes the type of the workspace's own first-run page (FirstRunProvidersPage
+ * in default-workspace-template), so the run reads as one: a title in Caslon
+ * Ionic Regular at 28px on a 34px line, the leading the brand's heading steps
+ * keep (first-run-title), and the line under it at 17px in the regular weight
+ * (first-run-lead), which stands 8px under the title (mt-2) with what follows
+ * 48px under that, the space the provider page keeps over its tiles.
  */
 :root {
   --first-run-ground: #fff8e9;
@@ -1319,9 +1321,10 @@ body.first-run-chrome #minds-titlebar {
   line-height: 1.15;
 }
 .first-run-title {
-  font-size: 24px;
-  line-height: 29px;
-  font-weight: 700;
+  font-family: var(--font-display);
+  font-size: 28px;
+  line-height: 34px;
+  font-weight: 400;
   text-wrap: balance;
 }
 .first-run-lead {

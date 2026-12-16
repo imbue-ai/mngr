@@ -87,7 +87,7 @@ window, which opens already signed in.
 ## Brand fonts
 
 Imbue Studio's pages are set in Imbue's brand fonts: ABC Diatype, ABC Diatype
-Mono, ABC Diatype Semi-Mono, and Caslon Ionic for the first run's headline. They are licensed, so no
+Mono, ABC Diatype Semi-Mono, and Caslon Ionic for the first run's headline and titles. They are licensed, so no
 font file is checked in. Building the front end (`pnpm run build`, `build:web`
 and `dev` in `apps/minds/frontend`) first runs `scripts/fetch-fonts.mjs`, which
 downloads the files it lacks from `https://imbue.com/fonts/` into `src/fonts/`,
