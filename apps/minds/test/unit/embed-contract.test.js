@@ -652,8 +652,8 @@ test('embedder endpoint takes an open-help error details string up to its bound,
   assert.deepStrictEqual(seen, ["Docs couldn't save.\n\nHTTP 500", longest, '', undefined]);
 });
 
-test('the contract is at version 23', () => {
-  assert.strictEqual(contract.CONTRACT_VERSION, '23');
+test('the contract is at version 24', () => {
+  assert.strictEqual(contract.CONTRACT_VERSION, '24');
 });
 
 test('embedder endpoint takes an immersive request only with a window id and a boolean on', () => {
@@ -1003,4 +1003,42 @@ test('embedder endpoint never honours a workspace color, which only travels to t
   });
   win.deliver({ source: frameWin, origin: 'https://agent-1.localhost', data: { type: contract.WORKSPACE_COLOR, hex: '#3a7bd5' } });
   assert.deepStrictEqual(seen, []);
+});
+
+test('embedder endpoint takes a request for the microphone, which carries nothing', () => {
+  const frameWin = makeWindowDouble();
+  const seen = [];
+  contract.createEmbedderEndpoint({
+    getFrameWindow: () => frameWin,
+    isExpectedOrigin: () => true,
+    handlers: { [contract.REQUEST_MICROPHONE]: (msg) => seen.push(msg.type) },
+  });
+  win.deliver({ source: frameWin, origin: 'https://chat.k3j9.shares.example', data: { type: contract.REQUEST_MICROPHONE } });
+  assert.deepStrictEqual(seen, ['minds:request-microphone']);
+});
+
+test('workspace endpoint never honours a request for the microphone, which only travels to the embedder', () => {
+  const seen = [];
+  contract.createWorkspaceEndpoint({ handlers: { [contract.REQUEST_MICROPHONE]: () => seen.push('workspace') } });
+  win.deliver({ source: parentWin, origin: 'http://chrome', data: { type: contract.REQUEST_MICROPHONE } });
+  assert.deepStrictEqual(seen, []);
+});
+
+test('workspace endpoint reads the microphone-on-request capability only as a boolean or absent', () => {
+  const seen = [];
+  contract.createWorkspaceEndpoint({
+    handlers: { [contract.EMBEDDER_CAPABILITIES]: (msg) => seen.push(msg.grantsMicrophoneOnRequest) },
+  });
+  const deliver = (payload) =>
+    win.deliver({
+      source: parentWin,
+      origin: 'http://chrome',
+      data: { type: contract.EMBEDDER_CAPABILITIES, canPopOut: true, ...payload },
+    });
+  deliver({});
+  deliver({ grantsMicrophoneOnRequest: true });
+  deliver({ grantsMicrophoneOnRequest: false });
+  deliver({ grantsMicrophoneOnRequest: 'yes' });
+  deliver({ grantsMicrophoneOnRequest: 1 });
+  assert.deepStrictEqual(seen, [undefined, true, false]);
 });

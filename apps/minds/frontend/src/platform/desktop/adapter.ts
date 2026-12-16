@@ -39,6 +39,7 @@ function desktopCapabilities(): Capabilities {
     hasOperationLogs: true,
     hasBackupDestinationChoice: true,
     hasPublishing: true,
+    keepsClientPermissionsInAccount: false,
     hasTemplateChoice: true,
     hasCreateChannelChoice: false,
     hasKeyRememberChoice: false,

@@ -113,6 +113,28 @@ function sharedRowKeysOfRows(entries) {
   return keys;
 }
 
+/**
+ * The shared rows of one relayed ``workspaces`` frame as the microphone gate
+ * reads them: each row's id, the domain its share's frames are on, lowercased,
+ * and the name the row shows, which is the domain when the row names nothing
+ * else.
+ *
+ * @param {object[]} entries  The frame's rows.
+ * @returns {{workspaceId: string, domain: string, name: string}[]}
+ */
+function sharedWorkspacesOfRows(entries) {
+  const sharedWorkspaces = [];
+  if (!Array.isArray(entries)) return sharedWorkspaces;
+  for (const entry of entries) {
+    if (!entry || entry.is_owned !== false || !entry.share) continue;
+    const domain = entry.share.workspace_domain;
+    if (typeof entry.id !== 'string' || !entry.id || typeof domain !== 'string' || !domain) continue;
+    const name = typeof entry.name === 'string' && entry.name ? entry.name : domain.toLowerCase();
+    sharedWorkspaces.push({ workspaceId: entry.id, domain: domain.toLowerCase(), name });
+  }
+  return sharedWorkspaces;
+}
+
 /** Whether `hostname` is one of `domains` or a label under one of them. */
 function isHostUnderSharedDomain(hostname, domains) {
   if (typeof hostname !== 'string' || !hostname) return false;
@@ -389,6 +411,7 @@ module.exports = {
   sharedFramePolicyFor,
   sharedFrameVerdictOfLoadFailure,
   sharedRowKeysOfRows,
+  sharedWorkspacesOfRows,
   sharedFrameVerdictOfResponse,
   verdictForFrameStatus,
   workspaceRowKeyOfRouteId,

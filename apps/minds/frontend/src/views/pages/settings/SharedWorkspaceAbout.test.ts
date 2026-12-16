@@ -8,6 +8,12 @@ import type { UiSharedWorkspace } from "../../../generated/ui";
 import { createEmptyStores } from "../../../models/boot";
 import type { SharedEntry } from "../../../models/sharedWithMe";
 import { responseTo, SharedWithMeServers } from "../../../platform/connector/sharedWithMe.testing";
+import { createConnectorClientPermissions } from "../../../platform/connector/clientPermissions";
+import {
+  FakeClientPermissionsConnector,
+  keepingClientPermissionsIn,
+} from "../../../platform/connector/clientPermissions.testing";
+import type { PlatformAdapter } from "../../../platform/adapter";
 import { clearPlatformForTests } from "../../../platform/current";
 import type { AnyVnode } from "../../../testing";
 import {
@@ -19,15 +25,27 @@ import {
   forwardedResponse,
   jsonResponse,
   namedSharedOwner,
+  platformOverFetch,
   renderDeep,
   required,
   settle,
   sharedAppTarget,
   sharedWorkspaceEntry,
+  withAttr,
+  withoutComputer,
 } from "../../../testing";
 import { ShellState } from "../../shell/shell-state";
 import { Modal } from "../../components/Modal";
 import { SharedWorkspaceAbout, sharedAccessLabel, sharedRemovalCopy } from "./SharedWorkspaceAbout";
+
+// The adapter the page finds as the running app's, where a test gives one.
+const running = vi.hoisted(() => ({
+  platform: null as PlatformAdapter | null,
+}));
+vi.mock("../../../platform/current", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../../../platform/current")>();
+  return { ...original, getPlatform: () => running.platform ?? original.getPlatform() };
+});
 
 const SAM = namedSharedOwner();
 
@@ -209,6 +227,7 @@ describe("SharedWorkspaceAbout", () => {
     clearAppContextForTests();
     // The page's own platform holds what it read of an account for the next call.
     clearPlatformForTests();
+    running.platform = null;
   });
 
   it("shows the owner by display name with their email under it, and what the account reaches", () => {
@@ -327,5 +346,63 @@ describe("SharedWorkspaceAbout", () => {
     expect(attrsOf(cancelButton(failed)).disabled).toBe(false);
     about.dismissDialog();
     expect(dialogText(about.draw())).toBeNull();
+  });
+});
+
+describe("SharedWorkspaceAbout's client permissions", () => {
+  beforeEach(() => {
+    vi.spyOn(m, "redraw").mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    clearAppContextForTests();
+    clearPlatformForTests();
+    running.platform = null;
+  });
+
+  /** The radio of `choice` in the drawn section. */
+  function choiceRadio(root: AnyVnode, choice: string): AnyVnode {
+    const label = required(
+      withAttr(root, "data-client-permission-choice").find(
+        (vnode) => attrsOf(vnode)["data-client-permission-choice"] === choice,
+      ),
+    );
+    return required(collectVnodes(label).find((vnode) => vnode.tag === "input"));
+  }
+
+  it("offers the workspace's microphone answer, kept for the account apart from its owner's id, and changes it there", async () => {
+    const entry = workspaceShare();
+    const decisionId = `shared-${entry.share.share_key}`;
+    const account = new FakeClientPermissionsConnector();
+    account.store(decisionId, { settings_format: 1, client_permissions: { microphone: "granted" } });
+    running.platform = keepingClientPermissionsIn(
+      withoutComputer(
+        platformOverFetch(() => Promise.resolve(jsonResponse({}))),
+        { keepsClientPermissionsInAccount: true },
+      ),
+      createConnectorClientPermissions(account.fetcher),
+    );
+    const about = openAbout(entry);
+    about.draw();
+    await settle();
+
+    const section = required(byId(about.draw(), "shared-workspace-client-permissions"));
+    expect(allText(section)).toContain(
+      "Persistent permissions you grant this workspace, kept for your account in every browser you use Imbue Studio in.",
+    );
+    expect(attrsOf(choiceRadio(section, "granted")).checked).toBe(true);
+
+    (attrsOf(choiceRadio(section, "default")).onchange as () => void)();
+    await settle();
+
+    expect(account.documents.get(decisionId)?.state).toBe("deleted");
+    expect(attrsOf(choiceRadio(about.draw(), "default")).checked).toBe(true);
+  });
+
+  it("offers none where the account keeps no answers, as a shared workspace is asked about every time there", () => {
+    const root = openAbout(workspaceShare()).draw();
+    expect(byId(root, "shared-workspace-client-permissions")).toBeUndefined();
   });
 });

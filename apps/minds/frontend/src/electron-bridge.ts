@@ -256,6 +256,10 @@ export interface ClientPermissionAsk {
   workspaceId: string;
   permission: ClientPermissionName;
   workspaceName: string;
+  /** Whether the answer may be stored for the workspace. An answer that may
+   * not be lasts this session at most: an Allow for the session, a Don't
+   * allow once. */
+  isRememberable: boolean;
 }
 
 /** The page's answer to an ask. A remembered answer is already in the store
@@ -712,6 +716,12 @@ export const electronBridge = {
    * and hands its URL back, for the workspace to open where it belongs. */
   onOpenLink(callback: (url: string) => void): void {
     native()?.onOpenLink?.(callback);
+  },
+  /** Whether main decides every client-permission request of a workspace's
+   * frames (its gate, specs/workspace-microphone-permission): only the desktop
+   * app, on a preload that relays the gate's prompts. */
+  get decidesClientPermissions(): boolean {
+    return native()?.onClientPermissionPrompt !== undefined;
   },
   /** Whether main opens the external links a workspace hands it (minds:open-external). */
   get opensExternalLinks(): boolean {

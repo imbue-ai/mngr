@@ -40,6 +40,7 @@ export function clientPermissionAsk(
     workspaceId: "agent-" + "c".repeat(8),
     permission: "microphone",
     workspaceName: "alpha",
+    isRememberable: true,
     ...overrides,
   };
 }

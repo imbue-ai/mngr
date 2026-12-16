@@ -46,8 +46,9 @@ function promptModel(log: EventLog): ClientPermissionPromptModel {
 function draw(
   model: ClientPermissionPromptModel,
   accent: string | null = null,
+  ownerNote: string | null = null,
 ): m.Vnode {
-  return renderRoot(ClientPermissionPrompt, { model, accent });
+  return renderRoot(ClientPermissionPrompt, { model, accent, ownerNote });
 }
 
 function button(root: unknown, id: string): AnyVnode {
@@ -84,6 +85,46 @@ describe("ClientPermissionPrompt", () => {
       "This workspace's pages want to listen to an audio input. The answer applies only on this computer.",
     );
     expect(text).toContain("Remember for this workspace on this computer");
+  });
+
+  it("says an answer is kept for the account where the account keeps it", () => {
+    const model = new ClientPermissionPromptModel({
+      redraw: () => undefined,
+      answer: () => undefined,
+      remember: () => Promise.resolve(),
+      keptIn: "account",
+    });
+    model.show(clientPermissionAsk({ workspaceName: "Research notes" }));
+    const text = allText(draw(model));
+    expect(text).toContain(
+      "This workspace's pages want to listen to an audio input. A remembered answer holds for your account, in every browser you use Imbue Studio in.",
+    );
+    expect(text).toContain("Remember for this workspace");
+    expect(text).not.toContain("on this computer");
+  });
+
+  it("says nothing of where an answer is kept when nothing here can keep it", () => {
+    const model = new ClientPermissionPromptModel({
+      redraw: () => undefined,
+      answer: () => undefined,
+      remember: () => Promise.resolve(),
+      keptIn: "account",
+    });
+    model.show(clientPermissionAsk({ isRememberable: false }));
+    const text = allText(draw(model));
+    expect(text).toContain("This workspace's pages want to listen to an audio input.");
+    expect(text).not.toContain("your account");
+    expect(text).not.toContain("Remember for this workspace");
+  });
+
+  it("says whose a shared workspace is under its name, and nothing of an owner for one of the user's own", () => {
+    const model = promptModel([]);
+    model.show(clientPermissionAsk({ workspaceName: "Beta", isRememberable: false }));
+    const note = "Owen (owen@acme.example) shared this workspace with you.";
+
+    const owner = byId(draw(model, null, note), "client-permission-prompt-owner");
+    expect(allText(owner?.children)).toBe(note);
+    expect(byId(draw(model), "client-permission-prompt-owner")).toBeUndefined();
   });
 
   it("paints the workspace's accent beside its name when it is known", () => {
@@ -126,6 +167,37 @@ describe("ClientPermissionPrompt", () => {
       deny: "Don't allow",
       allow: "Allow",
     });
+  });
+
+  it("offers no remembering when the ask allows none, only this session or this time", async () => {
+    const log: EventLog = [];
+    const model = promptModel(log);
+    model.show(
+      clientPermissionAsk({
+        workspaceName: "Ana's notes",
+        isRememberable: false,
+      }),
+    );
+    const root = draw(model);
+    expect(allText(root)).toContain(
+      'Allow "Ana\'s notes" to use your microphone?',
+    );
+    expect(allText(root)).not.toContain("Remember");
+    expect(byId(root, "client-permission-prompt-remember")).toBeUndefined();
+    expect(buttonLabels(root)).toEqual({
+      deny: "Don't allow this time",
+      allow: "Allow for this session",
+    });
+
+    (
+      attrsOf(button(root, "client-permission-prompt-allow"))
+        .onclick as () => void
+    )();
+    await settle();
+
+    expect(log).toEqual([
+      `answer ${JSON.stringify({ promptId: "prompt-1", decision: "granted", isRemembered: false })}`,
+    ]);
   });
 
   it.each([

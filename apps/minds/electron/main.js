@@ -74,6 +74,7 @@ const {
   sharedFramePolicyFor,
   sharedFrameVerdictOfLoadFailure,
   sharedRowKeysOfRows,
+  sharedWorkspacesOfRows,
 } = require('./account-partitions');
 // Pulled-out workspace windows (the pull-out-window spec): the pure decisions
 // live in ./popout-policy so they can be unit-tested under plain node.
@@ -385,6 +386,12 @@ let sharedDomains = new Set();
 // out into a window of its own (specs/shared-with-me, S12).
 const sharedRowKeysByAccount = new Map();
 let sharedRowKeys = new Set();
+// Each account's shared rows as the microphone gate reads them (account id ->
+// rows): the gate asks about a frame on the share domain of the shared
+// workspace its window shows, looked up among the rows of that window's
+// account. All of them together answer a check Electron attributes to no window.
+const sharedWorkspacesByAccount = new Map();
+let sharedWorkspaces = [];
 // The tier's accounts origin, where a shared workspace's frame signs in
 // through the redeem page and the broker: told by the backend's
 // mngr_forward_started event.
@@ -405,6 +412,10 @@ function recomputeSharedDomains() {
 
 function recomputeSharedRowKeys() {
   sharedRowKeys = unionOfSets(sharedRowKeysByAccount);
+}
+
+function recomputeSharedWorkspaces() {
+  sharedWorkspaces = [...sharedWorkspacesByAccount.values()].flat();
 }
 
 /** Whether a workspace id (either coordinate, or the `shared-` alias) names a row shared with an account here. */
@@ -1137,6 +1148,11 @@ function createBundle({ kind = 'main', popout = null, bounds = null, accountId =
     // read off each committed URL: a hub window is saved under it, and a new
     // window opens on the focused window's. Null until the first navigation.
     accountId: null,
+    // The account whose workspaces this window's page last listed, which no
+    // navigation moves: `accountId` follows a workspace to whichever account's
+    // list names it first, and another account here may own a workspace that
+    // is shared with this one. Null until the page relays a list.
+    listedAccountId: null,
     // The window's place in its history at its last committed navigation,
     // which tells a step back from a step forward.
     historyIndex: null,
@@ -1667,8 +1683,15 @@ const linkRouter = createLinkRouter({
     }
     return origins;
   },
+  // A pasted share link's row is mounted under its `shared-` alias and
+  // listed under its bare key, so it goes by both.
   workspaceAliases: (workspaceId) => [
-    ...new Set([workspaceId, toHostScopedWorkspaceId(workspaceId), toAgentScopedWorkspaceId(workspaceId)]),
+    ...new Set([
+      workspaceId,
+      toHostScopedWorkspaceId(workspaceId),
+      toAgentScopedWorkspaceId(workspaceId),
+      workspaceRowKeyOfRouteId(workspaceId),
+    ]),
   ],
   isSharedFlowUrl: (url) => isSharedWorkspaceUrl(url) || isAccountsOriginUrl(url),
   isSharedWorkspaceUrl,
@@ -1746,6 +1769,11 @@ const clientPermissionGate = createClientPermissionGate({
   mountOf: (wc) => linkRouter.mountOf(wc),
   mountShowing: (workspaceId) => linkRouter.mountShowing(workspaceId),
   fetchDecision: fetchClientPermissionDecision,
+  sharedWorkspaces: (wc) => {
+    if (!wc) return sharedWorkspaces;
+    const bundle = bundleOfWebContentsId(wc.id);
+    return (bundle !== null && sharedWorkspacesByAccount.get(bundle.listedAccountId)) || [];
+  },
   sendPrompt: (wc, prompt) => {
     if (!wc || wc.isDestroyed()) return false;
     try {
@@ -2306,10 +2334,13 @@ function handleShellEvent(evt, senderBundle) {
     recomputeSharedDomains();
     sharedRowKeysByAccount.set(accountId, sharedRowKeysOfRows(evt.workspaces));
     recomputeSharedRowKeys();
+    sharedWorkspacesByAccount.set(accountId, sharedWorkspacesOfRows(evt.workspaces));
+    recomputeSharedWorkspaces();
     // The frame is the projection for the sender's own account, so it names
     // the account outright where the committed URL could not (a workspace
     // window restored before any list had arrived).
     senderBundle.accountId = accountId;
+    senderBundle.listedAccountId = accountId;
     updateWorkspaceAliasMaps(evt.workspaces);
     if (Array.isArray(evt.destroying_agent_ids)) {
       for (const aid of evt.destroying_agent_ids) {

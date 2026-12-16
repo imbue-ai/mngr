@@ -1,6 +1,7 @@
 // The connector, for one account.
 
 import type { ConnectorBackupRepositories } from "./backupRepositories";
+import type { ConnectorClientPermissions } from "./clientPermissions";
 import type { ConnectorReferrals } from "./referrals";
 import type { ConnectorMachines } from "./machines";
 import type { ConnectorNotificationPreferences } from "./notificationPreferences";
@@ -16,6 +17,10 @@ import type { ConnectorWorkspaceKeys } from "./workspaceKeys";
 
 export interface ConnectorClient {
   readonly backupRepositories: ConnectorBackupRepositories;
+  /** What the account decided each workspace's pages may use of the user's
+   * computer; null where the account keeps no such decisions (capability
+   * `keepsClientPermissionsInAccount`). */
+  readonly clientPermissions: ConnectorClientPermissions | null;
   readonly referrals: ConnectorReferrals;
   readonly machines: ConnectorMachines;
   readonly notificationPreferences: ConnectorNotificationPreferences;

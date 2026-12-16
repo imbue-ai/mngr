@@ -61,6 +61,7 @@ import type {
   WorkspaceWindowDragRequest,
 } from "../../electron-bridge";
 import { firstRunChrome } from "../../models/firstRunChrome";
+import { microphoneDecisionId } from "../../models/workspaceMicrophone";
 import { welcomeChatArrival } from "../../models/welcomeChatArrival";
 import type { WorkspaceReporting } from "../../models/welcomeChatArrival";
 
@@ -73,9 +74,15 @@ export interface PermissionResolutionEntry {
 // A feature missing here is refused to every page inside the workspace,
 // however far down it is framed, before the OS is ever asked. `microphone`
 // lets a workspace app listen to an audio input (the built-in mic, a headset
-// on the audio port, a USB interface); the OS still asks the user first.
-export const WORKSPACE_FRAME_ALLOW =
-  "clipboard-read *; clipboard-write *; fullscreen *; microphone *";
+// on the audio port, a USB interface); the OS still asks the user first. It is
+// held back from a frame whose workspace the user has not let have it where
+// nothing else would ask (models/workspaceMicrophone.ts). The list is read
+// when the frame navigates, so it is set before each navigation.
+export function workspaceFrameAllow(isMicrophoneGiven: boolean): string {
+  const features = ["clipboard-read *", "clipboard-write *", "fullscreen *"];
+  if (isMicrophoneGiven) features.push("microphone *");
+  return features.join("; ");
+}
 
 export interface WorkspaceFrameAttrs {
   shell: ShellState;
@@ -169,6 +176,10 @@ export interface EmbedHandlerDeps {
   /** The mounted workspace's color as `#rrggbb`, for the snapshot a page
    * that announced readiness is sent; null when the chrome knows none. */
   currentWorkspaceColor: () => string | null;
+  /** The microphone of the page the frame holds: whether it was held back
+   * from the frame, and the ask a page of the workspace makes for it
+   * (minds:request-microphone). */
+  microphone: { isHeldBack: () => boolean; request: () => void };
 }
 
 /** The chrome anchor a message names, or null when the contract's list does not have it. */
@@ -322,11 +333,17 @@ export function buildEmbedHandlers(
       // a chrome with a computer behind it can listen on.
       declinesProviderRelay: !capabilities.hasComputer,
       locatesChromeAnchors: true,
+      grantsMicrophoneOnRequest: deps.microphone.isHeldBack(),
     });
     // The page may have loaded while the color was changing; a snapshot
     // catches it up (contract v23).
     const colorHex = deps.currentWorkspaceColor();
     if (colorHex !== null) sendAck(contract.WORKSPACE_COLOR, { hex: colorHex });
+  };
+  handlers[contract.REQUEST_MICROPHONE] = () => {
+    // A frame given the microphone has nothing to ask for: its page's own
+    // request goes to the browser, or to the desktop's gate.
+    if (deps.microphone.isHeldBack()) deps.microphone.request();
   };
   handlers[contract.CHAT_ON_SCREEN] = (message) =>
     onChatOnScreen(String(message.chatId));
@@ -682,6 +699,8 @@ export function WorkspaceFrame(): m.Component<WorkspaceFrameAttrs> {
 
   let armedSoloWindowId: string | null = null;
   let armedIsSoloReopened = false;
+  // Whether the page the frame was last sent to was given the microphone.
+  let isArmedMicrophoneGiven = true;
 
   // The workspace connection's own page the frame holds, if any, and the
   // redraw that brings in its explanation once its spinner-only seconds end.
@@ -755,6 +774,41 @@ export function WorkspaceFrame(): m.Component<WorkspaceFrameAttrs> {
     m.redraw();
   };
 
+  /** Whether the workspace's frame is given the microphone. One whose row has
+   * not arrived has no decision to read, so only a gate gives it. */
+  function isMicrophoneGivenTo(shell: ShellState, workspaceAnyId: string): boolean {
+    const context = { hasClientPermissionGate: electronBridge.decidesClientPermissions };
+    if (context.hasClientPermissionGate) return true;
+    const entry = shell.stores.workspaces.entryByAnyId(workspaceAnyId);
+    return entry !== null && shell.workspaceMicrophone.isGiven(microphoneDecisionId(entry), context);
+  }
+
+  /** Whether the page must load again for the workspace's microphone, which
+   * only a navigation changes, to be as decided since it loaded: at once when
+   * the decision takes it back, and when it gives it only while the page is
+   * still loading (the account's answers arriving after its frame was sent),
+   * as a page in use is not reloaded unasked. */
+  function isMicrophoneOutOfDate(shell: ShellState, workspaceAnyId: string): boolean {
+    if (shell.stores.workspaces.entryByAnyId(workspaceAnyId) === null) return false;
+    const isGiven = isMicrophoneGivenTo(shell, workspaceAnyId);
+    if (isGiven === isArmedMicrophoneGiven) return false;
+    return !isGiven || !isMountedPageReady;
+  }
+
+  /** Take down a question a page of the workspace asked for its microphone:
+   * the frame no longer holds that page. */
+  function withdrawMicrophoneQuestion(shell: ShellState, workspaceAnyId: string): void {
+    const left = shell.stores.workspaces.entryByAnyId(workspaceAnyId);
+    if (left !== null) shell.workspaceMicrophone.withdraw(microphoneDecisionId(left));
+  }
+
+  /** Send the frame to `url` with the features its workspace is given. */
+  function navigateFrame(frame: HTMLIFrameElement, shell: ShellState, workspaceAnyId: string, url: string): void {
+    isArmedMicrophoneGiven = isMicrophoneGivenTo(shell, workspaceAnyId);
+    frame.setAttribute("allow", workspaceFrameAllow(isArmedMicrophoneGiven));
+    frame.src = url;
+  }
+
   function armFrame(
     shell: ShellState,
     workspaceAnyId: string,
@@ -768,6 +822,7 @@ export function WorkspaceFrame(): m.Component<WorkspaceFrameAttrs> {
     if (armedWorkspaceAnyId !== null && armedWorkspaceAnyId !== workspaceAnyId) {
       shell.stores.workspaces.forgetSharedLoadUrl(armedWorkspaceAnyId);
       firstRunChrome.release(shell.stores.workspaces.toAgentScopedId(armedWorkspaceAnyId));
+      withdrawMicrophoneQuestion(shell, armedWorkspaceAnyId);
     }
     armedWorkspaceAnyId = workspaceAnyId;
     armedSoloWindowId = soloWindowId;
@@ -785,7 +840,7 @@ export function WorkspaceFrame(): m.Component<WorkspaceFrameAttrs> {
       openedWorkspace?.pageLeft();
       immersive?.frameNavigated();
       shell.highlightedChromeAnchor = null;
-      frameElement.src = expected;
+      navigateFrame(frameElement, shell, workspaceAnyId, expected);
     }
     linkHandling.frameArmed(
       shell.stores.workspaces.toAgentScopedId(workspaceAnyId),
@@ -809,10 +864,11 @@ export function WorkspaceFrame(): m.Component<WorkspaceFrameAttrs> {
     openedWorkspace?.pageLeft();
     immersive?.frameNavigated();
     shell.highlightedChromeAnchor = null;
-    frameElement.src = shell.stores.workspaces.workspaceFrameUrl(
+    navigateFrame(
+      frameElement,
+      shell,
       armedWorkspaceAnyId,
-      armedSoloWindowId,
-      armedIsSoloReopened,
+      shell.stores.workspaces.workspaceFrameUrl(armedWorkspaceAnyId, armedSoloWindowId, armedIsSoloReopened),
     );
     linkHandling.frameArmed(
       shell.stores.workspaces.toAgentScopedId(armedWorkspaceAnyId),
@@ -914,6 +970,9 @@ export function WorkspaceFrame(): m.Component<WorkspaceFrameAttrs> {
         endpoint?.send(embedContract.IMMERSIVE_CHANGED, { ...change });
       });
       document.addEventListener("fullscreenchange", onFullscreenChange);
+      // Read at boot already, unless that read went unanswered or the window
+      // had no account then.
+      shell.workspaceMicrophone.prepare();
       armFrame(shell, workspaceAnyId, soloWindowId, isSoloReopened);
       isReloadOwedToDirectNotice = isAddressUnanswered(shell, workspaceAnyId);
       // The armed id, not the attr, is what the shell asks about: this frame is
@@ -1057,6 +1116,19 @@ export function WorkspaceFrame(): m.Component<WorkspaceFrameAttrs> {
             : { request: (on) => immersive?.request(on) },
         currentWorkspaceColor: () =>
           workspaceColor.pageReady(mountedWorkspaceColorHex()),
+        microphone: {
+          isHeldBack: () => !isArmedMicrophoneGiven,
+          request: () => {
+            const asking = shell.stores.workspaces.entryByAnyId(mountedAnyId());
+            if (asking === null) return;
+            void shell.workspaceMicrophone.ask({ id: microphoneDecisionId(asking), name: asking.name }, () => {
+              // Loaded again with the microphone, unless the frame has moved
+              // on or was sent with it since.
+              const isStillAsking = shell.stores.workspaces.entryByAnyId(mountedAnyId())?.id === asking.id;
+              if (isStillAsking && !isArmedMicrophoneGiven) reloadFrame(shell);
+            });
+          },
+        },
         highlightChrome: (anchor) => {
           shell.highlightedChromeAnchor = anchor;
           m.redraw();
@@ -1199,7 +1271,9 @@ export function WorkspaceFrame(): m.Component<WorkspaceFrameAttrs> {
       const isUnanswered = isAddressUnanswered(shell, workspaceAnyId);
       // Not a frame the arming just sent somewhere new, which is loading already.
       const isHoldingTheSameAddress = addressBefore != null && addressBefore === frameElement?.getAttribute("src");
-      if (isReloadOwedToDirectNotice && !isUnanswered && isHoldingTheSameAddress) reloadFrame(shell);
+      const isReloadOwed =
+        (isReloadOwedToDirectNotice && !isUnanswered) || isMicrophoneOutOfDate(shell, workspaceAnyId);
+      if (isHoldingTheSameAddress && isReloadOwed) reloadFrame(shell);
       isReloadOwedToDirectNotice = isUnanswered;
     },
     onremove(vnode) {
@@ -1268,7 +1342,10 @@ export function WorkspaceFrame(): m.Component<WorkspaceFrameAttrs> {
       clearDirectNotice();
       // Home unmounts the frame; a frame mounted again on the share without
       // a fresh open must load the share itself, never the spent redeem.
-      if (armedWorkspaceAnyId !== null) vnode.attrs.shell.stores.workspaces.forgetSharedLoadUrl(armedWorkspaceAnyId);
+      if (armedWorkspaceAnyId !== null) {
+        vnode.attrs.shell.stores.workspaces.forgetSharedLoadUrl(armedWorkspaceAnyId);
+        withdrawMicrophoneQuestion(vnode.attrs.shell, armedWorkspaceAnyId);
+      }
       frameElement = null;
     },
     view(vnode) {
@@ -1292,7 +1369,7 @@ export function WorkspaceFrame(): m.Component<WorkspaceFrameAttrs> {
           // shell's page frames add it too).
           sandbox:
             "allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals allow-pointer-lock",
-          allow: WORKSPACE_FRAME_ALLOW,
+          // `allow` is set before each navigation (navigateFrame).
           class: "workspace-surface border-0 bg-surface-primary",
           style: "box-shadow: 0 1px 0 rgba(255,255,255,0.05) inset;",
         }),

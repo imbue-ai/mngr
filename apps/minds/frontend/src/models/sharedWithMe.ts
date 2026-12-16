@@ -69,6 +69,21 @@ export function ownerLabel(share: UiSharedWorkspace): string {
   return share.owner.display_name || share.owner.email || "someone";
 }
 
+/** What a question about a workspace someone else shared says of whose it is, since the owner chooses the name the
+ * question shows: the owner by display name and verified email, or, for a link the user pasted, that it names nobody. */
+export function sharedWorkspaceOwnerNote(share: UiSharedWorkspace): string {
+  if (share.is_manual) return "This workspace is someone else's: it came from a link you pasted, which names nobody.";
+  const name = share.owner.display_name || "";
+  const email = share.owner.email || "";
+  const owner = name !== "" && email !== "" && name !== email ? `${name} (${email})` : name || email || "Someone else";
+  return `${owner} shared this workspace with you.`;
+}
+
+/** That note for the workspace a question is about: null for one of the account's own, and for one no row names. */
+export function askedWorkspaceOwnerNote(entry: UiWorkspaceEntry | null): string | null {
+  return entry !== null && isSharedEntry(entry) ? sharedWorkspaceOwnerNote(entry.share) : null;
+}
+
 /** The status a tile shows for the share. */
 export function statusLabel(share: UiSharedWorkspace): string {
   if (share.is_manual) return "Pasted link";

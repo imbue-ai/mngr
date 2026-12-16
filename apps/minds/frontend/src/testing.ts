@@ -1727,6 +1727,7 @@ export function withoutComputer(platform: PlatformAdapter, capabilities: Partial
       hasOperationLogs: false,
       hasBackupDestinationChoice: false,
       hasPublishing: false,
+      keepsClientPermissionsInAccount: false,
       hasTemplateChoice: false,
       hasCreateChannelChoice: false,
       hasKeyRememberChoice: false,

@@ -169,6 +169,9 @@ export interface PermissionsModelOptions {
   present?: PermissionsPresenter;
   /** Asks the user to go ahead; `window.confirm` unless a test answers. */
   confirm?: (message: string) => boolean;
+  /** The window's account, whose documents keep the workspace's client
+   * permissions where the platform keeps them in the account. */
+  accountId?: () => string;
 }
 
 export function folderSyncMirrorWarning(

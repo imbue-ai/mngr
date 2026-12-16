@@ -59,6 +59,11 @@ import {
   ClientPermissionPromptModel,
   clientPermissionPrompt,
 } from "../../models/clientPermissions";
+import {
+  WorkspaceMicrophone,
+  accountMicrophoneStore,
+  describeMicrophoneRefusal,
+} from "../../models/workspaceMicrophone";
 import type { UiWorkspaceEntry } from "../../platform/feed/messages";
 import type { UiWorkspaceApp } from "../../generated/ui";
 import type { WorkspaceMessage } from "../../models/workspaceMessage";
@@ -211,6 +216,10 @@ export class ShellState {
   private readonly webLogin: WebLoginModel;
   private readonly errorDialogs: ErrorDialogQueue;
   private readonly clientPermissionPrompt: ClientPermissionPromptModel;
+  /** Each workspace's microphone where no gate outside the page decides it,
+   * with the prompt that asks for it, kept in this window's account where it
+   * keeps answers. */
+  readonly workspaceMicrophone: WorkspaceMicrophone;
   feed: StateFeed | null = null;
   /** The notification arrival controller (toasts, badge relay, OS hint),
    * installed by index.ts like the feed; null only before boot wiring. */
@@ -376,6 +385,25 @@ export class ShellState {
     this.autoUpdatePrompt = autoUpdatePrompt;
     this.errorDialogs = errorDialogQueue;
     this.clientPermissionPrompt = clientPermissionPromptModel;
+    this.workspaceMicrophone = new WorkspaceMicrophone({
+      store: () => {
+        const permissions = this.platform.connector(this.accountId)?.clientPermissions ?? null;
+        return permissions === null ? null : accountMicrophoneStore(permissions);
+      },
+      showRefusal: (workspace) => {
+        const entry = this.stores.workspaces.entryByAnyId(workspace.id);
+        const notifications = this.notificationsUi;
+        if (entry === null || notifications === null) return;
+        const toast = describeMicrophoneRefusal(entry);
+        // A page may ask in a loop: while the toast is up, no second one is
+        // stacked on it. Once it has gone a later ask is told again, since the
+        // page's own notice has the user press the mic to be asked again.
+        const isUp = notifications.transientToasts.some(
+          (shown) => shown.title === toast.title && shown.link?.workspaceId === toast.link?.workspaceId,
+        );
+        if (!isUp) notifications.showTransientToast(toast.title, toast.body, toast.link);
+      },
+    });
   }
 
   /** Whether this window's workspace frame is showing the workspace named. */

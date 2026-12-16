@@ -14,6 +14,7 @@ import type { Machine } from "../connector/machines";
 import { createConnectorSharedMethods } from "../connector/shared";
 import { createSharedWithMe } from "../connector/sharedWithMe";
 import type { SharedWithMe } from "../connector/sharedWithMe";
+import { createConnectorClientPermissions } from "../connector/clientPermissions";
 import { createShares } from "../connector/shares";
 import type { LifecycleClient } from "../lifecycle/client";
 import type { Schedule } from "../lifecycle/operation";
@@ -89,6 +90,7 @@ const WEB_CAPABILITIES: Capabilities = {
   hasOperationLogs: false,
   hasBackupDestinationChoice: false,
   hasPublishing: false,
+  keepsClientPermissionsInAccount: true,
   hasTemplateChoice: false,
   hasCreateChannelChoice: true,
   hasKeyRememberChoice: true,
@@ -431,12 +433,14 @@ export function createWebAdapter(
     });
     // A browser runs no workspace, so every removal is the connector's.
     const shares = createShares(connectorFetcher, { now });
+    const clientPermissions = createConnectorClientPermissions(connectorFetcher, now);
     connectorClient = {
       accountId,
       email: signedIn.email,
       sharedWithMe,
       client: {
         ...createConnectorSharedMethods(connectorFetcher),
+        clientPermissions,
         sharedWithMe,
         shares: {
           list: () => shares.list(identity),

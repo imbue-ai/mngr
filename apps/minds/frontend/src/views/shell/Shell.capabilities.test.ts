@@ -29,6 +29,9 @@ import {
   required,
   secondAccountEntry,
   settle,
+  settleAndRedraw,
+  sharedWorkspaceEntry,
+  SHARED_WORKSPACE_DOMAIN,
   signInSessionOf,
   withAttr,
   withCapabilities,
@@ -36,6 +39,13 @@ import {
   withoutComputer,
   workspacesMessage,
 } from "../../testing";
+import { NotificationsUiController } from "../../models/notificationsUi";
+import { createConnectorClientPermissions } from "../../platform/connector/clientPermissions";
+import type { ConnectorClientPermissions } from "../../platform/connector/clientPermissions";
+import {
+  FakeClientPermissionsConnector,
+  keepingClientPermissionsIn,
+} from "../../platform/connector/clientPermissions.testing";
 import { AccountSwitcherMenu } from "./AccountSwitcher";
 import type { ShellAttrs } from "./Shell";
 import { Shell } from "./Shell";
@@ -62,17 +72,19 @@ const WORKSPACE_PATH = `/workspace/${WORKSPACE.id}`;
 let requests: string[] = [];
 
 /** A window on Alice's account showing her workspace, on an adapter with no computer and the capabilities given back.
- * `isListRead` false leaves its workspaces list as it stands before anything has answered. */
+ * `isListRead` false leaves its workspaces list as it stands before anything has answered; `adapt` makes the adapter
+ * the window runs on from that one. */
 function shellWithoutComputer(
   capabilities: Partial<Capabilities> = {},
   isListRead = true,
+  adapt: (platform: PlatformAdapter) => PlatformAdapter = (platform) => platform,
 ): ShellState {
   const backend = recordingFetch(() => Promise.resolve(jsonResponse({})));
   requests = backend.requests;
-  const platform = withoutComputer(
+  const platform = adapt(withoutComputer(
     platformOverFetch(backend.fetchImpl),
     capabilities,
-  );
+  ));
   running.platform = platform;
   const shell = new ShellState(
     createEmptyStores(),
@@ -503,6 +515,7 @@ describe("what a workspace's own page may ask the chrome for", () => {
       popout: null,
       immersive: null,
       currentWorkspaceColor: () => null,
+      microphone: { isHeldBack: () => false, request: () => undefined },
     });
     return { handlers, navigations, helps, popups, acks };
   }
@@ -559,5 +572,288 @@ describe("what a workspace's own page may ask the chrome for", () => {
       showsCoachMarks: true,
       declinesProviderRelay: true,
     });
+  });
+});
+
+describe("a workspace's microphone, with no computer", () => {
+  const SHARED = sharedWorkspaceEntry({ share_key: "agent-" + "1".repeat(32), status: "accepted" });
+  const SHARED_DECISION_ID = `shared-${SHARED.share?.share_key ?? ""}`;
+  const SECOND = { ...WORKSPACE, id: "agent-cc33", host_id: "host-dd44", name: "second" };
+  const GRANTED = { settings_format: 1, client_permissions: { microphone: "granted" } };
+
+  /** A window on Alice's account showing her two workspaces and one shared
+   * with her, her account keeping her answers at the connector given back. */
+  function webShell(): {
+    shell: ShellState;
+    account: FakeClientPermissionsConnector;
+    permissions: ConnectorClientPermissions;
+  } {
+    const account = new FakeClientPermissionsConnector();
+    const permissions = createConnectorClientPermissions(account.fetcher);
+    const shell = shellWithoutComputer({ keepsClientPermissionsInAccount: true }, true, (platform) =>
+      keepingClientPermissionsIn(platform, permissions),
+    );
+    shell.stores.workspaces.applyWorkspacesMessage(workspacesMessage({ workspaces: [WORKSPACE, SECOND, SHARED] }));
+    shell.notificationsUi = new NotificationsUiController({ isFeedOverlayOpen: () => false, redraw: () => undefined });
+    return { shell, account, permissions };
+  }
+
+  function mountFrameOn(shell: ShellState, workspaceAnyId: string): HTMLElement {
+    return mountInBody(() =>
+      m(WorkspaceFrame, { shell, workspaceAnyId, soloWindowId: null, isSoloReopened: false }),
+    );
+  }
+
+  function frameIn(root: HTMLElement): HTMLIFrameElement {
+    const frame = root.querySelector<HTMLIFrameElement>("#content-frame");
+    if (frame === null) throw new Error("no workspace frame was drawn");
+    return frame;
+  }
+
+  /** What the chrome posts to the frame's page, as the page receives it. */
+  function toldFrame(frame: HTMLIFrameElement): unknown[] {
+    const frameWindow = frame.contentWindow;
+    if (frameWindow === null) throw new Error("the frame has no window");
+    const told: unknown[] = [];
+    frameWindow.addEventListener("message", (event) => told.push(event.data));
+    return told;
+  }
+
+  /** Post `data` to the chrome as the page of `workspaceId` in the frame: a
+   * workspace's own page is served on its id's origin, a shared one's on the
+   * share's shell origin. */
+  function fromFrame(frame: HTMLIFrameElement, workspaceId: string, data: Record<string, unknown>): void {
+    const origin =
+      workspaceId === SHARED.id ? `https://shell-1.${SHARED_WORKSPACE_DOMAIN}` : `http://${workspaceId}.localhost:8421`;
+    window.dispatchEvent(new MessageEvent("message", { data, origin, source: frame.contentWindow }));
+  }
+
+  it("frames each workspace without the microphone until the account allows it", async () => {
+    const { shell, account } = webShell();
+    account.store(SECOND.id, GRANTED);
+    shell.workspaceMicrophone.prepare();
+    await settle();
+
+    const roots = [WORKSPACE.id, SECOND.id, SHARED.id].map((workspaceId) => mountFrameOn(shell, workspaceId));
+    await settle();
+
+    expect(roots.map((root) => frameIn(root).getAttribute("allow")?.includes("microphone"))).toEqual([
+      false,
+      true,
+      false,
+    ]);
+    for (const root of roots) m.mount(root, null);
+  });
+
+  it("tells the page it may ask, asks in Studio's prompt, and on a remembered Allow keeps it in the account and loads the page again with the microphone", async () => {
+    const { shell, account } = webShell();
+    const root = mountFrameOn(shell, WORKSPACE.id);
+    await settle();
+    const frame = frameIn(root);
+    const told = toldFrame(frame);
+
+    fromFrame(frame, WORKSPACE.id, { type: embedContract.WORKSPACE_READY });
+    await settle();
+    // The workspace's color may follow the capabilities, so they are looked for by type.
+    expect(told.find((data) => (data as { type?: unknown }).type === embedContract.EMBEDDER_CAPABILITIES)).toMatchObject({
+      grantsMicrophoneOnRequest: true,
+    });
+
+    const loads = vi.spyOn(HTMLIFrameElement.prototype, "src", "set");
+    fromFrame(frame, WORKSPACE.id, { type: embedContract.REQUEST_MICROPHONE });
+    await settle();
+    expect(shell.workspaceMicrophone.prompt.current).toMatchObject({
+      workspaceId: WORKSPACE.id,
+      workspaceName: "alpha",
+      isRememberable: true,
+    });
+    expect(shell.workspaceMicrophone.prompt.isRemembered).toBe(true);
+    expect(loads).not.toHaveBeenCalled();
+
+    await shell.workspaceMicrophone.prompt.choose("granted");
+    await settleAndRedraw();
+
+    expect(account.documents.get(WORKSPACE.id)?.metadata).toEqual(GRANTED);
+    expect(loads.mock.calls).toEqual([[shell.stores.workspaces.workspaceFrameUrl(WORKSPACE.id)]]);
+    expect(frame.getAttribute("allow")).toContain("microphone *");
+    m.mount(root, null);
+  });
+
+  it("turns the next request down with a toast, and no prompt, once the account says Don't allow", async () => {
+    const { shell, account } = webShell();
+    const root = mountFrameOn(shell, WORKSPACE.id);
+    await settle();
+    const frame = frameIn(root);
+    const loads = vi.spyOn(HTMLIFrameElement.prototype, "src", "set");
+
+    fromFrame(frame, WORKSPACE.id, { type: embedContract.REQUEST_MICROPHONE });
+    await settle();
+    await shell.workspaceMicrophone.prompt.choose("denied");
+    fromFrame(frame, WORKSPACE.id, { type: embedContract.REQUEST_MICROPHONE });
+    await settleAndRedraw();
+
+    expect(account.documents.get(WORKSPACE.id)?.metadata).toEqual({
+      settings_format: 1,
+      client_permissions: { microphone: "denied" },
+    });
+    expect(shell.workspaceMicrophone.prompt.isOpen).toBe(false);
+    expect(shell.notificationsUi?.transientToasts.map((toast) => [toast.title, toast.link?.workspaceId])).toEqual([
+      ['Microphone blocked for "alpha"', WORKSPACE.id],
+    ]);
+    expect(loads).not.toHaveBeenCalled();
+    expect(frame.getAttribute("allow")).not.toContain("microphone");
+    m.mount(root, null);
+  });
+
+  it("stacks no second toast while one is up, however often the page asks, and tells again once it has gone", async () => {
+    const { shell, account } = webShell();
+    account.store(WORKSPACE.id, { settings_format: 1, client_permissions: { microphone: "denied" } });
+    shell.workspaceMicrophone.prepare();
+    await settle();
+    const root = mountFrameOn(shell, WORKSPACE.id);
+    await settle();
+    const frame = frameIn(root);
+    const toastIds = (): string[] => (shell.notificationsUi?.transientToasts ?? []).map((toast) => toast.id);
+
+    fromFrame(frame, WORKSPACE.id, { type: embedContract.REQUEST_MICROPHONE });
+    await settle();
+    fromFrame(frame, WORKSPACE.id, { type: embedContract.REQUEST_MICROPHONE });
+    await settle();
+    const shown = toastIds();
+    expect(shown).toHaveLength(1);
+
+    shell.notificationsUi?.dismissToast(shown[0] ?? "");
+    fromFrame(frame, WORKSPACE.id, { type: embedContract.REQUEST_MICROPHONE });
+    await settle();
+    expect(toastIds()).toHaveLength(1);
+    expect(toastIds()).not.toEqual(shown);
+    m.mount(root, null);
+  });
+
+  it("gives another workspace nothing when one is allowed, and asks for it on its own", async () => {
+    const { shell } = webShell();
+    let shown = WORKSPACE.id;
+    const root = mountInBody(() =>
+      m(WorkspaceFrame, { shell, workspaceAnyId: shown, soloWindowId: null, isSoloReopened: false }),
+    );
+    await settle();
+    fromFrame(frameIn(root), shown, { type: embedContract.REQUEST_MICROPHONE });
+    await settle();
+    await shell.workspaceMicrophone.prompt.choose("granted");
+
+    shown = SECOND.id;
+    await settleAndRedraw();
+    expect(frameIn(root).getAttribute("allow")).not.toContain("microphone");
+
+    fromFrame(frameIn(root), shown, { type: embedContract.REQUEST_MICROPHONE });
+    await settle();
+    expect(shell.workspaceMicrophone.prompt.current).toMatchObject({ workspaceId: SECOND.id, workspaceName: "second" });
+    shell.workspaceMicrophone.prompt.dismiss();
+    m.mount(root, null);
+  });
+
+  it("takes the question down when the workspace's frame goes from the page", async () => {
+    const { shell } = webShell();
+    const root = mountFrameOn(shell, WORKSPACE.id);
+    await settle();
+    fromFrame(frameIn(root), WORKSPACE.id, { type: embedContract.REQUEST_MICROPHONE });
+    await settle();
+    expect(shell.workspaceMicrophone.prompt.isOpen).toBe(true);
+
+    m.mount(root, null);
+
+    expect(shell.workspaceMicrophone.prompt.isOpen).toBe(false);
+  });
+
+  it("keeps a shared workspace's answer apart from its owner's workspace id, under its share's alias", async () => {
+    const { shell, account } = webShell();
+    const root = mountFrameOn(shell, SHARED.id);
+    await settle();
+    const frame = frameIn(root);
+
+    fromFrame(frame, SHARED.id, { type: embedContract.REQUEST_MICROPHONE });
+    await settle();
+    expect(shell.workspaceMicrophone.prompt.current).toMatchObject({
+      workspaceId: SHARED_DECISION_ID,
+      workspaceName: "Beta",
+      isRememberable: true,
+    });
+    await shell.workspaceMicrophone.prompt.choose("granted");
+    await settleAndRedraw();
+
+    expect([...account.documents.keys()]).toEqual([SHARED_DECISION_ID]);
+    expect(frame.getAttribute("allow")).toContain("microphone *");
+    m.mount(root, null);
+  });
+
+  it("loads the page again without the microphone when the account takes it back", async () => {
+    const { shell, account, permissions } = webShell();
+    account.store(WORKSPACE.id, GRANTED);
+    shell.workspaceMicrophone.prepare();
+    await settle();
+    const root = mountFrameOn(shell, WORKSPACE.id);
+    await settle();
+    const frame = frameIn(root);
+    fromFrame(frame, WORKSPACE.id, { type: embedContract.WORKSPACE_READY });
+    await settle();
+    expect(frame.getAttribute("allow")).toContain("microphone *");
+    const loads = vi.spyOn(HTMLIFrameElement.prototype, "src", "set");
+
+    await permissions.write(WORKSPACE.id, "microphone", "denied");
+    m.redraw.sync();
+
+    expect(loads.mock.calls).toEqual([[shell.stores.workspaces.workspaceFrameUrl(WORKSPACE.id)]]);
+    expect(frame.getAttribute("allow")).not.toContain("microphone");
+    m.mount(root, null);
+  });
+
+  it("loads the page again with the microphone when the account's Allow arrives while it is still loading", async () => {
+    const { shell, account } = webShell();
+    account.store(WORKSPACE.id, GRANTED);
+    const root = mountFrameOn(shell, WORKSPACE.id);
+    const frame = frameIn(root);
+    expect(frame.getAttribute("allow")).not.toContain("microphone");
+    const loads = vi.spyOn(HTMLIFrameElement.prototype, "src", "set");
+
+    await settleAndRedraw();
+
+    expect(loads.mock.calls).toEqual([[shell.stores.workspaces.workspaceFrameUrl(WORKSPACE.id)]]);
+    expect(frame.getAttribute("allow")).toContain("microphone *");
+    m.mount(root, null);
+  });
+
+  it("leaves a page in use alone when the account's Allow arrives after it loaded", async () => {
+    const { shell, account, permissions } = webShell();
+    const root = mountFrameOn(shell, WORKSPACE.id);
+    await settle();
+    const frame = frameIn(root);
+    fromFrame(frame, WORKSPACE.id, { type: embedContract.WORKSPACE_READY });
+    await settle();
+    const loads = vi.spyOn(HTMLIFrameElement.prototype, "src", "set");
+
+    account.store(WORKSPACE.id, GRANTED);
+    await permissions.read();
+    m.redraw.sync();
+
+    expect(loads).not.toHaveBeenCalled();
+    m.mount(root, null);
+  });
+
+  it("takes the question down when the frame moves to another workspace before the user answers", async () => {
+    const { shell } = webShell();
+    let shown = SHARED.id;
+    const root = mountInBody(() =>
+      m(WorkspaceFrame, { shell, workspaceAnyId: shown, soloWindowId: null, isSoloReopened: false }),
+    );
+    await settle();
+    fromFrame(frameIn(root), shown, { type: embedContract.REQUEST_MICROPHONE });
+    await settle();
+    expect(shell.workspaceMicrophone.prompt.isOpen).toBe(true);
+
+    shown = WORKSPACE.id;
+    m.redraw.sync();
+
+    expect(shell.workspaceMicrophone.prompt.isOpen).toBe(false);
+    m.mount(root, null);
   });
 });

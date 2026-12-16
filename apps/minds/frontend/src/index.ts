@@ -93,6 +93,9 @@ function main(root: HTMLElement, openAccountId: string | null): void {
     gestures,
   });
   shell.notificationsUi = notificationsUi;
+  // Before a workspace is framed, so its frame is given the microphone the
+  // account allowed it from its first load.
+  shell.workspaceMicrophone.prepare();
   // The bootstrap snapshot is old news: seed the seen set silently (no
   // flashes for it) and tell the dock badge the starting count.
   notificationsUi.seedFromSnapshot(bootContext.stores.notifications);

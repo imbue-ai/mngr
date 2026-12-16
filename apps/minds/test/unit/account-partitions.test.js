@@ -22,6 +22,7 @@ const {
   sharedFramePolicyFor,
   sharedFrameVerdictOfLoadFailure,
   sharedRowKeysOfRows,
+  sharedWorkspacesOfRows,
   sharedFrameVerdictOfResponse,
   verdictForFrameStatus,
   workspaceRowKeyOfRouteId,
@@ -87,6 +88,23 @@ test('the shared rows of a frame are keyed by their ids, owned rows and off-shap
   ];
   assert.deepEqual([...sharedRowKeysOfRows(rows)], ['agent-' + 'b'.repeat(32), 'c'.repeat(40)]);
   assert.deepEqual([...sharedRowKeysOfRows(undefined)], []);
+});
+
+test('the shared workspaces of a frame name each shared row, its share domain lowercased, and its name', () => {
+  const rows = [
+    { id: 'agent-' + 'a'.repeat(32), name: 'Mine', is_owned: true, share: { workspace_domain: 'own.shares.example' } },
+    { id: 'agent-' + 'b'.repeat(32), name: "Ana's notes", is_owned: false, share: { workspace_domain: 'K3J9.a1b2.us1.shares.example' } },
+    { id: 'c'.repeat(40), name: '', is_owned: false, share: { workspace_domain: 'pasted.shares.example' } },
+    { id: 'agent-' + 'd'.repeat(32), name: 'No share', is_owned: false },
+    { id: 'agent-' + 'e'.repeat(32), name: 'No domain', is_owned: false, share: { workspace_domain: '' } },
+    { id: '', name: 'No id', is_owned: false, share: { workspace_domain: 'no-id.shares.example' } },
+    null,
+  ];
+  assert.deepEqual(sharedWorkspacesOfRows(rows), [
+    { workspaceId: 'agent-' + 'b'.repeat(32), domain: 'k3j9.a1b2.us1.shares.example', name: "Ana's notes" },
+    { workspaceId: 'c'.repeat(40), domain: 'pasted.shares.example', name: 'pasted.shares.example' },
+  ]);
+  assert.deepEqual(sharedWorkspacesOfRows(undefined), []);
 });
 
 test("the gateway cookies under a shared domain are named for removal, every other cookie left alone", () => {

@@ -2,6 +2,11 @@
 // account (specs/studio-top-bar-and-settings, 4.12). A guest has none of the
 // owner's settings, so the tab is an About page instead: whose it is, what of
 // it the account can reach, and the way to take it off this account's lists.
+// Where the account keeps what a workspace's pages may use of the user's
+// computer (the web), the page also holds the account's answer for this one,
+// so a remembered microphone answer can be changed
+// (specs/workspace-microphone-permission, D19); elsewhere a shared workspace
+// is asked about every time, and nothing is kept to change.
 //
 // Taking it off the lists is the existing remove: it declines a listed share
 // (or forgets a pasted link). It hides the share here and changes nothing
@@ -9,6 +14,7 @@
 
 import m from "mithril";
 import { getAppContext } from "../../../app-context";
+import { ClientPermissionsModel } from "../../../models/clientPermissions";
 import type { SharedEntry } from "../../../models/sharedWithMe";
 import {
   isWorkspaceShare,
@@ -21,6 +27,9 @@ import { Button } from "../../components/Button";
 import { SectionHeader } from "../../components/Layout";
 import { Modal } from "../../components/Modal";
 import { Spinner } from "../../components/Spinner";
+import { microphoneDecisionId } from "../../../models/workspaceMicrophone";
+import { getPlatform } from "../../../platform/current";
+import { CLIENT_PERMISSIONS_SENTENCES, renderClientPermissionRows } from "../workspace/PermissionsTab";
 
 export interface SharedWorkspaceAboutAttrs {
   entry: SharedEntry;
@@ -96,6 +105,20 @@ export function SharedWorkspaceAbout(): m.Component<SharedWorkspaceAboutAttrs> {
   let isConfirming = false;
   let isRemoving = false;
   let errorMessage = "";
+  let clientPermissions: ClientPermissionsModel | null = null;
+
+  /** The account's answers for the workspace, read when first drawn; null where the account keeps none. */
+  function clientPermissionsOf(entry: SharedEntry): ClientPermissionsModel | null {
+    if (!getPlatform().capabilities.keepsClientPermissionsInAccount) return null;
+    const decisionId = microphoneDecisionId(entry);
+    if (clientPermissions?.agentId !== decisionId) {
+      clientPermissions = new ClientPermissionsModel(decisionId, {
+        accountId: () => getAppContext().shell.accountId,
+      });
+      clientPermissions.ensureLoaded();
+    }
+    return clientPermissions;
+  }
 
   async function remove(entry: SharedEntry): Promise<void> {
     const { shell } = getAppContext();
@@ -123,6 +146,7 @@ export function SharedWorkspaceAbout(): m.Component<SharedWorkspaceAboutAttrs> {
       const copy = sharedRemovalCopy(entry);
       const owner = share.is_manual ? null : ownerLabel(share);
       const ownerEmail = share.owner.email || "";
+      const permissions = clientPermissionsOf(entry);
       return m("div#shared-workspace-about", { class: "max-w-[560px]" }, [
         m(SectionHeader, "Owner"),
         m("div", { class: "mb-8" }, [
@@ -142,6 +166,15 @@ export function SharedWorkspaceAbout(): m.Component<SharedWorkspaceAboutAttrs> {
             `${owner ?? "The owner"} decides what you can reach here, and can change it.`,
           ),
         ]),
+        permissions === null
+          ? null
+          : [
+              m(SectionHeader, "Client permissions"),
+              m("div#shared-workspace-client-permissions", { class: "mb-8" }, [
+                m("p", { class: "type-body text-secondary mb-3" }, CLIENT_PERMISSIONS_SENTENCES[permissions.keptIn]),
+                renderClientPermissionRows(permissions),
+              ]),
+            ],
         m(SectionHeader, copy.action),
         m("p#shared-workspace-removal", { class: "type-body text-secondary mb-3" }, copy.sentence),
         m(Button, { variant: "danger", id: "leave-workspace-btn", onclick: () => (isConfirming = true) }, copy.action),

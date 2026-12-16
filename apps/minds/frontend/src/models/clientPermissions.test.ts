@@ -4,7 +4,12 @@ import type {
   ClientPermissionDecision,
   UiClientPermissions,
 } from "../generated/ui";
-import { platformOverJson, settle } from "../testing";
+import { createConnectorClientPermissions } from "../platform/connector/clientPermissions";
+import {
+  FakeClientPermissionsConnector,
+  keepingClientPermissionsIn,
+} from "../platform/connector/clientPermissions.testing";
+import { platformOverJson, settle, withoutComputer } from "../testing";
 import type { RequestResult } from "./errors";
 import {
   CLIENT_PERMISSION_CHOICES,
@@ -194,6 +199,71 @@ describe("ClientPermissionsModel", () => {
   });
 });
 
+describe("ClientPermissionsModel where the account keeps the decisions", () => {
+  function accountModel() {
+    const account = new FakeClientPermissionsConnector();
+    const platform = keepingClientPermissionsIn(
+      withoutComputer(
+        platformOverJson(() => Promise.resolve({ ok: true, status: 200, body: {} })),
+        { keepsClientPermissionsInAccount: true },
+      ),
+      createConnectorClientPermissions(account.fetcher),
+    );
+    const model = new ClientPermissionsModel(AGENT_ID, {
+      platform,
+      redraw: () => undefined,
+      accountId: () => "user-1",
+    });
+    return { account, model };
+  }
+
+  it("reads the workspace's row from the account's document, deferring to the default where it holds none", async () => {
+    const { account, model } = accountModel();
+    expect(model.keptIn).toBe("account");
+    await model.load();
+    expect(model.data).toEqual(clientPermissionsView([microphoneRow()]));
+
+    account.store(AGENT_ID, {
+      settings_format: 1,
+      client_permissions: { microphone: "denied" },
+    });
+    await model.load();
+    expect(model.data).toEqual(
+      clientPermissionsView([
+        microphoneRow({ decision: "denied", source: "workspace", stored: "denied" }),
+      ]),
+    );
+  });
+
+  it("writes a choice to the account's document and shows what it wrote", async () => {
+    const { account, model } = accountModel();
+    await model.load();
+
+    expect(await model.setDecision("microphone", "granted")).toBe(true);
+    expect(account.documents.get(AGENT_ID)?.metadata).toEqual({
+      settings_format: 1,
+      client_permissions: { microphone: "granted" },
+    });
+    expect(model.data).toEqual(
+      clientPermissionsView([
+        microphoneRow({ decision: "granted", source: "workspace", stored: "granted" }),
+      ]),
+    );
+
+    expect(await model.setDecision("microphone", null)).toBe(true);
+    expect(account.documents.get(AGENT_ID)?.state).toBe("deleted");
+    expect(model.data).toEqual(clientPermissionsView([microphoneRow()]));
+  });
+
+  it("keeps the decisions on this computer where the account does not keep them", () => {
+    const model = new ClientPermissionsModel(AGENT_ID, {
+      platform: platformOverJson(backend([])),
+      redraw: () => undefined,
+    });
+    expect(model.keptIn).toBe("computer");
+  });
+});
+
 describe("client permission choices", () => {
   it("offers the four states in order, naming what the default decides", () => {
     const row = microphoneRow();
@@ -262,6 +332,68 @@ describe("ClientPermissionPromptModel", () => {
     model.show(clientPermissionAsk());
     expect(model.isOpen).toBe(true);
     expect(model.isRemembered).toBe(true);
+  });
+
+  it("starts an ask that offers no remembering unchecked, and keeps it so", () => {
+    const model = promptModel([]);
+    model.show(clientPermissionAsk({ isRememberable: false }));
+    expect(model.isRemembered).toBe(false);
+    model.setRemembered(true);
+    expect(model.isRemembered).toBe(false);
+  });
+
+  it("answers an ask that offers no remembering without storing it", async () => {
+    const log: EventLog = [];
+    const model = promptModel(log);
+    model.show(clientPermissionAsk({ isRememberable: false }));
+
+    await model.choose("granted");
+
+    expect(log).toEqual([
+      `answer ${JSON.stringify({ promptId: "prompt-1", decision: "granted", isRemembered: false })}`,
+    ]);
+    expect(model.isOpen).toBe(false);
+  });
+
+  it("stores a remembered answer through the store it is given, before it answers", async () => {
+    const log: EventLog = [];
+    const model = new ClientPermissionPromptModel({
+      redraw: () => undefined,
+      answer: (answer: ClientPermissionAnswer) =>
+        log.push(`answer ${JSON.stringify(answer)}`),
+      remember: (ask, decision) => {
+        log.push(`remember ${ask.workspaceId} ${ask.permission} ${decision}`);
+        return Promise.resolve();
+      },
+    });
+    model.show(clientPermissionAsk());
+
+    await model.choose("denied");
+
+    expect(log).toEqual([
+      `remember ${AGENT_ID} microphone denied`,
+      `answer ${JSON.stringify({ promptId: "prompt-1", decision: "denied", isRemembered: true })}`,
+    ]);
+  });
+
+  it("answers once, unremembered, when the store it is given refuses, and says why", async () => {
+    const log: EventLog = [];
+    const model = new ClientPermissionPromptModel({
+      redraw: () => undefined,
+      answer: (answer: ClientPermissionAnswer) =>
+        log.push(`answer ${JSON.stringify(answer)}`),
+      remember: () => Promise.reject(new Error("Imbue Cloud is unreachable")),
+    });
+    model.show(clientPermissionAsk());
+
+    await model.choose("granted");
+
+    expect(log).toEqual([
+      `answer ${JSON.stringify({ promptId: "prompt-1", decision: "granted", isRemembered: false })}`,
+    ]);
+    expect(model.errorMessage).toBe(
+      "Your answer applies this time, but couldn't be remembered: Imbue Cloud is unreachable",
+    );
   });
 
   it("stores a remembered answer before it answers main", async () => {

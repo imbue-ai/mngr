@@ -13,6 +13,7 @@ import { WebLoginModal } from "../components/WebLoginModal";
 import { WorkspaceFrame } from "./WorkspaceFrame";
 import { AutoUpdatePromptModal } from "../components/AutoUpdatePromptModal";
 import { AutoUpdatePromptModel } from "../../models/autoUpdatePrompt";
+import { WorkspaceMicrophone } from "../../models/workspaceMicrophone";
 import * as current from "../../platform/current";
 import { getPlatform } from "../../platform/current";
 import type { UiNotificationEntry } from "../../platform/feed/messages";
@@ -157,6 +158,8 @@ function makeShell(overrides: Partial<ShellState> = {}): FakeShell {
     isRecoveryModalOpenFor: () => false,
     // Never loaded, so it never offers: suites not about it see no prompt.
     autoUpdatePrompt: new AutoUpdatePromptModel(),
+    // Never asked, so it shows no prompt either.
+    workspaceMicrophone: new WorkspaceMicrophone({ store: () => null, showRefusal: () => undefined }),
     ...overrides,
   } as unknown as ShellState;
   return { state };

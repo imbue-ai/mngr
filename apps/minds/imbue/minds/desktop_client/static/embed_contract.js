@@ -31,7 +31,7 @@
 // types, or by adding optional fields to an existing type. CONTRACT_VERSION
 // below tracks doc revisions only.
 
-export const CONTRACT_VERSION = "23";
+export const CONTRACT_VERSION = "24";
 
 // workspace -> embedder: open the shell's permission-request modal focused on
 // one request. Payload: { requestId }.
@@ -178,6 +178,15 @@ export const LOCATE_CHROME_ANCHOR = "minds:locate-chrome-anchor";
 // the gesture's activation for the fullscreen request). The chrome answers
 // with IMMERSIVE_CHANGED.
 export const IMMERSIVE_REQUEST = "minds:immersive-request";
+// workspace -> embedder: a page of the workspace asked for the microphone, and
+// its frame refused it. Payload: {}. A page sends it where the chrome's
+// EMBEDDER_CAPABILITIES carried `grantsMicrophoneOnRequest: true`, and from a
+// frame the chrome frames directly, which hears no capabilities; a chrome that
+// gave the frame the microphone drops it. The chrome decides from the answer it
+// keeps for the workspace, or asks the user, and on Allow loads the workspace
+// again with the microphone given. Fire-and-forget (no ack): a refusal changes
+// nothing, and a later request may ask again.
+export const REQUEST_MICROPHONE = "minds:request-microphone";
 
 // embedder -> workspace: the user pressed the close-tab shortcut while this
 // workspace was displayed; close the focused window. Payload: {}.
@@ -213,8 +222,9 @@ export const PROVIDER_SIGN_IN_ACK = "minds:provider-sign-in-ack";
 // WORKSPACE_READY. Payload: { canPopOut, opensExternalLinks?,
 // opensCustomSchemeLinks?, opensLocalFiles?, immersive?, washesFirstRunExit?,
 // opensWorkspaceSettings?, showsCoachMarks?, declinesProviderRelay?,
-// locatesChromeAnchors?, opensHelp? }: `opensExternalLinks: true` says it
-// takes OPEN_EXTERNAL, `opensCustomSchemeLinks: true` that it takes
+// locatesChromeAnchors?, opensHelp?, grantsMicrophoneOnRequest? }:
+// `opensExternalLinks: true` says it takes OPEN_EXTERNAL,
+// `opensCustomSchemeLinks: true` that it takes
 // custom-scheme links there too, `opensLocalFiles: true` that it takes
 // OPEN_LOCAL_FILES, `immersive: true` that it takes IMMERSIVE_REQUEST,
 // `washesFirstRunExit: true` that it covers the window in the workspace's
@@ -225,13 +235,15 @@ export const PROVIDER_SIGN_IN_ACK = "minds:provider-sign-in-ack";
 // provider sign-in (a chrome with no computer behind it cannot listen for the
 // callback), so the workspace sends it no PROVIDER_SIGN_IN and opens the
 // sign-in's page itself, `locatesChromeAnchors: true` that it answers
-// LOCATE_CHROME_ANCHOR, and `opensHelp: true` that it opens its bug report for
-// OPEN_HELP. A workspace that never receives it (an older chrome, a plain
-// browser) keeps its pull-out gesture off, opens external links itself,
-// offers no way to reach the Local files settings or the workspace settings,
-// never asks for immersive mode, offers no suggestion that needs the chrome to
-// draw, asks for a relay of each sign-in as before, guesses where the
-// chrome's controls are, and offers no button that sends OPEN_HELP.
+// LOCATE_CHROME_ANCHOR, `opensHelp: true` that it opens its bug report for
+// OPEN_HELP, and `grantsMicrophoneOnRequest: true` that it held the microphone
+// back from this frame and takes REQUEST_MICROPHONE. A workspace that never
+// receives it (an older chrome, a plain browser) keeps its pull-out gesture
+// off, opens external links itself, offers no way to reach the Local files
+// settings or the workspace settings, never asks for immersive mode, offers no
+// suggestion that needs the chrome to draw, asks for a relay of each sign-in as
+// before, guesses where the chrome's controls are, offers no button that sends
+// OPEN_HELP, and never asks for the microphone.
 export const EMBEDDER_CAPABILITIES = "minds:embedder-capabilities";
 // embedder -> workspace: return a pulled-out window to the desktop, shown and
 // raised. Payload: { windowId, frame? }; `frame` ({ x, y, width, height } in
@@ -509,6 +521,9 @@ const WORKSPACE_TO_EMBEDDER_VALIDATORS = {
   [LOCATE_CHROME_ANCHOR]: function (data) {
     return isChromeAnchorValid(data.anchor);
   },
+  [REQUEST_MICROPHONE]: function () {
+    return true;
+  },
 };
 
 function isResolutionEntryValid(entry) {
@@ -548,7 +563,8 @@ const EMBEDDER_TO_WORKSPACE_VALIDATORS = {
       isOptionalBoolean(data.showsCoachMarks) &&
       isOptionalBoolean(data.declinesProviderRelay) &&
       isOptionalBoolean(data.locatesChromeAnchors) &&
-      isOptionalBoolean(data.opensHelp)
+      isOptionalBoolean(data.opensHelp) &&
+      isOptionalBoolean(data.grantsMicrophoneOnRequest)
     );
   },
   [REATTACH_WINDOW]: function (data) {

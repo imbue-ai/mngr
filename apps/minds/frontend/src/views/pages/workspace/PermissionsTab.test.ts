@@ -1,6 +1,12 @@
 import m from "mithril";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { platformOverJson, settle } from "../../../testing";
+import { platformOverJson, settle, withCapabilities } from "../../../testing";
+import type { PlatformAdapter } from "../../../platform/adapter";
+import { createConnectorClientPermissions } from "../../../platform/connector/clientPermissions";
+import {
+  FakeClientPermissionsConnector,
+  keepingClientPermissionsIn,
+} from "../../../platform/connector/clientPermissions.testing";
 import {
   DESKTOPS,
   answerPaneRead,
@@ -236,6 +242,8 @@ async function render(
     /** Answer a Client permissions request yourself; null falls through to
      * the read's view, or for a write to the view that write produces. */
     respondClientPermissions?: (url: string, init?: RequestInit) => Promise<RequestResult> | null;
+    /** The account keeps the Client permissions, at this connector. */
+    keptInAccount?: FakeClientPermissionsConnector;
   } = {},
 ): Promise<RenderResult> {
   const requests: SentRequest[] = [];
@@ -243,8 +251,17 @@ async function render(
   const clientRequests: { url: string; method: string; body: unknown }[] = [];
   let shown = view ?? permissionsView();
   const machine = (): MachineSnapshot => options.machine ?? machineShowing(shown);
+  const keptIn = options.keptInAccount;
+  const overJson = (platform: PlatformAdapter): PlatformAdapter =>
+    keptIn === undefined
+      ? platform
+      : keepingClientPermissionsIn(
+          withCapabilities(platform, { keepsClientPermissionsInAccount: true }),
+          createConnectorClientPermissions(keptIn.fetcher),
+        );
   const model = new PermissionsModel(AGENT_ID, {
-    platform: platformOverJson((url: string, init?: RequestInit) => {
+    accountId: () => "user-1",
+    platform: overJson(platformOverJson((url: string, init?: RequestInit) => {
       // The Client permissions section reads and writes on its own, so its
       // traffic is kept apart from the latchkey requests the other tests pin.
       if (url.startsWith(CLIENT_PERMISSIONS_URL)) {
@@ -307,7 +324,7 @@ async function render(
       // Every other write leaves the machine as it was, and a write of this
       // computer's folder syncs reads nothing of this answer.
       return answered({ snapshot: machine(), own_permissions: null });
-    }),
+    })),
     redraw: () => undefined,
     errorDialogs: { show: (request) => void options.shownDialogs?.push(request) },
     ...(options.machine === undefined ? { present: presentShownView } : {}),
@@ -2434,6 +2451,23 @@ describe("PermissionsTab client permissions", () => {
     expect(allText(rows[0])).toContain("Listen to an audio input");
     const group = collectVnodes(rows[0]).find((vnode) => attrsOf(vnode).role === "radiogroup");
     expect(attrsOf(group as AnyVnode)["aria-label"]).toBe("Microphone");
+  });
+
+  it("says the answers are kept for the account where the account keeps them, and reads them there", async () => {
+    const account = new FakeClientPermissionsConnector();
+    account.store(AGENT_ID, { settings_format: 1, client_permissions: { microphone: "granted" } });
+    const { root, clientRequests } = await render(permissionsView(), {
+      requestedSection: SECTION,
+      keptInAccount: account,
+    });
+    const panel = withAttr(root, "data-perm-panel").find((node) => attrsOf(node)["data-perm-panel"] === SECTION);
+    expect(allText(panel)).toContain(
+      "Persistent permissions you grant this workspace, kept for your account in every browser you use Imbue " +
+        "Studio in. Imbue Studio asks before a page of the workspace uses one, and the workspace itself never " +
+        "sees them. Your browser may still ask, or block it.",
+    );
+    expect(choices(panel).filter((choice) => choice.isChecked).map((choice) => choice.label)).toEqual(["Allow"]);
+    expect(clientRequests).toEqual([]);
   });
 
   it.each([

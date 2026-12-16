@@ -15,6 +15,8 @@ export function createDesktopConnectorClient(
 ): ConnectorClient {
   return {
     ...createConnectorSharedMethods(connectorFetcher(transport.raw, accountId)),
+    // The desktop app's gate decides from what each computer keeps.
+    clientPermissions: null,
     sharedWithMe: createDesktopSharedWithMe(transport, accountId),
     shares: createDesktopShares(transport, accountId),
   };

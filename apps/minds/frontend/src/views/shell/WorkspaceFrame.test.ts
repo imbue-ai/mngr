@@ -9,27 +9,33 @@ import type { PermissionResolutionEntry } from "./WorkspaceFrame";
 import {
   FrameLinkHandling,
   FrameWorkspaceColor,
-  WORKSPACE_FRAME_ALLOW,
   buildEmbedHandlers,
   fetchPermissionResolutionEntries,
   openRequestOnceHeld,
   pushResolutionSnapshot,
   requestIdFromMessage,
+  workspaceFrameAllow,
 } from "./WorkspaceFrame";
 
-describe("WORKSPACE_FRAME_ALLOW", () => {
-  it("delegates the clipboard, fullscreen, and an audio input to every workspace page", () => {
-    const directives = WORKSPACE_FRAME_ALLOW.split(";").map((part) =>
-      part.trim(),
-    );
-    expect(directives).toEqual(
-      expect.arrayContaining([
-        "clipboard-read *",
-        "clipboard-write *",
-        "fullscreen *",
-        "microphone *",
-      ]),
-    );
+describe("workspaceFrameAllow", () => {
+  const directivesOf = (allow: string): string[] =>
+    allow.split(";").map((part) => part.trim());
+
+  it("delegates the clipboard, fullscreen, and an audio input to a workspace given the microphone", () => {
+    expect(directivesOf(workspaceFrameAllow(true)).sort()).toEqual([
+      "clipboard-read *",
+      "clipboard-write *",
+      "fullscreen *",
+      "microphone *",
+    ]);
+  });
+
+  it("delegates no audio input to a workspace the microphone is held back from", () => {
+    expect(directivesOf(workspaceFrameAllow(false)).sort()).toEqual([
+      "clipboard-read *",
+      "clipboard-write *",
+      "fullscreen *",
+    ]);
   });
 });
 
@@ -106,6 +112,7 @@ function makeContract() {
     LOCATE_CHROME_ANCHOR: "minds:locate-chrome-anchor",
     CHROME_ANCHOR_BOX: "minds:chrome-anchor-box",
     WORKSPACE_COLOR: "minds:workspace-color",
+    REQUEST_MICROPHONE: "minds:request-microphone",
     CHROME_ANCHORS: [
       "workspace-switcher",
       "permissions",
@@ -128,6 +135,7 @@ function makeHandlers(
     canImmerse?: boolean;
     isShared?: boolean;
     workspaceColor?: string | null;
+    isMicrophoneHeldBack?: boolean;
   } = {},
 ) {
   const contract = makeContract();
@@ -150,6 +158,7 @@ function makeHandlers(
   const highlights: (string | null)[] = [];
   const helpOpens: [string, string | null][] = [];
   const located: string[] = [];
+  let microphoneRequestCount = 0;
   const handlers = buildEmbedHandlers({
     contract,
     navigate: (path, params) => navigations.push({ path, params }),
@@ -211,6 +220,12 @@ function makeHandlers(
         ? null
         : { request: (on) => immersiveRequests.push(on) },
     currentWorkspaceColor: () => options.workspaceColor ?? null,
+    microphone: {
+      isHeldBack: () => options.isMicrophoneHeldBack === true,
+      request: () => {
+        microphoneRequestCount += 1;
+      },
+    },
   });
   return {
     contract,
@@ -234,6 +249,7 @@ function makeHandlers(
     immersiveRequests,
     highlights,
     located,
+    microphoneRequestCount: () => microphoneRequestCount,
   };
 }
 
@@ -332,6 +348,7 @@ describe("buildEmbedHandlers", () => {
         washesFirstRunExit: true,
         declinesProviderRelay: false,
         locatesChromeAnchors: true,
+        grantsMicrophoneOnRequest: false,
       },
     ]);
     const desktop = makeHandlers({ canPopOut: true, opensExternalLinks: true });
@@ -349,6 +366,7 @@ describe("buildEmbedHandlers", () => {
         washesFirstRunExit: true,
         declinesProviderRelay: false,
         locatesChromeAnchors: true,
+        grantsMicrophoneOnRequest: false,
       },
     ]);
     const frameless = makeHandlers({ canImmerse: false });
@@ -366,6 +384,7 @@ describe("buildEmbedHandlers", () => {
         washesFirstRunExit: true,
         declinesProviderRelay: false,
         locatesChromeAnchors: true,
+        grantsMicrophoneOnRequest: false,
       },
     ]);
     // Someone else's workspace is neither pulled out nor given local files,
@@ -385,6 +404,7 @@ describe("buildEmbedHandlers", () => {
         washesFirstRunExit: false,
         declinesProviderRelay: false,
         locatesChromeAnchors: true,
+        grantsMicrophoneOnRequest: false,
       },
     ]);
   });
@@ -1024,5 +1044,26 @@ describe("FrameWorkspaceColor", () => {
     expect(color.pageReady(null)).toBeNull();
     color.colorKnown("#3a7bd5");
     expect(sent).toEqual(["#3a7bd5"]);
+  });
+});
+
+describe("a workspace's request for the microphone", () => {
+  it("tells the workspace the chrome grants the microphone on request only when it held it back from the frame", () => {
+    const given = makeHandlers({ isShared: true });
+    given.handlers[given.contract.WORKSPACE_READY]({});
+    expect(given.ackPayloads.at(-1)).toMatchObject({ grantsMicrophoneOnRequest: false });
+    const heldBack = makeHandlers({ isShared: true, isMicrophoneHeldBack: true });
+    heldBack.handlers[heldBack.contract.WORKSPACE_READY]({});
+    expect(heldBack.ackPayloads.at(-1)).toMatchObject({ grantsMicrophoneOnRequest: true });
+  });
+
+  it("asks the user when the microphone was held back from the frame, and otherwise ignores the request", () => {
+    const heldBack = makeHandlers({ isShared: true, isMicrophoneHeldBack: true });
+    heldBack.handlers[heldBack.contract.REQUEST_MICROPHONE]({});
+    expect(heldBack.microphoneRequestCount()).toBe(1);
+    const given = makeHandlers({ isShared: true });
+    given.handlers[given.contract.REQUEST_MICROPHONE]({});
+    expect(given.microphoneRequestCount()).toBe(0);
+    expect(given.sent).toEqual([]);
   });
 });

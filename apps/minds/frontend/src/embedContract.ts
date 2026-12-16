@@ -40,6 +40,7 @@ export interface EmbedContractModule {
   LOCATE_CHROME_ANCHOR: string;
   CHROME_ANCHOR_BOX: string;
   WORKSPACE_COLOR: string;
+  REQUEST_MICROPHONE: string;
   CHROME_ANCHORS: readonly string[];
   REQUEST_ID_PATTERN: RegExp;
   createEmbedderEndpoint(options: {

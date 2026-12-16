@@ -1913,7 +1913,10 @@ connectors](#experimental-connectors)), **Local files** (the
 is not a latchkey grant at all: it holds this computer's own decisions about
 which of its capabilities the workspace's pages may use (the microphone, in
 phase 1), kept per install and never pushed to the machine, so it renders
-even when the gateway cannot be reached. How a decision is asked for and
+even when the gateway cannot be reached. In Imbue Studio on the web it holds
+the account's decisions instead, kept at Imbue Cloud so a remembered answer
+holds in every browser the account signs in to; a workspace someone else
+shared with you shows its own on its About page in Settings. How a decision is asked for and
 changed is in [desktop-app.md](./desktop-app.md#immersive-mode); the design
 is `specs/workspace-microphone-permission/spec.md`. The nav ends with
 **Cloud connectors**, which is no latchkey grant either: one switch for

@@ -223,6 +223,7 @@ export function SettingsPage(): m.Component {
         // A grant that names another workspace is shown by that workspace's name.
         workspaceNameOf: (workspaceId) =>
           getAppContext().stores.workspaces.accentEntry(workspaceId)?.name || null,
+        accountId: () => getAppContext().shell.accountId,
       });
       // The request popup answers a request; this is what shows the list it was in, so the popup reaches the list
       // through the shell.

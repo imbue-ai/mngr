@@ -43,6 +43,11 @@ export interface Capabilities {
   readonly hasBackupDestinationChoice: boolean;
   /** A workspace can be given web access, and have it taken away. */
   readonly hasPublishing: boolean;
+  /** What a workspace's pages may use of the user's computer (the microphone)
+   * is decided per workspace and kept in the account, so an answer follows it
+   * to every browser (specs/workspace-microphone-permission, D19). Without it
+   * the desktop app's gate decides, from what each computer keeps. */
+  readonly keepsClientPermissionsInAccount: boolean;
   /** A create names the repository and the branch its workspace is made
    * from. Without it a new workspace is made from the template its release
    * channel names. */

@@ -1409,5 +1409,10 @@ describe("Settings with no computer, and with a capability missing", () => {
     expect(withoutThisComputer).not.toContain("this-computer");
     expect(withoutThisComputer).not.toContain("client-permissions");
     expect(withoutThisComputer).toContain("add-connection");
+    // The account keeps what each workspace's pages may use where there is
+    // no computer to keep it on.
+    const inTheAccount = sections({ hasComputer: false, keepsClientPermissionsInAccount: true });
+    expect(inTheAccount).toContain("client-permissions");
+    expect(inTheAccount).not.toContain("this-computer");
   });
 });

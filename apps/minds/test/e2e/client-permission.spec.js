@@ -5,7 +5,8 @@
 // beyond the unit tests is Electron's side of the contract: that a framed
 // page's microphone request reaches the request handler as `media` with an
 // audio media type, the frame's URL and the window's webContents, and that the
-// prompt and its answer travel over the preload bridge.
+// prompt and its answer travel over the preload bridge. A second launch does
+// the same for a shared workspace's frame, which is asked about every time.
 
 const path = require('path');
 const os = require('os');
@@ -26,24 +27,36 @@ async function setStored(electronApp, stored) {
   }, stored);
 }
 
-// Runs `expression` in the workspace frame, through Electron's own frame
-// handle: Playwright's frame list can miss the out-of-process workspace frame.
-async function inWorkspaceFrame(electronApp, expression) {
-  return electronApp.evaluate(async ({ BrowserWindow }, code) => {
+const OWNED_FRAME_URL = String.raw`//chat\.agent-[0-9a-f]+\.localhost:\d+/workspace`;
+
+// Runs `expression` in the workspace frame whose URL matches `frameUrlPattern`,
+// through Electron's own frame handle: Playwright's frame list can miss the
+// out-of-process workspace frame.
+async function inWorkspaceFrame(electronApp, expression, frameUrlPattern = OWNED_FRAME_URL) {
+  return electronApp.evaluate(async ({ BrowserWindow }, { code, pattern }) => {
     const contents = BrowserWindow.getAllWindows()[0].webContents;
-    const frame = contents.mainFrame.framesInSubtree.find((candidate) => /\/\/chat\.agent-[0-9a-f]+\.localhost:\d+\/workspace/.test(candidate.url));
+    const frame = contents.mainFrame.framesInSubtree.find((candidate) => new RegExp(pattern).test(candidate.url));
     if (frame === undefined) return 'no workspace frame';
     return frame.executeJavaScript(code);
-  }, expression);
+  }, { code: expression, pattern: frameUrlPattern });
 }
 
-test('a workspace frame gets the microphone by its stored decision, and by the prompt on ask', async () => {
+async function launch() {
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'minds-client-permission-'));
   const electronApp = await _electron.launch({
     executablePath: ELECTRON_BIN,
     args: [APP_JS, '--no-sandbox', `--user-data-dir=${userDataDir}`],
     timeout: 60_000,
   });
+  const close = async () => {
+    await electronApp.close().catch(() => {});
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+  };
+  return { electronApp, close };
+}
+
+test('a workspace frame gets the microphone by its stored decision, and by the prompt on ask', async () => {
+  const { electronApp, close } = await launch();
   try {
     const page = await electronApp.firstWindow();
     const tryMicrophone = () => inWorkspaceFrame(electronApp, 'window.tryMicrophone()');
@@ -98,7 +111,59 @@ test('a workspace frame gets the microphone by its stored decision, and by the p
 
     expect((await harness(electronApp)).uncaughtErrors).toEqual([]);
   } finally {
-    await electronApp.close().catch(() => {});
-    fs.rmSync(userDataDir, { recursive: true, force: true });
+    await close();
+  }
+});
+
+test("a shared workspace's frame is asked about every time, offered no remembering, and reads no store", async () => {
+  const { electronApp, close } = await launch();
+  try {
+    const page = await electronApp.firstWindow();
+    const { sharedWorkspaceId, shareDomain, sharePort } = await harness(electronApp);
+    const sharedFrameUrl = `https://chat.${shareDomain}:${sharePort}/workspace`;
+    const sharedFramePattern = String.raw`//chat\.` + shareDomain.replaceAll('.', '\\.') + String.raw`:\d+/workspace`;
+    const tryMicrophone = () => inWorkspaceFrame(electronApp, 'window.tryMicrophone()', sharedFramePattern);
+    await page.waitForFunction(() => typeof window.showWorkspace === 'function');
+    await page.evaluate(({ id, url }) => window.showWorkspace(id, url), { id: sharedWorkspaceId, url: sharedFrameUrl });
+    await waitFor(
+      () => inWorkspaceFrame(electronApp, 'typeof window.tryMicrophone', sharedFramePattern),
+      (type) => type === 'function',
+      'the shared workspace frame',
+    );
+    const prompts = () => page.evaluate(() => window.__prompts);
+    const answer = (promptId, decision) =>
+      page.evaluate(
+        ({ id, value }) => window.mindsNative.answerClientPermission({ promptId: id, decision: value, isRemembered: false }),
+        { id: promptId, value: decision },
+      );
+
+    // Don't allow this time refuses once; the next request asks again.
+    const refused = tryMicrophone();
+    const first = await waitFor(prompts, (asked) => asked.length === 1, 'the first prompt');
+    expect(first[0]).toMatchObject({
+      workspaceId: sharedWorkspaceId,
+      permission: 'microphone',
+      workspaceName: "Ana's notes",
+      isRememberable: false,
+    });
+    await answer(first[0].promptId, 'denied');
+    expect(await refused).toBe('NotAllowedError');
+
+    // Allow for this session grants, and the next request is granted without a prompt.
+    const allowed = tryMicrophone();
+    const second = await waitFor(prompts, (asked) => asked.length === 2, 'the second prompt');
+    await answer(second[1].promptId, 'granted');
+    expect(await allowed).toBe('granted');
+    expect(await tryMicrophone()).toBe('granted');
+    expect((await prompts()).length).toBe(2);
+
+    const after = await harness(electronApp);
+    const sharedRequest = after.requests.find((entry) => entry.permission === 'media');
+    expect(sharedRequest.requestingUrl).toBe(sharedFrameUrl);
+    expect(after.fetches).toEqual([]);
+    expect(after.toasts).toEqual([]);
+    expect(after.uncaughtErrors).toEqual([]);
+  } finally {
+    await close();
   }
 });

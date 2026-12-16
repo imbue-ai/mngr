@@ -2,14 +2,15 @@
 // prompt a workspace's page raises when it first asks for one (the
 // client-permissions spec, sections 5.5 and 5.6).
 //
-// A client permission is a capability of this computer (phase 1: the
-// microphone) that a workspace's pages may use, decided per workspace by this
-// install. The decision lives in the backend's per-workspace install store,
-// never in the workspace and never on another computer. Both surfaces here
-// write through the same PUT, which answers with the refreshed view: the tab
-// adopts it, as every other write in the Permissions tab does, and the prompt
-// writes BEFORE it answers main, so a page that asks again at once is answered
-// from the store.
+// A client permission is a capability of the user's computer (phase 1: the
+// microphone) that a workspace's pages may use, decided per workspace, and
+// never kept in the workspace. The desktop keeps the decision in the
+// backend's per-workspace install store, on this computer alone; Imbue Studio
+// on the web keeps it in the account's documents, so it follows the account
+// to every browser (D19). On the desktop both surfaces here write through the
+// same PUT, which answers with the refreshed view: the tab adopts it, as every
+// other write in the Permissions tab does, and the prompt writes BEFORE it
+// answers main, so a page that asks again at once is answered from the store.
 //
 // Loading is separate from PermissionsModel's latchkey read: nothing here
 // touches the workspace's machine or its gateway, so the section renders when
@@ -26,9 +27,12 @@ import type {
   UiClientPermissionRow,
   UiClientPermissions,
 } from "../generated/ui";
-import { askComputer } from "../platform/adapter";
+import { askComputer, computerFor } from "../platform/adapter";
 import type { PlatformAdapter } from "../platform/adapter";
+import type { ComputerClientPermissions } from "../platform/computer/clientPermissions";
+import { accountClientPermissionsSection } from "../platform/connector/clientPermissions";
 import { getPlatform } from "../platform/current";
+import type { RequestResult } from "../platform/result";
 import { errorMessageFromBody } from "./errors";
 
 export type ClientPermissionsLoadStatus =
@@ -37,7 +41,19 @@ export type ClientPermissionsLoadStatus =
 export interface ClientPermissionsModelOptions {
   platform?: PlatformAdapter;
   redraw?: () => void;
+  /** The window's account, whose documents keep the decisions where the
+   * platform keeps them in the account. */
+  accountId?: () => string;
 }
+
+/** What a read or a write answers when nothing keeps the decisions here: no
+ * computer, or no connector for the account. */
+const NOTHING_KEEPS: RequestResult = {
+  ok: false,
+  status: 0,
+  body: null,
+  answeredBy: "nobody",
+};
 
 /** A row's control states (D14). "default" is the deferring state:
  * the workspace holds no value of its own and the Imbue default decides. */
@@ -113,9 +129,13 @@ export async function putClientPermission(
   return result.body as UiClientPermissions;
 }
 
-/** Load + write state for one workspace's client permissions. */
+/** Load + write state for one workspace's client permissions, kept by this
+ * computer's store, or by the account's documents where the platform keeps
+ * them there (Imbue Studio on the web). */
 export class ClientPermissionsModel {
   readonly agentId: string;
+  /** Who keeps the decisions, which the section says. */
+  readonly keptIn: ClientPermissionKeeper;
   status: ClientPermissionsLoadStatus = "idle";
   data: UiClientPermissions | null = null;
   errorMessage = "";
@@ -124,6 +144,7 @@ export class ClientPermissionsModel {
   private busyPermission: string | null = null;
   private readonly platform: PlatformAdapter;
   private readonly redrawImpl: () => void;
+  private readonly accountId: () => string;
 
   constructor(
     agentId: string,
@@ -132,6 +153,22 @@ export class ClientPermissionsModel {
     this.agentId = agentId;
     this.platform = dependencies.platform ?? getPlatform();
     this.redrawImpl = dependencies.redraw ?? m.redraw;
+    this.accountId = dependencies.accountId ?? (() => "");
+    this.keptIn = this.platform.capabilities.keepsClientPermissionsInAccount
+      ? "account"
+      : "computer";
+  }
+
+  /** The reads and writes of whoever keeps the decisions; null when nothing
+   * here can reach them. */
+  private keeper(): ComputerClientPermissions | null {
+    if (this.keptIn === "computer")
+      return (
+        computerFor(this.platform, "hasComputer")?.clientPermissions ?? null
+      );
+    const store =
+      this.platform.connector(this.accountId())?.clientPermissions ?? null;
+    return store === null ? null : accountClientPermissionsSection(store);
   }
 
   /** Start the first read; later calls are no-ops, so reopening the tab
@@ -145,9 +182,7 @@ export class ClientPermissionsModel {
     this.status = "loading";
     this.errorMessage = "";
     this.redrawImpl();
-    const result = await askComputer(this.platform, "hasComputer", (computer) =>
-      computer.clientPermissions.get(this.agentId),
-    );
+    const result = (await this.keeper()?.get(this.agentId)) ?? NOTHING_KEEPS;
     if (!result.ok) {
       this.status = "load_failed";
       this.errorMessage = errorMessageFromBody(
@@ -189,12 +224,14 @@ export class ClientPermissionsModel {
     this.errorMessage = "";
     this.redrawImpl();
     try {
-      this.data = await putClientPermission(
-        this.platform,
-        this.agentId,
-        permission,
-        decision,
-      );
+      const result =
+        (await this.keeper()?.put(this.agentId, permission, decision)) ??
+        NOTHING_KEEPS;
+      if (!result.ok)
+        throw new Error(
+          errorMessageFromBody(result.body, `HTTP ${result.status}`),
+        );
+      this.data = result.body as UiClientPermissions;
       this.status = "ready";
       return true;
     } catch (error) {
@@ -210,11 +247,22 @@ export class ClientPermissionsModel {
   }
 }
 
+/** Where a remembered answer is kept: this computer's store, or the account's. */
+export type ClientPermissionKeeper = "computer" | "account";
+
 export interface ClientPermissionPromptModelOptions {
   platform?: PlatformAdapter;
   redraw?: () => void;
   /** How an answer reaches main: the bridge, unless a test listens itself. */
   answer?: (answer: ClientPermissionAnswer) => void;
+  /** Store a remembered answer; rejects with the reason it was not stored.
+   * This computer's store, unless the prompt's answers are kept elsewhere. */
+  remember?: (
+    ask: ClientPermissionAsk,
+    decision: ClientPermissionAnswer["decision"],
+  ) => Promise<void>;
+  /** Where `remember` keeps an answer, which the prompt says. */
+  keptIn?: ClientPermissionKeeper;
 }
 
 /** The prompt a workspace's page raised for a client permission, as this
@@ -229,24 +277,40 @@ export class ClientPermissionPromptModel {
   /** The ask on screen, or null. */
   current: ClientPermissionAsk | null = null;
   /** Whether the answer is to be stored for this workspace on this computer.
-   * Starts checked on every ask (D11). */
+   * Starts checked on every ask that may be remembered (D11), and stays
+   * unchecked on one that may not. */
   isRemembered = true;
   /** The answer being stored, while its write is in flight. */
   pendingDecision: ClientPermissionAnswer["decision"] | null = null;
   /** Why the last answer could not be remembered. The answer itself has
    * reached main, as a one-time one. */
   errorMessage = "";
+  /** Where a remembered answer is kept, which the prompt says. */
+  readonly keptIn: ClientPermissionKeeper;
   private readonly waiting: ClientPermissionAsk[] = [];
-  private readonly platform: PlatformAdapter;
   private readonly redrawImpl: () => void;
   private readonly answerImpl: (answer: ClientPermissionAnswer) => void;
+  private readonly rememberImpl: NonNullable<
+    ClientPermissionPromptModelOptions["remember"]
+  >;
 
   constructor(dependencies: ClientPermissionPromptModelOptions = {}) {
-    this.platform = dependencies.platform ?? getPlatform();
+    const platform = dependencies.platform ?? getPlatform();
     this.redrawImpl = dependencies.redraw ?? m.redraw;
     this.answerImpl =
       dependencies.answer ??
       ((answer) => electronBridge.answerClientPermission(answer));
+    this.rememberImpl =
+      dependencies.remember ??
+      (async (ask, decision) => {
+        await putClientPermission(
+          platform,
+          ask.workspaceId,
+          ask.permission,
+          decision,
+        );
+      });
+    this.keptIn = dependencies.keptIn ?? "computer";
   }
 
   get isOpen(): boolean {
@@ -267,6 +331,7 @@ export class ClientPermissionPromptModel {
   }
 
   setRemembered(isRemembered: boolean): void {
+    if (this.current?.isRememberable !== true) return;
     this.isRemembered = isRemembered;
     this.redrawImpl();
   }
@@ -287,12 +352,7 @@ export class ClientPermissionPromptModel {
     this.pendingDecision = decision;
     this.redrawImpl();
     try {
-      await putClientPermission(
-        this.platform,
-        ask.workspaceId,
-        ask.permission,
-        decision,
-      );
+      await this.rememberImpl(ask, decision);
     } catch (error) {
       this.pendingDecision = null;
       this.answerImpl({
@@ -329,7 +389,7 @@ export class ClientPermissionPromptModel {
 
   private present(ask: ClientPermissionAsk): void {
     this.current = ask;
-    this.isRemembered = true;
+    this.isRemembered = ask.isRememberable;
     this.errorMessage = "";
     this.redrawImpl();
   }

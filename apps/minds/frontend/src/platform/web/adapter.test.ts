@@ -90,14 +90,16 @@ describe("the web adapter", () => {
     // signed path, and a browser to sign it in to a service with, in a
     // sandbox the connector lends. And what a desktop lacks: its account is
     // chosen on the sign-in page, its create is made on a channel the
-    // browser chooses, and an account's key is the tab's unless the browser
-    // is asked to remember it.
+    // browser chooses, an account's key is the tab's unless the browser is
+    // asked to remember it, and what a workspace's pages may use of the
+    // user's computer is kept in the account.
     expect(
       Object.entries(platform.capabilities).filter(([, value]) => value),
     ).toEqual([
       ["hasAccountChoicePage", true],
       ["hasMachinePermissions", true],
       ["hasServiceSignIn", true],
+      ["keepsClientPermissionsInAccount", true],
       ["hasCreateChannelChoice", true],
       ["hasKeyRememberChoice", true],
     ]);

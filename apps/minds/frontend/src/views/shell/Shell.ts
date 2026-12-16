@@ -56,6 +56,7 @@ import { ErrorDialogLayer } from "../components/ErrorDialog";
 import { ClientPermissionPrompt } from "./ClientPermissionPrompt";
 import { SignInLayer } from "./SignInLayer";
 import { clientPermissionPrompt } from "../../models/clientPermissions";
+import { askedWorkspaceOwnerNote } from "../../models/sharedWithMe";
 import { electronBridge } from "../../electron-bridge";
 import { getPlatform } from "../../platform/current";
 
@@ -558,6 +559,26 @@ export function Shell(): m.Component<ShellAttrs> {
             clientPermissionPrompt.current === null
               ? null
               : (shell.stores.workspaces.accentEntry(clientPermissionPrompt.current.workspaceId)?.accent ?? null),
+          ownerNote: askedWorkspaceOwnerNote(
+            clientPermissionPrompt.current === null
+              ? null
+              : shell.stores.workspaces.entryByAnyId(clientPermissionPrompt.current.workspaceId),
+          ),
+        }),
+        // The same question where no gate asks it: a workspace's page asked
+        // this page for the microphone held back from its frame.
+        m(ClientPermissionPrompt, {
+          model: shell.workspaceMicrophone.prompt,
+          accent:
+            shell.workspaceMicrophone.prompt.current === null
+              ? null
+              : shell.stores.workspaces.entryByAnyId(shell.workspaceMicrophone.prompt.current.workspaceId)?.accent ||
+                null,
+          ownerNote: askedWorkspaceOwnerNote(
+            shell.workspaceMicrophone.prompt.current === null
+              ? null
+              : shell.stores.workspaces.entryByAnyId(shell.workspaceMicrophone.prompt.current.workspaceId),
+          ),
         }),
         // The browser a sign-in runs in, where the page is what shows it:
         // over the request popup and the Settings it was asked for from.

@@ -5,6 +5,9 @@
 // answer does is written on the button that does it: with Remember checked the
 // buttons read Allow and Don't allow and the answer is stored; unchecked they
 // read Allow for this session and Don't allow this time, and nothing is (D12).
+// An ask that may not be remembered has no checkbox and only the second pair
+// of buttons. A workspace someone else shared is named by its owner's choice of
+// name, so its prompt also says who shared it.
 // Which ask is up, and what an answer does, is the model's
 // (models/clientPermissions.ts); this only says it and takes the answer.
 
@@ -13,7 +16,10 @@ import type {
   ClientPermissionAsk,
   ClientPermissionName,
 } from "../../electron-bridge";
-import type { ClientPermissionPromptModel } from "../../models/clientPermissions";
+import type {
+  ClientPermissionKeeper,
+  ClientPermissionPromptModel,
+} from "../../models/clientPermissions";
 import { Button } from "../components/Button";
 import { DialogCloseButton, Modal } from "../components/Modal";
 import { Notice } from "../components/Notice";
@@ -24,10 +30,33 @@ const CAPABILITY_NOUNS: Record<ClientPermissionName, string> = {
   microphone: "your microphone",
 };
 
-/** What the page is about to do with it, and where the answer applies. */
-const PROMPT_BODIES: Record<ClientPermissionName, string> = {
-  microphone:
-    "This workspace's pages want to listen to an audio input. The answer applies only on this computer.",
+/** What the page is about to do with it. */
+const PROMPT_USES: Record<ClientPermissionName, string> = {
+  microphone: "This workspace's pages want to listen to an audio input.",
+};
+
+/** Where the answer applies, by where a remembered one is kept. */
+const ANSWER_REACH: Record<ClientPermissionKeeper, string> = {
+  computer: "The answer applies only on this computer.",
+  account:
+    "A remembered answer holds for your account, in every browser you use Imbue Studio in.",
+};
+
+/** The prompt's body: what the page wants, and where the answer applies,
+ * which goes unsaid where the account would keep it but nothing here can. */
+function promptBody(
+  ask: ClientPermissionAsk,
+  keptIn: ClientPermissionKeeper,
+): string {
+  const uses = PROMPT_USES[ask.permission];
+  if (keptIn === "account" && !ask.isRememberable) return uses;
+  return `${uses} ${ANSWER_REACH[keptIn]}`;
+}
+
+/** What the Remember checkbox says, by where it keeps the answer. */
+const REMEMBER_LABELS: Record<ClientPermissionKeeper, string> = {
+  computer: "Remember for this workspace on this computer",
+  account: "Remember for this workspace",
 };
 
 export function clientPermissionPromptTitle(ask: ClientPermissionAsk): string {
@@ -38,12 +67,15 @@ export interface ClientPermissionPromptAttrs {
   model: ClientPermissionPromptModel;
   /** The workspace's accent, as the titlebar paints it; null when unknown. */
   accent: string | null;
+  /** Whose the workspace is, for one someone else shared with the user; null
+   * for one of the user's own. */
+  ownerNote: string | null;
 }
 
 export function ClientPermissionPrompt(): m.Component<ClientPermissionPromptAttrs> {
   return {
     view(vnode) {
-      const { model, accent } = vnode.attrs;
+      const { model, accent, ownerNote } = vnode.attrs;
       const ask = model.current;
       if (ask === null) return null;
       const { isRemembered, isBusy } = model;
@@ -81,10 +113,17 @@ export function ClientPermissionPrompt(): m.Component<ClientPermissionPromptAttr
                 ),
               ],
             ),
+            ownerNote === null
+              ? null
+              : m(
+                  "p#client-permission-prompt-owner",
+                  { class: "type-body text-primary" },
+                  ownerNote,
+                ),
             m(
               "p",
               { class: "type-body text-secondary" },
-              PROMPT_BODIES[ask.permission],
+              promptBody(ask, model.keptIn),
             ),
             isRememberFailed
               ? [
@@ -110,28 +149,30 @@ export function ClientPermissionPrompt(): m.Component<ClientPermissionPromptAttr
                   ),
                 ]
               : [
-                  m(
-                    "label",
-                    { class: "flex items-start gap-2 cursor-pointer" },
-                    [
-                      m("input", {
-                        type: "checkbox",
-                        id: "client-permission-prompt-remember",
-                        class: "mt-1 shrink-0",
-                        checked: isRemembered,
-                        disabled: isBusy,
-                        onchange: (event: Event) =>
-                          model.setRemembered(
-                            (event.target as HTMLInputElement).checked,
+                  ask.isRememberable
+                    ? m(
+                        "label",
+                        { class: "flex items-start gap-2 cursor-pointer" },
+                        [
+                          m("input", {
+                            type: "checkbox",
+                            id: "client-permission-prompt-remember",
+                            class: "mt-1 shrink-0",
+                            checked: isRemembered,
+                            disabled: isBusy,
+                            onchange: (event: Event) =>
+                              model.setRemembered(
+                                (event.target as HTMLInputElement).checked,
+                              ),
+                          }),
+                          m(
+                            "span",
+                            { class: "type-body text-primary" },
+                            REMEMBER_LABELS[model.keptIn],
                           ),
-                      }),
-                      m(
-                        "span",
-                        { class: "type-body text-primary" },
-                        "Remember for this workspace on this computer",
-                      ),
-                    ],
-                  ),
+                        ],
+                      )
+                    : null,
                   m(
                     "div",
                     {

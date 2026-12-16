@@ -58,7 +58,7 @@ import { describeCredentialInputs } from "../../../machine/credentialsForm";
 import { isGithubAppOffered } from "../../../machine/githubApp";
 import { limitedGrantLabel, limitedGrantNote } from "../../../machine/wording";
 import type { PermissionsModel } from "../../../models/workspacePermissions";
-import type { ClientPermissionsModel } from "../../../models/clientPermissions";
+import type { ClientPermissionKeeper, ClientPermissionsModel } from "../../../models/clientPermissions";
 import {
   CLIENT_PERMISSION_CHOICES,
   clientPermissionChoiceLabel,
@@ -633,7 +633,12 @@ const COMPUTER_SECTIONS: readonly string[] = [
  * connection is offered on every platform: one with no browser to sign in
  * with connects a service by the credentials it takes typed in. */
 function isSectionOffered(section: string): boolean {
-  if (COMPUTER_SECTIONS.includes(section)) return getPlatform().capabilities.hasComputer;
+  const capabilities = getPlatform().capabilities;
+  // What the workspace's pages may use of the user's computer is kept in the
+  // account where there is no computer of the user's to keep it on.
+  if (section === CLIENT_PERMISSIONS_SECTION)
+    return capabilities.hasComputer || capabilities.keepsClientPermissionsInAccount;
+  if (COMPUTER_SECTIONS.includes(section)) return capabilities.hasComputer;
   return true;
 }
 
@@ -1763,6 +1768,18 @@ function renderThisComputerPanel(model: PermissionsModel): m.Children {
   ]);
 }
 
+/** What the section says of the permissions it lists, by who keeps them. */
+export const CLIENT_PERMISSIONS_SENTENCES: Record<ClientPermissionKeeper, string> = {
+  computer:
+    "Persistent permissions you grant this workspace that apply only on this computer. Imbue Studio asks " +
+    "before a page of the workspace uses one. Your other computers keep their own answers, and the " +
+    "workspace itself never sees them.",
+  account:
+    "Persistent permissions you grant this workspace, kept for your account in every browser you use Imbue " +
+    "Studio in. Imbue Studio asks before a page of the workspace uses one, and the workspace itself never " +
+    "sees them. Your browser may still ask, or block it.",
+};
+
 /** The capabilities of this computer the workspace's own pages may use.
  * Nothing here touches the workspace's machine, so the panel reads from its
  * own model and renders when the gateway behind the rest of the tab cannot be
@@ -1770,18 +1787,14 @@ function renderThisComputerPanel(model: PermissionsModel): m.Children {
 function renderClientPermissionsPanel(model: ClientPermissionsModel): m.Children {
   return m("section", { "data-perm-panel": CLIENT_PERMISSIONS_SECTION }, [
     m("h2", { class: "type-heading text-primary mb-1" }, "Client permissions"),
-    m(
-      "p",
-      { class: "type-body text-secondary mb-4" },
-      "Persistent permissions you grant this workspace that apply only on this computer. Imbue Studio asks " +
-        "before a page of the workspace uses one. Your other computers keep their own answers, and the " +
-        "workspace itself never sees them.",
-    ),
+    m("p", { class: "type-body text-secondary mb-4" }, CLIENT_PERMISSIONS_SENTENCES[model.keptIn]),
     renderClientPermissionRows(model),
   ]);
 }
 
-function renderClientPermissionRows(model: ClientPermissionsModel): m.Children {
+/** The rows of the permissions a workspace's pages may use, each with its
+ * four-way control, once they are read. */
+export function renderClientPermissionRows(model: ClientPermissionsModel): m.Children {
   if (model.status === "idle" || model.status === "loading") {
     return m("p", { class: "type-body text-secondary flex items-center gap-2" }, [
       m(Spinner, { size: "sm" }),

@@ -31,6 +31,7 @@ import {
   sharedActionErrorMessage,
   isShareLive,
   isSharedEntry,
+  askedWorkspaceOwnerNote,
   ownedWorkspaceEntries,
   ownerLabel,
   primaryLink,
@@ -38,6 +39,7 @@ import {
   sharedEntryForHost,
   sharedRouteId,
   sharedWithMeApi,
+  sharedWorkspaceOwnerNote,
   statusLabel,
   verdictLabel,
 } from "./sharedWithMe";
@@ -110,6 +112,33 @@ describe("shared row helpers", () => {
         }),
       ),
     ).toBe("someone");
+  });
+
+  it("says who shared a workspace by name and verified email, since its owner chooses its name", () => {
+    const sharedBy = (display_name: string | null, email: string | null) =>
+      sharedWorkspaceOwnerNote(
+        sharedWorkspace({ owner: { user_id: "o", email, display_name, profile_picture_url: null } }),
+      );
+    expect(sharedBy("Owen", "owen@acme.example")).toBe("Owen (owen@acme.example) shared this workspace with you.");
+    expect(sharedBy(null, "owen@acme.example")).toBe("owen@acme.example shared this workspace with you.");
+    expect(sharedBy("owen@acme.example", "owen@acme.example")).toBe(
+      "owen@acme.example shared this workspace with you.",
+    );
+    expect(sharedBy("Owen", null)).toBe("Owen shared this workspace with you.");
+    expect(sharedBy(null, null)).toBe("Someone else shared this workspace with you.");
+  });
+
+  it("says a pasted link's workspace is someone else's and names nobody", () => {
+    expect(sharedWorkspaceOwnerNote(sharedWorkspace({ is_manual: true }))).toBe(
+      "This workspace is someone else's: it came from a link you pasted, which names nobody.",
+    );
+  });
+
+  it("says whose a workspace is only for one someone else shared", () => {
+    const [owned] = workspacesMessage().workspaces;
+    expect(askedWorkspaceOwnerNote(sharedWorkspaceEntry())).toBe("owner@acme.example shared this workspace with you.");
+    expect(askedWorkspaceOwnerNote(owned ?? null)).toBeNull();
+    expect(askedWorkspaceOwnerNote(null)).toBeNull();
   });
 
   it("reads the status, the verdict, and the liveness for the tile", () => {
