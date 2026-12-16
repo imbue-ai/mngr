@@ -1,0 +1,1 @@
+- On a phone, the back arrow in a workspace's titlebar stands further from the left edge of the screen and from the workspace switcher, and its touch area takes that room, so a thumb aimed at it no longer misses it or opens the switcher instead.

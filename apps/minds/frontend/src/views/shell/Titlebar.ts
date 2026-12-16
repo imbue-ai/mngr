@@ -89,6 +89,10 @@ export function leftWindowControls(shell: ShellState): m.Children {
  * a thumb lands beside it. */
 const PHONE_TOUCH_CLASS = "relative after:absolute after:-inset-x-1 after:-inset-y-2 after:content-['']";
 
+/** The back arrow on a phone's bar: stood off the window's edge and the workspace's button, so a thumb aimed at it
+ * lands on it, with a touch area that takes the room it stands in. */
+const PHONE_BACK_CLASS = "shrink-0 mx-2 relative after:absolute after:-inset-x-2 after:-inset-y-2 after:content-['']";
+
 /** What Share's dialog says on a creation page, where the workspace does not exist yet. */
 export const SHARE_NOT_YET_CREATED_MESSAGE = "Check back here after the workspace is created to share it.";
 
@@ -243,7 +247,7 @@ export function Titlebar(): m.Component<TitlebarAttrs> {
                   {
                     id: "home-btn",
                     "aria-label": "Studio home",
-                    extra: "shrink-0 " + PHONE_TOUCH_CLASS,
+                    extra: PHONE_BACK_CLASS,
                     onclick: () => shell.routeToHub(),
                   },
                   m(Icon16, { name: "chevron-left" }),
