@@ -14,12 +14,5 @@ export function createDesktopHelp(transport: DesktopTransport): ComputerHelp {
           workspace_agent_id: workspaceId,
         }),
       }),
-    report: (report) =>
-      transport.request("/help/report", {
-        credentials: "same-origin",
-        method: "POST",
-        headers: JSON_HEADERS,
-        body: JSON.stringify(report),
-      }),
   };
 }

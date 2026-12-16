@@ -462,6 +462,15 @@ describe("the creating page with no computer", () => {
     expect(text).not.toContain("Report a bug");
   });
 
+  it("offers a bug report for a create that failed wherever one can be filed", async () => {
+    const { view } = await creating(
+      { status: "FAILED", error: "boom", error_kind: "" },
+      { hasBugReports: true },
+    );
+
+    expect(allText(renderDeep(view()))).toContain("Report a bug");
+  });
+
   it("offers to try a failed create again and a way back to the home page, and no discard, in the record's place", async () => {
     const { view, over, hubVisits, tryAgains } = await creating({
       status: "FAILED",
@@ -761,6 +770,15 @@ describe("the recovery page with no computer", () => {
 
     expect(allText(page)).toContain("Stopping the workspace.");
     expect(byId(page, "recovery-log-details")).toBeDefined();
+  });
+
+  it("offers to report the problem only where a bug report can be filed", () => {
+    expect(allText(recovering())).not.toContain("Report a problem");
+    clearAppContextForTests();
+
+    expect(allText(recovering({ hasBugReports: true }))).toContain(
+      "Report a problem",
+    );
   });
 });
 

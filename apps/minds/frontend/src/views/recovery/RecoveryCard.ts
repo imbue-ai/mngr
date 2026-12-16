@@ -607,14 +607,16 @@ export function RecoveryCardBody(): m.Component<RecoveryCardAttrs> {
                   ? recoveryBusyActionLabel(info.is_host_offline, recoveryKind)
                   : "Restart workspace",
               ),
-              m(
-                Button,
-                {
-                  variant: "secondary",
-                  onclick: () => reportProblem(info.agent_id),
-                },
-                "Report a problem",
-              ),
+              getPlatform().capabilities.hasBugReports
+                ? m(
+                    Button,
+                    {
+                      variant: "secondary",
+                      onclick: () => reportProblem(info.agent_id),
+                    },
+                    "Report a problem",
+                  )
+                : null,
             ]),
         m(RecoveryConnectionDetails, { model }),
       ]);

@@ -40,6 +40,8 @@ import type {
   WebWorkspaceRecords,
   WorkspaceRecord,
 } from "./account/workspaceRecords";
+import { createWebBugReports } from "./bugReports/reports";
+import { createBugReportSender } from "./bugReports/sender";
 import { builtDeployId, createDeployCheck } from "./deploy";
 import {
   createChoiceRecord,
@@ -91,7 +93,10 @@ const SHARE_CONFIRM_PATH = "/share/confirm";
 const BEHIND_SENTENCE =
   "A newer version of this page is available. Reload to keep changing your workspaces from here.";
 
-const WEB_CAPABILITIES: Capabilities = {
+// What every page the connector serves can do. Whether a bug report can be
+// filed is the build's to say: it names where its tier reports to, or
+// nowhere.
+const WEB_CAPABILITIES: Omit<Capabilities, "hasBugReports"> = {
   hasComputer: false,
   hasDeviceAccount: false,
   hasMultipleAccounts: false,
@@ -164,6 +169,11 @@ export interface WebAdapterOptions {
   readonly reportingStorage?: ReturnType<typeof pageStorage>;
   /** The query string of the page's address. */
   readonly search?: () => string;
+  /** How a bug report reaches Sentry: the page's own `fetch` when left
+   * out. */
+  readonly fetchSentry?: typeof fetch;
+  /** The browser's user agent, which a bug report names. */
+  readonly userAgent?: string;
 }
 
 function routePrefixOfBuild(): string {
@@ -306,14 +316,15 @@ export function createWebAdapter(
       signedIn.user_id,
     );
   });
+  const built =
+    options.builtReporting === undefined
+      ? builtReporting()
+      : options.builtReporting;
   const errorReports =
     reportingStorage === null
       ? NO_ERROR_REPORTS
       : createWebErrorReports({
-          built:
-            options.builtReporting === undefined
-              ? builtReporting()
-              : options.builtReporting,
+          built,
           deployId,
           session,
           settings: storedSettings,
@@ -379,6 +390,23 @@ export function createWebAdapter(
       return applied;
     },
   };
+
+  // A bug report is filed by the page itself, to where the build reports
+  // to, whatever the account said about reports of the page's own failures.
+  const bugReports = createWebBugReports({
+    built,
+    deployId,
+    session,
+    storage: reportingStorage?.storage ?? null,
+    recordOf: (workspaceId) => recordByWorkspaceId.get(workspaceId) ?? null,
+    send: createBugReportSender({
+      userAgent:
+        options.userAgent ??
+        (typeof navigator === "undefined" ? "" : navigator.userAgent),
+      fetch: options.fetchSentry,
+      schedule: options.schedule,
+    }),
+  });
 
   async function hostIdOf(workspaceId: string): Promise<string | null> {
     if (!recordByWorkspaceId.has(workspaceId)) await records.list();
@@ -731,7 +759,7 @@ export function createWebAdapter(
   ];
 
   return {
-    capabilities: WEB_CAPABILITIES,
+    capabilities: { ...WEB_CAPABILITIES, hasBugReports: built !== null },
     feed: {
       ...feed,
       get isConnected() {
@@ -763,6 +791,7 @@ export function createWebAdapter(
     computer: null,
     notices: { current: notices },
     errorReports,
+    bugReports,
     routePrefix,
     // The connector inlines no state: the stores start empty, and the feed
     // fills them.

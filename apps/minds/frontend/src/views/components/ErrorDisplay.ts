@@ -238,8 +238,7 @@ export function errorActionButtons(
     ),
     ...dismissals.map((action) => actionButton(action, "ghost")),
   ];
-  // A bug report is filed from the user's computer.
-  return isBugReportOffered && getPlatform().capabilities.hasComputer
+  return isBugReportOffered && getPlatform().capabilities.hasBugReports
     ? [
         ...buttons,
         m(ReportBugButton, {

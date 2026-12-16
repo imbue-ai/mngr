@@ -136,10 +136,27 @@ describe("the titlebar with no computer", () => {
     expect(byId(bar, "settings-btn")).toBeDefined();
     // Sharing is a page of the workspace's settings, which every platform reads.
     expect(byId(bar, "share-btn")).toBeDefined();
-    // Bug reports go through the computer, and the notification feed has
-    // nothing in it where no workspace's requests are read either.
+    // A bug report has nowhere to go from here, and the notification feed
+    // has nothing in it where no workspace's requests are read either.
     expect(byId(bar, "help-toggle")).toBeUndefined();
     expect(byId(bar, "notifications-toggle")).toBeUndefined();
+  });
+
+  it("offers Report a bug wherever a report can be filed, with no computer behind the page", () => {
+    const shell = shellWithoutComputer({ hasBugReports: true });
+    const routeSet = vi
+      .spyOn(m.route, "set")
+      .mockImplementation(() => undefined);
+
+    const button = required(byId(renderBar(shell), "help-toggle"));
+    expect(attrsOf(button)["aria-label"]).toBe("Report a bug");
+    (attrsOf(button).onclick as () => void)();
+
+    expect(routeSet).toHaveBeenCalledWith(
+      "/help",
+      expect.objectContaining({ account: ALICE.user_id }),
+      undefined,
+    );
   });
 
   it("keeps the bell where a workspace's requests are answered, with no computer and no bug report", () => {
@@ -679,7 +696,8 @@ describe("what a workspace's own page may ask the chrome for", () => {
     handlers[embedContract.OPEN_LOCAL_FILES]({});
     handlers[embedContract.WORKSPACE_READY]({});
 
-    // The workspace's settings and its Sharing page; help and its local files need the computer.
+    // The workspace's settings and its Sharing page: a bug report has nowhere to go here, and its local files
+    // need the computer.
     expect(helps).toEqual([]);
     expect(navigations).toEqual(["/settings", "/settings"]);
     expect(popups).toEqual([]);
@@ -692,6 +710,18 @@ describe("what a workspace's own page may ask the chrome for", () => {
       showsCoachMarks: true,
       declinesProviderRelay: true,
     });
+  });
+
+  it("opens help for a workspace that asks wherever a bug report can be filed, with no computer, and tells the workspace that it does", () => {
+    const { handlers, helps, acks } = handlersOn(
+      withoutComputer(desktop(), { hasBugReports: true }),
+    );
+
+    handlers[embedContract.OPEN_HELP]({});
+    handlers[embedContract.WORKSPACE_READY]({});
+
+    expect(helps).toEqual([WORKSPACE.id]);
+    expect(acks.at(-1)).toMatchObject({ opensHelp: true });
   });
 });
 

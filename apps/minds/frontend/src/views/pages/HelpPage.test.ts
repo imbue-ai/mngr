@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { HelpModel, setPendingHelpLaunch } from "../../models/help";
+import type { PlatformAdapter } from "../../platform/adapter";
 import {
   allText,
   classTokensOf,
   collectVnodes,
   memoryStorage,
+  platformOverFetch,
+  withBugReports,
+  withoutComputer,
 } from "../../testing";
 import type { AnyVnode } from "../../testing";
 import { formPhase, sentPhase, titleRow } from "./HelpPage";
@@ -243,6 +247,55 @@ describe("HelpPage report form", () => {
     expect(rendered).not.toContain("We will never access them");
     // The trailing prose block these reasons replaced is gone.
     expect(rendered).not.toContain("App diagnostics (app version");
+  });
+});
+
+describe("HelpPage report form with no computer behind the page", () => {
+  /** A platform that files a bug report itself, and has no computer to
+   * start an agent or to collect anything from a workspace. */
+  function reportsAlone(): PlatformAdapter {
+    return withBugReports(
+      withoutComputer(
+        platformOverFetch(() =>
+          Promise.reject(new Error("no computer is there to be asked")),
+        ),
+      ),
+      {
+        file: () =>
+          Promise.resolve({ ok: true, status: 200, body: { ok: true } }),
+      },
+    );
+  }
+
+  it("is the report alone: no agent to choose, and nothing only a computer collects", () => {
+    setPendingHelpLaunch({ workspaceAgentId: "agent-1" });
+    const form = formPhase(
+      new HelpModel({ storage: memoryStorage(), platform: reportsAlone() }),
+    );
+    const nodes = collectVnodes(form);
+
+    expect(
+      nodes.some((node) => node.tag === "input" && node.attrs?.type === "radio"),
+    ).toBe(false);
+    const text = allText(form);
+    expect(text).not.toContain("Have an agent help fix the problem");
+    expect(text).not.toContain("Here's how we can help:");
+    expect(text).toContain("Report it to Imbue, and we'll investigate.");
+    // Allowing remote access is a word to Imbue, which any platform can pass on.
+    expect(checkboxIds(nodes)).toEqual(["help-remote-access"]);
+    expect(allText(findById(nodes, "help-submit"))).toBe("Send report");
+  });
+
+  it("warns of no withheld diagnostic, whatever was unticked where they are offered", () => {
+    const storage = memoryStorage();
+    storage.setItem("minds.help.help-include-logs", "false");
+    storage.setItem("minds.help.help-include-transcript", "false");
+    setPendingHelpLaunch({ workspaceAgentId: "agent-1" });
+    const nodes = collectVnodes(
+      formPhase(new HelpModel({ storage, platform: reportsAlone() })),
+    );
+
+    expect(findById(nodes, "help-withheld-warning")).toBeUndefined();
   });
 });
 

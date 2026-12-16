@@ -2120,6 +2120,26 @@ describe("ShellState.openHelp", () => {
     );
   });
 
+  it("offers no assist where no computer is there to start an agent from", () => {
+    const shell = makeShell(
+      withoutComputer(platformWithForwardOrigin("https://localhost:8421"), {
+        hasBugReports: true,
+      }),
+    );
+    land(shell, `/workspace/${WORKSPACE_ID}`);
+    const routeSet = vi
+      .spyOn(m.route, "set")
+      .mockImplementation(() => undefined);
+
+    shell.openHelp();
+
+    expect(routeSet).toHaveBeenCalledWith(
+      "/help",
+      { workspace: WORKSPACE_ID, assist: "0", account: "local" },
+      undefined,
+    );
+  });
+
   it("replaces Settings' entry when switched to from its strip", () => {
     // Settings -> bug icon is a switch between two of the strip's flyouts:
     // pushed, Settings would be left one Back away under Get help, and

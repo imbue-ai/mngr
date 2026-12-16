@@ -1,8 +1,11 @@
 // Get-help page: "have an agent help" (spawns an in-workspace /assist chat
-// via POST /help/assist) vs "report a bug" (POST /help/report with sticky
-// diagnostics options). Port of Help.jinja onto the HelpModel. Launch
-// context (workspace, assist availability, prefilled description) arrives
-// via route params or a staged pending-launch from the open_help flow.
+// via POST /help/assist) vs "report a bug" (filed through the platform's
+// `bugReports`, with sticky diagnostics options). A platform with no computer
+// of the user's starts no agent and collects nothing from a workspace, so
+// there the page is the report alone. Port of Help.jinja onto the HelpModel.
+// Launch context (workspace, assist availability, prefilled description)
+// arrives via route params or a staged pending-launch from the open_help
+// flow.
 
 import m from "mithril";
 import { isSharedEntry } from "../../models/sharedWithMe";
@@ -14,6 +17,7 @@ import {
 } from "../../models/help";
 import { getAppContext } from "../../app-context";
 import type { ErrorAction } from "../../models/errors";
+import { getPlatform } from "../../platform/current";
 import { Button } from "../components/Button";
 import { Disclosure } from "../components/Disclosure";
 import { ErrorNotice } from "../components/ErrorDisplay";
@@ -34,7 +38,7 @@ function agentHelpNote(model: HelpModel): string {
 }
 
 function modeChoice(model: HelpModel): m.Children {
-  if (model.launch.isAgentReport) return null;
+  if (model.launch.isAgentReport || !model.isAgentHelpOffered) return null;
   const isAssistAvailable = model.launch.isAssistAvailable;
   return m("div", { class: "flex flex-col gap-2 mb-4" }, [
     m(
@@ -134,8 +138,8 @@ function diagnosticsChoice(
 
 function workspaceDiagnosticsChoices(model: HelpModel): m.Children {
   // Both are collected from inside the machine, so they only make sense when
-  // the report is scoped to one.
-  if (!model.reportWorkspaceAgentId) return null;
+  // the report is scoped to one, on a platform that collects them.
+  if (!model.isWorkspaceDiagnosticsOffered) return null;
   return [
     // "workspace logs", not "logs": Imbue Studio's own app logs (backend, Electron, and
     // their rotations) ride on every Sentry event whatever this is set to, so a
@@ -161,7 +165,7 @@ function withheldDiagnosticsWarning(model: HelpModel): m.Children {
   // Only when the report collects from a machine, where the boxes are actually
   // offered: otherwise there is nothing to withhold and the warning would be a
   // non-sequitur.
-  if (!model.reportWorkspaceAgentId) return null;
+  if (!model.isWorkspaceDiagnosticsOffered) return null;
   const withheld = [
     model.isLogsIncluded ? null : "workspace logs",
     model.isTranscriptIncluded ? null : "recent chats",
@@ -232,7 +236,11 @@ export function formPhase(model: HelpModel): m.Children {
       : m(
           "p",
           { class: "type-body text-primary mb-4" },
-          "Here's how we can help:",
+          // With no agent to offer there is one way to help, and no choice
+          // to introduce.
+          model.isAgentHelpOffered
+            ? "Here's how we can help:"
+            : "Report it to Imbue, and we'll investigate.",
         ),
     modeChoice(model),
     attachedErrorDetails(model),
@@ -435,12 +443,21 @@ function HelpPageComponent(): m.Component {
   let model: HelpModel | null = null;
 
   const openFromRoute = (): void => {
+    // A report an agent wrote reaches the page through the user's computer.
+    // Where there is none, a route that carries one was written by whoever
+    // wrote the link, and would be drawn as the agent's and filed under the
+    // reader's account: only the workspace it names is taken.
+    const isReportTakenFromRoute = getPlatform().capabilities.hasComputer;
     stageHelpLaunchFromRoute({
       workspace: m.route.param("workspace"),
       assist: m.route.param("assist"),
-      description: m.route.param("description"),
-      agent_report: m.route.param("agent_report"),
-      workspace_name: m.route.param("workspace_name"),
+      ...(isReportTakenFromRoute
+        ? {
+            description: m.route.param("description"),
+            agent_report: m.route.param("agent_report"),
+            workspace_name: m.route.param("workspace_name"),
+          }
+        : {}),
     });
     model = new HelpModel({
       onClose: () => {

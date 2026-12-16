@@ -223,7 +223,7 @@ export function buildEmbedHandlers(
     );
   };
   handlers[contract.OPEN_HELP] = (message) => {
-    if (!capabilities.hasComputer) return;
+    if (!capabilities.hasBugReports) return;
     const { errorDetails } = message;
     openHelp(
       workspaceAgentId(),
@@ -325,7 +325,7 @@ export function buildEmbedHandlers(
       immersive: deps.immersive !== null,
       opensCustomSchemeLinks: deps.openExternalLink !== null,
       opensLocalFiles: !isShared && hasLocalFiles,
-      opensHelp: capabilities.hasComputer,
+      opensHelp: capabilities.hasBugReports,
       washesFirstRunExit: !isShared,
       opensWorkspaceSettings: !isShared,
       showsCoachMarks: !isShared,

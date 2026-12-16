@@ -192,12 +192,11 @@ function sendableTags(
   );
 }
 
-/** The event that leaves the page: a new one that holds the parts of
- * `prepared` a report may hold, with every address cut, and nothing else. */
-export function sendableEvent(prepared: SentryEvent): SentryErrorEvent {
+/** What any report says of where it comes from and who sent it, whatever
+ * it is a report of: those parts of `prepared`, with every address cut. */
+export function sendableCommonParts(prepared: SentryEvent) {
   const userAgent = cutIfAny(prepared.request?.headers?.["User-Agent"]);
-  const values = prepared.exception?.values;
-  const kept = defined({
+  return defined({
     event_id: prepared.event_id,
     timestamp: prepared.timestamp,
     platform: prepared.platform,
@@ -218,6 +217,15 @@ export function sendableEvent(prepared: SentryEvent): SentryErrorEvent {
       userAgent === undefined
         ? undefined
         : { headers: { "User-Agent": userAgent } },
+  });
+}
+
+/** The event that leaves the page: a new one that holds the parts of
+ * `prepared` a report may hold, with every address cut, and nothing else. */
+export function sendableEvent(prepared: SentryEvent): SentryErrorEvent {
+  const values = prepared.exception?.values;
+  const kept = defined({
+    ...sendableCommonParts(prepared),
     exception:
       values === undefined
         ? undefined

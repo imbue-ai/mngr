@@ -9,7 +9,8 @@ export const BROWSER_ID_KEY = "imbue-studio/error-reports/browser-id";
 const BROWSER_ID_PATTERN = /^[0-9a-f]{32}$/;
 const BROWSER_ID_BYTES = 16;
 
-function randomId(): string {
+/** A new random id, of the shape the browser's own has. */
+export function randomId(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(BROWSER_ID_BYTES));
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join(
     "",

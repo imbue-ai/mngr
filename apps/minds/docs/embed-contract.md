@@ -398,7 +398,8 @@ payloads -- to the console.
   The chrome says `opensHelp: true` because it answers `open-help` with its
   get-help modal; the workspace shows a Report a bug button (which sends
   `open-help`) only to a chrome that said so, so an embedder that does not
-  handle it (the hosted web client, a shared visit with no chrome) shows none.
+  handle it (a web client whose build names nowhere to file a bug report, a
+  shared visit with no chrome) shows none.
   A workspace that predates the field keeps showing whatever it showed before;
   a v22 workspace facing an older chrome, which opens help but never says so,
   shows no button. `errorDetails` attaches the failure the button was pressed

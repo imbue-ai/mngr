@@ -63,6 +63,9 @@ export interface Capabilities {
    * choice, which the page asks for and Settings changes. Without it the
    * choice belongs to the app's own settings. */
   readonly hasAccountReportingChoice: boolean;
+  /** A bug report can be filed by hand: the platform has somewhere to send
+   * one. */
+  readonly hasBugReports: boolean;
   readonly canQuitApp: boolean;
   readonly canRelaunchApp: boolean;
   readonly canPopOut: boolean;

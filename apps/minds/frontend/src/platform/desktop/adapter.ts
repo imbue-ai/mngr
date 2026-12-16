@@ -10,6 +10,7 @@ import { DEVICE_ACCOUNT_ID } from "../deviceAccount";
 import { createDesktopNotices } from "./notices";
 import { startThroughLifecycle } from "../workspace/updateTracker";
 import { createDesktopAccountClient } from "./account/client";
+import { createDesktopBugReports } from "./bugReports";
 import { createDesktopComputerClient } from "./computer/client";
 import { createDesktopConnectorClient } from "./connector/client";
 import { createDesktopErrorReports } from "./errorReports";
@@ -45,6 +46,7 @@ function desktopCapabilities(): Capabilities {
     hasCreateChannelChoice: false,
     hasKeyRememberChoice: false,
     hasAccountReportingChoice: false,
+    hasBugReports: true,
     get canQuitApp() {
       return electronBridge.canQuitApp;
     },
@@ -132,6 +134,7 @@ export function createDesktopAdapter(
     // the build itself lacks is known when the page is served, and never moves.
     notices: createDesktopNotices(servedBootstrap),
     errorReports: createDesktopErrorReports(transport),
+    bugReports: createDesktopBugReports(transport),
     routePrefix: "",
     readBootstrap: servedBootstrap,
     startTracing: (bootstrap) => {

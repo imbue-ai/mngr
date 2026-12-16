@@ -6,7 +6,6 @@
 // a pending launch here (via setPendingHelpLaunch) before the shell routes to
 // /help.
 
-import { askComputer } from "../platform/adapter";
 import type { PlatformAdapter } from "../platform/adapter";
 import { getPlatform } from "../platform/current";
 import {
@@ -201,6 +200,9 @@ export class HelpModel {
         isAssistAvailable: false,
       };
     }
+    // A launch may say an agent can help where this platform starts none.
+    if (!this.isAgentHelpOffered && this.launch.isAssistAvailable)
+      this.launch = { ...this.launch, isAssistAvailable: false };
     this.description = this.launch.description;
     // Agent help is the default when available -- except for an /assist
     // agent's escalated diagnosis (pre-filled description), which must land
@@ -212,13 +214,11 @@ export class HelpModel {
       !this.launch.errorDetails
         ? "agent"
         : "report";
-    const stored = this.storage().getItem(STICKY_REMOTE_ACCESS_KEY);
+    const stored = this.readSticky(STICKY_REMOTE_ACCESS_KEY);
     if (stored !== null) this.isRemoteAccessAllowed = stored === "true";
-    const storedLogs = this.storage().getItem(STICKY_INCLUDE_LOGS_KEY);
+    const storedLogs = this.readSticky(STICKY_INCLUDE_LOGS_KEY);
     if (storedLogs !== null) this.isLogsIncluded = storedLogs === "true";
-    const storedTranscript = this.storage().getItem(
-      STICKY_INCLUDE_TRANSCRIPT_KEY,
-    );
+    const storedTranscript = this.readSticky(STICKY_INCLUDE_TRANSCRIPT_KEY);
     if (storedTranscript !== null)
       this.isTranscriptIncluded = storedTranscript === "true";
   }
@@ -227,8 +227,27 @@ export class HelpModel {
     return this.options.platform ?? getPlatform();
   }
 
-  private storage(): Pick<Storage, "getItem" | "setItem"> {
-    return this.options.storage ?? localStorage;
+  // A browser may refuse a page its storage, on the name itself or on each
+  // read and write. The form then opens with each box as it is first drawn,
+  // and keeps a change for as long as it is open.
+
+  private readSticky(key: string): string | null {
+    try {
+      return (this.options.storage ?? localStorage).getItem(key);
+    } catch {
+      return null;
+    }
+  }
+
+  private writeSticky(key: string, value: boolean): void {
+    try {
+      (this.options.storage ?? localStorage).setItem(
+        key,
+        value ? "true" : "false",
+      );
+    } catch {
+      // Kept for this form alone.
+    }
   }
 
   private redraw(): void {
@@ -239,6 +258,25 @@ export class HelpModel {
    * it was about, else the one the form floats over; "" for none. */
   get reportWorkspaceAgentId(): string {
     return this.launch.errorWorkspaceAgentId || this.launch.workspaceAgentId;
+  }
+
+  /** Whether help from an agent in the workspace is something this platform
+   * has at all: the user's computer starts the agent. */
+  get isAgentHelpOffered(): boolean {
+    return this.platform().capabilities.hasComputer;
+  }
+
+  /** Whether a report can carry a workspace's logs and recent chats. The
+   * user's computer collects both, so a platform without one offers neither
+   * and asks for neither. */
+  get isDiagnosticsCollected(): boolean {
+    return this.platform().capabilities.hasComputer;
+  }
+
+  /** Whether the form offers those two for this report: only a report about
+   * a workspace has any to collect. */
+  get isWorkspaceDiagnosticsOffered(): boolean {
+    return this.reportWorkspaceAgentId !== "" && this.isDiagnosticsCollected;
   }
 
   /** An error's attached details say what happened on their own, so the
@@ -271,20 +309,17 @@ export class HelpModel {
 
   setRemoteAccessAllowed(value: boolean): void {
     this.isRemoteAccessAllowed = value;
-    this.storage().setItem(STICKY_REMOTE_ACCESS_KEY, value ? "true" : "false");
+    this.writeSticky(STICKY_REMOTE_ACCESS_KEY, value);
   }
 
   setLogsIncluded(value: boolean): void {
     this.isLogsIncluded = value;
-    this.storage().setItem(STICKY_INCLUDE_LOGS_KEY, value ? "true" : "false");
+    this.writeSticky(STICKY_INCLUDE_LOGS_KEY, value);
   }
 
   setTranscriptIncluded(value: boolean): void {
     this.isTranscriptIncluded = value;
-    this.storage().setItem(
-      STICKY_INCLUDE_TRANSCRIPT_KEY,
-      value ? "true" : "false",
-    );
+    this.writeSticky(STICKY_INCLUDE_TRANSCRIPT_KEY, value);
   }
 
   async copyReportId(): Promise<void> {
@@ -385,19 +420,15 @@ export class HelpModel {
     this.statusMessage = "Sending...";
     this.isStatusError = false;
     this.redraw();
-    const result = await askComputer(
-      this.platform(),
-      "hasComputer",
-      (computer) =>
-        computer.help.report({
-          description,
-          remote_access: this.isRemoteAccessAllowed,
-          workspace_agent_id: this.reportWorkspaceAgentId,
-          include_logs: this.isLogsIncluded,
-          include_transcript: this.isTranscriptIncluded,
-          error_details: this.launch.errorDetails,
-        }),
-    );
+    const isDiagnosticsCollected = this.isDiagnosticsCollected;
+    const result = await this.platform().bugReports.file({
+      description,
+      remote_access: this.isRemoteAccessAllowed,
+      workspace_agent_id: this.reportWorkspaceAgentId,
+      include_logs: isDiagnosticsCollected && this.isLogsIncluded,
+      include_transcript: isDiagnosticsCollected && this.isTranscriptIncluded,
+      error_details: this.launch.errorDetails,
+    });
     // An answer that is not a JSON object names neither an event nor a reason.
     const data = (
       result.body !== null &&
@@ -411,7 +442,8 @@ export class HelpModel {
       this.sentEventId = data.event_id ?? null;
       this.statusMessage = null;
     } else if (result.status === 0) {
-      this.statusMessage = "Network error sending the report.";
+      // A platform that knows why nothing answered says so.
+      this.statusMessage = data.error ?? "Network error sending the report.";
       this.isStatusError = true;
       this.isSendFailed = true;
     } else {

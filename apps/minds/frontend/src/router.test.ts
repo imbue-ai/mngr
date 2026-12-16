@@ -209,6 +209,19 @@ describe("the routes beside the redirects", () => {
     ]);
   });
 
+  it("has the report form wherever a bug report can be filed, with or without a computer", async () => {
+    const withoutBugReports = withoutComputer(getPlatform());
+    vi.spyOn(current, "getPlatform").mockReturnValue(withoutBugReports);
+    await redirectsFrom("/help", "user-1");
+    expect(root?.querySelector("#help-description")).toBeNull();
+    expect(root?.textContent).toContain("Page not found");
+
+    vi.spyOn(current, "getPlatform").mockReturnValue(withoutComputer(getPlatform(), { hasBugReports: true }));
+    await redirectsFrom("/help", "user-1");
+    expect(root?.querySelector("#help-description")).not.toBeNull();
+    expect(root?.textContent).not.toContain("Page not found");
+  });
+
   it("lands a hub address that names another account on the open account's, where one account is all the page shows", async () => {
     vi.spyOn(current, "getPlatform").mockReturnValue(withoutComputer(getPlatform()));
 

@@ -275,8 +275,7 @@ export function Titlebar(): m.Component<TitlebarAttrs> {
           capabilities.hasComputer || capabilities.hasMachinePermissions
             ? notificationsBell(shell, popupHiddenClass)
             : null,
-          // A bug report is filed from the user's computer.
-          capabilities.hasComputer
+          capabilities.hasBugReports
             ? m(
                 TitlebarButton,
                 {

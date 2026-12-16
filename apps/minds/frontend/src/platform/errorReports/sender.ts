@@ -24,13 +24,13 @@ import type { SendFailure, WouldReport } from "./reporter";
 /** How long a send waits on Sentry before it is given up. */
 export const SEND_TIMEOUT_MS = 10_000;
 
-const EVENT_ITEM_TYPE = "event";
+export const EVENT_ITEM_TYPE = "event";
 
-type Transport = ReturnType<typeof makeFetchTransport>;
-type Envelope = Parameters<Transport["send"]>[0];
-/** An envelope as the gate reads one: its header, and its items, each a
+export type Transport = ReturnType<typeof makeFetchTransport>;
+export type Envelope = Parameters<Transport["send"]>[0];
+/** An envelope as a gate reads one: its header, and its items, each a
  * header and what it carries. */
-type EnvelopeParts = readonly [
+export type EnvelopeParts = readonly [
   Readonly<Record<string, unknown>>,
   readonly (readonly [Readonly<Record<string, unknown>>, unknown])[],
 ];
@@ -69,8 +69,36 @@ function escaped(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function newEventId(): string {
+export function newEventId(): string {
   return crypto.randomUUID().replaceAll("-", "");
+}
+
+/** The header an envelope leaves with, in place of `header`, the one the
+ * SDK wrote: nothing else the SDK puts in its own leaves the page. */
+export function leavingHeader(
+  header: Readonly<Record<string, unknown>>,
+  eventId: string,
+): Readonly<Record<string, unknown>> {
+  const sdk = isJsonObject(header.sdk) ? header.sdk : {};
+  return {
+    event_id: eventId,
+    sent_at: header.sent_at,
+    sdk: { name: sdk.name, version: sdk.version },
+  };
+}
+
+/** `pageFetch`, the page's own `fetch` when left out, as a report travels on
+ * it: the request says nothing of the page it comes from, whose address
+ * names the account, and carries no cookie, whatever the SDK asks for. */
+export function reportFetch(
+  pageFetch: typeof fetch = (input, init) => fetch(input, init),
+): typeof fetch {
+  return (input, init) =>
+    pageFetch(input, {
+      ...init,
+      referrerPolicy: "no-referrer",
+      credentials: "omit",
+    });
 }
 
 /** `envelope` as it may leave: null unless it carries one event and nothing
@@ -90,13 +118,8 @@ function approvedReport(
     !approvedEventIds.delete(event.event_id)
   )
     return null;
-  const sdk = isJsonObject(header.sdk) ? header.sdk : {};
   const report: EnvelopeParts = [
-    {
-      event_id: event.event_id,
-      sent_at: header.sent_at,
-      sdk: { name: sdk.name, version: sdk.version },
-    },
+    leavingHeader(header, event.event_id),
     [[{ type: EVENT_ITEM_TYPE }, sendableEvent(event)]],
   ];
   return report as unknown as Envelope;
@@ -124,16 +147,7 @@ export function createSender(deps: SenderDeps): FailureSender {
   // One client for each project, release and tier a report was sent to.
   const clients = new Map<string, BrowserClient>();
   const ownScripts = new RegExp(`^${escaped(deps.origin)}/`);
-  const pageFetch: typeof fetch =
-    deps.fetch ?? ((input, init) => fetch(input, init));
-  // The request says nothing of the page it comes from, whose address names
-  // the account, and carries no cookie, whatever the SDK asks for.
-  const send: typeof fetch = (input, init) =>
-    pageFetch(input, {
-      ...init,
-      referrerPolicy: "no-referrer",
-      credentials: "omit",
-    });
+  const send = reportFetch(deps.fetch);
   // Each failure the SDK has in hand, by its event's id.
   const underWay = new Map<string, UnderWay>();
   const approvedEventIds = new Set<string>();

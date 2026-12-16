@@ -1,5 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
-import { jsonResponse, memoryStorage, platformOverFetch } from "../testing";
+import type { BugReport } from "../platform/bugReports/platform";
+import {
+  jsonResponse,
+  memoryStorage,
+  platformOverFetch,
+  withBugReports,
+  withoutComputer,
+} from "../testing";
 import {
   HelpModel,
   setPendingHelpLaunch,
@@ -216,6 +223,104 @@ describe("HelpModel", () => {
     expect(model.sentEventId).toBe("abc123");
   });
 
+  it("files a report where there is no computer, through what the platform files one with", async () => {
+    setPendingHelpLaunch({ workspaceAgentId: "agent-1" });
+    const filed: BugReport[] = [];
+    const platform = withBugReports(
+      withoutComputer(
+        platformOverFetch(() =>
+          Promise.reject(new Error("no computer is there to be asked")),
+        ),
+      ),
+      {
+        file: (report) => {
+          filed.push(report);
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            body: { ok: true, event_id: "abc123" },
+          });
+        },
+      },
+    );
+    const model = new HelpModel({ storage: memoryStorage(), platform });
+    model.description = "it broke";
+    model.setRemoteAccessAllowed(true);
+
+    await model.submit();
+
+    // A workspace's logs and chats are collected by the user's computer, so
+    // a report filed without one asks for neither.
+    expect(filed).toEqual([
+      {
+        description: "it broke",
+        remote_access: true,
+        workspace_agent_id: "agent-1",
+        include_logs: false,
+        include_transcript: false,
+        error_details: "",
+      },
+    ]);
+    expect(model.phase).toBe("sent");
+    expect(model.sentEventId).toBe("abc123");
+  });
+
+  it("never starts on agent help where no computer can start an agent, whatever the launch says", async () => {
+    setPendingHelpLaunch({
+      workspaceAgentId: "agent-1",
+      isAssistAvailable: true,
+    });
+    const filed: BugReport[] = [];
+    const model = new HelpModel({
+      storage: memoryStorage(),
+      platform: withBugReports(
+        withoutComputer(
+          platformOverFetch(() =>
+            Promise.reject(new Error("no computer is there to be asked")),
+          ),
+        ),
+        {
+          file: (report) => {
+            filed.push(report);
+            return Promise.resolve({ ok: true, status: 200, body: {} });
+          },
+        },
+      ),
+    });
+
+    expect(model.isAgentHelpOffered).toBe(false);
+    expect(model.launch.isAssistAvailable).toBe(false);
+    expect(model.mode).toBe("report");
+
+    model.description = "it broke";
+    await model.submit();
+    expect(filed).toHaveLength(1);
+    expect(model.phase).toBe("sent");
+  });
+
+  it("says why a report got no answer where the platform knows, and that the network failed where it does not", async () => {
+    const unanswered = (body: unknown) =>
+      new HelpModel({
+        storage: memoryStorage(),
+        platform: withBugReports(platformOverFetch(() => Promise.reject(new Error("unused"))), {
+          file: () =>
+            Promise.resolve({ ok: false, status: 0, body, answeredBy: "nobody" } as never),
+        }),
+      });
+
+    const explained = unanswered({ error: "A content blocker stopped the report." });
+    explained.description = "it broke";
+    await explained.submit();
+    expect(explained.statusMessage).toBe("A content blocker stopped the report.");
+    expect(explained.isStatusError).toBe(true);
+    expect(explained.phase).toBe("form");
+
+    const unexplained = unanswered(null);
+    unexplained.description = "it broke";
+    await unexplained.submit();
+    expect(unexplained.statusMessage).toBe("Network error sending the report.");
+  });
+
   it("ignores a second submit while one is already in flight", async () => {
     let resolveResponse: (response: Response) => void = () => undefined;
     let fetchCount = 0;
@@ -422,6 +527,39 @@ describe("HelpModel", () => {
     expect(storage.values.get("minds.help.help-remote-access")).toBe("true");
     const next = new HelpModel({ storage });
     expect(next.isRemoteAccessAllowed).toBe(true);
+  });
+
+  it("opens in a browser that refuses the page its storage, and keeps each box for that form alone", () => {
+    const refusing = {
+      getItem: () => {
+        throw new DOMException("The operation is insecure.", "SecurityError");
+      },
+      setItem: () => {
+        throw new DOMException("The operation is insecure.", "SecurityError");
+      },
+    };
+
+    const model = new HelpModel({ storage: refusing });
+    expect(model.isRemoteAccessAllowed).toBe(false);
+    expect(model.isLogsIncluded).toBe(true);
+    expect(model.isTranscriptIncluded).toBe(true);
+
+    model.setRemoteAccessAllowed(true);
+    model.setLogsIncluded(false);
+    model.setTranscriptIncluded(false);
+    expect(model.isRemoteAccessAllowed).toBe(true);
+    expect(model.isLogsIncluded).toBe(false);
+    expect(model.isTranscriptIncluded).toBe(false);
+  });
+
+  it("opens where the page has no storage to ask for at all", () => {
+    // No storage is handed in, and this suite's environment has none of its
+    // own, as a browser that throws on the very name has none.
+    const model = new HelpModel();
+
+    expect(model.isRemoteAccessAllowed).toBe(false);
+    model.setRemoteAccessAllowed(true);
+    expect(model.isRemoteAccessAllowed).toBe(true);
   });
 
   it("includes workspace logs and the chat transcript unless the user has opted out", () => {

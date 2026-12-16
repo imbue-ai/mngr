@@ -32,6 +32,8 @@ The design is `specs/web-desktop-consolidation/phase_3_front_end_seam.md`; this 
 | `web/signing/` | What travels on the signed path: the signature profile, the client that signs a request and verifies its answer, the encrypted envelope, and the contract the doorway holds too |
 | `errorReports/` | How the page reports a failure its own code did not handle, on every platform (see "Error reports") |
 | `web/errorReports/`, `desktop/errorReports.ts` | What each platform answers about a report: whose choice governs it, and where it goes |
+| `bugReports/` | `PlatformBugReports`, the adapter's `bugReports` member: what a bug report a person files by hand is filed with (see "Bug reports") |
+| `web/bugReports/`, `desktop/bugReports.ts` | How each platform files one: the page itself, straight to Sentry, and the local backend |
 
 ## Which client a call goes on
 
@@ -694,6 +696,10 @@ Four capabilities are the web's alone.
 `hasKeyRememberChoice`: an account's key is held only until the page is closed unless the user asks for it to be remembered, so a form that enters a master password offers "Remember on this device".
 `hasAccountChoicePage`: the account a page is for is changed on the connector's sign-in page, which the account menu's "Switch account..." links to (`account.sessions.chooseAccountUrl`, "" on a platform that moves a window among its accounts in place).
 `hasAccountReportingChoice`: whether the client reports its errors is the signed-in account's own choice, read and changed through `account.reportingChoice`, which is null where the choice belongs to the app's own settings (see "Error reports").
+One capability both platforms have, and a web build may lack.
+`hasBugReports`: a bug report can be filed by hand, which every way into the report form asks for: the titlebar's bug button, the `/help` route, an error's "Report a bug", the recovery card's "Report a problem", and a workspace frame's own ask.
+A desktop always has it, and the web has it in a build that names where its tier reports to (see "Bug reports").
+A workspace's frame is told the same (`opensHelp` of `minds:embedder-capabilities`), so a workspace's own pages show their "Report a bug" only where the form opens.
 A capability says what the platform can do; what can be done with one workspace stays in the stores.
 The places that ask `electronBridge` about the Electron shell (its window controls, its file picker, its relaunch) keep asking it.
 
@@ -1092,6 +1098,7 @@ A rename and a recolour change the record's field: the record is the truth for a
 It has no computer client, one account (the browser session's), and the capabilities of the spec's section 4.4.
 `hasMachinePermissions` is true: the Permissions tab, the request dialog, the titlebar's count of pending requests and the bell are drawn, over the web's machine client.
 `hasServiceSignIn` is true: a workspace is signed in to a service in a sandbox the connector lends, whose browser the shell shows in a layer of its own (`views/shell/SignInLayer.ts`).
+`hasBugReports` is the build's to say: true in a build the deploy step made, which names the Sentry project of its tier, and false in any other, which has nowhere to file a report (see "Bug reports").
 
 **Which build carries it.**
 `vite.web.config.ts` builds the same entry as the desktop's configuration, and resolves `current.ts` to `current.web.ts`, so the web build holds the web adapter and never the desktop's, and the other way round.
@@ -1347,6 +1354,53 @@ The shell draws the question while the platform has the account asked (`views/co
 Settings' Account tab shows the answer and changes it (`views/pages/settings/ErrorReportingSection.ts`).
 A platform without the capability draws neither: its choice is one of the app's own settings.
 
+## Bug reports
+
+`bugReports/platform.ts` is `platform.bugReports` on every platform: `file(report)` files a bug report a person wrote, and answers the id the report is found by (`event_id`).
+The help form's model (`models/help.ts`) is its one caller.
+What a report holds on the web, and why, is `specs/web-desktop-consolidation/phase_5_web_error_reporting.md`, section 13.
+
+| | The desktop | The web |
+|---|---|---|
+| Who sends the report | The local backend (`POST /help/report`), which collects from the user's computer and from the workspace the report names | The page itself, straight to Sentry (`web/bugReports/`) |
+| Where it goes | The Sentry project of the backend's tier (`minds-<env>`), with its files in S3 | The Sentry project a report of the page's own failure goes to (`minds-frontend-<env>`), with its texts attached to the event |
+| The account's answer on automatic reports | Not asked about: a report is sent because someone asked for it to be | The same |
+| Help from an agent in the workspace, and the workspace's logs and recent chats | Offered: the computer starts the agent (`computer.help.assist`) and collects the rest | Not offered (`hasComputer`): no workspace route does either yet |
+
+A platform with no computer starts no agent and collects nothing from a workspace, so the form there is the report alone: the description, what an error attached, and whether Imbue may ask for remote access.
+The model answers that from `hasComputer` (`isAgentHelpOffered`, `isDiagnosticsCollected`), and the shell offers no assist in the route it opens the form with.
+
+**The web's report.**
+
+| File | What it holds |
+|---|---|
+| `web/bugReports/reports.ts` | The group: where a report goes, who is signed in, the workspace it names, and what the form is answered |
+| `web/bugReports/event.ts` | The event built from a report, the two files it attaches, and the parts of an event that may leave the page for one |
+| `web/bugReports/sender.ts` | The SDK's client, the gate before its transport, and how the send ended |
+
+- The destination is the build's (`web/errorReports/destination.ts`), under the id the browser's reports of failures carry (`web/errorReports/browserId.ts`), so that a bug report and the failures of the same browser are found together.
+  A browser that keeps no id has one made for the report.
+- The event is found the way a desktop's is: the tag `manually_submitted`, a title that begins `[bug report]`, a fingerprint of its own, and one document under `extra.bug_report` whose members are named as the backend names them (`report_collector.py`).
+  The document names the signed-in account's address (`app_diagnostics.signed_in_account_emails`) and, for a report about a workspace, what the account's record says of it.
+- Sentry's scrubber replaces a whole text of that document with `[Filtered]` when it finds a word such as "auth" or "token" anywhere in it.
+  So what the person wrote and what the error held also travel as two attached files, `description.txt` and `error-details.txt`, which are the copies to rely on.
+- Nothing is read from the connector for a report: the account is the session as last read, and the workspace's record is the one last listed.
+  A report is filed when something is wrong, which may be the connector.
+- The form is told how the send ended: the report's id, a request that failed (with a sentence that names a content blocker, which stops a request to Sentry as a lost connection does), a send that got no answer in thirty seconds (the report may still arrive), or the status Sentry refused it with.
+- The form's address carries a report of its own (`description`, `agent_report`, `workspace_name`) only where the user's computer writes one there (`hasComputer`).
+  On the web the page takes the workspace from the address and nothing else, since anyone can write a link.
+
+**The rules a change keeps.**
+
+- A bug report holds the parts `sendableBugReport` in `web/bugReports/event.ts` copies, and no other, beside the two files `BUG_REPORT_ATTACHMENT_NAMES` lists.
+  The gate in `web/bugReports/sender.ts` cuts every event to them as the last thing before the network, as the gate of a failure's report does, and `sender.test.ts` reads the request the real SDK makes and fails on a part that is not listed.
+- A part is added there, in section 13 of the spec and in the documents that tell users what a report holds, together.
+- What the person wrote, and what they were shown before they sent it, leave as written: no address in them is cut.
+  What the page itself adds (a tag, the user agent) is cut as it is for a failure's report.
+- The SDK is told how deep the document goes (`normalizeDepth`): left to itself it replaces everything below a depth of its own with a placeholder, the account's address among it.
+- Each report goes out on a transport of its own.
+  The SDK's transport remembers what Sentry said of earlier requests and holds back parts of a later envelope on the strength of it, so a report after a refusal would leave as its files with no event, and be answered as sent.
+
 ## Tests
 
 A test hands a model the desktop adapter over its own fake, so the fake sees the path and init the running app would send.
@@ -1357,7 +1411,7 @@ A test hands a model the desktop adapter over its own fake, so the fake sees the
 | A function answering `Response` | `platformOverFetch(fake)` |
 | A `LifecycleDeps` fake | A `platform = platformOverLifecycleDeps(this)` member on the fake |
 
-The helpers are in `src/testing.ts`, with seven more that change what one of those adapters is.
+The helpers are in `src/testing.ts`, with eight more that change what one of those adapters is.
 
 | Helper | What it gives |
 |---|---|
@@ -1367,6 +1421,7 @@ The helpers are in `src/testing.ts`, with seven more that change what one of tho
 | `withMachineSize(platform, machineSize)` | `platform` with its read of a machine's size replaced, for what a model does with the size and with the resize offer that follows it |
 | `withMachineCredentials(platform, credentials)` | `platform` with some of what its machine's credentials do replaced and everything else as it was, for what a page does with a sign-in, whichever platform runs one |
 | `withReportingChoice(platform, choice)` | `platform` as one where whether the client reports its errors is the signed-in account's own choice, which `choice` answers (`account/reportingChoice.testing.ts` holds one a test controls) |
+| `withBugReports(platform, bugReports)` | `platform` as one that files a bug report through `bugReports`, for what a page does with a report, whichever platform files one |
 | `platformWithForwardOrigin(origin)` | The desktop's adapter of a page served with that origin as the local forward's |
 
 `signInSessionOf(overrides)`, beside them, is a browser sign-in as a platform that shows one hands it out (`machine/signInSession.ts`): a browser made ready before anyone asked for a sign-in, with `overrides` in place of what that says.
@@ -1409,6 +1464,7 @@ Its doorway names every operation this front end sends, the read of the update o
 `world.createWorkspaceWithMachine(browser)` creates a workspace whose machine is one, behind the fake gateway's machine origin; `web/machine/client.test.ts` drives the sender through one with no world around it.
 `web/signing/machineEnvelope.testing.ts` is the machine's side of the envelope alone.
 `web/errorReports/browserStorage.testing.ts` is a browser's storage as its tabs share it, which a world's browser holds as `reportingStorage`: `world.openBrowser(browser)` opens another tab of the same browser.
+`web/bugReports/sentry.testing.ts` is a stand-in for Sentry's ingest host, which reads each envelope it is handed into its header, its event and its attached files; a world holds one as `sentry`, where the bug reports its browsers file arrive.
 `errorReports/frames.testing.ts` is a script and its source map made by hand, so that a test knows what every position of it maps to.
 
 ## The lint rule

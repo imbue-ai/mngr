@@ -30,6 +30,7 @@ import type { RecordSecrets } from "./account/recordSecrets";
 import type { KeyValueStore } from "./account/rememberedKeys";
 import { base64ToBytes } from "./account/secretbox";
 import { createWebAdapter } from "./adapter";
+import { fakeSentry } from "./bugReports/sentry.testing";
 import { SharedStorage } from "./errorReports/browserStorage.testing";
 import type { BuiltReporting } from "./errorReports/destination";
 import {
@@ -155,6 +156,8 @@ export class WebWorld {
   readonly connector = new FakeConnector(this.clock);
   readonly gateway = new FakeGateway();
   readonly shell = new FakeShell();
+  /** Where the bug reports the browsers file arrive. */
+  readonly sentry = fakeSentry();
   /** The images the browsers hold a local address for, by that address. */
   readonly objectUrls = new Map<string, Blob>();
   private objectUrlCount = 0;
@@ -283,6 +286,8 @@ export class WebWorld {
       builtReporting: WORLD_REPORTING,
       reportingStorage: browser.reportingStorage.tab(),
       search: () => "",
+      fetchSentry: this.sentry.fetch,
+      userAgent: "Mozilla/5.0 (X11; Linux x86_64) World/1.0",
     });
     const workspaces = new WorkspacesStore(platform);
     Object.assign(browser, {

@@ -40,6 +40,8 @@ import { MANAGED_FROM_DESKTOP_LOCATION } from "./feed/rows";
 import { READY_POLL_INTERVAL_MS } from "./lifecycle/context";
 import { GATEWAY_ORIGIN } from "./workspace/fakeGateway.testing";
 import { ownStorageEnvOf, resticEnvOf } from "./workspace/fakeShell.testing";
+import { createWebAdapter } from "./adapter";
+import { attachmentsOf, eventOf } from "./bugReports/sentry.testing";
 import { CHOICE_RECORD_KEY } from "./errorReports/choiceRecord";
 import {
   MASTER_PASSWORD,
@@ -100,7 +102,8 @@ describe("the web adapter", () => {
     // browser chooses, an account's key is the tab's unless the browser is
     // asked to remember it, what a workspace's pages may use of the user's
     // computer is kept in the account, and whether its errors are reported is
-    // the account's own choice.
+    // the account's own choice. A bug report is filed from the page itself,
+    // since the build names where its tier reports to.
     expect(
       Object.entries(platform.capabilities).filter(([, value]) => value),
     ).toEqual([
@@ -111,6 +114,7 @@ describe("the web adapter", () => {
       ["hasCreateChannelChoice", true],
       ["hasKeyRememberChoice", true],
       ["hasAccountReportingChoice", true],
+      ["hasBugReports", true],
     ]);
     expect(platform.lifecycle.creation.channelChoice?.read()).toBe("stable");
     expect(platform.span("anything", () => 7)).toBe(7);
@@ -177,6 +181,92 @@ describe("the web adapter", () => {
     await answering.choice.write(OWNER_USER_ID, true);
     expect(await answering.waiting).toBe(true);
     expect(answering.asked).toEqual([null, OWNER_USER_ID, null]);
+  });
+
+  it("files a bug report straight to Sentry, with the account's address and the workspace it is about, whatever the account said of reporting its errors", async () => {
+    const world = new WebWorld();
+    const browser = await signedIn(world);
+    redirectOf(
+      await operationEnd(
+        begun(
+          await browser.platform.lifecycle.creation.create({
+            host_name: "Alpha",
+          }),
+        ),
+      ),
+    );
+    const { agent_id: workspaceId, host_id: hostId } =
+      world.connector.machines[0];
+    // The account said that its errors may not be reported, so the page
+    // reports none of its own failures.
+    await browser.platform.account.reportingChoice?.write(OWNER_USER_ID, false);
+    expect(await browser.platform.errorReports.ask()).toEqual({ kind: "DROP" });
+    const sentBefore = world.connector.sent.length;
+
+    const filed = await browser.platform.bugReports.file({
+      description: "The rename did nothing.",
+      remote_access: true,
+      workspace_agent_id: workspaceId,
+      include_logs: false,
+      include_transcript: false,
+      error_details: "Couldn't rename this workspace.\n\nHTTP 500",
+    });
+
+    expect(world.sentry.envelopes).toHaveLength(1);
+    const [envelope] = world.sentry.envelopes;
+    const event = eventOf(envelope);
+    expect(filed).toEqual({
+      ok: true,
+      status: 200,
+      body: { ok: true, event_id: event.event_id },
+    });
+    expect(new URL(envelope.url).pathname).toBe("/api/11/envelope/");
+    expect(event).toMatchObject({
+      message: "[bug report] The rename did nothing.",
+      environment: "development",
+      release: `minds-web@${world.connector.deployId}`,
+      tags: { client: "web", manually_submitted: "true" },
+      extra: {
+        bug_report: {
+          remote_access_requested: true,
+          app_diagnostics: { signed_in_account_emails: [OWNER_EMAIL] },
+          workspace: {
+            agent_id: workspaceId,
+            agent_name: "Alpha",
+            host_id: hostId,
+            provider_name: "imbue_cloud_owner-example-com",
+          },
+        },
+      },
+    });
+    expect(attachmentsOf(envelope)).toEqual({
+      "description.txt": "The rename did nothing.",
+      "error-details.txt": "Couldn't rename this workspace.\n\nHTTP 500",
+    });
+    // A report is filed when something is wrong, which may be the
+    // connector: nothing is asked of it for one.
+    expect(world.connector.sent).toHaveLength(sentBefore);
+  });
+
+  it("offers no bug report in a build that names nowhere to report to", async () => {
+    const platform = createWebAdapter({
+      fetch: new WebWorld().connector.fetcher,
+      builtReporting: null,
+      reportingStorage: null,
+      search: () => "",
+    });
+
+    expect(platform.capabilities.hasBugReports).toBe(false);
+    expect(
+      await platform.bugReports.file({
+        description: "it broke",
+        remote_access: false,
+        workspace_agent_id: "",
+        include_logs: false,
+        include_transcript: false,
+        error_details: "",
+      }),
+    ).toMatchObject({ ok: false, status: 0 });
   });
 
   it("learns the account's answer on reporting from every read and write of its settings", async () => {

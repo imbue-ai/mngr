@@ -63,8 +63,7 @@ export function CreateFailure(): m.Component<CreateFailureAttrs> {
   return {
     view(vnode) {
       const { id, error, tone = "error", actions = [], textId } = vnode.attrs;
-      // A bug report is filed from the user's computer.
-      const isBugReportOffered = (vnode.attrs.isBugReportOffered ?? true) && getPlatform().capabilities.hasComputer;
+      const isBugReportOffered = (vnode.attrs.isBugReportOffered ?? true) && getPlatform().capabilities.hasBugReports;
       const detailsId = `${id}-details`;
       const fixes = actions.filter((action) => action.isDismissal !== true);
       const dismissals = actions.filter((action) => action.isDismissal === true);

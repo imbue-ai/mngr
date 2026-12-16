@@ -2182,13 +2182,15 @@ export class ShellState {
   /** The /help query naming a workspace: assist is offered only while its
    * interface is healthy, and never for a shared workspace, which is still
    * named (it keeps its frame mounted behind the modal) but has no agent of
-   * the account's to ask. */
+   * the account's to ask. The user's computer starts the agent, so a platform
+   * without one offers none. */
   private scopedHelpQuery(workspaceAgentId: string): {
     workspace: string;
     assist: "1" | "0";
   } {
     const entry = this.stores.workspaces.entryByAnyId(workspaceAgentId);
     const isAssistOffered =
+      this.platform.capabilities.hasComputer &&
       (entry === null || !isSharedEntry(entry)) &&
       this.stores.health.isContentAssumedReady(workspaceAgentId);
     return {

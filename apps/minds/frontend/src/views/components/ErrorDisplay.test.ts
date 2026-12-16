@@ -4,11 +4,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearAppContextForTests, registerAppContext } from "../../app-context";
 import { createEmptyStores } from "../../models/boot";
 import { takePendingHelpLaunch } from "../../models/help";
+import type { PlatformAdapter } from "../../platform/adapter";
 import {
   buttonLabelled,
   mountInBody,
+  platformOverFetch,
   primaryButtonLabels,
   withMindsNative,
+  withoutComputer,
 } from "../../testing";
 import { ShellState } from "../shell/shell-state";
 import { Button } from "./Button";
@@ -21,6 +24,17 @@ import {
 import type { ErrorNoticeAttrs } from "./ErrorDisplay";
 import { BTN_SIZES, BTN_VARIANTS } from "./constants";
 import { TONE_SURFACE_CLASS } from "./errorDesign";
+
+// The adapter the display finds as the running app's, for a case that draws
+// it on a platform of its own; the desktop's otherwise.
+const running = vi.hoisted(() => ({
+  platform: null as PlatformAdapter | null,
+}));
+vi.mock("../../platform/current", async (importOriginal) => {
+  const original =
+    await importOriginal<typeof import("../../platform/current")>();
+  return { getPlatform: () => running.platform ?? original.getPlatform() };
+});
 
 const WORKSPACE_ID = "agent-ab12";
 
@@ -39,6 +53,7 @@ afterEach(() => {
   clearAppContextForTests();
   document.body.replaceChildren();
   vi.restoreAllMocks();
+  running.platform = null;
 });
 
 describe("ErrorNotice", () => {
@@ -364,6 +379,21 @@ describe("ErrorNotice", () => {
     expect(button?.querySelector(".spinner")).not.toBeNull();
     button?.click();
     expect(discard).not.toHaveBeenCalled();
+  });
+
+  it("offers Report a bug wherever a report can be filed, with or without a computer", () => {
+    const error = { message: "Couldn't rename this workspace.", details: "" };
+    const unanswered = platformOverFetch(() =>
+      Promise.reject(new Error("nothing is asked")),
+    );
+
+    running.platform = withoutComputer(unanswered);
+    expect(
+      mountNotice({ id: "nowhere-to-file", error }).textContent,
+    ).not.toContain("Report a bug");
+
+    running.platform = withoutComputer(unanswered, { hasBugReports: true });
+    expect(buttonLabelled(mountNotice({ id: "filed", error }), "Report a bug")).toBeDefined();
   });
 
   it("leaves Report a bug off an error that asks for no report", () => {

@@ -12,9 +12,27 @@ import {
   stagedHelpLaunchWorkspace,
   takePendingHelpLaunch,
 } from "../../models/help";
-import { jsonResponse, settle, workspacesMessage } from "../../testing";
+import type { PlatformAdapter } from "../../platform/adapter";
+import {
+  jsonResponse,
+  platformOverFetch,
+  settle,
+  withoutComputer,
+  workspacesMessage,
+} from "../../testing";
 import { ShellState } from "../shell/shell-state";
 import { HelpPage } from "./HelpPage";
+
+// The adapter the page finds as the running app's, for a case on a platform
+// of its own; the desktop's otherwise.
+const running = vi.hoisted(() => ({
+  platform: null as PlatformAdapter | null,
+}));
+vi.mock("../../platform/current", async (importOriginal) => {
+  const original =
+    await importOriginal<typeof import("../../platform/current")>();
+  return { getPlatform: () => running.platform ?? original.getPlatform() };
+});
 
 const ALPHA = "agent-aa11";
 const BETA = "agent-cc33";
@@ -39,6 +57,7 @@ afterEach(async () => {
   clearAppContextForTests();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  running.platform = null;
 });
 
 /** A shell that knows machines alpha and beta, so an agent's ask is staged
@@ -330,5 +349,42 @@ describe("HelpPage closing", () => {
     expect(m.route.get()).toBe(`/workspace/${ALPHA}`);
     expect(formDescription()).toBeNull();
     expect(pageText()).not.toContain("Thanks!");
+  });
+});
+
+describe("a link that carries a report of its own", () => {
+  const LINK =
+    "#!/help?agent_report=1&workspace_name=Prod&description=written%20by%20the%20link";
+
+  /** Arrive at `LINK` cold, as someone who followed it does. */
+  async function followLink(): Promise<void> {
+    shellWithTwoMachines();
+    window.history.replaceState(null, "", LINK);
+    root = document.createElement("div");
+    document.body.appendChild(root);
+    m.route(root, "/help", ROUTES);
+    await landRoute();
+  }
+
+  it("fills the form where the user's computer hands the page an agent's report", async () => {
+    await followLink();
+
+    expect(formDescription()).toBe("written by the link");
+    expect(pageText()).toContain(
+      "An agent in workspace Prod wants to submit this report:",
+    );
+  });
+
+  it("fills nothing where no computer is behind the page, since whoever wrote the link wrote the report", async () => {
+    running.platform = withoutComputer(
+      platformOverFetch(() => Promise.reject(new Error("nothing is asked"))),
+      { hasBugReports: true },
+    );
+
+    await followLink();
+
+    expect(formDescription()).toBe("");
+    expect(pageText()).not.toContain("wants to submit this report");
+    expect(pageText()).not.toContain("Prod");
   });
 });

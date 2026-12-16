@@ -92,7 +92,7 @@ const ROUTE_ENTRIES: RouteEntry[] = [
   { path: "/inbox", component: InboxPage, needs: "hasMachinePermissions" },
   { path: "/destroying/:agentId", component: DestroyingPage },
   { path: "/agents/:agentId/recovery", component: RecoveryPage },
-  { path: "/help", component: HelpPage, needs: "hasComputer" },
+  { path: "/help", component: HelpPage, needs: "hasBugReports" },
   // The invitation email's "Open it in the app" landing (specs/shared-with-me,
   // 4.11): refreshes every signed-in account's listing and lands on the tile.
   { path: "/shared/:hostId", component: SharedLinkPage },

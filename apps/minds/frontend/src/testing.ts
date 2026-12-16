@@ -16,6 +16,7 @@ import type { UiDeviceResourcesMessage, UiSharedWorkspace } from "./generated/ui
 import { createEmptyStores } from "./models/boot";
 import type { RequestResult } from "./models/errors";
 import type { AccountReportingChoice } from "./platform/account/reportingChoice";
+import type { PlatformBugReports } from "./platform/bugReports/platform";
 import type { PlatformAdapter } from "./platform/adapter";
 import type { Capabilities } from "./platform/capabilities";
 import type { AccountInfo, BackupUsage } from "./platform/connector/plan";
@@ -1683,6 +1684,15 @@ export function withReportingChoice(platform: PlatformAdapter, choice: AccountRe
   });
 }
 
+/** `platform` as one that files a bug report through `bugReports`, and
+ * everything else as it was: for what a page does with a report, whichever
+ * platform files one. */
+export function withBugReports(platform: PlatformAdapter, bugReports: PlatformBugReports): PlatformAdapter {
+  return withCapabilities(Object.create(platform, { bugReports: { value: bugReports } }) as PlatformAdapter, {
+    hasBugReports: true,
+  });
+}
+
 /** `platform` with some of what its machine's credentials do replaced and
  * everything else as it was: for what a page does with a sign-in, whichever
  * platform runs one. */
@@ -1743,6 +1753,7 @@ export function withoutComputer(platform: PlatformAdapter, capabilities: Partial
       hasCreateChannelChoice: false,
       hasKeyRememberChoice: false,
       hasAccountReportingChoice: false,
+      hasBugReports: false,
       get canQuitApp() {
         return shell.canQuitApp;
       },
@@ -1777,6 +1788,7 @@ export function withoutComputer(platform: PlatformAdapter, capabilities: Partial
       return platform.notices;
     },
     errorReports: platform.errorReports,
+    bugReports: platform.bugReports,
     routePrefix: platform.routePrefix,
     readBootstrap: () => null,
     startTracing: () => undefined,
