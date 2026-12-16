@@ -199,6 +199,15 @@ _MESSAGE: Final[str] = "hello from the grok stand-in 7731"
 _HOOK_HANDLER_RELATIVE_PATH: Final[Path] = GROK_HOME_RELATIVE_PATH / "hooks" / "grok_hook.py"
 
 
+def _is_last_line_a_sync_run_that_ended_activity(hook_log: str) -> bool:
+    """Whether the hook log's last line is a `--sync-run` that switched the active marker off.
+
+    The handler removes the marker before it appends its log line.
+    """
+    lines = hook_log.splitlines()
+    return bool(lines) and f" event={SYNC_RUN_FLAG} " in lines[-1] and lines[-1].endswith(" active:off")
+
+
 @contextmanager
 def _created_standin_grok_agent(
     temp_mngr_ctx: MngrContext, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -249,13 +258,13 @@ def test_grok_agent_confirms_a_message_and_reports_its_turn(
 
         (state_dir / "standin_release_turn").touch()
 
+        hook_log_path = state_dir / "logs" / "grok_hooks.log"
         wait_for(
-            lambda: not (state_dir / ACTIVE_MARKER_FILENAME).exists(),
+            lambda: _is_last_line_a_sync_run_that_ended_activity(hook_log_path.read_text()),
             timeout=30.0,
-            error_message="the grok turn never ended: the active marker is still present",
+            error_message="the grok turn never ended: no sync run logged the active marker going off",
         )
-        hook_log_lines = (state_dir / "logs" / "grok_hooks.log").read_text().splitlines()
-        assert f" event={SYNC_RUN_FLAG} " in hook_log_lines[-1] and hook_log_lines[-1].endswith(" active:off")
+        assert not (state_dir / ACTIVE_MARKER_FILENAME).exists()
         assert list((state_dir / ROOT_TURNS_RELATIVE_PATH).iterdir()) == []
         steps = read_common_transcript_records(state_dir)[1:]
         assert [(step["source"], step["message"], step["extra"].get("finish_reason")) for step in steps] == [

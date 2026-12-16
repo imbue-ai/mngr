@@ -1,0 +1,1 @@
+`test_grok_agent_confirms_a_message_and_reports_its_turn` waits for the hook log line it checks rather than for the active marker to go. The hook handler removes the marker before it appends its log line, so the test could read the log in between and fail.
