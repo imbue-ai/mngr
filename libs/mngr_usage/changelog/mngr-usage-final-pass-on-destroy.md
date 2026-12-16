@@ -1,0 +1,1 @@
+Destroying an agent on an online host first runs, once with `--single-pass`, each script a plugin names through the new `usage_final_pass_scripts` hook, then preserves its usage events. A stopped or idle agent's final usage reading is now kept. An agent destroyed mid-turn can still miss what it spends while being destroyed; whole-host and offline destroys are unchanged.

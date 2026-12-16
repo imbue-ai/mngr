@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 from typing import Final
 
+import pluggy
 import pytest
 
 from imbue.mngr.agents.base_agent import BaseAgent
@@ -24,6 +25,7 @@ from imbue.mngr_grok_usage.plugin import USAGE_WRITER_MODULE_NAME
 from imbue.mngr_grok_usage.plugin import USAGE_WRITER_SCRIPT_NAME
 from imbue.mngr_grok_usage.plugin import aggregate_usage_source
 from imbue.mngr_grok_usage.plugin import on_after_provisioning
+from imbue.mngr_grok_usage.plugin import usage_final_pass_scripts
 from imbue.mngr_grok_usage.resources.grok_usage_writer import BASELINE_PATH
 from imbue.mngr_grok_usage.resources.grok_usage_writer import EVENTS_PATH
 from imbue.mngr_usage.api import parse_usage_events
@@ -98,6 +100,20 @@ def test_provisioning_skips_other_agents(
     assert not (
         get_agent_state_dir_path(agent.host.host_dir, agent.id) / "commands" / USAGE_WRITER_SCRIPT_NAME
     ).exists()
+
+
+def test_final_pass_scripts_hook_names_the_writer_for_a_grok_agent(
+    local_provider: LocalProviderInstance, plugin_manager: pluggy.PluginManager, tmp_path: Path
+) -> None:
+    agent = _create_agent(local_provider, tmp_path, GrokAgent, GrokAgentConfig())
+
+    assert plugin_manager.hook.usage_final_pass_scripts(agent=agent) == [(USAGE_WRITER_SCRIPT_NAME,)]
+
+
+def test_final_pass_scripts_skip_other_agents(local_provider: LocalProviderInstance, tmp_path: Path) -> None:
+    agent = _create_agent(local_provider, tmp_path, BaseAgent, None)
+
+    assert usage_final_pass_scripts(agent=agent) is None
 
 
 def _aggregate_one_grok_session(model: str, cost_mode: str) -> SessionCostRecord:

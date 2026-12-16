@@ -1,0 +1,1 @@
+`imbue.mngr.api.preservation.run_final_producer_pass(agent, host, script_name)` is public: it runs one script from the agent's `commands/` dir once with a bounded `--single-pass`, reporting a failure rather than raising. A failed final pass, including a transcript one, now logs `Final producer pass failed` (was `Final transcript flush failed`).

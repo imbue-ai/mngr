@@ -17,6 +17,7 @@ import click
 from loguru import logger
 
 from imbue.mngr import hookimpl
+from imbue.mngr.api.preservation import run_final_producer_pass
 from imbue.mngr.cli.doc_links import imbue_mngr_doc_url
 from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.config.plugin_registry import register_plugin_config
@@ -57,7 +58,7 @@ def register_cli_commands() -> Sequence[click.Command] | None:
 
 @hookimpl
 def register_hookspecs() -> ModuleType:
-    """Contribute the ``aggregate_usage_source`` reader hookspec so usage plugins can ship readers."""
+    """Contribute the usage hookspecs: source readers and final-pass scripts."""
     return usage_hookspecs
 
 
@@ -95,19 +96,27 @@ def _preserve_destroyed_agent_usage(
         logger.warning("Failed to preserve usage for agent {} on destroy: {}", agent_id, e)
 
 
+def _run_final_usage_passes(agent: AgentInterface, host: OnlineHostInterface) -> None:
+    """Run each script the ``usage_final_pass_scripts`` hookimpls name for the agent once with --single-pass."""
+    for script_names in agent.mngr_ctx.pm.hook.usage_final_pass_scripts(agent=agent):
+        for script_name in script_names:
+            run_final_producer_pass(agent, host, script_name)
+
+
 @hookimpl
 def on_before_agent_destroy(agent: AgentInterface, host: OnlineHostInterface) -> None:
-    """Preserve the agent's usage events before its online state directory is deleted.
+    """Record the agent's final usage reading, then preserve its usage events before its state directory is deleted.
 
     Agent-agnostic: fires for every agent type, but :func:`preserve_agent_usage`
     is a no-op for agents that wrote no usage events, so only usage writers (e.g.
     Claude agents via ``mngr_claude_usage``) actually produce a preserved copy.
-    Best-effort: a preservation failure is logged and swallowed -- this hook
-    must never raise, since a raise aborts the destroy.
+    Best-effort: a failed final pass or preservation is logged and swallowed --
+    this hook must never raise, since a raise aborts the destroy.
     """
     mngr_ctx = agent.mngr_ctx
     if not _is_preserve_on_destroy_enabled(mngr_ctx):
         return
+    _run_final_usage_passes(agent, host)
     _preserve_destroyed_agent_usage(host, host, agent.name, agent.id, host.get_provider_name(), mngr_ctx)
 
 

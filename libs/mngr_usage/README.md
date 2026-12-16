@@ -16,6 +16,11 @@ deleted, its usage data is preserved locally (for remote agents the files are
 pulled to the local machine). This is on by default; set `preserve_on_destroy`
 to `false` on the `usage` plugin config to discard usage on destroy.
 
+On an online host, the agent's usage is read one last time before it is
+preserved, so a stopped or idle agent's final reading is kept; an agent
+destroyed mid-turn can still miss what it spends while being destroyed, and a
+host destroyed whole or while offline keeps only the usage already written.
+
 `mngr usage` reads these preserved files back by default. Pass `--no-preserved`
 (on `mngr usage` and `mngr usage wait`) to consider only live agents.
 

@@ -21,6 +21,7 @@ from imbue.mngr.agents.agent_registry import load_agents_from_plugins
 from imbue.mngr.agents.agent_registry import reset_agent_registry
 from imbue.mngr.api.providers import reset_provider_instances
 from imbue.mngr.api.testing import register_upgradable_command_agent_types
+from imbue.mngr.main import load_plugin_hookspecs
 from imbue.mngr.plugin_catalog import get_independent_entry_point_names
 from imbue.mngr.plugins import hookspecs
 from imbue.mngr.providers.registry import load_local_backend_only
@@ -372,6 +373,7 @@ def plugin_manager(
     for name in to_block:
         pm.set_blocked(name)
     pm.load_setuptools_entrypoints("mngr")
+    load_plugin_hookspecs(pm)
 
     # Only register the local backend, not modal or docker.
     # This prevents tests from depending on Modal credentials or Docker daemon.

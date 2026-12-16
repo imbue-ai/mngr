@@ -50,6 +50,14 @@ def on_after_provisioning(agent: AgentInterface, host: OnlineHostInterface, mngr
 
 
 @hookimpl
+def usage_final_pass_scripts(agent: AgentInterface) -> tuple[str, ...] | None:
+    """Name the usage writer for a grok agent."""
+    if not isinstance(agent, GrokAgent):
+        return None
+    return (USAGE_WRITER_SCRIPT_NAME,)
+
+
+@hookimpl
 def aggregate_usage_source(
     source_name: str,
     agents_events: dict[str, list[UsageEvent]],

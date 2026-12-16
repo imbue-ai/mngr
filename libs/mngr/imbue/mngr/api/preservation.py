@@ -132,7 +132,7 @@ class PreservationOutcome(LowerCaseStrEnum):
 
 
 class TranscriptFlushOutcome(LowerCaseStrEnum):
-    """What one destruction-time transcript producer pass did."""
+    """What one destruction-time final producer pass did."""
 
     SUCCEEDED = auto()
     SKIPPED = auto()
@@ -140,7 +140,7 @@ class TranscriptFlushOutcome(LowerCaseStrEnum):
 
 
 class TranscriptFlushResult(FrozenModel):
-    """Result of one bounded destruction-time transcript producer pass."""
+    """Result of one bounded destruction-time final producer pass."""
 
     # An archive outlives the mngr version that wrote it, so a newer version's additive
     # fields must not make this reader reject the whole record -- see the style guide's
@@ -773,24 +773,23 @@ def flush_agent_transcript(
         and _COMMON_TRANSCRIPT_SCRIPT_NAME in agent.get_common_transcript_scripts()
     ):
         script_names.append(_COMMON_TRANSCRIPT_SCRIPT_NAME)
-    commands_dir = get_agent_state_dir_path(host.host_dir, agent.id) / "commands"
-    return tuple(
-        _run_transcript_flush_pass(agent, host, commands_dir / script_name, script_name)
-        for script_name in script_names
-    )
+    return tuple(run_final_producer_pass(agent, host, script_name) for script_name in script_names)
 
 
-def _run_transcript_flush_pass(
+def run_final_producer_pass(
     agent: AgentInterface,
     host: OnlineHostInterface,
-    script_path: Path,
     script_name: str,
 ) -> TranscriptFlushResult:
-    """Run one producer's single pass, reporting rather than raising when it does not deliver."""
+    """Run one script in the agent's commands/ dir with a bounded ``--single-pass``, reporting rather than raising.
+
+    A script that is not there is skipped.
+    """
+    script_path = get_agent_state_dir_path(host.host_dir, agent.id) / "commands" / script_name
     try:
         is_script_present = host.path_exists(script_path)
     except (MngrError, OSError) as e:
-        return _failed_transcript_flush(agent.id, script_name, str(e))
+        return _failed_final_producer_pass(agent.id, script_name, str(e))
     if not is_script_present:
         return TranscriptFlushResult(script_name=script_name, outcome=TranscriptFlushOutcome.SKIPPED)
     command = host.build_source_env_prefix(agent) + (
@@ -800,15 +799,15 @@ def _run_transcript_flush_pass(
     try:
         result = host.execute_idempotent_command(command, timeout_seconds=_FLUSH_COMMAND_TIMEOUT_SECONDS)
     except (MngrError, OSError) as e:
-        return _failed_transcript_flush(agent.id, script_name, str(e))
+        return _failed_final_producer_pass(agent.id, script_name, str(e))
     if result.success:
         return TranscriptFlushResult(script_name=script_name, outcome=TranscriptFlushOutcome.SUCCEEDED)
-    return _failed_transcript_flush(agent.id, script_name, result.stderr or result.stdout or "failed")
+    return _failed_final_producer_pass(agent.id, script_name, result.stderr or result.stdout or "failed")
 
 
-def _failed_transcript_flush(agent_id: AgentId, script_name: str, error: str) -> TranscriptFlushResult:
+def _failed_final_producer_pass(agent_id: AgentId, script_name: str, error: str) -> TranscriptFlushResult:
     reported = _clamp_error(error)
-    logger.warning("Final transcript flush failed for {}: {}: {}", agent_id, script_name, reported)
+    logger.warning("Final producer pass failed for {}: {}: {}", agent_id, script_name, reported)
     return TranscriptFlushResult(script_name=script_name, outcome=TranscriptFlushOutcome.ERROR, error=reported)
 
 

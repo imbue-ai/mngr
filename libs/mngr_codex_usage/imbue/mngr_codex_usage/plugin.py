@@ -14,6 +14,9 @@ usage piece:
    source, aggregated session-cumulatively (each token_count carries the
    session's cumulative total). Cost is estimated from tokens via the pricing
    table; the 5h/7d windows are surfaced too.
+3. A ``usage_final_pass_scripts`` hookimpl naming the raw streamer and the
+   writer, so a destroyed agent's final reading is written before its usage
+   events are copied.
 """
 
 from __future__ import annotations
@@ -24,6 +27,7 @@ from imbue.mngr.hosts.host import get_agent_state_dir_path
 from imbue.mngr.hosts.host import install_packaged_script_on_host
 from imbue.mngr.interfaces.agent import AgentInterface
 from imbue.mngr.interfaces.host import OnlineHostInterface
+from imbue.mngr_codex.codex_config import RAW_TRANSCRIPT_SCRIPT_NAME
 from imbue.mngr_codex.plugin import CodexAgent
 from imbue.mngr_codex_usage import resources as _resources
 from imbue.mngr_usage.api import aggregate_session_cumulative
@@ -65,6 +69,14 @@ def on_after_provisioning(agent: AgentInterface, host: OnlineHostInterface, mngr
         filename=_USAGE_EMIT_SCRIPT,
         dest=commands_dir / _USAGE_EMIT_SCRIPT,
     )
+
+
+@hookimpl
+def usage_final_pass_scripts(agent: AgentInterface) -> tuple[str, ...] | None:
+    """Name the raw rollout streamer, then the usage writer that reads its stream, for a Codex agent."""
+    if not isinstance(agent, CodexAgent):
+        return None
+    return (RAW_TRANSCRIPT_SCRIPT_NAME, _USAGE_WRITER_SCRIPT)
 
 
 @hookimpl
