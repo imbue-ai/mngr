@@ -104,6 +104,11 @@ def test_validation_rejects_observe_via_file_with_no_observe() -> None:
         _validate_options(_opts(forward_port=8080, no_observe=True, observe_via_file=True))
 
 
+def test_validation_rejects_default_service_origin_isolation_without_a_service() -> None:
+    with pytest.raises(click.UsageError):
+        _validate_options(_opts(forward_port=8080, isolate_default_service_origin=True))
+
+
 def test_validation_accepts_observe_via_file_with_service() -> None:
     _validate_options(_opts(service="system_interface", observe_via_file=True))
 

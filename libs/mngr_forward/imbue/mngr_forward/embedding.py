@@ -16,6 +16,15 @@ model (see the minds embed contract): because a
 disallowed embedder can never load a workspace frame at all, the workspace
 side needs no allowlist of its own -- being framed proves the embedder was
 allowed.
+
+A host application whose default service frames the agent's other services
+can also ask (``--isolate-default-service-origin``) for the default service's
+origins to carry ``Origin-Agent-Cluster: ?1``. A browser that honors the hint
+keeps that origin's pages in an agent cluster, and where it can a process, of
+their own, apart from the same-site service origins they frame. A browser
+decides this from the first document it loads on an origin, so the header goes
+on every response the proxy sends for those origins, the pages it answers
+itself included.
 """
 
 import re
@@ -29,6 +38,9 @@ from imbue.mngr_forward.primitives import ParsedForwardHost
 # A CSP host-source usable as an embedder origin: scheme://host[:port], no
 # path, no wildcards (the embedder is a concrete origin the spawner knows).
 _EMBEDDER_ORIGIN_RE: Final[re.Pattern[str]] = re.compile(r"^https?://[a-z0-9.-]+(?::\d+)?$")
+
+ORIGIN_AGENT_CLUSTER_HEADER: Final[str] = "origin-agent-cluster"
+ORIGIN_KEYED_AGENT_CLUSTER: Final[str] = "?1"
 
 
 class EmbedderOrigin(NonEmptyStr):

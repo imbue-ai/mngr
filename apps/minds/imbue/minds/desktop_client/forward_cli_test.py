@@ -1859,6 +1859,7 @@ def test_build_forward_command_includes_use_http2_flag() -> None:
     config = ForwardSubprocessConfig(service="system_interface")
     command = _build_forward_command(config, preauth_cookie="a-secret", browser_bridge_token="b-secret")
     assert "--use-http2" in command
+    assert "--isolate-default-service-origin" in command
     # Core flags are always present alongside the TLS flag.
     assert command[:2] == [config.mngr_binary, "forward"]
     assert "--observe-via-file" in command
