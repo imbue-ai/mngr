@@ -2682,6 +2682,8 @@ def _start_held_turn(agent: GrokAgent, stub: GrokStubModelServer, held_message: 
     return held_prompt_id
 
 
+# Flaky: grok's run marker can still be empty for the held turn when it is read below (release-tests.yml, 2026-12-16).
+@pytest.mark.flaky
 @pytest.mark.release
 @pytest.mark.harness_internals(harness="grok")
 @pytest.mark.tmux

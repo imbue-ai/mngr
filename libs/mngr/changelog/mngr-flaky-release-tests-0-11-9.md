@@ -1,0 +1,1 @@
+The Modal tutorial release test `test_create_provider_modal` is marked flaky: it failed once on 2026-12-16 when Modal reported a successful deploy of the snapshot function that `mngr create` then could not look up, and passed on a re-run of the same commit.
