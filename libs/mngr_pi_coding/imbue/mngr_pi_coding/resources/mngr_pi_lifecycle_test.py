@@ -1451,6 +1451,8 @@ def test_inbox_watcher_triggers_compaction(tmp_path: Path) -> None:
 _AGENT_START: dict[str, Any] = {"event": "agent_start"}
 _AGENT_END: dict[str, Any] = {"event": "agent_end"}
 _TURN_END_CLOCK_SLACK = timedelta(seconds=30)
+# The first pi that fires ``agent_settled``.
+_PI_WITH_SETTLED = "0.80.4"
 # The first pi whose agent_settled reports ``aborted``.
 _PI_WITH_SETTLED_ABORTED = "1.1.0"
 
@@ -1620,18 +1622,42 @@ def test_on_pi_1_1_0_a_turn_stays_open_until_agent_settled_records_its_end(
     ("pi_version", "is_turn_open_after_agent_end"),
     [
         pytest.param(None, False, id="unread"),
-        pytest.param("0.87.1", False, id="0.87.1"),
-        pytest.param("1.0.9", False, id="1.0.9"),
+        pytest.param("0.79.9", False, id="0.79.9"),
+        pytest.param("0.80.3", False, id="0.80.3"),
+        pytest.param(_PI_WITH_SETTLED, True, id=_PI_WITH_SETTLED),
+        pytest.param("0.87.1", True, id="0.87.1"),
+        pytest.param("1.0.9", True, id="1.0.9"),
         pytest.param(_PI_WITH_SETTLED_ABORTED, True, id=_PI_WITH_SETTLED_ABORTED),
         pytest.param("2.0.0", True, id="2.0.0"),
     ],
 )
-def test_a_turn_stays_open_past_agent_end_only_on_pi_1_1_0_or_later(
+def test_a_turn_stays_open_past_agent_end_only_on_a_pi_with_agent_settled(
     pi_version: str | None, is_turn_open_after_agent_end: bool, tmp_path: Path
 ) -> None:
     state = _run_extension(tmp_path, [_AGENT_START, _reply("stop"), _AGENT_END], pi_version=pi_version)
 
     assert (state / "active").exists() == is_turn_open_after_agent_end
+
+
+@pytest.mark.parametrize(
+    ("closing_events", "is_turn_open"),
+    [
+        pytest.param([_AGENT_END], True, id="between_attempts"),
+        pytest.param([_AGENT_END, _AGENT_START, _reply("stop"), _AGENT_END], True, id="after_the_retry_replied"),
+        pytest.param([_AGENT_END, _AGENT_START, _reply("stop"), _AGENT_END, _settled(None)], False, id="once_settled"),
+    ],
+)
+def test_a_pi_without_settled_aborted_keeps_a_retrying_turn_open_until_agent_settled(
+    closing_events: list[dict[str, Any]], is_turn_open: bool, tmp_path: Path
+) -> None:
+    """pi fires agent_end after a failed model call and then retries it in the same run; the turn
+    reads RUNNING throughout, and no turn_end is written by a pi that cannot say how it ended."""
+    events = [_AGENT_START, _reply("error"), *closing_events]
+
+    state = _run_extension(tmp_path, events, pi_version="0.87.1")
+
+    assert (state / "active").exists() == is_turn_open
+    assert not (state / TURN_END_FILE_NAME).exists()
 
 
 def test_a_turn_end_that_cannot_be_written_still_ends_the_turn(tmp_path: Path) -> None:

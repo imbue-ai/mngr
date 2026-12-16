@@ -15,8 +15,11 @@
 //   2. The RUNNING/WAITING marker. mngr's BaseAgent reports RUNNING iff
 //      `$MNGR_AGENT_STATE_DIR/active` exists while the pi process is alive (see
 //      determine_lifecycle_state). pi maintains no such file, so this extension
-//      touches it on `agent_start` and removes it on `agent_end`, or on
-//      `agent_settled` on pi 1.1.0+. No child/root gating is needed: pi has no
+//      touches it on `agent_start` and removes it on `agent_settled`, which pi
+//      0.80.4+ fires once a run has settled, after any retry of a failed model
+//      call. On older pi, or when the version cannot be read, it removes it on
+//      `agent_end`, which pi fires before those retries, so a retrying agent
+//      reads WAITING between attempts. No child/root gating is needed: pi has no
 //      in-process subagent/Task tool, so only one agent loop ever runs per
 //      process, and only the mngr-launched pi runs this extension (loaded via
 //      the explicit `-e` flag, not auto-discovery) -- a nested pi the agent
@@ -305,14 +308,16 @@ async function readPiVersion(): Promise<string> {
   }
 }
 
-// Whether a version such as `1.5.2` is at least `major.minor`.
-function isVersionAtLeast(version: string, major: number, minor: number): boolean {
-  const match = /^(\d+)\.(\d+)\./.exec(version);
+// Whether a version such as `1.5.2` is at least `major.minor.patch`.
+function isVersionAtLeast(version: string, major: number, minor: number, patch = 0): boolean {
+  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(version);
   if (match === null) {
     return false;
   }
-  const [versionMajor, versionMinor] = [Number(match[1]), Number(match[2])];
-  return versionMajor > major || (versionMajor === major && versionMinor >= minor);
+  const parts = [Number(match[1]), Number(match[2]), Number(match[3])];
+  const wanted = [major, minor, patch];
+  const firstDifference = parts.findIndex((part, index) => part !== wanted[index]);
+  return firstDifference === -1 || parts[firstDifference] > wanted[firstDifference];
 }
 
 // Encode text as a record value, e.g. `cloud session` as `cloud%20session`.
@@ -593,8 +598,10 @@ export default async function mngrPiLifecycle(pi: PiApi): Promise<void> {
 
   // The stop reason of the turn's last assistant reply, e.g. `stop`, `error` or `aborted`.
   let lastStopReason: string | undefined;
-  // Whether pi is 1.1.0+, whose agent_settled reports `aborted`; there agent_settled, not agent_end, ends a turn.
+  // Whether pi is 0.80.4+, which fires agent_settled once a run has settled; there agent_settled, not agent_end, ends a turn.
   let isTurnClosedAtSettled = false;
+  // Whether pi is 1.1.0+, whose agent_settled reports `aborted`, so the turn's outcome can be recorded.
+  let isTurnEndRecordedAtSettled = false;
 
   // Record how the turn ended as pi's own outcome counts it: aborted, error, else completed.
   const recordTurnEnd = (stopReason: string | undefined): void => {
@@ -983,9 +990,11 @@ export default async function mngrPiLifecycle(pi: PiApi): Promise<void> {
     }
     const stopReason = event?.aborted ? "aborted" : lastStopReason;
     lastStopReason = undefined;
-    safe("turn_end", () => {
-      recordTurnEnd(stopReason);
-    });
+    if (isTurnEndRecordedAtSettled) {
+      safe("turn_end", () => {
+        recordTurnEnd(stopReason);
+      });
+    }
     safe("agent_settled", () => {
       rmSync(markerPath, { force: true });
     });
@@ -1120,7 +1129,9 @@ export default async function mngrPiLifecycle(pi: PiApi): Promise<void> {
     });
   });
 
-  isTurnClosedAtSettled = isVersionAtLeast(await readPiVersion(), 1, 1);
+  const piVersion = await readPiVersion();
+  isTurnClosedAtSettled = isVersionAtLeast(piVersion, 0, 80, 4);
+  isTurnEndRecordedAtSettled = isVersionAtLeast(piVersion, 1, 1);
 }
 
 // Convert a pi AgentMessage into an mngr usage cost_snapshot record, or null when
