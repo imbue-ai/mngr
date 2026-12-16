@@ -1,0 +1,1 @@
+The first-workspace user story (`docs/user_story.md`) says what a new workspace brings up after its first conversation: the onboarding checklist, once the agent has worked for 15 seconds, with the tour run from the checklist or the launcher's "Show me around" rather than starting by itself.
