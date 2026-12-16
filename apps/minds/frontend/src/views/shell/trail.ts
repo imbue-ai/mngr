@@ -14,9 +14,14 @@ import type { ShellState } from "./shell-state";
 export const ACCOUNT_BUTTON_ID = "account-switcher-btn";
 export const WORKSPACE_BUTTON_ID = "workspace-switcher-btn";
 
-/** The trail's buttons, each ending in its menu's chevron: 10px before the content, 6px after the chevron, whose
- * glyph carries air of its own, and 4px between the parts. */
-export const TRAIL_BUTTON_INSET = "pl-2.5 pr-1.5 py-1 gap-1 min-w-0";
+/** The trail's buttons, each ending in its menu's chevron: 6px either side, which with a separator's own 6px puts
+ * 12px between one place's content and the next, and 5px between the parts. */
+export const TRAIL_BUTTON_INSET = "px-1.5 py-1 gap-[5px] min-w-0";
+
+/** The slash between two places of the trail. */
+export function trailSeparator(): m.Children {
+  return m("span", { class: "type-label text-tertiary mx-1.5", "aria-hidden": "true" }, "/");
+}
 
 /** What the bar says where no workspace is open, on the button that opens the switcher. */
 export const OPEN_WORKSPACE_LABEL = "Open workspace";
@@ -28,13 +33,16 @@ const SIGNED_OUT_MARK = "(signed out)";
  * same colour, the dot is tinted toward the bar's text (.workspace-swatch-on-bar). */
 export function workspaceSwatch(
   accent: string | null,
-  options: { isOnBar?: boolean; size?: "sm" | "md" } = {},
+  options: { isOnBar?: boolean; size?: "sm" | "md"; extra?: string } = {},
 ): m.Children {
-  const { isOnBar = false, size = "sm" } = options;
+  const { isOnBar = false, size = "sm", extra = "" } = options;
   return m(
     "span",
     {
-      class: "shrink-0 inline-flex items-center justify-center " + (size === "sm" ? "w-4 h-4" : "w-6 h-6"),
+      class:
+        "shrink-0 inline-flex items-center justify-center " +
+        (size === "sm" ? "w-4 h-4" : "w-6 h-6") +
+        (extra ? " " + extra : ""),
       "aria-hidden": "true",
     },
     m("span", {
@@ -158,7 +166,8 @@ export function workspaceButtonContent(
   return [
     workspace.isSharedApp
       ? m(MonogramTile, { name: workspace.name, extra: "w-4 h-4 shrink-0 rounded-[5px] text-[8px]" })
-      : workspaceSwatch(workspace.accent, { isOnBar }),
+      : // Pulled 2px left, so the dot itself, not its 16px slot, starts where the button's content does.
+        workspaceSwatch(workspace.accent, { isOnBar, extra: "-ml-0.5" }),
     m("span", { id: nameId ?? undefined, class: "type-label truncate max-w-[220px]" }, [
       workspace.name,
       workspace.owner === null ? null : ownerAside(workspace.owner),

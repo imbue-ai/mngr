@@ -205,7 +205,7 @@ describe("Titlebar trail", () => {
     expect((attrsOf(pill).status as { key: string }).key).toBe("update-out-of-date");
   });
 
-  it("draws the wordmark as the way to the account's hub", () => {
+  it("draws a back arrow and the wordmark as one button, the way to the account's hub", () => {
     const shell = makeShell();
     shell.accountId = ALICE.user_id;
     const routeSet = vi.spyOn(m.route, "set").mockImplementation(() => undefined);
@@ -214,9 +214,17 @@ describe("Titlebar trail", () => {
     const home = barButton(nodes, "home-btn");
     expect(attrsOf(home)["aria-label"]).toBe("Home");
     expect(withAttr(home.children, "role").map((vnode) => attrsOf(vnode)["aria-label"])).toEqual(["Imbue Studio"]);
+    expect(iconNames(home)).toEqual(["chevron-down-small"]);
     press(nodes, "home-btn");
 
     expect(routeSet).toHaveBeenCalledWith(`/account/${ALICE.user_id}/`, undefined, undefined);
+  });
+
+  it("draws no back arrow on the home page, where the wordmark stands alone", () => {
+    const home = barButton(renderBar(makeShell(), HOME_PATH), "home-btn");
+
+    expect(iconNames(home)).toEqual([]);
+    expect(withAttr(home.children, "role").map((vnode) => attrsOf(vnode)["aria-label"])).toEqual(["Imbue Studio"]);
   });
 
   it("renders no back button, on any route", () => {

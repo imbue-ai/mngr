@@ -1,5 +1,5 @@
 // The fixed titlebar. At its left, after the window controls, the trail: Home
-// (the wordmark), the window's account, and the workspace open in it, the last
+// (a back arrow and the wordmark), the window's account, and the workspace open in it, the last
 // two each a button that opens its own menu. At its right: the new-referrals
 // gift, the notification bell, Report a bug, the Settings gear, Share, and the
 // non-mac window controls. The start flow's bar is the centered mark alone.
@@ -36,6 +36,7 @@ import {
   TRAIL_BUTTON_INSET,
   WORKSPACE_BUTTON_ID,
   accountButtonContent,
+  trailSeparator,
   trailWorkspaceFor,
   workspaceButtonContent,
 } from "./trail";
@@ -169,53 +170,60 @@ export function Titlebar(): m.Component<TitlebarAttrs> {
           style: CHROME_BAR_STYLE,
           class: CHROME_BAR_CLASS,
         },
-        m("div", { class: "flex-1 flex items-center gap-0.5 min-w-0" }, [
+        m("div", { class: "flex-1 flex items-center min-w-0" }, [
           leftWindowControls(shell),
-          // The wordmark is the way Home.
+          // The arrow and the wordmark are one button, the way Home.
           m(
             TitlebarButton,
             {
               id: "home-btn",
               "aria-label": "Home",
               "data-tooltip": "Home",
-              variant: "crumb",
-              extra: "mr-1 shrink-0" + (isHomeSelected ? "" : " opacity-90 hover:opacity-100"),
+              variant: "trail",
+              // The arrow's glyph has 6px of air in its own box, which is the button's left inset where it is drawn.
+              extra:
+                "pr-1.5 py-1 gap-[3px] shrink-0 " +
+                (isHomeSelected ? "ml-0.5 pl-1.5" : "ml-2 pl-0 opacity-90 hover:opacity-100"),
               onclick: () => shell.routeToHub(),
             },
+            // The trail's own chevron, turned to point back. Not on Home, where there is nowhere to go back to.
+            isHomeSelected ? null : m(Icon16, { name: "chevron-down-small", extra: "shrink-0 rotate-90 text-tertiary" }),
             // Drawn in the bar's text colour (the artwork's own is fixed), so it reads on every workspace accent.
             m("span", {
               role: "img",
               "aria-label": "Imbue Studio",
-              // 1px up within the button; the button keeps its own box.
-              class: "block h-[18px] w-[63px] -translate-y-px bg-current text-primary",
+              class: "block h-4 w-[56px] bg-current text-primary",
               style:
                 `mask: url("${lockupUrl}") no-repeat center / contain;` +
                 ` -webkit-mask: url("${lockupUrl}") no-repeat center / contain;`,
             }),
           ),
           capabilities.hasMultipleAccounts || capabilities.hasAccountChoicePage
-            ? m(
-                TitlebarButton,
-                {
-                  id: ACCOUNT_BUTTON_ID,
-                  "aria-label": "Switch account",
-                  "data-tooltip": "Switch account",
-                  "aria-haspopup": "menu",
-                  "aria-expanded": isAccountMenuOpen ? "true" : "false",
-                  "data-account-id": shell.accountId,
-                  variant: "trail",
-                  extra: trailButtonExtra(isAccountMenuOpen, popupHiddenClass),
-                  onclick: () => (isAccountMenuOpen ? shell.closeAccountSwitcher() : shell.openAccountSwitcher()),
-                },
-                accountButtonContent(shell, isAccountMenuOpen, "account-switcher-name"),
-              )
+            ? [
+                trailSeparator(),
+                m(
+                  TitlebarButton,
+                  {
+                    id: ACCOUNT_BUTTON_ID,
+                    "aria-label": "Switch account",
+                    "data-tooltip": "Switch account",
+                    "aria-haspopup": "menu",
+                    "aria-expanded": isAccountMenuOpen ? "true" : "false",
+                    "data-account-id": shell.accountId,
+                    variant: "trail",
+                    extra: trailButtonExtra(isAccountMenuOpen, popupHiddenClass),
+                    onclick: () => (isAccountMenuOpen ? shell.closeAccountSwitcher() : shell.openAccountSwitcher()),
+                  },
+                  accountButtonContent(shell, isAccountMenuOpen, "account-switcher-name"),
+                ),
+              ]
             : null,
           m(
             "div#ws-crumb",
             { class: "flex items-center min-w-0", hidden: !isWorkspaceButtonShown },
             isWorkspaceButtonShown
               ? [
-                  m("span", { class: "type-label text-tertiary px-1", "aria-hidden": "true" }, "/"),
+                  trailSeparator(),
                   m(
                     TitlebarButton,
                     {
@@ -246,13 +254,13 @@ export function Titlebar(): m.Component<TitlebarAttrs> {
           m(
             "div#page-crumb",
             {
-              class: "flex items-center gap-0.5 min-w-0",
+              class: "flex items-center min-w-0",
               hidden: context.kind !== "page",
             },
             context.kind === "page"
               ? [
-                  m("span", { class: "type-label text-tertiary px-0.5", "aria-hidden": "true" }, "/"),
-                  m("span#page-crumb-name", { class: "type-label text-primary truncate max-w-[240px] px-1" }, context.pageLabel),
+                  trailSeparator(),
+                  m("span#page-crumb-name", { class: "type-label text-primary truncate max-w-[240px] px-1.5" }, context.pageLabel),
                 ]
               : null,
           ),
