@@ -46,6 +46,7 @@ import type {
   WaitingPermissionRequest,
   WorkspacePermissionsView,
 } from "./views";
+import { isCoveredByWildcard, isPermissionSwitchedOn } from "./wildcardPermission";
 import { WORKSPACE_VERBS } from "./workspaceVerbs";
 
 const FILE_SHARING_READ_LABEL = "read";
@@ -85,13 +86,17 @@ function buildScopePanel(
     heading: info.displayName,
     groups: groupPermissionsByArea(info).map((group) => ({
       heading: group.heading,
-      toggles: group.permissions.map((classified) => ({
-        permission: classified.permission,
-        label: classified.label,
-        description: info.descriptionByPermissionName.get(classified.permission) ?? "",
-        is_granted: granted.has(classified.permission),
-        limited_uses_left: granted.has(classified.permission) ? 0 : (limitedUsesLeft.get(classified.permission) ?? 0),
-      })),
+      toggles: group.permissions.map((classified) => {
+        const isSwitchedOn = isPermissionSwitchedOn(granted, classified.permission);
+        return {
+          permission: classified.permission,
+          label: classified.label,
+          description: info.descriptionByPermissionName.get(classified.permission) ?? "",
+          is_granted: isSwitchedOn,
+          is_covered_by_wildcard: isCoveredByWildcard(granted, classified.permission),
+          limited_uses_left: isSwitchedOn ? 0 : (limitedUsesLeft.get(classified.permission) ?? 0),
+        };
+      }),
     })),
     implicit_note: describeImplicitPermissions(info),
   };

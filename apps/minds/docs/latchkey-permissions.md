@@ -88,12 +88,14 @@ second gateway URL or a different agent skill.
      editor returns to the summary and restores exactly the set the
      request arrived with, discarding whatever was changed in the editor.
    * The detent ``any`` schema (matches every request inside the scope)
-     is the sole member of a trailing **Extras** group, behind a divider
-     at the end of the editor, so the user can opt into unrestricted
-     access without it reading as one more area of the service. It is
-     **not** selected by default, and so never appears in the simple
-     view's read-only list. Turning it on is exclusive: the specific
-     switches gray out, and only the catch-all is submitted.
+     is **Everything (unrestricted)**, the first switch of the leading
+     **Full access** group, in the warning tone. It is **not** selected
+     by default, and so never appears in the simple view's read-only
+     list. While it is on, every other switch reads as on too, and only
+     the catch-all is submitted. Turning it off brings back the
+     selection from before it. Turning one of the other switches off
+     while it is on turns the catch-all off and leaves every other
+     permission selected.
    * The dialog preselects (and the simple view lists) the union of (a)
      permissions already granted for that scope on the agent's host and
      (b) the permissions the agent declared in the request event.
@@ -1604,9 +1606,9 @@ Each entry has the shape:
 * `permissions` -- granular detent permission schemas the dialog offers
   as switches. The catch-all ``any`` schema is added client-side as an
   available option (the gateway file does not list it) at the head of
-  this list, though the dialog offers it last, in its trailing Extras
-  group; it is never preselected, but the user can opt into it
-  explicitly. A permission marked `is_implicit` is the opposite kind of
+  this list, and the dialog and the Permissions tab offer it first, in
+  the Full access group; it is never preselected, but the user can opt
+  into it explicitly. A permission marked `is_implicit` is the opposite kind of
   thing: a protocol handshake (an MCP service's `*-mcp-session`, Fastmail's
   JMAP `fastmail-session` and DAV `fastmail-dav-discover`) that every
   client needs before it can use anything else, and that grants no content
@@ -1929,7 +1931,7 @@ when the gateway cannot be reached (see
 leads the pane when this workspace's agents have pending requests; each row
 opens the review popup on that request.
 
-Three properties are worth knowing:
+Four properties are worth knowing:
 
 * **A flip is one operation, answered with the snapshot it left -- once the
   machine has taken it.** The pane is drawn from the machine's snapshot and
@@ -1941,13 +1943,29 @@ Three properties are worth knowing:
   permission it flipped and its new state (`policy/toggle`, or
   `device-grants/set-own-permission` for a permission of a computer's own
   feature); the machine's side reads the policy, recomputes the affected
-  rule's *complete* permission set, and writes that -- never a diff.
+  rule's *complete* permission set, and writes that -- never a diff. (The
+  one flip that is not a `policy/toggle` is a switch turned off under
+  Everything (unrestricted), below.)
   Recomputing there is what keeps a buggy or hostile client from clobbering
   the baseline permissions that share the `latchkey-self` rule with the
   toggleable ones, and what keeps two clients that turn two permissions from
   undoing each other. A refused write leaves the screen exactly as it was,
   with the reason beside the row. Turning a connector rule's last permission
   off deletes the rule rather than leaving an empty one behind.
+
+* **Everything (unrestricted) turns every switch of its scope on.** It is
+  the scope's `any` permission, the first switch under **Full access**. While
+  the account holds it, each of the scope's other switches reads as on,
+  whether or not the policy holds that permission beside it; nothing more is
+  stored for that. Turning it off takes `any` away alone, so the switches go
+  back to what the policy holds. Turning one of the other switches off while
+  it is on replaces what the account holds for the scope with every other
+  permission the scope offers (`policy/grant`, which sets the whole set in
+  one write), and `any` is no longer among them. Where the scope offers no
+  other permission, `any` and that permission are turned off instead. A grant
+  needs a stored credential, so on an account that is no longer connected the
+  other switches cannot be turned off while Everything (unrestricted) is on;
+  it can still be turned off itself.
 
 * **Add connection connects a service two ways**, because latchkey does:
   the browser sign-in for the services that have one, and -- for AWS,
@@ -1996,7 +2014,9 @@ Three properties are worth knowing:
   signed out of. An account with leftover
   grants but no stored credential offers no Sign out -- there is nothing
   left to clear -- and its toggles can be turned off but not on, since
-  turning one on would grant something with no credentials behind it.
+  turning one on would grant something with no credentials behind it. The
+  toggles that Everything (unrestricted) covers cannot be turned off there
+  either while it is on, as said above.
 
 A connector's implicit permissions (see [Service catalog](#service-catalog))
 have no toggle. An information icon beside the connection's intro (or beside

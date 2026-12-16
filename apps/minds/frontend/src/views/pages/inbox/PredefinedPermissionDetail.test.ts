@@ -56,8 +56,13 @@ const DETAIL: PredefinedPermissionDetail = {
   permission_groups: [
     {
       heading: "Full access",
-      is_extras: false,
       rows: [
+        {
+          permission: "any",
+          label: "Everything (unrestricted)",
+          description: "",
+          is_wildcard: true,
+        },
         {
           permission: "slack-read-all",
           label: "Read everything",
@@ -68,7 +73,6 @@ const DETAIL: PredefinedPermissionDetail = {
     },
     {
       heading: "Chat",
-      is_extras: false,
       rows: [
         {
           permission: "slack-chat-read",
@@ -81,18 +85,6 @@ const DETAIL: PredefinedPermissionDetail = {
           label: "Manage chat",
           description: "Post messages",
           is_wildcard: false,
-        },
-      ],
-    },
-    {
-      heading: "Extras",
-      is_extras: true,
-      rows: [
-        {
-          permission: "any",
-          label: "Everything (unrestricted)",
-          description: "",
-          is_wildcard: true,
         },
       ],
     },
@@ -248,7 +240,7 @@ describe("PredefinedPermissionDetailView summary", () => {
     expect(findById(body, "permissions-simple-view")).toBeDefined();
     expect(findById(body, "permissions-editor-view")).toBeUndefined();
     expect(editorSwitches(body)).toHaveLength(0);
-    expect(collectText(body)).not.toContain("Extras");
+    expect(collectText(body)).not.toContain("Full access");
   });
 
   it("swaps the summary for the grouped editor when Adjust is clicked", () => {
@@ -269,7 +261,6 @@ describe("PredefinedPermissionDetailView summary", () => {
     const text = collectText(body);
     expect(text).toContain("Full access");
     expect(text).toContain("Chat");
-    expect(text).toContain("Extras");
   });
 
   it("points at Adjust, quietly, when the agent asked for nothing specific", () => {
@@ -750,44 +741,81 @@ describe("PredefinedPermissionDetailView editor", () => {
     ).toContain("any");
   });
 
-  it("puts the wildcard row in the warning tone behind a divider", () => {
+  it("leads the editor with the wildcard row, in the warning tone", () => {
     const body = renderEditor(makeModel());
     const rows = collectVnodes(body).filter((vnode) =>
       classesOf(vnode).includes("perm-row"),
     );
 
     expect(rows).toHaveLength(SCHEMA_NAMES.length);
-    const wildcardLabel = collectVnodes(body).find((vnode) =>
+    expect(collectText(rows[0])).toEqual(["Everything (unrestricted)"]);
+    const warningLabels = collectVnodes(body).filter((vnode) =>
       classesOf(vnode).includes("text-warning"),
     );
-    expect(collectText(wildcardLabel)).toEqual(["Everything (unrestricted)"]);
-    const extrasGroup = collectVnodes(body).find((vnode) =>
-      classesOf(vnode).includes("border-t"),
-    );
-    expect(collectText(extrasGroup)).toContain("Extras");
+    expect(warningLabels.map((label) => collectText(label))).toEqual([["Everything (unrestricted)"]]);
   });
 
-  it("flips a permission through the model and disables the specific rows under the wildcard", () => {
-    const model = makeModel();
-    const body = renderEditor(model);
-    const readAll = editorSwitches(body).find(
-      (control) => attrsOf(control)["data-grant-permission"] === "slack-read-all",
-    );
-    expect(attrsOf(readAll as AnyVnode).role).toBe("switch");
-    expect(attrsOf(readAll as AnyVnode)["aria-checked"]).toBe("false");
-
-    (attrsOf(readAll as AnyVnode).onclick as () => void)();
-    expect(model.checkedPermissions.has("slack-read-all")).toBe(true);
-
-    model.checkedPermissions.add("any");
-    const disabled = editorSwitches(renderEditor(model)).filter(
-      (control) => attrsOf(control).disabled === true,
-    );
-    expect(disabled.map((control) => attrsOf(control)["data-grant-permission"])).toEqual([
-      "slack-read-all",
-      "slack-chat-read",
-      "slack-chat-write",
+  /** Each of the editor's switches with whether it reads as on, in the order drawn. */
+  function switchStates(model: InboxModel): [unknown, unknown][] {
+    return editorSwitches(renderEditor(model)).map((control) => [
+      attrsOf(control)["data-grant-permission"],
+      attrsOf(control)["aria-checked"],
     ]);
+  }
+
+  function flip(model: InboxModel, permission: string): void {
+    const control = editorSwitches(renderEditor(model)).find(
+      (candidate) => attrsOf(candidate)["data-grant-permission"] === permission,
+    );
+    expect(attrsOf(control as AnyVnode).disabled).toBe(false);
+    (attrsOf(control as AnyVnode).onclick as () => void)();
+  }
+
+  it("flips a permission through the model", () => {
+    const model = makeModel();
+    expect(switchStates(model)).toContainEqual(["slack-read-all", "false"]);
+
+    flip(model, "slack-read-all");
+
+    expect(model.checkedPermissions.has("slack-read-all")).toBe(true);
+    expect(switchStates(model)).toContainEqual(["slack-read-all", "true"]);
+  });
+
+  it("reads every switch as on under the wildcard, and brings the earlier picks back once it is turned off", () => {
+    const model = makeModel();
+
+    flip(model, "any");
+
+    expect(switchStates(model)).toEqual([
+      ["any", "true"],
+      ["slack-read-all", "true"],
+      ["slack-chat-read", "true"],
+      ["slack-chat-write", "true"],
+    ]);
+
+    flip(model, "any");
+
+    expect(switchStates(model)).toEqual([
+      ["any", "false"],
+      ["slack-read-all", "false"],
+      ["slack-chat-read", "false"],
+      ["slack-chat-write", "true"],
+    ]);
+  });
+
+  it("trades the wildcard for every other permission when one is turned off under it", () => {
+    const model = makeModel();
+    flip(model, "any");
+
+    flip(model, "slack-chat-read");
+
+    expect(switchStates(model)).toEqual([
+      ["any", "false"],
+      ["slack-read-all", "true"],
+      ["slack-chat-read", "false"],
+      ["slack-chat-write", "true"],
+    ]);
+    expect([...model.checkedPermissions]).toEqual(["slack-read-all", "slack-chat-write"]);
   });
 });
 

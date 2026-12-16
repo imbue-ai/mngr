@@ -22,6 +22,7 @@ import {
   presentShownView,
   sharedPath,
   slackConnection,
+  slackConnectionUnderWildcard,
   snapshotShowing,
   stravaAvailable,
   thisComputerAnswer,
@@ -1312,11 +1313,36 @@ describe("PermissionsTab connection panel", () => {
     const { root } = await render(permissionsView({ connections: [slackConnection({ is_connected: false })] }));
     expect(allText(root)).toContain("This account isn't connected");
     const [ungranted, granted] = switches(root);
-    // A leftover grant can always be turned off; only turning one on needs a
-    // live connection.
+    // A leftover grant held on its own can be turned off; only turning one on
+    // needs a live connection.
     expect(attrsOf(ungranted).disabled).toBe(true);
     expect(attrsOf(ungranted).title).toBe("Connect this account before granting permissions.");
     expect(attrsOf(granted).disabled).toBe(false);
+  });
+
+  it("reads every switch as on under the wildcard, each free to be turned off", async () => {
+    const { root } = await render(permissionsView({ connections: [slackConnectionUnderWildcard()] }));
+
+    expect(switches(root).map((control) => [attrsOf(control)["aria-checked"], attrsOf(control).disabled])).toEqual([
+      ["true", false],
+      ["true", false],
+      ["true", false],
+    ]);
+  });
+
+  it("blocks turning off what the wildcard covers on an account that is not connected, and not the wildcard", async () => {
+    const { root } = await render(
+      permissionsView({ connections: [slackConnectionUnderWildcard(undefined, { is_connected: false })] }),
+    );
+
+    const [wildcard, ...covered] = switches(root);
+    // Turning one off grants the others in the wildcard's place, and a grant
+    // needs a live connection; the wildcard itself is only taken away.
+    expect(attrsOf(wildcard).disabled).toBe(false);
+    expect(covered.map((control) => [attrsOf(control).disabled, attrsOf(control).title])).toEqual([
+      [true, "Connect this account before granting only some permissions, or turn off Everything (unrestricted)."],
+      [true, "Connect this account before granting only some permissions, or turn off Everything (unrestricted)."],
+    ]);
   });
 
   it("spins the row whose write is in flight and locks every other action", async () => {
@@ -3215,6 +3241,7 @@ describe("PermissionsTab permissions allowed for a number of requests", () => {
               label: "Read chat",
               description: "",
               is_granted: false,
+              is_covered_by_wildcard: false,
               limited_uses_left: usesLeftForRead,
             },
             {
@@ -3222,6 +3249,7 @@ describe("PermissionsTab permissions allowed for a number of requests", () => {
               label: "Post messages",
               description: "",
               is_granted: false,
+              is_covered_by_wildcard: false,
               limited_uses_left: 0,
             },
           ],
@@ -3282,6 +3310,7 @@ describe("PermissionsTab implicit permissions", () => {
               label: "Read everything",
               description: "",
               is_granted: true,
+              is_covered_by_wildcard: false,
               limited_uses_left: 0,
             },
           ],

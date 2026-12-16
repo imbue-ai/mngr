@@ -7,8 +7,9 @@ import type { ScopeInfo } from "./catalogReading";
 
 const FULL_ACCESS_HEADING = "Full access";
 const FULL_ACCESS_GROUP_KEY = "aa-full-access";
-const EXTRAS_HEADING = "Extras";
-const EXTRAS_GROUP_KEY = "zz-extras";
+
+/** What the permission that covers a whole scope is called wherever it is a switch. */
+export const WILDCARD_PERMISSION_LABEL = "Everything (unrestricted)";
 
 const IMPLICIT_NOTE_PREFIX = "Granted along with anything below: ";
 
@@ -39,7 +40,6 @@ export interface ClassifiedPermission {
 
 export interface PermissionAreaGroup {
   heading: string;
-  isExtras: boolean;
   permissions: ClassifiedPermission[];
 }
 
@@ -65,10 +65,9 @@ export function classifyPermission(
   scope: string,
   serviceName: string,
 ): { groupKey: string; heading: string; label: string } {
-  if (permission === WILDCARD_PERMISSION_NAME)
-    return { groupKey: EXTRAS_GROUP_KEY, heading: EXTRAS_HEADING, label: "Everything (unrestricted)" };
-  const remainder = stripServicePrefix(permission, [scope, serviceName]);
   const fullAccess = (label: string) => ({ groupKey: FULL_ACCESS_GROUP_KEY, heading: FULL_ACCESS_HEADING, label });
+  if (permission === WILDCARD_PERMISSION_NAME) return fullAccess(WILDCARD_PERMISSION_LABEL);
+  const remainder = stripServicePrefix(permission, [scope, serviceName]);
   if (remainder === "read-all" || remainder === "read") return fullAccess("Read everything");
   if (remainder === "write-all" || remainder === "write") return fullAccess("Change everything");
   if (remainder === "everything" || remainder === "all") return fullAccess("Everything");
@@ -92,7 +91,7 @@ export function classifyPermission(
 }
 
 /** One scope's grantable permissions under the headings a page draws: full
- * access first, then each group where it first appears, the wildcard last. */
+ * access first, led by the wildcard, then each group where it first appears. */
 export function groupPermissionsByArea(info: ScopeInfo): PermissionAreaGroup[] {
   const groups = new Map<string, { heading: string; permissions: ClassifiedPermission[] }>();
   for (const permission of info.permissionSchemas) {
@@ -101,10 +100,7 @@ export function groupPermissionsByArea(info: ScopeInfo): PermissionAreaGroup[] {
     groups.set(groupKey, group);
     group.permissions.push({ permission, label });
   }
-  const rank = (key: string): number => {
-    if (key === FULL_ACCESS_GROUP_KEY) return 0;
-    return key === EXTRAS_GROUP_KEY ? 2 : 1;
-  };
+  const rank = (key: string): number => (key === FULL_ACCESS_GROUP_KEY ? 0 : 1);
   const keys = [...groups.keys()];
   const ordered = keys
     .map((key, index) => ({ key, index }))
@@ -112,7 +108,7 @@ export function groupPermissionsByArea(info: ScopeInfo): PermissionAreaGroup[] {
   return ordered.map(({ key }) => {
     const group = groups.get(key);
     if (group === undefined) throw new Error(`no group was made for ${key}`);
-    return { heading: group.heading, isExtras: key === EXTRAS_GROUP_KEY, permissions: group.permissions };
+    return { heading: group.heading, permissions: group.permissions };
   });
 }
 

@@ -123,6 +123,7 @@ export function slackConnection(overrides: Partial<PermissionConnection> = {}): 
                 label: "Read chat",
                 description: "Read messages",
                 is_granted: false,
+                is_covered_by_wildcard: false,
                 limited_uses_left: 0,
               },
               {
@@ -130,6 +131,7 @@ export function slackConnection(overrides: Partial<PermissionConnection> = {}): 
                 label: "Post messages",
                 description: "",
                 is_granted: true,
+                is_covered_by_wildcard: false,
                 limited_uses_left: 0,
               },
             ],
@@ -140,6 +142,36 @@ export function slackConnection(overrides: Partial<PermissionConnection> = {}): 
     ],
     ...overrides,
   };
+}
+
+/** A Slack connection whose account holds the wildcard: every switch of the
+ * scope is on, the ones named after it covered by it. */
+export function slackConnectionUnderWildcard(
+  coveredPermissions: readonly string[] = ["slack-chat-read", "slack-chat-write"],
+  overrides: Partial<PermissionConnection> = {},
+): PermissionConnection {
+  const toggle = (permission: string, label: string, isCoveredByWildcard: boolean) => ({
+    permission,
+    label,
+    description: "",
+    is_granted: true,
+    is_covered_by_wildcard: isCoveredByWildcard,
+    limited_uses_left: 0,
+  });
+  return slackConnection({
+    scopes: [
+      {
+        scope: "slack-api",
+        heading: "Slack",
+        groups: [
+          { heading: "Full access", toggles: [toggle("any", "Everything (unrestricted)", false)] },
+          { heading: "Chat", toggles: coveredPermissions.map((permission) => toggle(permission, permission, true)) },
+        ],
+        implicit_note: "",
+      },
+    ],
+    ...overrides,
+  });
 }
 
 export function awsConnection(overrides: Partial<PermissionConnection> = {}): PermissionConnection {
