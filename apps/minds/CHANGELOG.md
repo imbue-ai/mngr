@@ -6,6 +6,11 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+## [minds-v0.11.9] - 2026-12-16
+
+Imbue Studio 0.11.9 is a patch release over 0.11.8. Studio is set in Imbue's brand fonts, with a redrawn wordmark, a new app icon, and a respaced top bar that has a back arrow to the account's home page. Imbue Studio in a browser gains a layout of its own for phones and Report a bug, reports its own unexpected errors once the account has agreed to it, and asks before each workspace may use the microphone. In the desktop app, dictation works in a workspace someone else shared with you, after a prompt whose answer holds until the app quits. A workspace recolors the moment its color is changed, and the Sharing page shows a workspace's link and QR code as soon as it opens. Opening Studio in a browser from the download page starts a new account's first workspace at once. Settings shows the plans as Pioneer and Basic.
+Workspace changes in this release: https://github.com/imbue-ai/default-workspace-template/blob/minds-v0.11.9/CHANGELOG.md
+
 ### Added
 
 - Added: "Report a bug" in the web client, sent by the page straight to the tier's Sentry project with the account's email, workspace, deploy and browser (no agent help, logs or chats); the recovery card's "Report a problem" opens it instead of "Page not found".
