@@ -28,6 +28,14 @@ type FetchImpl = (url: string, init?: RequestInit) => Promise<Response>;
 /** The one account signed in on the hubs these suites draw. */
 export const ALICE = accountEntry({ user_id: "user-alice", email: "alice@example.com" });
 
+/** Alice's account as her create form's defaults name it. */
+export const ALICES_FORM_ACCOUNT = {
+  user_id: ALICE.user_id,
+  email: ALICE.email,
+  state: "SIGNED_IN" as const,
+  is_connection_owner_eligible: true,
+};
+
 /** The landing extras every page init fetches: discovery done, nothing locked. */
 export const SETTLED_LANDING_EXTRAS = {
   is_discovery_complete: true,
@@ -76,6 +84,15 @@ export function initPageOnAlicesHub(
   const fetchImpl =
     options.fetchImpl ?? recordingFetch(() => Promise.resolve(jsonResponse(SETTLED_LANDING_EXTRAS))).fetchImpl;
   return { shell, ...initLandingPage(fetchImpl) };
+}
+
+/** Have the router answer the page as opened at `route` (a path and its query), as `m.route.get` and
+ * `m.route.param` would once it resolved there. */
+export function routeAt(route: string): void {
+  const params = new URLSearchParams(route.split("?")[1] ?? "");
+  vi.spyOn(m.route, "get").mockReturnValue(route);
+  vi.spyOn(m.route, "param").mockImplementation(((key?: string) =>
+    key === undefined ? undefined : (params.get(key) ?? undefined)) as typeof m.route.param);
 }
 
 /** The page's tab strip in the rendered tree. */

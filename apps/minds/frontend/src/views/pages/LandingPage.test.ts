@@ -1,6 +1,7 @@
 import m from "mithril";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearAppContextForTests } from "../../app-context";
+import type { CreateFormDefaults, LandingExtras } from "../../models/create";
 import { errorDialogs } from "../../models/errorDialog";
 import { onboardingProgress } from "../../models/onboarding";
 import { webLogin } from "../../models/webLogin";
@@ -13,6 +14,8 @@ import {
   attrsOf,
   byId,
   collectVnodes,
+  createFormDefaults,
+  createFormDefaultsWithMasterPassword,
   jsonResponse,
   recordingFetch,
   renderDeep,
@@ -29,7 +32,14 @@ import {
   otherAccountsWithWorkspaces,
   shouldRedirectToStartFlow,
 } from "./LandingPage";
-import { ALICE, initLandingPage, initPageOnAlicesHub, SETTLED_LANDING_EXTRAS } from "./LandingPage.testing";
+import {
+  ALICE,
+  ALICES_FORM_ACCOUNT,
+  initLandingPage,
+  initPageOnAlicesHub,
+  routeAt,
+  SETTLED_LANDING_EXTRAS,
+} from "./LandingPage.testing";
 import { CloudAccountsModal } from "./create/CloudAccountsModal";
 import { AccountProviders, ComputerProviders } from "./settings/Providers";
 import {
@@ -46,6 +56,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   clearAppContextForTests();
+  onboardingProgress.seed(true);
 });
 
 describe("shouldRedirectToStartFlow", () => {
@@ -302,12 +313,17 @@ describe("the hub's create control", () => {
   });
 });
 
-/** The device's home page once discovery settled with none of its own, `countByAccountId` install-wide. */
-async function initSettledDeviceHub(options: {
+interface DeviceHubOptions {
   signedIn: UiAccountEntry[];
   countByAccountId: Record<string, number>;
   restorableIds?: string[];
-}) {
+  /** What the extras fetch answers (settled discovery by default); a TypeError fails it. */
+  extras?: LandingExtras | TypeError;
+}
+
+/** The device's home page with none of its own, `countByAccountId` install-wide, before its extras land. */
+function initDeviceHub(options: DeviceHubOptions) {
+  const extras = options.extras ?? SETTLED_LANDING_EXTRAS;
   const shell = updatesShell({}, false);
   shell.stores.accounts.applyAccountsMessage(accountsMessage(options.signedIn, "local"));
   shell.stores.workspaces.applyWorkspacesMessage(
@@ -318,11 +334,20 @@ async function initSettledDeviceHub(options: {
     }),
   );
   shell.accountId = "local";
-  const { page, vnode, routeSet, redraw, view } = initLandingPage(
-    recordingFetch(() => Promise.resolve(jsonResponse(SETTLED_LANDING_EXTRAS))).fetchImpl,
-  );
-  await vi.waitFor(() => expect(redraw).toHaveBeenCalled());
-  return { shell, page, vnode, routeSet, view };
+  const backend = recordingFetch((url) => {
+    // The device's create form names no account.
+    if (url.startsWith("/ui/api/create/form-defaults")) return Promise.resolve(jsonResponse(createFormDefaults({ account: null })));
+    return extras instanceof TypeError ? Promise.reject(extras) : Promise.resolve(jsonResponse(extras));
+  });
+  const { page, vnode, routeSet, redraw, view } = initLandingPage(backend.fetchImpl);
+  return { shell, page, vnode, routeSet, redraw, view, requests: backend.requests };
+}
+
+/** The device's home page once discovery settled with none of its own, `countByAccountId` install-wide. */
+async function initSettledDeviceHub(options: DeviceHubOptions) {
+  const hub = initDeviceHub(options);
+  await vi.waitFor(() => expect(hub.redraw).toHaveBeenCalled());
+  return hub;
 }
 
 describe("the other-accounts notice", () => {
@@ -364,10 +389,6 @@ describe("the other-accounts notice", () => {
 });
 
 describe("the start-flow hand-over", () => {
-  afterEach(() => {
-    onboardingProgress.seed(true);
-  });
-
   /** Where the device's empty home page sends an install that never finished onboarding. */
   async function routeAfterSettledDiscovery(countByAccountId: Record<string, number>, restorableIds: string[]) {
     onboardingProgress.seed(false);
@@ -386,6 +407,133 @@ describe("the start-flow hand-over", () => {
 
   it("keeps the page while a workspace is not re-listed yet", async () => {
     expect(await routeAfterSettledDiscovery({}, ["agent-0a1b"])).toEqual([]);
+  });
+});
+
+describe("the device's home page opened to create a workspace (?arrive=create)", () => {
+  /** Where the device's home page, opened with the ask over an empty list, goes once `extras` land (or their
+   * fetch fails with it). */
+  async function routeOnceExtrasLand(extras: LandingExtras | TypeError): Promise<string[]> {
+    routeAt("/account/local/?arrive=create");
+    const { page, vnode, routeSet, redraw } = initDeviceHub({ signedIn: [], countByAccountId: {}, extras });
+    // Before the extras land, the computer may still be discovering what the list holds.
+    page.oncreate?.call(page, vnode as m.VnodeDOM);
+    expect(routeSet).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(redraw).toHaveBeenCalled());
+    page.onupdate?.call(page, vnode as m.VnodeDOM);
+    return routeSet.mock.calls.map((call) => String(call[0]));
+  }
+
+  it("waits while discovery has not finished", async () => {
+    expect(await routeOnceExtrasLand({ ...SETTLED_LANDING_EXTRAS, is_discovery_complete: false })).toEqual([]);
+  });
+
+  it("opens the create form once discovery has finished with nothing found, there being no account to start a workspace under", async () => {
+    const logged = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    routeAt("/account/local/?arrive=create");
+    const { page, vnode, routeSet, redraw, requests } = initDeviceHub({ signedIn: [], countByAccountId: {} });
+    await vi.waitFor(() => expect(redraw).toHaveBeenCalled());
+
+    page.onupdate?.call(page, vnode as m.VnodeDOM);
+
+    await vi.waitFor(() => expect(routeSet).toHaveBeenCalledTimes(2));
+    expect(routeSet.mock.calls).toEqual([
+      ["/account/local/", undefined, { replace: true }],
+      ["/account/local/create", undefined, { replace: true }],
+    ]);
+    expect(requests).not.toContain("/api/v1/workspaces");
+    expect(logged).toHaveBeenCalledWith(
+      "The first workspace's create form defaults name no account to create under",
+      "local",
+      null,
+    );
+  });
+
+  it("waits while the extras cannot be read, which may yet say discovery is running", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    expect(await routeOnceExtrasLand(new TypeError("Failed to fetch"))).toEqual([]);
+  });
+
+  it("keeps the page for a workspace discovery has yet to re-list, and takes the ask out without waiting", () => {
+    routeAt("/account/local/?arrive=create");
+    const { page, vnode, routeSet } = initDeviceHub({
+      signedIn: [],
+      countByAccountId: {},
+      restorableIds: ["agent-0a1b"],
+      extras: { ...SETTLED_LANDING_EXTRAS, has_restorable_workspaces: true },
+    });
+
+    page.oncreate?.call(page, vnode as m.VnodeDOM);
+
+    expect(routeSet.mock.calls.map((call) => String(call[0]))).toEqual(["/account/local/"]);
+  });
+
+  it("keeps the page for a destroy that failed after its host went, and takes the ask out", async () => {
+    const orphan = { agent_id: "agent-gone", name: "gone", accent: "#112233" };
+    expect(
+      await routeOnceExtrasLand({ ...SETTLED_LANDING_EXTRAS, orphaned_failed_destroys: [orphan] }),
+    ).toEqual(["/account/local/"]);
+  });
+
+  it("keeps the page when another of the computer's accounts has a workspace, without waiting for discovery", () => {
+    routeAt("/account/local/?arrive=create");
+    const { page, vnode, routeSet } = initDeviceHub({ signedIn: [], countByAccountId: { "user-alice": 2 } });
+
+    page.oncreate?.call(page, vnode as m.VnodeDOM);
+
+    expect(routeSet.mock.calls.map((call) => String(call[0]))).toEqual(["/account/local/"]);
+  });
+
+  it("leaves an install that never finished onboarding to the start flow", async () => {
+    onboardingProgress.seed(false);
+
+    expect(await routeOnceExtrasLand(SETTLED_LANDING_EXTRAS)).toEqual(["/start"]);
+  });
+});
+
+describe("an account's home page on a computer opened to create a workspace (?arrive=create)", () => {
+  /** Alice's empty home page opened with the ask, its create form's defaults `defaults`; each create is accepted. */
+  async function openEmptyAsked(defaults: CreateFormDefaults) {
+    routeAt("/account/user-alice/?arrive=create");
+    const creates: string[] = [];
+    const opened = initPageOnAlicesHub({
+      isListRead: false,
+      fetchImpl: (url: string) => {
+        if (url.startsWith("/ui/api/create/form-defaults")) return Promise.resolve(jsonResponse(defaults));
+        if (url === "/api/v1/workspaces") {
+          creates.push(url);
+          return Promise.resolve(jsonResponse({ operation_id: "attempt-1" }, 202));
+        }
+        return Promise.resolve(jsonResponse(SETTLED_LANDING_EXTRAS));
+      },
+    });
+    opened.shell.stores.workspaces.applyWorkspacesMessage(workspacesMessage({ workspaces: [], restorable_workspace_ids: [] }));
+    await vi.waitFor(() => expect(opened.redraw).toHaveBeenCalled());
+    opened.page.onupdate?.call(opened.page, opened.vnode as m.VnodeDOM);
+    return { ...opened, creates };
+  }
+
+  it("starts the first workspace once discovery has finished, and follows it", async () => {
+    const { routeSet, creates } = await openEmptyAsked(createFormDefaults({ account: ALICES_FORM_ACCOUNT }));
+
+    await vi.waitFor(() => expect(routeSet).toHaveBeenCalledTimes(2));
+    expect(creates).toHaveLength(1);
+    expect(routeSet.mock.calls[1]).toEqual(["/creating/attempt-1", undefined, { replace: true }]);
+  });
+
+  it("leaves to the form a first workspace whose create would ask about a master password", async () => {
+    const { routeSet, creates } = await openEmptyAsked(
+      createFormDefaultsWithMasterPassword(false, false, {
+        account: ALICES_FORM_ACCOUNT,
+        is_first_run_local: true,
+        local_launch_mode: "LIMA",
+      }),
+    );
+
+    await vi.waitFor(() => expect(routeSet).toHaveBeenCalledTimes(2));
+    expect(creates).toEqual([]);
+    expect(routeSet.mock.calls[1]).toEqual(["/account/user-alice/create", undefined, { replace: true }]);
   });
 });
 

@@ -10,9 +10,17 @@
 import m from "mithril";
 import { getAppContext } from "../../app-context";
 import { electronBridge } from "../../electron-bridge";
-import type { LandingExtras, MindLiveness } from "../../models/create";
-import { MindLivenessTracker, fetchLandingExtras, recoveryRoute } from "../../models/create";
+import type { CreateFormDefaults, CreateSubmitResult, LandingExtras, MindLiveness } from "../../models/create";
+import { MindLivenessTracker, fetchLandingExtras, recoveryRoute, submitCreateRequest } from "../../models/create";
 import { onboardingProgress } from "../../models/onboarding";
+import type { FirstWorkspaceStart } from "../../models/arrival";
+import {
+  ARRIVAL_PARAMETER,
+  arrivalVerdict,
+  firstWorkspaceStartOf,
+  routeWithoutArrival,
+} from "../../models/arrival";
+import type { WorkspacesStore } from "../../models/workspaces";
 import { backupBadgeFor } from "../../models/backupState";
 import { isWorkspaceRunning } from "../../models/heldSettings";
 import {
@@ -84,6 +92,7 @@ import {
 } from "./landing-controls";
 import { Spinner } from "../components/Spinner";
 import { accountSwitcherRows } from "../shell/AccountSwitcher";
+import { hubPagePath } from "../shell/classify";
 import type { UpdateBadge } from "../../models/updates";
 import {
   bulkUpdateRefusal,
@@ -95,6 +104,12 @@ import {
 import { type HomeTab, readRememberedHomeTab, rememberHomeTab } from "../../models/homeTab";
 import { appIconUrl, wallpaperUrl } from "../../models/workspaceAssets";
 import { wallpaperToneFor } from "../../models/wallpaperTone";
+import {
+  areDefaultsStale,
+  firstWorkspaceCreateBody,
+  isFirstRunCreateAskingAboutBackups,
+  readFirstWorkspaceDefaults,
+} from "./create/first-workspace";
 
 // The update badge is the only badge on a card that does something, so it is a
 // real <button> with a press scale, focus ring and chevron.
@@ -151,7 +166,16 @@ interface LandingState {
    * in place, reading Declined with Undo, until the tab is left. */
   pendingDeclinedKeys: Set<string>;
   isDeclinedOpen: boolean;
+  /** How far the page is with what its address asked on arrival (`?arrive=`), which it answers once. */
+  arrival: ArrivalStage;
+  isRemoved: boolean;
 }
+
+/**
+ * Where the page is with its address's `?arrive=`: not yet answered, sending
+ * the first workspace's create, or done with it.
+ */
+type ArrivalStage = "UNANSWERED" | "STARTING_FIRST_WORKSPACE" | "ANSWERED";
 
 /**
  * An install that has never been taken past the start flow, with discovery
@@ -167,6 +191,41 @@ export function shouldRedirectToStartFlow(
 ): boolean {
   if (isOnboardingComplete || hasWorkspacesOnInstall || extras === null) return false;
   return extras.is_discovery_complete;
+}
+
+/**
+ * Whether the list holds anything that is or was a workspace of the install's
+ * own: a row of its own under any account, or a workspace discovery has not
+ * re-listed yet. Someone else's shares are no workspace of the install's.
+ */
+function installHasWorkspaces(
+  workspaces: Pick<WorkspacesStore, "workspaces" | "workspaceCountByAccountId" | "restorableWorkspaceIds">,
+): boolean {
+  return (
+    ownedWorkspaceEntries(workspaces.workspaces).length > 0 ||
+    Object.values(workspaces.workspaceCountByAccountId).some((count) => count > 0) ||
+    workspaces.restorableWorkspaceIds.length > 0
+  );
+}
+
+/**
+ * Whether a page with no rows is still waiting on the computer to discover
+ * its workspaces. Whether discovery has finished is one of the extras: a
+ * platform that keeps none has nothing to wait for, and an empty list is just
+ * empty. `windowExtras` is null until the window's own account's have landed.
+ */
+function isDiscoveringWorkspaces(
+  hasComputer: boolean,
+  hasRows: boolean,
+  isExtrasFailed: boolean,
+  windowExtras: LandingExtras | null,
+): boolean {
+  return (
+    hasComputer &&
+    !hasRows &&
+    !isExtrasFailed &&
+    (windowExtras === null || !windowExtras.is_discovery_complete || windowExtras.has_restorable_workspaces)
+  );
 }
 
 /** An account (or the device) other than the window's that has workspaces here. */
@@ -328,6 +387,8 @@ export const LandingPage: m.ClosureComponent = () => {
     tab: readRememberedHomeTab(),
     pendingDeclinedKeys: new Set(),
     isDeclinedOpen: false,
+    arrival: "UNANSWERED",
+    isRemoved: false,
   };
 
   function submitSyncUnlock(): void {
@@ -1617,27 +1678,111 @@ export const LandingPage: m.ClosureComponent = () => {
     rememberHomeTab(next);
   }
 
+  /** The window's own account's extras: a hub-to-hub navigation keeps the
+   * previous account's until the refetch lands. */
+  function windowExtrasOf(accountId: string): LandingExtras | null {
+    return state.extrasAccountId === accountId ? state.extras : null;
+  }
+
   // Every input (the extras landing, the workspace list, the onboarding copy)
-  // arrives with a redraw, so the hook sees each change; view() stays free of
+  // arrives with a redraw, so the hooks see each change; view() stays free of
   // navigation.
-  function redirectToStartFlowIfDue(): void {
-    const workspaces = getAppContext().stores.workspaces;
-    // Rows of the account's own under any account, or a workspace discovery
-    // has not re-listed yet; someone else's shares are no workspace of this
-    // install's.
-    const hasWorkspacesOnInstall =
-      ownedWorkspaceEntries(workspaces.workspaces).length > 0 ||
-      Object.values(workspaces.workspaceCountByAccountId).some((count) => count > 0) ||
-      workspaces.restorableWorkspaceIds.length > 0;
+  /** Whether the page left for the start flow. */
+  function redirectToStartFlowIfDue(): boolean {
     if (
-      shouldRedirectToStartFlow(
+      !shouldRedirectToStartFlow(
         onboardingProgress.isComplete,
-        hasWorkspacesOnInstall,
+        installHasWorkspaces(getAppContext().stores.workspaces),
         state.extras,
       )
-    ) {
-      m.route.set("/start");
+    )
+      return false;
+    m.route.set("/start");
+    return true;
+  }
+
+  /**
+   * Answer the address's `?arrive=` (models/arrival.ts) once the list can.
+   * The ask is taken out of this entry of the history before anything is
+   * sent, so a reload while the create is under way sends no second one.
+   * Where the answer leaves the home page it replaces the entry too: Safari's
+   * Back button skips an entry a page adds without a click, whatever the
+   * person does afterwards, so Back from a pushed page would do nothing.
+   */
+  function answerArrivalIfDue(): void {
+    if (state.arrival !== "UNANSWERED") return;
+    const { stores, shell } = getAppContext();
+    const workspaces = stores.workspaces;
+    const windowExtras = windowExtrasOf(shell.accountId);
+    const hasOwn = installHasWorkspaces(workspaces) || (windowExtras?.orphaned_failed_destroys.length ?? 0) > 0;
+    const verdict = arrivalVerdict(m.route.param(ARRIVAL_PARAMETER) ?? null, {
+      isListLoaded: workspaces.isLoaded,
+      hasOwnWorkspaces: hasOwn,
+      // Unlike the view, a failed fetch of the extras ends no wait: without
+      // them the page cannot tell an empty list from one still being discovered.
+      isDiscovering: isDiscoveringWorkspaces(getPlatform().capabilities.hasComputer, hasOwn, false, windowExtras),
+    });
+    if (verdict === "NOT_ASKED" || verdict === "WAIT") return;
+    // The route is read again only once the replacement resolves, so a redraw
+    // before then would answer the same ask twice.
+    state.arrival = verdict === "START_FIRST_WORKSPACE" ? "STARTING_FIRST_WORKSPACE" : "ANSWERED";
+    m.route.set(routeWithoutArrival(m.route.get() ?? shell.hubRoute()), undefined, { replace: true });
+    if (verdict === "START_FIRST_WORKSPACE") void startFirstWorkspace(shell.accountId);
+  }
+
+  /**
+   * Send the account's first workspace's create, as the desktop's first run
+   * sends it (create/first-workspace.ts), and go where its answer leads. A
+   * create the form would hold to the master password's question, and one
+   * whose defaults cannot be read or name another account, are left to the
+   * form, which asks or explains when the person presses Create.
+   */
+  async function startFirstWorkspace(accountId: string): Promise<void> {
+    let defaults: CreateFormDefaults;
+    try {
+      defaults = await readFirstWorkspaceDefaults(accountId, null);
+    } catch (error: unknown) {
+      console.error("Failed to load the first workspace's create form defaults", error);
+      leaveForFirstWorkspace(accountId, { kind: "OPEN_FORM" });
+      return;
     }
+    if (areDefaultsStale(defaults, accountId)) {
+      console.warn("The first workspace's create form defaults name no account to create under", accountId, defaults.account);
+      leaveForFirstWorkspace(accountId, { kind: "OPEN_FORM" });
+      return;
+    }
+    if (isFirstRunCreateAskingAboutBackups(defaults, accountId)) {
+      leaveForFirstWorkspace(accountId, { kind: "OPEN_FORM" });
+      return;
+    }
+    let result: CreateSubmitResult;
+    try {
+      result = await submitCreateRequest(firstWorkspaceCreateBody(defaults, accountId));
+    } catch (error: unknown) {
+      // A create that threw got no answer, and may have been taken all the same.
+      console.error("The first workspace's create got no answer", error);
+      leaveForFirstWorkspace(accountId, { kind: "STAY_HOME" });
+      return;
+    }
+    const start = firstWorkspaceStartOf(result);
+    if (start.kind !== "FOLLOW_CREATE")
+      console.warn("The first workspace's create was not accepted", result.status, result.data);
+    leaveForFirstWorkspace(accountId, start);
+  }
+
+  /** Go where the first workspace's create under `accountId` leads, unless the page has gone, the window shows
+   * something other than the home page, or it has moved to another account since. The page outlives both a move to
+   * another account's home, which then stops reading as loading, and an overlay opened over it (Settings, Get help),
+   * which keeps it mounted behind. */
+  function leaveForFirstWorkspace(accountId: string, start: FirstWorkspaceStart): void {
+    state.arrival = "ANSWERED";
+    if (state.isRemoved) return;
+    const shell = getAppContext().shell;
+    if (shell.accountId !== accountId || hubPagePath(shell.currentRoutePath()) !== "/") m.redraw();
+    else if (start.kind === "FOLLOW_CREATE")
+      m.route.set(`/creating/${start.operationId}`, undefined, { replace: true });
+    else if (start.kind === "OPEN_FORM") shell.routeToHub("/create", { replace: true });
+    else m.redraw();
   }
 
   return {
@@ -1649,6 +1794,7 @@ export const LandingPage: m.ClosureComponent = () => {
       pickTabForDeepLink();
     },
     oncreate() {
+      answerArrivalIfDue();
       scrollSelectedSharedRowIntoView();
     },
     onupdate() {
@@ -1660,10 +1806,11 @@ export const LandingPage: m.ClosureComponent = () => {
       ) {
         loadExtras(state);
       }
-      redirectToStartFlowIfDue();
+      if (!redirectToStartFlowIfDue()) answerArrivalIfDue();
       scrollSelectedSharedRowIntoView();
     },
     onremove() {
+      state.isRemoved = true;
       state.unsubscribe?.();
     },
     view() {
@@ -1700,21 +1847,16 @@ export const LandingPage: m.ClosureComponent = () => {
           createEntries.length +
           remoteEntries.length >
         0;
-      // A hub-to-hub navigation keeps the previous account's extras until the
-      // refetch lands, and their restorable answer is that account's.
-      const windowExtras =
-        state.extrasAccountId === shell.accountId ? extras : null;
-      // Whether discovery has finished is one of the extras: a platform that
-      // keeps none has nothing to wait for, and an empty list is just empty.
-      const isDiscovering =
-        capabilities.hasComputer &&
-        !hasRows &&
-        !state.isExtrasFailed &&
-        (windowExtras === null ||
-          !windowExtras.is_discovery_complete ||
-          windowExtras.has_restorable_workspaces);
-      // A list nothing has answered yet holds no rows, which is not an account with none.
-      const isListUnread = !hasRows && !stores.workspaces.isLoaded;
+      const isDiscovering = isDiscoveringWorkspaces(
+        capabilities.hasComputer,
+        hasRows,
+        state.isExtrasFailed,
+        windowExtrasOf(shell.accountId),
+      );
+      // A list nothing has answered yet holds no rows, which is not an account with none. Nor is one whose first
+      // workspace's create is being sent: it reads as loading until the create answers.
+      const isLoadingShown =
+        !hasRows && (!stores.workspaces.isLoaded || state.arrival === "STARTING_FIRST_WORKSPACE");
       const isSignedIn = stores.accounts.isSignedIn(shell.accountId);
 
       const sharedRows = homeSharedRows(allEntries, state.pendingDeclinedKeys);
@@ -1743,7 +1885,7 @@ export const LandingPage: m.ClosureComponent = () => {
         ];
         const yourWorkspaces = m("section", { "data-home-section": "own-workspaces" }, [
           sectionHead("Your workspaces", { isFirst: true }),
-          isListUnread
+          isLoadingShown
             ? loadingLine("landing-loading-workspaces", "Loading your workspaces...")
             : isDiscovering
               ? m("p", { class: "text-tertiary text-center py-6", id: "landing-discovering" }, "Discovering workspaces...")

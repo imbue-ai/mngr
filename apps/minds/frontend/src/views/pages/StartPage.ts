@@ -60,7 +60,12 @@ import { webLogin } from "../../models/webLogin";
 import { INPUT_BASE } from "../components/constants";
 import { accountHubRoute } from "../shell/classify";
 import { createFormModal } from "./CreatePage";
-import { CreateFormModel, createSubmitRefusal, isMasterPasswordRequiredRefusal } from "./create/form-model";
+import {
+  firstWorkspaceCreateBody,
+  isFirstRunCreateAskingAboutBackups,
+  readFirstWorkspaceDefaults,
+} from "./create/first-workspace";
+import { createSubmitRefusal, isMasterPasswordRequiredRefusal } from "./create/form-model";
 
 export const SIGN_IN_LINE_LEAD = "Reimagine";
 export const SIGN_IN_LINE_REST = " your ";
@@ -97,16 +102,6 @@ export const SIGNIN_LANDING_WAIT_MS = 15000;
 export const SIGNIN_LANDING_POLL_MS = 1000;
 
 /**
- * Whether a cached defaults payload can still back a cloud create under the
- * account. The page reads the defaults when it mounts, before anyone has
- * signed in; a payload read under another account (or none) cannot name this
- * one for the create to run under.
- */
-export function areDefaultsStale(defaults: CreateFormDefaults | null, accountId: string): boolean {
-  return defaults === null || defaults.account?.user_id !== accountId;
-}
-
-/**
  * What the page says when the cloud create is refused: the refusal's own
  * sentence, which the create form shows too, or the fallback when it carries
  * none. A request that got no answer may still have been taken, so it claims
@@ -117,26 +112,6 @@ export function cloudCreateRefusal(result: CreateSubmitResult): string {
   const reason = createSubmitRefusal(result, "").message;
   if (reason === "") return fallbackErrorSentence("Imbue Studio couldn't set up your workspace");
   return `Imbue Studio couldn't set up your workspace: ${/[.!?]$/.test(reason) ? reason : `${reason}.`}`;
-}
-
-/** The create form as the first workspace's create fills it in: its remote preset, or its local one when the
- * defaults say the first run is local. */
-function firstRunForm(defaults: CreateFormDefaults, accountId: string): CreateFormModel {
-  const model = new CreateFormModel();
-  model.applyDefaults(defaults);
-  model.accountId = accountId;
-  model.applyPreset(defaults.is_first_run_local === true ? "local" : "remote");
-  return model;
-}
-
-/** The first workspace's create under the account, submitted without the form. */
-export function cloudCreateBody(defaults: CreateFormDefaults, accountId: string): Record<string, unknown> {
-  return { ...firstRunForm(defaults, accountId).submitBody() };
-}
-
-/** Whether the first workspace's create raises the question of setting a master password, by the form's own rule. */
-export function isFirstRunCreateAskingAboutBackups(defaults: CreateFormDefaults, accountId: string): boolean {
-  return firstRunForm(defaults, accountId).isMasterPasswordQuestionRaised();
 }
 
 /** The account a finished browser sign-in reported, else the one the accounts frame lists; null if neither names one. */
@@ -280,14 +255,7 @@ export const StartPage: m.ClosureComponent = () => {
     const fail = (message: string): void => {
       if (!isRemoved) setStage(refuseCreate(stage, message));
     };
-    // A local first run needs the local probes the cloud-only read leaves out.
-    const ready = (
-      defaults !== null && !areDefaultsStale(defaults, account.userId)
-        ? Promise.resolve(defaults)
-        : fetchCreateFormDefaults(null, account.userId, true)
-    ).then((loaded) =>
-      loaded.is_first_run_local === true ? fetchCreateFormDefaults(null, account.userId, false) : loaded,
-    );
+    const ready = readFirstWorkspaceDefaults(account.userId, defaults);
     // The rejection handler belongs to the read it names: a submit that throws is caught as its own failure.
     void ready.then(
       async (loaded) => {
@@ -297,7 +265,7 @@ export const StartPage: m.ClosureComponent = () => {
           return;
         }
         try {
-          const result = await submitCreateRequest(cloudCreateBody(loaded, account.userId));
+          const result = await submitCreateRequest(firstWorkspaceCreateBody(loaded, account.userId));
           if (result.status === 202 && typeof result.data.operation_id === "string") {
             m.route.set(`/creating/${result.data.operation_id}`);
             return;

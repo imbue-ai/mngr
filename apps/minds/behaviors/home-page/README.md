@@ -21,6 +21,9 @@ While initial discovery is still running, the home page shows a self-refreshing 
 After it finishes, the home page lists the account's workspaces if it has any; with none, it shows the new-workspace form once the installation's onboarding is complete, and otherwise, when no account has a workspace here, hands over to the *start flow* -- the first-run sign-in page at "/start" that creates the first workspace (the start flow's own contents are out of scope here).
 The home page of an account that is signed out offers to log in where it would offer to create a workspace.
 A home page with no workspaces of its own also offers to move the window to each account (or the device) that has workspaces here.
+A home page opened with "arrive=create" in its query string answers that ask once, as soon as it can tell whether the account has a workspace of its own, by first taking "arrive" out of the address in place of the one it was opened at in the tab's history.
+With none, it creates the account's first workspace as the start flow does and gives its place in the history to the creation page, or to the new-workspace form when that create cannot be sent or is refused, and stays when the create gets no answer.
+With one, it stays.
 The progress page names the unit by the corpus's workspace-vs-agent convention: its user-facing string reads "Discovering workspaces".
 
 ## Out of scope

@@ -29,40 +29,8 @@ import {
   WITHOUT_ACCOUNT_LABEL,
   WITHOUT_ACCOUNT_TIP,
   REPORTING_TIP_HEADING,
-  areDefaultsStale,
-  cloudCreateBody,
   cloudCreateRefusal,
 } from "./StartPage";
-
-describe("cloudCreateBody", () => {
-  it("is the create form's remote preset under the flow's account, with its region", () => {
-    const body = cloudCreateBody(createFormDefaults(), "user-1");
-    expect(body).toMatchObject({
-      launch_mode: "IMBUE_CLOUD",
-      backup_provider: "IMBUE_CLOUD",
-      account_id: "user-1",
-      region: "US-WEST-OR",
-      git_url: "https://github.com/imbue-ai/default-workspace-template.git",
-      branch: "minds-v9.9.9",
-      color: "#0b292b",
-      host_name: "",
-    });
-  });
-
-  it("runs under the flow's account", () => {
-    const withBob = createFormDefaults({
-      account: {
-        user_id: "user-2",
-        email: "bob@example.com",
-        state: "SIGNED_IN",
-        is_connection_owner_eligible: true,
-      },
-    });
-    expect(cloudCreateBody(withBob, "user-2")).toMatchObject({
-      account_id: "user-2",
-    });
-  });
-});
 
 describe("cloudCreateRefusal", () => {
   it("passes the create form's own sentence through, and words a refusal with none itself", () => {
@@ -83,26 +51,6 @@ describe("cloudCreateRefusal", () => {
 
   it("claims nothing about what was created when Imbue Studio did not answer", () => {
     expect(cloudCreateRefusal({ status: 0, data: {} })).toBe("Imbue Studio didn't respond.");
-  });
-});
-
-describe("areDefaultsStale", () => {
-  it("re-reads defaults that do not list the flow's account", () => {
-    // The route reads the defaults when it mounts, which on a first run is
-    // before the account step; a create built from those could not name the
-    // account that signed in since.
-    expect(
-      areDefaultsStale(createFormDefaults({ account: null }), "user-1"),
-    ).toBe(true);
-    expect(areDefaultsStale(createFormDefaults(), "user-2")).toBe(true);
-  });
-
-  it("keeps defaults that already list the flow's account", () => {
-    expect(areDefaultsStale(createFormDefaults(), "user-1")).toBe(false);
-  });
-
-  it("has nothing to keep when none were read", () => {
-    expect(areDefaultsStale(null, "user-1")).toBe(true);
   });
 });
 
@@ -624,9 +572,3 @@ describe("StartPage's master password question", () => {
   });
 });
 
-describe("cloudCreateBody on an operator's local launch", () => {
-  it("runs the first workspace on this computer when the defaults say the first run is local", () => {
-    const body = cloudCreateBody(createFormDefaults({ is_first_run_local: true, local_launch_mode: "LIMA" }), "user-1");
-    expect(body).toMatchObject({ launch_mode: "LIMA" });
-  });
-});

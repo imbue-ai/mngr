@@ -82,6 +82,70 @@ Feature: Home page routing
     Then the new-workspace form is pre-filled with those values
     And the form opens with its advanced fields visible
 
+  @arrive-create
+  Scenario Outline: A home page opened to create a workspace starts the first workspace of an account with none
+    A workspace only shared with the account is none of its own; on a computer, a workspace of any of its accounts counts as one.
+
+    Given an authenticated user who has answered the consent question
+    And the installation's onboarding is complete
+    And the account has <workspaces>
+    When they open the account's home page with "arrive=create" in the query string
+    Then once the account's workspaces have been read, and for an account with none of its own on a computer once its initial workspace discovery has finished, the home page without "arrive" takes the place of the address they opened in the tab's history
+    And <outcome>
+
+    Examples:
+      | workspaces                        | outcome                                                                                                                                          |
+      | no workspace of its own           | its first workspace is created as the start flow creates one, with no further question, and its creation page then takes the home page's place in the tab's history |
+      | at least one workspace of its own | no workspace is created, and they stay on the account's home page, with the address's other parameters kept                                     |
+
+  @arrive-create-in-flight
+  Scenario: A home page sending a first workspace's create says it is loading, and sends one create
+    Given an authenticated user who has answered the consent question
+    And the installation's onboarding is complete
+    And the account has no workspace of its own
+    When they open the account's home page with "arrive=create" in the query string
+    And the first workspace's create has been sent and not yet answered
+    Then the home page says it is loading their workspaces
+    And neither a redraw nor a reload of the page sends a second create
+
+  @arrive-create-to-form
+  Scenario Outline: A first workspace that cannot be started at once is left to the new-workspace form
+    Given an authenticated user who has answered the consent question
+    And the installation's onboarding is complete
+    And the account has no workspace of its own
+    And <obstacle>
+    When they open the account's home page with "arrive=create" in the query string
+    Then no workspace is created
+    And they land on the account's new-workspace form, which takes the place of the address they opened in the tab's history
+
+    Examples:
+      | obstacle                                                             |
+      | the first workspace's create is refused                              |
+      | the new-workspace form's defaults cannot be read                     |
+      | the first workspace's create would raise the master password question |
+      | the home page is the device's, which has no account to create under  |
+
+  @arrive-create-unanswered
+  Scenario: A first workspace's create that gets no answer leaves the person on the home page
+    A create that got no answer may have been taken all the same, and a second would make a second workspace.
+
+    Given an authenticated user who has answered the consent question
+    And the installation's onboarding is complete
+    And the account has no workspace of its own
+    And the first workspace's create gets no answer
+    When they open the account's home page with "arrive=create" in the query string
+    Then they stay on the account's home page, without "arrive" in the address
+    And no second create is sent, so the workspace is listed once the home page's list shows it
+
+  @arrive-create-unread
+  Scenario: A home page opened to create a workspace stays put while its workspaces cannot be read
+    Given an authenticated user who has answered the consent question
+    And the installation's onboarding is complete
+    And the account's workspaces cannot be read
+    When they open the account's home page with "arrive=create" in the query string
+    Then they stay on the home page, which says it is loading their workspaces
+    And "arrive" stays in the address, so a later read that finds no workspace of the account's own starts its first workspace then
+
   @lists-workspaces
   Scenario: With workspaces, the home page lists every one of the account's
     Given an authenticated user who has answered the consent question
