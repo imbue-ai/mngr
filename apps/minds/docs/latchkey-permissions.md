@@ -576,15 +576,32 @@ directory the sign-in runs against (`latchkey/sign_in.py`, and
   first one. Any other service opens the browser latchkey controls, with an
   empty session, so the sign-in does not land on the account that is logged
   in already.
-- A Google service (`google-gmail`, `google-calendar` and the like) with no
-  OAuth client registered yet, and every new account of one, is signed in to
-  with the OAuth client the app provides.
 - A sign-in that names a `method` is decided by neither of the first two: it
   is an authorization in the user's own browser, another account's included
   (GitHub's `APP`: see [The GitHub app](#the-github-app)).
-- An MCP server's sign-in first has its redirect URI pinned to the page the
-  app hosts, unless it signs a stored account in again, whose own client
-  latchkey reuses.
+
+A sign-in that could take its OAuth client, its redirect URI or its state
+payload from the store is handed a preparation of its own instead
+(`--with-preparation`, built by `build_sign_in_preparation`), which stands in
+for the service's stored preparation and for the credential of the account the
+sign-in names. An account stored by a sign-in from the web in the owner's own
+browser (see [Signing in from the web](#signing-in-from-the-web)) carries the
+page the app hosts and a payload that sends the callback to the web client,
+and a sign-in on a computer that reused them would never return to it.
+
+- A Google service (`google-gmail`, `google-calendar` and the like) is always
+  signed in to with the OAuth client the app provides. An account that was
+  stored with a client its owner once created in a Google Cloud project of
+  their own moves to the app's client when it is signed in to again.
+- An MCP server's sign-in always names the page the app hosts as its redirect
+  URI, and registers a client with the server each time, for a stored account
+  too.
+- Any other service signed in to in the user's own browser is handed the empty
+  preparation. Ramp is the exception: latchkey takes no preparation for it,
+  and its sign-in reads nothing from the store.
+- Any other service in the browser latchkey controls is signed in to against
+  whatever its store holds, and has latchkey's own `auth browser-prepare` run
+  for it when latchkey asks for one.
 
 #### The GitHub app
 
@@ -649,7 +666,9 @@ A browser tab has no browser latchkey could drive, so the web client signs a
 workspace in to a service in a **sandbox**: a short-lived machine that Imbue
 runs on Modal, built from the workspace template, which runs latchkey's
 browser sign-in on a streamed desktop
-(`specs/web-desktop-consolidation/phase_11_sign_in_on_the_web.md`). Both
+(`specs/web-desktop-consolidation/phase_11_sign_in_on_the_web.md`), or, for a
+sign-in that is a plain OAuth redirect, with the login page in the owner's
+own browser. Both
 callers of a sign-in, a request's Approve and the Permissions tab's Add
 connection, wait on it as they do on the desktop.
 
@@ -702,6 +721,45 @@ connection, wait on it as they do on the desktop.
   has a sandbox made ready as it opens, loaded where it cannot be seen and
   holding nothing of the owner's, and gives it up if the dialog closes with
   no sign-in asked for. Add connection claims one when Connect is pressed.
+- **In the owner's own browser.** A sign-in that is a plain OAuth redirect
+  shows no browser of the sandbox's: its login page opens in a new tab of the
+  browser the owner runs the web client in, where they are logged in already
+  and have their password manager and passkeys
+  (`specs/web-own-browser-sign-in/spec.md`). The sandbox still runs latchkey,
+  which builds the login page's address and exchanges the code the login
+  ends with, so the account is delivered as for any other sign-in. A sign-in
+  runs this way when all of these hold (`src/machine/signInBrowser.ts`):
+  - the sandbox's answer to its session lists `OWN` among its
+    `sign_in_browsers`, which a sandbox does when its tier's deploy gave it a
+    callback payload
+    ([deploy/setup/sign-in-relay-key.md](./deploy/setup/sign-in-relay-key.md));
+  - the machine's catalog says the service's sign-in runs in a system
+    browser (`sign_in.is_system_browser_supported`);
+  - it is not another account of a service that has one, which is signed in
+    to in the sandbox's empty browser, and names no `method`;
+  - the service is not on the list of those whose sign-in is known not to
+    work this way: Ramp, whose login returns to a loopback address and a path
+    of its own, and for now every Google service, for which the app has no
+    OAuth client that Google lets redirect anywhere but to a loopback address.
+
+  The layer then has no frame, no "Open in new tab" and no "Save login". Its
+  title is "Sign in to <service>", and under it a sentence says that the
+  owner signs in in their own browser and that Imbue finishes the sign-in on
+  a machine it runs on Modal. A button, "Continue to <service>", is a link
+  that opens the login page in a new tab, and once pressed reads "Open the
+  sign-in tab again". The provider redirects to the page the app hosts for
+  redirects, which forwards to the web client's own callback address,
+  `/web/sign-in-callback`, with the callback in the address's fragment, so
+  the connector is sent none of it. That address needs no account: it leaves
+  the callback in the origin's `localStorage` under the sign-in's `state`,
+  and says that the tab can be closed. The waiting tab takes the entry when
+  it hears of it, when it is seen again, and each time it asks the sandbox
+  how the sign-in stands, hands it to the sandbox (`POST /sign-in/callback`),
+  and from then on follows the sign-in whether or not anyone looks at it, so
+  the account is on the machine before the owner comes back. Nothing of a
+  browser is sent to the sandbox or taken back, and the machine's choice of
+  remembering one stays as it was. An entry nobody took is removed after
+  twenty minutes.
 - **A sign-in by a method.** A sign-in that names a `method`, as one through
   [the GitHub app](#the-github-app) does, names it to the sandbox too, and
   is authorized in the sandbox's browser like any other sign-in there. A
@@ -716,9 +774,8 @@ connection, wait on it as they do on the desktop.
 
 An account that has claimed as many sandboxes as it may for now, and a tier
 with no sandbox to lend, are told that the service can be connected from
-Imbue Studio on a computer. The offer to import Chrome's cookies, and a
-sign-in in the user's own browser, need the user's computer and are not
-offered on the web.
+Imbue Studio on a computer. The offer to import Chrome's cookies needs the
+user's computer and is not offered on the web.
 
 ## Skipping the login: importing Chrome sign-ins
 

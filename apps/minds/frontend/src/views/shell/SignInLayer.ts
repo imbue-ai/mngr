@@ -9,15 +9,27 @@
 // from the frame it finds itself in. So the size comes from the window alone,
 // never from what the header happens to hold, and a session nobody has asked
 // a sign-in of yet is drawn whole and kept out of sight.
+//
+// A sign-in whose login page the person opens in a tab of their own browser
+// has no frame (specs/web-own-browser-sign-in/spec.md, section 4.8): the
+// layer is a card with a button that opens the page, and says what goes on
+// while they are away.
 
 import m from "mithril";
 import {
+  OWN_BROWSER_NOTICE,
+  OWN_BROWSER_OPEN_AGAIN_LABEL,
+  OWN_BROWSER_OPENED_SENTENCE,
+  OWN_BROWSER_PREPARING_SENTENCE,
+  ownBrowserOpenLabel,
+  ownBrowserSentence,
   shownSignInAction,
   latchkeyDetailOf,
   machineFailure,
 } from "../../machine/wording";
-import type { SignInSession } from "../../platform/machine/signInSession";
+import type { SignInOwnBrowser, SignInSession } from "../../platform/machine/signInSession";
 import type { GettingCurrent } from "../../platform/workspace/routes";
+import { ButtonLink } from "../components/Button";
 import { ErrorNotice } from "../components/ErrorDisplay";
 import { Icon16 } from "../components/Icon";
 import {
@@ -50,6 +62,9 @@ const MIN_NARROW_FRAME_HEIGHT_PX = 240;
  * the header, where the window itself is that tall: the layer then scrolls,
  * and the frame fits the window once the header is scrolled away. */
 const SHORT_WINDOW_FRAME_HEIGHT_PX = 400;
+/** The width of the card of a sign-in with no frame, in a window that is not
+ * narrow. */
+const OWN_BROWSER_CARD_WIDTH_PX = 480;
 
 export const SAVE_LOGIN_LABEL = "Save login";
 export const PREPARING_BROWSER_SENTENCE = "Preparing a sign-in browser";
@@ -221,10 +236,10 @@ function statusPanel(
   session: SignInSession,
   service: string,
   gettingCurrent: GettingCurrent,
+  preparingSentence: string,
 ): m.Children {
   if (session.phase === "SIGNING_IN") return null;
-  if (session.phase === "PREPARING")
-    return statusLine(PREPARING_BROWSER_SENTENCE);
+  if (session.phase === "PREPARING") return statusLine(preparingSentence);
   if (session.phase === "DELIVERING")
     return statusLine(`Connecting ${service} to this workspace`);
   if (session.phase === "REMEMBERING") return statusLine("Finishing up");
@@ -386,13 +401,15 @@ function header(
             id: "sign-in-layer-title",
             class: "type-heading text-primary truncate min-w-0",
           },
-          `Sign in to ${service} via remote desktop`,
+          session.ownBrowser === null ? `Sign in to ${service} via remote desktop` : `Sign in to ${service}`,
         ),
-        infoButton(
-          "sign-in-layer-remote-desktop-help",
-          REMOTE_DESKTOP_HELP_BUTTON_LABEL,
-          () => openHelp("REMOTE_DESKTOP"),
-        ),
+        session.ownBrowser === null
+          ? infoButton(
+              "sign-in-layer-remote-desktop-help",
+              REMOTE_DESKTOP_HELP_BUTTON_LABEL,
+              () => openHelp("REMOTE_DESKTOP"),
+            )
+          : null,
         m(
           "button",
           {
@@ -407,6 +424,95 @@ function header(
         ),
       ]),
       ...lowerRows,
+    ],
+  );
+}
+
+/** What a sign-in in the person's own browser shows in place of a frame: the
+ * step that is under way or failed, and while they are signing in the button
+ * that opens the login page. The page is opened by a click on that link and
+ * by nothing else, so no browser blocks it, and it gets no handle on this
+ * window. */
+function ownBrowserBody(
+  session: SignInSession,
+  ownBrowser: SignInOwnBrowser,
+  service: string,
+  gettingCurrent: GettingCurrent,
+): m.Children {
+  const panel = statusPanel(session, service, gettingCurrent, OWN_BROWSER_PREPARING_SENTENCE);
+  if (panel !== null) return panel;
+  if (ownBrowser.url === null) return statusLine(OWN_BROWSER_PREPARING_SENTENCE);
+  return [
+    m(
+      "p",
+      { id: "sign-in-layer-own-browser-sentence", class: "type-body text-primary" },
+      ownBrowser.isOpened ? OWN_BROWSER_OPENED_SENTENCE : ownBrowserSentence(service),
+    ),
+    m(
+      ButtonLink,
+      {
+        id: "sign-in-layer-own-browser-link",
+        href: ownBrowser.url,
+        target: "_blank",
+        rel: "noopener noreferrer",
+        variant: ownBrowser.isOpened ? "secondary" : "primary",
+        onclick: () => ownBrowser.markOpened(),
+      },
+      ownBrowser.isOpened ? OWN_BROWSER_OPEN_AGAIN_LABEL : ownBrowserOpenLabel(service),
+    ),
+  ];
+}
+
+/** The streamed browser's frame, at the size the window gives it, with what
+ * stands over it while the browser is not the thing to look at. */
+function frameStage(
+  session: SignInSession,
+  service: string,
+  layout: SignInFrameLayout,
+  isShown: boolean,
+  panel: m.Children,
+): m.Children {
+  return m(
+    "div",
+    {
+      id: "sign-in-layer-stage",
+      class: "relative self-center bg-fill-subtle",
+      style: `width: ${layout.width}px; height: ${layout.height}px`,
+    },
+    [
+      // A holder of its own, so that the frame is the same element
+      // whatever is drawn beside it, and another one only for
+      // another address: a sign-in that starts over in another
+      // browser loads another frame.
+      m(
+        "div",
+        { class: "absolute inset-0" },
+        session.frameUrl === null
+          ? []
+          : [
+              m("iframe", {
+                key: session.frameUrl,
+                id: "sign-in-layer-frame",
+                src: session.frameUrl,
+                title: `The browser you sign in to ${service} with`,
+                allow: "clipboard-read; clipboard-write; autoplay",
+                class: "border-0",
+                style:
+                  `width: ${layout.width}px; height: ${layout.height}px` +
+                  (isShown && panel === null ? "" : "; visibility: hidden"),
+              }),
+            ],
+      ),
+      panel === null
+        ? null
+        : m(
+            "div",
+            {
+              id: "sign-in-layer-status",
+              class: "absolute inset-0 flex items-center justify-center p-4",
+            },
+            panel,
+          ),
     ],
   );
 }
@@ -479,10 +585,16 @@ export function SignInLayer(): m.Component<SignInLayerAttrs> {
       if (!isShown) openDialog = null;
       const service = session.service ?? "";
       const layout = signInFrameLayout(windowSize);
-      const panel = isShown
-        ? statusPanel(session, service, gettingCurrent)
-        : null;
-      const cardWidth = layout.isNarrow ? windowSize.width : layout.width;
+      const { ownBrowser } = session;
+      const panel =
+        isShown && ownBrowser === null
+          ? statusPanel(session, service, gettingCurrent, PREPARING_BROWSER_SENTENCE)
+          : null;
+      const cardWidth = layout.isNarrow
+        ? windowSize.width
+        : ownBrowser === null
+          ? layout.width
+          : OWN_BROWSER_CARD_WIDTH_PX;
       return m(
         "div",
         {
@@ -520,52 +632,16 @@ export function SignInLayer(): m.Component<SignInLayerAttrs> {
                 },
                 layout.isNarrow,
               ),
-              m(
-                "div",
-                {
-                  id: "sign-in-layer-stage",
-                  class: "relative self-center bg-fill-subtle",
-                  style: `width: ${layout.width}px; height: ${layout.height}px`,
-                },
-                [
-                  // A holder of its own, so that the frame is the same element
-                  // whatever is drawn beside it, and another one only for
-                  // another address: a sign-in that starts over in another
-                  // browser loads another frame.
-                  m(
-                    "div",
-                    { class: "absolute inset-0" },
-                    session.frameUrl === null
-                      ? []
-                      : [
-                          m("iframe", {
-                            key: session.frameUrl,
-                            id: "sign-in-layer-frame",
-                            src: session.frameUrl,
-                            title: `The browser you sign in to ${service} with`,
-                            allow: "clipboard-read; clipboard-write; autoplay",
-                            class: "border-0",
-                            style:
-                              `width: ${layout.width}px; height: ${layout.height}px` +
-                              (isShown && panel === null
-                                ? ""
-                                : "; visibility: hidden"),
-                          }),
-                        ],
-                  ),
-                  panel === null
-                    ? null
-                    : m(
-                        "div",
-                        {
-                          id: "sign-in-layer-status",
-                          class:
-                            "absolute inset-0 flex items-center justify-center p-4",
-                        },
-                        panel,
-                      ),
-                ],
-              ),
+              ownBrowser === null
+                ? frameStage(session, service, layout, isShown, panel)
+                : m("div", { id: "sign-in-layer-own-browser", class: "flex flex-col items-start gap-3 px-4 pb-4" }, [
+                    m(
+                      "p",
+                      { id: "sign-in-layer-own-browser-notice", class: "type-helper text-secondary" },
+                      OWN_BROWSER_NOTICE,
+                    ),
+                    ownBrowserBody(session, ownBrowser, service, gettingCurrent),
+                  ]),
             ],
           ),
           // Drawn after the card, so that they paint over the layer, which

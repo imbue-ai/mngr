@@ -83,6 +83,7 @@ from imbue.mngr_latchkey.core import MINDS_GOOGLE_OAUTH_CLIENT_ID
 from imbue.mngr_latchkey.core import MINDS_GOOGLE_OAUTH_CLIENT_SECRET
 from imbue.mngr_latchkey.core import MINDS_GOOGLE_OAUTH_SERVICES
 from imbue.mngr_latchkey.core import MINDS_OAUTH_REDIRECT_URI
+from imbue.mngr_latchkey.core import SERVICES_SIGNED_IN_WITHOUT_PREPARATION
 from imbue.mngr_latchkey.core import SIGN_IN_METHODS_BY_SERVICE
 from imbue.mngr_latchkey.core import STUDIO_GITHUB_APP_CLIENT_ID
 from imbue.mngr_latchkey.core import STUDIO_GITHUB_APP_CLIENT_SECRET
@@ -96,6 +97,7 @@ from imbue.mngr_latchkey.core import _foreign_store_directory
 from imbue.mngr_latchkey.core import _log_gateway_output_line
 from imbue.mngr_latchkey.core import _terminate_and_diagnose_unbound_gateway
 from imbue.mngr_latchkey.core import allocate_free_port
+from imbue.mngr_latchkey.core import build_sign_in_preparation
 from imbue.mngr_latchkey.core import is_account_chosen_in_system_browser_login
 from imbue.mngr_latchkey.core import is_mcp_oauth_service
 from imbue.mngr_latchkey.core import merge_minds_latchkey_config
@@ -5141,16 +5143,32 @@ def test_auth_browser_with_system_browser_passes_the_system_flag(tmp_path: Path)
     binary = _make_env_recording_binary(tmp_path, exit_code=0)
     latchkey = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(binary))
 
-    is_success, detail = latchkey.auth_browser("google-gmail", account="alice@x", is_system_browser=True)
+    is_success, detail = latchkey.auth_browser("fastmail", account="alice@x", is_system_browser=True)
 
     assert is_success is True
     assert detail == ""
     assert _read_recording_report(tmp_path) == [
         {
-            "argv": ["auth", "browser", "google-gmail", "--strict", "--account", "alice@x", "--system"],
+            "argv": [
+                *["auth", "browser", "fastmail", "--strict", "--account", "alice@x"],
+                *[LATCHKEY_WITH_PREPARATION_FLAG, "{}", "--system"],
+            ],
             "env_ephemeral": "",
         }
     ]
+
+
+def test_a_system_browser_sign_in_to_a_service_latchkey_takes_no_preparation_for_is_handed_none(
+    tmp_path: Path,
+) -> None:
+    binary = _make_env_recording_binary(tmp_path, exit_code=0)
+    latchkey = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(binary))
+    (service_name,) = SERVICES_SIGNED_IN_WITHOUT_PREPARATION
+
+    is_success, _detail = latchkey.auth_browser(service_name, is_system_browser=True)
+
+    assert is_success is True
+    assert _read_argv_calls(tmp_path) == [["auth", "browser", service_name, "--strict", "--system"]]
 
 
 def _make_prepare_required_binary(
@@ -5203,42 +5221,21 @@ def _read_recording_report(tmp_path: Path) -> list[dict[str, object]]:
     return [json.loads(line) for line in report_path.read_text().splitlines() if line.strip()]
 
 
-def _read_single_prepare_payload(tmp_path: Path, service_name: str) -> object:
-    """The decoded JSON payload of the one ``auth prepare <service>`` call the recording binary saw."""
-    records = _read_recording_report(tmp_path)
-    assert len(records) == 1
-    argv = records[0]["argv"]
-    assert isinstance(argv, list)
-    assert argv[:3] == ["auth", "prepare", service_name]
-    payload_arg = argv[3]
-    assert isinstance(payload_arg, str)
-    return json.loads(payload_arg)
-
-
-@pytest.mark.parametrize(
-    ("is_system_browser", "sign_in_argv"),
-    [
-        pytest.param(False, ["auth", "browser", "slack", "--strict"], id="latchkey-browser"),
-        pytest.param(True, ["auth", "browser", "slack", "--strict", "--system"], id="system-browser"),
-    ],
-)
-def test_auth_browser_runs_browser_prepare_and_retries_when_preparation_required(
-    tmp_path: Path, is_system_browser: bool, sign_in_argv: list[str]
-) -> None:
+def test_auth_browser_runs_browser_prepare_and_retries_when_preparation_required(tmp_path: Path) -> None:
     """Auto-recovery path: latchkey signals preparation-required, we prepare and retry with the same options."""
     binary = _make_prepare_required_binary(tmp_path)
     latchkey = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(binary))
 
-    is_success, detail = latchkey.auth_browser("slack", is_system_browser=is_system_browser)
+    is_success, detail = latchkey.auth_browser("slack")
 
     assert is_success is True
     assert detail == ""
     records = _read_recording_report(tmp_path)
     argv_calls = [record["argv"] for record in records]
     assert argv_calls == [
-        sign_in_argv,
+        ["auth", "browser", "slack", "--strict"],
         ["auth", "browser-prepare", "slack"],
-        sign_in_argv,
+        ["auth", "browser", "slack", "--strict"],
     ]
 
 
@@ -5299,30 +5296,6 @@ def test_auth_browser_login_does_not_run_browser_prepare_on_failure(tmp_path: Pa
     # Only the single bare ``auth browser`` call; no ``browser-prepare``, no retry.
     argv_calls = [record["argv"] for record in _read_recording_report(tmp_path)]
     assert argv_calls == [["auth", "browser", "slack", "--strict"]]
-
-
-def test_auth_prepare_invokes_prepare_with_json_payload(tmp_path: Path) -> None:
-    binary = _make_recording_binary(tmp_path, exit_code=0)
-    latchkey = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(binary))
-
-    is_success, detail = latchkey.auth_prepare("google-gmail", "client-id-123", "secret-xyz")
-
-    assert is_success is True
-    assert detail == ""
-    assert _read_single_prepare_payload(tmp_path, "google-gmail") == {
-        "clientId": "client-id-123",
-        "clientSecret": "secret-xyz",
-    }
-
-
-def test_auth_prepare_reports_failure_on_non_zero_exit(tmp_path: Path) -> None:
-    binary = _make_recording_binary(tmp_path, exit_code=1, stderr="prepare failed")
-    latchkey = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(binary))
-
-    is_success, detail = latchkey.auth_prepare("google-gmail", "id", "secret")
-
-    assert is_success is False
-    assert detail == "prepare failed"
 
 
 def test_minds_google_oauth_services_excludes_directions() -> None:
@@ -5431,7 +5404,7 @@ def test_add_account_runs_ephemeral_auth_browser(tmp_path: Path) -> None:
     assert all(record["env_ephemeral"] == "1" for record in records)
 
 
-def test_add_account_in_the_system_browser_signs_in_to_google_against_a_renewed_minds_client(tmp_path: Path) -> None:
+def test_add_account_in_the_system_browser_signs_in_to_google_with_the_desktop_client(tmp_path: Path) -> None:
     """Google asks which account to use, so its new account is signed in where the user's accounts already are."""
     binary = _make_env_recording_binary(tmp_path, exit_code=0)
     latchkey = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(binary))
@@ -5441,16 +5414,20 @@ def test_add_account_in_the_system_browser_signs_in_to_google_against_a_renewed_
     assert is_success is True
     assert detail == ""
     records = _read_recording_report(tmp_path)
-    assert [record["argv"] for record in records] == [
-        _MINDS_PREPARE_ARGV,
-        ["auth", "browser", "google-gmail", "--strict", "--system"],
-    ]
     # Latchkey refuses the system browser together with the ephemeral mode.
-    assert all(record["env_ephemeral"] == "" for record in records)
+    assert records == [
+        {
+            "argv": [
+                *["auth", "browser", "google-gmail", "--strict"],
+                *["--with-preparation", _DESKTOP_GOOGLE_CLIENT_PREPARATION, "--system"],
+            ],
+            "env_ephemeral": "",
+        }
+    ]
 
 
 def test_add_account_in_the_system_browser_surfaces_a_failed_google_sign_in(tmp_path: Path) -> None:
-    binary = _make_google_oauth_binary(tmp_path, does_minds_login_succeed=False)
+    binary = _make_env_recording_binary(tmp_path, exit_code=1, stderr="minds consent declined")
     latchkey = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(binary))
 
     is_success, detail = latchkey.add_account("google-gmail", is_system_browser=True)
@@ -5458,8 +5435,10 @@ def test_add_account_in_the_system_browser_surfaces_a_failed_google_sign_in(tmp_
     assert is_success is False
     assert detail == "minds consent declined"
     assert _read_argv_calls(tmp_path) == [
-        _MINDS_PREPARE_ARGV,
-        ["auth", "browser", "google-gmail", "--strict", "--system"],
+        [
+            *["auth", "browser", "google-gmail", "--strict"],
+            *["--with-preparation", _DESKTOP_GOOGLE_CLIENT_PREPARATION, "--system"],
+        ]
     ]
 
 
@@ -5684,194 +5663,119 @@ def test_summarize_latchkey_failure_caps_the_summary_length() -> None:
     assert summary.endswith("…")
 
 
-def test_add_account_google_failure_with_minds_client_is_surfaced(tmp_path: Path) -> None:
-    """Ephemeral add-account signs in with the Imbue Studio client only: a failure there ends the flow."""
-    binary = _make_google_oauth_binary(tmp_path, does_minds_login_succeed=False)
-    latchkey = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(binary))
-
-    is_success, detail = latchkey.add_account("google-gmail")
-
-    assert is_success is False
-    assert detail == "minds consent declined"
-    argv_calls = _read_argv_calls(tmp_path)
-    assert argv_calls == [
-        _MINDS_PREPARE_ARGV,
-        ["auth", "browser", "google-gmail", "--strict"],
-    ]
-    # The failed Imbue Studio preparation is left in place; it is not cleared (which
-    # would wipe other accounts' credentials).
-    assert ["auth", "clear", "-y", "google-gmail", "--all"] not in argv_calls
-
-
-def _make_google_oauth_binary(
-    tmp_path: Path,
-    *,
-    is_client_preregistered: bool = False,
-    does_minds_prepare_succeed: bool = True,
-    does_minds_login_succeed: bool = True,
-    does_preregistered_login_succeed: bool = True,
-) -> Path:
-    """Build a fake latchkey CLI that models the google OAuth client lifecycle.
-
-    A marker file records which client is registered: ``auth prepare`` writes
-    ``minds``, ``auth clear`` removes it, and an optional pre-existing client
-    starts as ``preregistered``. ``auth browser`` fails asking for
-    ``browser-prepare`` when nothing is registered, and otherwise succeeds or
-    fails per the registered client's configured outcome. A Google service is
-    never self-set-up, so ``auth browser-prepare`` is unexpected and exits 2
-    like any other unknown command. Every invocation appends its argv to the
-    shared recording report.
-    """
-    script = tmp_path / "latchkey"
-    report_path = tmp_path / "latchkey_report.jsonl"
-    marker_path = tmp_path / "client_marker"
-    if is_client_preregistered:
-        marker_path.write_text("preregistered")
-    script.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, os, sys\n"
-        "argv = sys.argv[1:]\n"
-        f"report_path = {str(report_path)!r}\n"
-        f"marker_path = {str(marker_path)!r}\n"
-        "with open(report_path, 'a') as handle:\n"
-        "    handle.write(json.dumps({'argv': argv}) + '\\n')\n"
-        "marker = open(marker_path).read() if os.path.exists(marker_path) else ''\n"
-        "if argv[:2] == ['auth', 'prepare']:\n"
-        f"    if {does_minds_prepare_succeed}:\n"
-        "        open(marker_path, 'w').write('minds')\n"
-        "        sys.exit(0)\n"
-        "    sys.stderr.write('minds prepare failed')\n"
-        "    sys.exit(1)\n"
-        "if argv[:2] == ['auth', 'clear']:\n"
-        "    if os.path.exists(marker_path):\n"
-        "        os.remove(marker_path)\n"
-        "    sys.exit(0)\n"
-        "if argv[:2] == ['auth', 'browser']:\n"
-        "    service = argv[2] if len(argv) > 2 else '<svc>'\n"
-        "    if marker == '':\n"
-        "        sys.stderr.write(\n"
-        "            'Error: Service ' + service + ' requires preparation first. '\n"
-        '            "Run \'latchkey auth browser-prepare " + service + "\' before logging in.\\n"\n'
-        "        )\n"
-        "        sys.exit(1)\n"
-        f"    if marker == 'minds' and not {does_minds_login_succeed}:\n"
-        "        sys.stderr.write('minds consent declined')\n"
-        "        sys.exit(1)\n"
-        f"    if marker == 'preregistered' and not {does_preregistered_login_succeed}:\n"
-        "        sys.stderr.write('token expired')\n"
-        "        sys.exit(1)\n"
-        "    sys.exit(0)\n"
-        "sys.exit(2)\n"
-    )
-    script.chmod(0o755)
-    return script
-
-
 def _read_argv_calls(tmp_path: Path) -> list[object]:
     return [record["argv"] for record in _read_recording_report(tmp_path)]
 
 
-# The exact ``auth prepare`` invocation we expect for the client Imbue Studio provides.
-_MINDS_PREPARE_ARGV = [
-    "auth",
-    "prepare",
-    "google-gmail",
-    json.dumps({"clientId": MINDS_GOOGLE_OAUTH_CLIENT_ID, "clientSecret": MINDS_GOOGLE_OAUTH_CLIENT_SECRET}),
-]
+_DESKTOP_GOOGLE_CLIENT_PREPARATION = json.dumps(
+    {"clientId": MINDS_GOOGLE_OAUTH_CLIENT_ID, "clientSecret": MINDS_GOOGLE_OAUTH_CLIENT_SECRET}
+)
+_RELAY_PAGE_PREPARATION = json.dumps({"redirectUri": MINDS_OAUTH_REDIRECT_URI})
+_STATE_PAYLOAD = "aHR0cHM6Ly93ZWIuZXhhbXBsZS93ZWIvc2lnbi1pbi1jYWxsYmFjaw"
 
 
-def test_auth_browser_google_registers_minds_client_then_signs_in(tmp_path: Path) -> None:
-    """No client registered: register the Imbue Studio client and sign in; no clear, no self-setup."""
-    binary = _make_google_oauth_binary(tmp_path)
+@pytest.mark.parametrize(
+    ("service_name", "is_mcp_oauth", "own_browser_state_payload", "expected_preparation"),
+    [
+        pytest.param(
+            "google-gmail",
+            False,
+            None,
+            {"clientId": MINDS_GOOGLE_OAUTH_CLIENT_ID, "clientSecret": MINDS_GOOGLE_OAUTH_CLIENT_SECRET},
+            id="google",
+        ),
+        pytest.param("notion-mcp", True, None, {"redirectUri": MINDS_OAUTH_REDIRECT_URI}, id="mcp-server"),
+        pytest.param(
+            "notion-mcp",
+            True,
+            _STATE_PAYLOAD,
+            {"redirectUri": MINDS_OAUTH_REDIRECT_URI, "statePayload": _STATE_PAYLOAD},
+            id="mcp-server-in-own-browser",
+        ),
+        pytest.param(
+            "fastmail",
+            False,
+            _STATE_PAYLOAD,
+            {"redirectUri": MINDS_OAUTH_REDIRECT_URI, "statePayload": _STATE_PAYLOAD},
+            id="other-service-in-own-browser",
+        ),
+        pytest.param("fastmail", False, None, {}, id="other-service"),
+    ],
+)
+def test_a_sign_in_is_prepared_with_what_it_would_otherwise_take_from_the_store(
+    service_name: str,
+    is_mcp_oauth: bool,
+    own_browser_state_payload: str | None,
+    expected_preparation: dict[str, str],
+) -> None:
+    preparation = build_sign_in_preparation(
+        service_name, is_mcp_oauth=is_mcp_oauth, own_browser_state_payload=own_browser_state_payload
+    )
+
+    assert preparation == expected_preparation
+
+
+def test_a_google_service_has_no_preparation_for_the_owners_own_browser() -> None:
+    """The client this package holds for Google redirects to a loopback address alone."""
+    with pytest.raises(LatchkeyError, match="'google-gmail' cannot be signed in to in the owner's own browser"):
+        build_sign_in_preparation("google-gmail", is_mcp_oauth=False, own_browser_state_payload=_STATE_PAYLOAD)
+
+
+@pytest.mark.parametrize(
+    ("sign_in", "expected_argv", "expected_env_ephemeral"),
+    [
+        pytest.param(
+            lambda latchkey: latchkey.auth_browser("google-gmail"),
+            ["auth", "browser", "google-gmail", "--strict", "--with-preparation", _DESKTOP_GOOGLE_CLIENT_PREPARATION],
+            "",
+            id="first-account",
+        ),
+        pytest.param(
+            # The stored account may carry the client, the relay page and the payload of a sign-in from the
+            # web: the preparation stands in for all three, so this one returns to loopback.
+            lambda latchkey: latchkey.auth_browser("google-gmail", account="alice@x", is_system_browser=True),
+            [
+                *["auth", "browser", "google-gmail", "--strict", "--account", "alice@x"],
+                *["--with-preparation", _DESKTOP_GOOGLE_CLIENT_PREPARATION, "--system"],
+            ],
+            "",
+            id="stored-account-in-the-system-browser",
+        ),
+        pytest.param(
+            lambda latchkey: latchkey.add_account("google-gmail"),
+            ["auth", "browser", "google-gmail", "--strict", "--with-preparation", _DESKTOP_GOOGLE_CLIENT_PREPARATION],
+            "1",
+            id="new-account",
+        ),
+    ],
+)
+def test_a_google_sign_in_is_one_command_that_carries_the_desktop_client(
+    tmp_path: Path,
+    sign_in: Callable[[Latchkey], tuple[bool, str]],
+    expected_argv: list[str],
+    expected_env_ephemeral: str,
+) -> None:
+    """Nothing is registered with ``auth prepare``, and no bare sign-in is tried first."""
+    binary = _make_env_recording_binary(tmp_path, exit_code=0)
     latchkey = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(binary))
 
-    is_success, detail = latchkey.auth_browser("google-gmail")
+    is_success, detail = sign_in(latchkey)
 
     assert is_success is True
     assert detail == ""
-    assert _read_argv_calls(tmp_path) == [
-        ["auth", "browser", "google-gmail", "--strict"],
-        _MINDS_PREPARE_ARGV,
-        ["auth", "browser", "google-gmail", "--strict"],
-    ]
+    assert _read_recording_report(tmp_path) == [{"argv": expected_argv, "env_ephemeral": expected_env_ephemeral}]
 
 
-def test_auth_browser_google_minds_sign_in_failure_is_surfaced_without_self_setup(tmp_path: Path) -> None:
-    """The Imbue Studio client registers but its sign-in fails: the failure is returned; no second browser flow."""
-    binary = _make_google_oauth_binary(tmp_path, does_minds_login_succeed=False)
+def test_a_google_sign_in_that_fails_is_reported_as_it_is_with_no_second_browser_flow(tmp_path: Path) -> None:
+    binary = _make_env_recording_binary(tmp_path, exit_code=1, stderr="minds consent declined")
     latchkey = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(binary))
 
     is_success, detail = latchkey.auth_browser("google-gmail")
 
     assert is_success is False
     assert detail == "minds consent declined"
-    argv_calls = _read_argv_calls(tmp_path)
-    assert argv_calls == [
-        ["auth", "browser", "google-gmail", "--strict"],
-        _MINDS_PREPARE_ARGV,
-        ["auth", "browser", "google-gmail", "--strict"],
-    ]
-    # The Imbue Studio preparation is left in place for the next attempt to sign in
-    # against; clearing it would also wipe other accounts' credentials.
-    assert ["auth", "clear", "-y", "google-gmail", "--all"] not in argv_calls
+    assert len(_read_argv_calls(tmp_path)) == 1
 
-
-def test_auth_browser_google_minds_prepare_failure_is_surfaced_without_sign_in(tmp_path: Path) -> None:
-    """If registering the Imbue Studio client fails, no sign-in is attempted and the failure is returned."""
-    binary = _make_google_oauth_binary(tmp_path, does_minds_prepare_succeed=False)
-    latchkey = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(binary))
-
-    is_success, detail = latchkey.auth_browser("google-gmail")
-
-    assert is_success is False
-    assert detail == "minds prepare failed"
-    argv_calls = _read_argv_calls(tmp_path)
-    assert argv_calls == [
-        ["auth", "browser", "google-gmail", "--strict"],
-        _MINDS_PREPARE_ARGV,
-    ]
-    # We never registered our client, so nothing of ours is cleared.
-    assert ["auth", "clear", "-y", "google-gmail", "--all"] not in argv_calls
-
-
-def test_auth_browser_google_already_registered_signs_in_with_one_call(tmp_path: Path) -> None:
-    """A pre-existing working client signs in with a single call: no prepare, no clear."""
-    binary = _make_google_oauth_binary(tmp_path, is_client_preregistered=True)
-    latchkey = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(binary))
-
-    is_success, detail = latchkey.auth_browser("google-gmail")
-
-    assert is_success is True
-    assert detail == ""
-    assert _read_argv_calls(tmp_path) == [["auth", "browser", "google-gmail", "--strict"]]
-
-
-def test_auth_browser_google_existing_client_failure_is_never_cleared(tmp_path: Path) -> None:
-    """A registered client that is not ours, whose sign-in fails, is returned as-is and never cleared."""
-    binary = _make_google_oauth_binary(
-        tmp_path,
-        is_client_preregistered=True,
-        does_preregistered_login_succeed=False,
-    )
-    latchkey = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(binary))
-
-    is_success, detail = latchkey.auth_browser("google-gmail")
-
-    assert is_success is False
-    assert detail == "token expired"
-    argv_calls = _read_argv_calls(tmp_path)
-    # The pre-existing client is preserved: no prepare and no clear, because we
-    # only ever touch a client we registered ourselves.
-    assert argv_calls == [["auth", "browser", "google-gmail", "--strict"]]
-    assert ["auth", "clear", "-y", "google-gmail", "--all"] not in argv_calls
-
-
-def _redirect_prepare_argv(service_name: str) -> list[str]:
-    """The exact ``auth prepare`` invocation that pins the redirect URI Imbue Studio hosts for a service."""
-    return ["auth", "prepare", service_name, json.dumps({"redirectUri": MINDS_OAUTH_REDIRECT_URI})]
-
-
-_NOTION_MCP_REDIRECT_PREPARE_ARGV = _redirect_prepare_argv("notion-mcp")
 
 _CUSTOM_SERVICE_NAME = custom_service_name("mcp.example.com", "https")
 
@@ -5938,91 +5842,59 @@ def test_is_mcp_oauth_service_goes_by_the_login_flow_of_a_registered_service() -
     assert is_mcp_oauth_service("notion-mcp", registered_services) is True
 
 
-def test_auth_prepare_redirect_uri_invokes_prepare_with_redirect_payload(tmp_path: Path) -> None:
-    binary = _make_recording_binary(tmp_path, exit_code=0)
-    latchkey = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(binary))
-
-    is_success, detail = latchkey.auth_prepare_redirect_uri("notion-mcp", "https://example.test/callback/")
-
-    assert is_success is True
-    assert detail == ""
-    assert _read_single_prepare_payload(tmp_path, "notion-mcp") == {"redirectUri": "https://example.test/callback/"}
+def _mcp_sign_in_argv(service_name: str) -> list[str]:
+    """The sign-in to an MCP server: the page Imbue Studio hosts rides the command, as the preparation of that one sign-in."""
+    return ["auth", "browser", service_name, "--strict", "--with-preparation", _RELAY_PAGE_PREPARATION]
 
 
-def test_auth_browser_notion_mcp_pins_minds_redirect_uri_before_first_sign_in(tmp_path: Path) -> None:
-    """Notion MCP registers its client at sign-in, so the redirect URI is pinned before the bare sign-in."""
-    binary = _make_recording_binary(tmp_path, exit_code=0)
-    latchkey = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(binary))
-
-    is_success, detail = latchkey.auth_browser("notion-mcp")
-
-    assert is_success is True
-    assert detail == ""
-    assert _read_argv_calls(tmp_path) == [
-        _NOTION_MCP_REDIRECT_PREPARE_ARGV,
-        ["auth", "browser", "notion-mcp", "--strict"],
-    ]
-
-
-def test_auth_browser_notion_mcp_failed_redirect_pin_fails_without_signing_in(tmp_path: Path) -> None:
-    """A loopback sign-in is what the pin exists to avoid, so a failed pin is a failed sign-in."""
-    binary = _make_recording_binary(tmp_path, exit_code=1, stderr="Error: notion-mcp: redirectUri: Unrecognized key")
-    latchkey = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(binary))
-
-    is_success, detail = latchkey.auth_browser("notion-mcp")
-
-    assert is_success is False
-    assert detail == "Error: notion-mcp: redirectUri: Unrecognized key"
-    assert _read_argv_calls(tmp_path) == [_NOTION_MCP_REDIRECT_PREPARE_ARGV]
-
-
-def test_auth_browser_notion_mcp_re_sign_in_of_stored_account_does_not_re_pin(tmp_path: Path) -> None:
-    """With ``--account`` latchkey reuses that account's stored client and redirect URI, not the preparation."""
-    binary = _make_recording_binary(tmp_path, exit_code=0)
-    latchkey = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(binary))
-
-    is_success, _detail = latchkey.auth_browser("notion-mcp", account="jane@example.com:Acme")
-
-    assert is_success is True
-    assert _read_argv_calls(tmp_path) == [
-        ["auth", "browser", "notion-mcp", "--strict", "--account", "jane@example.com:Acme"]
-    ]
-
-
-def test_add_account_notion_mcp_pins_redirect_uri_before_ephemeral_sign_in(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("sign_in", "expected_argv", "expected_env_ephemeral"),
+    [
+        pytest.param(
+            lambda latchkey: latchkey.auth_browser("notion-mcp"),
+            _mcp_sign_in_argv("notion-mcp"),
+            "",
+            id="first-account",
+        ),
+        pytest.param(
+            # A stored account's own client and redirect URI are not reused: the preparation stands in for them.
+            lambda latchkey: latchkey.auth_browser("notion-mcp", account="jane@example.com:Acme"),
+            [
+                *["auth", "browser", "notion-mcp", "--strict", "--account", "jane@example.com:Acme"],
+                *["--with-preparation", _RELAY_PAGE_PREPARATION],
+            ],
+            "",
+            id="stored-account",
+        ),
+        pytest.param(
+            lambda latchkey: latchkey.auth_browser("airtable-mcp", is_system_browser=True),
+            [*_mcp_sign_in_argv("airtable-mcp"), "--system"],
+            "",
+            id="system-browser",
+        ),
+        pytest.param(
+            lambda latchkey: latchkey.add_account("notion-mcp"), _mcp_sign_in_argv("notion-mcp"), "1", id="new-account"
+        ),
+    ],
+)
+def test_an_mcp_server_sign_in_is_one_command_that_names_the_page_imbue_studio_hosts(
+    tmp_path: Path,
+    sign_in: Callable[[Latchkey], tuple[bool, str]],
+    expected_argv: list[str],
+    expected_env_ephemeral: str,
+) -> None:
+    """Nothing is pinned with ``auth prepare``, which would leave the page in the store for every later sign-in."""
     binary = _make_env_recording_binary(tmp_path, exit_code=0)
     latchkey = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(binary))
 
-    is_success, detail = latchkey.add_account("notion-mcp")
+    is_success, detail = sign_in(latchkey)
 
     assert is_success is True
     assert detail == ""
-    records = _read_recording_report(tmp_path)
-    assert [record["argv"] for record in records] == [
-        _NOTION_MCP_REDIRECT_PREPARE_ARGV,
-        ["auth", "browser-prepare", "notion-mcp"],
-        ["auth", "browser", "notion-mcp", "--strict"],
-    ]
-    # Only the browser flows run from a fresh session; pinning the redirect
-    # URI opens no browser.
-    assert [record["env_ephemeral"] for record in records] == ["", "1", "1"]
+    assert _read_recording_report(tmp_path) == [{"argv": expected_argv, "env_ephemeral": expected_env_ephemeral}]
 
 
-def test_auth_browser_pins_minds_redirect_uri_for_any_builtin_mcp_service(tmp_path: Path) -> None:
-    binary = _make_recording_binary(tmp_path, exit_code=0)
-    latchkey = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(binary))
-
-    is_success, detail = latchkey.auth_browser("airtable-mcp", is_system_browser=True)
-
-    assert is_success is True
-    assert detail == ""
-    assert _read_argv_calls(tmp_path) == [
-        _redirect_prepare_argv("airtable-mcp"),
-        ["auth", "browser", "airtable-mcp", "--strict", "--system"],
-    ]
-
-
-def test_auth_browser_pins_minds_redirect_uri_for_a_custom_service_with_the_mcp_login_flow(tmp_path: Path) -> None:
+def test_a_custom_service_with_the_mcp_login_flow_is_signed_in_to_as_an_mcp_server(tmp_path: Path) -> None:
     binary = _make_recording_binary(tmp_path, exit_code=0)
     latchkey = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(binary))
     service_name = _register_custom_service_with_login(tmp_path, LoginFlow.MCP, _MCP_LOGIN_FLOW_PARAMS)
@@ -6031,15 +5903,75 @@ def test_auth_browser_pins_minds_redirect_uri_for_a_custom_service_with_the_mcp_
 
     assert is_success is True
     assert detail == ""
-    assert _read_argv_calls(tmp_path) == [
-        _redirect_prepare_argv(service_name),
-        ["auth", "browser", service_name, "--strict", "--system"],
-    ]
+    assert _read_argv_calls(tmp_path) == [[*_mcp_sign_in_argv(service_name), "--system"]]
 
 
-def test_auth_browser_does_not_pin_a_redirect_uri_for_a_custom_service_with_a_capture_login_flow(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    ("service_name", "account", "expected_argv"),
+    [
+        pytest.param(
+            "notion-mcp",
+            None,
+            [
+                *["auth", "browser", "notion-mcp", "--strict", "--with-preparation"],
+                json.dumps({"redirectUri": MINDS_OAUTH_REDIRECT_URI, "statePayload": _STATE_PAYLOAD}),
+                "--system",
+            ],
+            id="mcp-server",
+        ),
+        pytest.param(
+            "fastmail",
+            "jane@example.com",
+            [
+                *["auth", "browser", "fastmail", "--strict", "--account", "jane@example.com", "--with-preparation"],
+                json.dumps({"redirectUri": MINDS_OAUTH_REDIRECT_URI, "statePayload": _STATE_PAYLOAD}),
+                "--system",
+            ],
+            id="named-account",
+        ),
+    ],
+)
+def test_a_sign_in_in_the_owners_own_browser_is_one_command_that_carries_the_page_and_the_payload(
+    tmp_path: Path, service_name: str, account: str | None, expected_argv: list[str]
 ) -> None:
+    binary = _make_env_recording_binary(tmp_path, exit_code=0)
+    latchkey = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(binary))
+
+    is_success, detail = latchkey.auth_browser_in_own_browser(
+        service_name, state_payload=_STATE_PAYLOAD, account=account
+    )
+
+    assert is_success is True
+    assert detail == ""
+    assert _read_recording_report(tmp_path) == [{"argv": expected_argv, "env_ephemeral": ""}]
+
+
+def test_a_sign_in_in_the_owners_own_browser_that_fails_has_no_fallback(tmp_path: Path) -> None:
+    """Not even for latchkey's own hint to prepare first, which would open a browser nobody sees."""
+    binary = _make_prepare_required_binary(tmp_path)
+    latchkey = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(binary))
+
+    is_success, detail = latchkey.auth_browser_in_own_browser("fastmail", state_payload=_STATE_PAYLOAD)
+
+    assert is_success is False
+    assert "browser-prepare" in detail.lower()
+    assert len(_read_argv_calls(tmp_path)) == 1
+
+
+@pytest.mark.parametrize("service_name", ["google-gmail", *sorted(SERVICES_SIGNED_IN_WITHOUT_PREPARATION)])
+def test_a_service_that_cannot_return_through_the_page_is_refused_the_owners_own_browser_before_anything_runs(
+    tmp_path: Path, service_name: str
+) -> None:
+    binary = _make_env_recording_binary(tmp_path, exit_code=0)
+    latchkey = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(binary))
+
+    with pytest.raises(LatchkeyError, match="cannot be signed in to in the owner's own browser"):
+        latchkey.auth_browser_in_own_browser(service_name, state_payload=_STATE_PAYLOAD)
+
+    assert not (tmp_path / "latchkey_report.jsonl").exists()
+
+
+def test_a_custom_service_with_a_capture_login_flow_is_signed_in_to_bare(tmp_path: Path) -> None:
     """Latchkey refuses a preparation for the capture flows, which involve no OAuth redirect at all."""
     binary = _make_recording_binary(tmp_path, exit_code=0)
     latchkey = Latchkey(latchkey_directory=tmp_path, latchkey_binary=str(binary))

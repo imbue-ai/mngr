@@ -26,6 +26,7 @@ import { getPlatform } from "./platform/current";
 import { startErrorReports } from "./platform/errorReports/start";
 import { mountRouter, navigateExternalUrl } from "./router";
 import { AccountGate } from "./views/shell/AccountGate";
+import { LandingNotice } from "./views/shell/LandingNotice";
 import { ShellState } from "./views/shell/shell-state";
 import { installTooltips } from "./views/shell/tooltips";
 import { setRelayedWindowFocus } from "./window-focus";
@@ -356,7 +357,8 @@ function main(root: HTMLElement, openAccountId: string | null): void {
 /** Draw the gate for as long as something stands between the page and its
  * account, or its account takes long to read, then the app. A platform whose
  * pages are served with their accounts open answers at once and never draws
- * it. */
+ * it. An address that asks for none of the app is answered with the
+ * platform's sentence instead, and no account is read for it. */
 function start(): void {
   // Reporting that could not be started leaves the page as it was.
   try {
@@ -371,6 +373,11 @@ function start(): void {
     document.getElementById("app") ??
     document.body.appendChild(document.createElement("div"));
   root.id = "app";
+  const landingNotice = getPlatform().landingNotice();
+  if (landingNotice !== null) {
+    m.mount(root, { view: () => m(LandingNotice, { sentence: landingNotice }) });
+    return;
+  }
   const gate = new AccountGateModel();
   let isGateShown = false;
   void gate

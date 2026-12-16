@@ -47,6 +47,8 @@ import {
   PUBLIC_KEY_LINE,
 } from "./lifecycle/fakes.testing";
 import { FakeMachine, testWorkspaceKey } from "./machine/fakeMachine.testing";
+import { finishSignInCallback } from "./signin/callbackPage";
+import { memoryOriginStorage, storageKeysOf } from "./signin/callbackStorage.testing";
 import { FakeGateway } from "./workspace/fakeGateway.testing";
 import { FakeShell } from "./workspace/fakeShell.testing";
 
@@ -169,12 +171,37 @@ export class WebWorld {
   };
   /** The stand-in machines behind the gateway's machine origin. */
   private readonly machines: FakeMachine[] = [];
+  /** What the origin of the web client keeps in the browser's storage, which
+   * every tab of it shares. */
+  readonly originStorage: Storage = memoryOriginStorage();
+  private readonly storageListeners = new Set<(key: string) => void>();
 
   constructor() {
     this.gateway.shellAnswer = this.shell.answer;
     // A browser that has been to the workspace before: the sign-in handoff
     // is the reach's own to test.
     this.gateway.session = "OWNER";
+  }
+
+  /** A provider's redirect ends at the web client's callback address, in a
+   * tab of its own: the callback is left in the origin's storage, and every
+   * other tab hears of the entry. `isHeard` is whether they do: a tab the
+   * browser has frozen hears nothing. Answers the sentence that tab shows. */
+  visitCallbackAddress(fragment: string, isHeard = true): string | null {
+    const keysBefore = new Set(storageKeysOf(this.originStorage));
+    const sentence = finishSignInCallback({
+      routePrefix: "/web",
+      path: "/web/sign-in-callback",
+      fragment,
+      storage: this.originStorage,
+      now: this.clock.now,
+      removeFragment: () => undefined,
+      closeTab: () => undefined,
+    });
+    if (isHeard)
+      for (const key of storageKeysOf(this.originStorage))
+        if (!keysBefore.has(key)) for (const listener of [...this.storageListeners]) listener(key);
+    return sentence;
   }
 
   /** Open a browser on the world's connector. `address` is the path and
@@ -273,6 +300,11 @@ export class WebWorld {
       onVisibilityChange: (listener) => {
         visibilityListeners.add(listener);
         return () => visibilityListeners.delete(listener);
+      },
+      callbackStorage: this.originStorage,
+      onCallbackStored: (listener) => {
+        this.storageListeners.add(listener);
+        return () => this.storageListeners.delete(listener);
       },
       reloadPage: () => {
         browser.reloadCount += 1;

@@ -136,6 +136,7 @@ export function createDesktopAdapter(
     errorReports: createDesktopErrorReports(transport),
     bugReports: createDesktopBugReports(transport),
     routePrefix: "",
+    landingNotice: () => null,
     readBootstrap: servedBootstrap,
     startTracing: (bootstrap) => {
       if (bootstrap?.profiling?.is_enabled === true) installProfiling();

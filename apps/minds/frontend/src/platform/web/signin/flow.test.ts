@@ -4,7 +4,9 @@
 // specs/web-desktop-consolidation/phase_11_sign_in_on_the_web.md, each
 // failure and what trying again does, a tab that was out of sight, an account
 // that is new, a machine that keeps no browser, a browser too large to keep,
-// and each of the web's own refusals.
+// and each of the web's own refusals. Then a sign-in whose login page opens
+// in the owner's own browser (specs/web-own-browser-sign-in/spec.md, section
+// 4.8), from the address the sandbox answers to the callback it is handed.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MockInstance } from "vitest";
@@ -211,6 +213,7 @@ describe("a sign-in from start to end", () => {
         is_new_account: false,
         registration: null,
         method: null,
+        browser: "SANDBOX",
       },
     ]);
     expect(bodiesOf(machine, ADD)).toEqual([
@@ -352,6 +355,7 @@ describe("a sign-in from start to end", () => {
         is_new_account: false,
         registration,
         method: null,
+        browser: "SANDBOX",
       },
     ]);
     expect(session()?.service).toBe("https://api.example.com/");
@@ -374,6 +378,7 @@ describe("a sign-in from start to end", () => {
         is_new_account: false,
         registration: null,
         method: null,
+        browser: "SANDBOX",
       },
     ]);
   });
@@ -423,6 +428,7 @@ describe("a sign-in from start to end", () => {
         is_new_account: false,
         registration: null,
         method: "APP",
+        browser: "SANDBOX",
       },
     ]);
   });
@@ -1457,5 +1463,350 @@ describe("a browser that is not remembered", () => {
 
     expect(await ending).toMatchObject({ ok: true, body: { account: "me" } });
     expect(session()).toBeNull();
+  });
+});
+
+describe("a sign-in in the owner's own browser", () => {
+  const NOTION: CredentialsSignInBody = {
+    service: "notion-mcp",
+    account: null,
+    is_new_account: false,
+    method: null,
+  };
+  const STATE = "7b1d0c52.cGF5bG9hZA.41873";
+  const CALLBACK = `code=c-7731&state=${STATE}`;
+  const CALLBACK_KEY = `minds.signInCallback.${STATE}`;
+  const CALLBACK_ROUTE = "POST /sign-in/callback";
+
+  /** A scene whose machine lists a service that signs in through a plain
+   * redirect, and keeps a browser it would hand to a sandbox. */
+  async function ownBrowserScene(): Promise<Scene> {
+    const made = await scene();
+    made.machine.catalog = machineCatalog([
+      catalogService(),
+      catalogService({
+        name: "notion-mcp",
+        display_name: "Notion",
+        sign_in: {
+          is_browser_supported: true,
+          is_system_browser_supported: true,
+          credential_fields: [],
+        },
+      }),
+    ]);
+    made.machine.browserStateChoice = "KEEP";
+    made.machine.browserState = MACHINE_STATE;
+    return made;
+  }
+
+  /** Start a sign-in and wait until the tab has the login page's address. */
+  async function withLoginPage(made: Scene): Promise<{ ending: Promise<ClientResult<CredentialsSignInAnswer>> }> {
+    const started = await made.signingIn(NOTION);
+    made.sandbox().openLoginPage(STATE);
+    await made.askedAgain();
+    await until(() => made.session()?.ownBrowser?.url != null);
+    return started;
+  }
+
+  it("opens no browser of the sandbox's, hands the callback over, carries the account to the machine and remembers nothing", async () => {
+    const made = await ownBrowserScene();
+    const { world, machine, session, sandbox, signingIn, askedAgain, allDestroyed } = made;
+    machine.snapshot = machineSnapshot({
+      accounts: [{ service: "notion-mcp", account: "me", credential_type: "oauth" }],
+    });
+
+    const { ending } = await signingIn(NOTION);
+    const shownBeforeTheAddress = session();
+    sandbox().openLoginPage(STATE);
+    await askedAgain();
+    await until(() => session()?.ownBrowser?.url != null);
+    const shownWithTheAddress = session();
+    sandbox().endsAfterCallback = { account: "me" };
+    const sentence = world.visitCallbackAddress(`#${CALLBACK}`);
+    const result = await world.followed(ending);
+    await allDestroyed();
+
+    expect(shownBeforeTheAddress).toMatchObject({
+      service: "Notion",
+      phase: "SIGNING_IN",
+      frameUrl: null,
+      tabUrl: null,
+      remember: null,
+      ownBrowser: { url: null, isOpened: false },
+    });
+    expect(shownWithTheAddress?.ownBrowser?.url).toBe(sandbox().authorizationUrl);
+    expect(sentence).toBe("You're almost done. Go back to the Imbue Studio tab to finish. You can close this tab.");
+    expect(result).toEqual({ ok: true, status: 200, body: { snapshot: machine.snapshot, account: "me" } });
+    // One session, sent while the sandbox was made ready: the browser the machine handed out never leaves the tab.
+    expect(sandbox().lines().filter((line) => line !== "GET /sign-in")).toEqual([
+      "PUT /session",
+      "POST /sign-in",
+      CALLBACK_ROUTE,
+      "GET /result",
+    ]);
+    expect(sessionsOf(sandbox())).toEqual([null]);
+    expect(sandbox().signIns).toEqual([
+      { service: "notion-mcp", account: null, is_new_account: false, registration: null, method: null, browser: "OWN" },
+    ]);
+    expect(sandbox().callbacks).toEqual([CALLBACK]);
+    expect(bodiesOf(machine, ADD)).toHaveLength(1);
+    expect(bodiesOf(machine, IMPORT)).toEqual([]);
+    expect(machine.browserState).toBe(MACHINE_STATE);
+    expect(world.originStorage.getItem(CALLBACK_KEY)).toBeNull();
+    expect(session()).toBeNull();
+  });
+
+  it("is drawn with no frame as soon as it is asked for, before the sandbox has said what it offers", async () => {
+    const { world, browser, workspaceId, session, signIn } = await ownBrowserScene();
+    // The page that asks for the sign-in has read the catalog.
+    await browser.platform.machine.state.catalog(workspaceId);
+    world.connector.holdNext(MINT);
+
+    void signIn(NOTION);
+    const shown = session();
+    session()?.cancel();
+
+    expect(shown).toMatchObject({ service: "Notion", phase: "PREPARING", frameUrl: null, ownBrowser: { url: null } });
+  });
+
+  it("loads the sandbox's browser out of sight while it is made ready ahead, and drops the frame once the sign-in is asked for", async () => {
+    const { browser, workspaceId, session, sandbox, signingIn } = await ownBrowserScene();
+    browser.platform.machine.credentials.prepareSignIn(workspaceId);
+    await until(() => session()?.frameUrl != null);
+    const readyAhead = session();
+
+    await signingIn(NOTION);
+
+    expect(readyAhead).toMatchObject({ service: null, ownBrowser: null });
+    expect(session()).toMatchObject({ service: "Notion", frameUrl: null, ownBrowser: { url: null } });
+    expect(sandbox().signIns[0]?.["browser"]).toBe("OWN");
+  });
+
+  it.each<[string, string[] | null]>([
+    ["offers its own browser alone", ["SANDBOX"]],
+    ["is from before it said what it offers", null],
+  ])("runs in the sandbox's browser where the sandbox %s", async (_case, offered) => {
+    const { world, session, sandbox, signingIn } = await ownBrowserScene();
+    world.connector.sandboxHost.signInBrowsers = offered;
+
+    await signingIn(NOTION);
+
+    expect(session()?.ownBrowser).toBeNull();
+    expect(session()?.frameUrl).toContain(sandbox().screenUrl);
+    expect(sandbox().signIns[0]?.["browser"]).toBe("SANDBOX");
+    expect(sessionsOf(sandbox())).toEqual([null, MACHINE_STATE]);
+  });
+
+  it("runs another account of the service in the sandbox's empty browser", async () => {
+    const { session, sandbox, signingIn } = await ownBrowserScene();
+
+    await signingIn({ ...NOTION, is_new_account: true });
+
+    expect(session()?.ownBrowser).toBeNull();
+    expect(sandbox().signIns[0]).toMatchObject({ browser: "SANDBOX", is_new_account: true });
+  });
+
+  it.each(["http://provider.example/authorize", "javascript:alert(1)//", "not an address"])(
+    "opens nothing for the address %s, ends the login the sandbox waits on, and starts another on a retry",
+    async (address) => {
+      const { session, sandbox, signingIn, askedAgain } = await ownBrowserScene();
+      await signingIn(NOTION);
+
+      sandbox().authorizationUrl = `${address}?state=${STATE}`;
+      await askedAgain();
+      await until(() => session()?.phase === "FAILED");
+      const failed = session();
+      failed?.retry();
+      await until(() => session()?.phase === "SIGNING_IN");
+
+      expect(failed).toMatchObject({ ownBrowser: { url: null }, failure: { body: { code: "SIGN_IN_FAILED" } } });
+      expect(sandbox().lines()).toContain("POST /sign-in/cancel");
+      expect(sandbox().signIns.map((asked) => asked["browser"])).toEqual(["OWN", "OWN"]);
+    },
+  );
+
+  it("opens nothing for an address with no state to tell its callback by", async () => {
+    const { session, sandbox, signingIn, askedAgain } = await ownBrowserScene();
+    await signingIn(NOTION);
+
+    sandbox().authorizationUrl = "https://provider.example/authorize?client_id=web";
+    await askedAgain();
+    await until(() => session()?.phase === "FAILED");
+
+    expect(session()).toMatchObject({ ownBrowser: { url: null }, failure: { body: { code: "SIGN_IN_FAILED" } } });
+  });
+
+  it("notes that the owner opened the login page", async () => {
+    const made = await ownBrowserScene();
+    await withLoginPage(made);
+
+    made.session()?.ownBrowser?.markOpened();
+
+    expect(made.session()?.ownBrowser).toMatchObject({ url: made.sandbox().authorizationUrl, isOpened: true });
+  });
+
+  it("takes the callback when the tab hears of the entry, though nobody looks at it", async () => {
+    const made = await ownBrowserScene();
+    const { world, browser, sandbox } = made;
+    const { ending } = await withLoginPage(made);
+    browser.setVisible(false);
+    await made.passing(5 * SECOND_MS);
+
+    world.visitCallbackAddress(`#${CALLBACK}`);
+    const result = await world.followed(ending);
+
+    expect(sandbox().callbacks).toEqual([CALLBACK]);
+    expect(result).toMatchObject({ ok: true });
+  });
+
+  it("takes a callback it did not hear of when the tab is seen again", async () => {
+    const made = await ownBrowserScene();
+    const { world, browser, sandbox } = made;
+    const { ending } = await withLoginPage(made);
+    browser.setVisible(false);
+    await made.passing(5 * SECOND_MS);
+
+    world.visitCallbackAddress(`#${CALLBACK}`, false);
+    await made.passing(30 * SECOND_MS);
+    const handedOverWhileHidden = [...sandbox().callbacks];
+    browser.setVisible(true);
+    const result = await world.followed(ending);
+
+    expect(handedOverWhileHidden).toEqual([]);
+    expect(sandbox().callbacks).toEqual([CALLBACK]);
+    expect(result).toMatchObject({ ok: true });
+  });
+
+  it("takes a callback it did not hear of the next time it asks the sandbox", async () => {
+    const made = await ownBrowserScene();
+    const { world, sandbox } = made;
+    const { ending } = await withLoginPage(made);
+
+    world.visitCallbackAddress(`#${CALLBACK}`, false);
+    const handedOverAtOnce = [...sandbox().callbacks];
+    const result = await world.followed(ending);
+
+    expect(handedOverAtOnce).toEqual([]);
+    expect(sandbox().callbacks).toEqual([CALLBACK]);
+    expect(result).toMatchObject({ ok: true });
+  });
+
+  it("leaves the entry of another tab's sign-in alone", async () => {
+    const made = await ownBrowserScene();
+    const { world, sandbox, session } = made;
+    await withLoginPage(made);
+    const otherState = "0aa3f6c1.cGF5bG9hZA.50112";
+
+    world.visitCallbackAddress(`#code=c-9&state=${otherState}`);
+    await made.passing(5 * SECOND_MS);
+
+    expect(sandbox().callbacks).toEqual([]);
+    expect(sandbox().lines()).not.toContain(CALLBACK_ROUTE);
+    expect(world.originStorage.getItem(`minds.signInCallback.${otherState}`)).not.toBeNull();
+    expect(session()?.phase).toBe("SIGNING_IN");
+  });
+
+  it("keeps the entry of a handover that was not answered, and hands it over again", async () => {
+    const made = await ownBrowserScene();
+    const { world, sandbox } = made;
+    const { ending } = await withLoginPage(made);
+    sandbox().dropNext(CALLBACK_ROUTE);
+
+    world.visitCallbackAddress(`#${CALLBACK}`);
+    await until(() => count(sandbox().lines(), CALLBACK_ROUTE) === 1);
+    await world.sandboxesSettled();
+    const keptAfterTheDrop = world.originStorage.getItem(CALLBACK_KEY);
+    const result = await world.followed(ending);
+
+    expect(keptAfterTheDrop).not.toBeNull();
+    expect(count(sandbox().lines(), CALLBACK_ROUTE)).toBe(2);
+    expect(sandbox().callbacks).toEqual([CALLBACK]);
+    expect(world.originStorage.getItem(CALLBACK_KEY)).toBeNull();
+    expect(result).toMatchObject({ ok: true });
+  });
+
+  it("goes on asking a sandbox it handed the callback to while nobody looks at the tab, and delivers the account", async () => {
+    const made = await ownBrowserScene();
+    const { world, browser, machine, sandbox } = made;
+    const { ending } = await withLoginPage(made);
+    // Latchkey takes a while to exchange the code.
+    sandbox().endsAfterCallback = null;
+    browser.setVisible(false);
+    await made.passing(5 * SECOND_MS);
+
+    world.visitCallbackAddress(`#${CALLBACK}`);
+    await until(() => sandbox().callbacks.length === 1);
+    const askedAtTheHandover = count(sandbox().lines(), "GET /sign-in");
+    await made.passing(5 * SECOND_MS);
+    const askedWhileHidden = count(sandbox().lines(), "GET /sign-in") - askedAtTheHandover;
+    sandbox().succeed("me");
+    const result = await world.followed(ending);
+
+    expect(askedWhileHidden).toBeGreaterThanOrEqual(4);
+    expect(browser.isVisible).toBe(false);
+    expect(result).toMatchObject({ ok: true, body: { account: "me" } });
+    expect(bodiesOf(machine, ADD)).toHaveLength(1);
+  });
+
+  it("removes the entry of a callback that came after the sign-in ended", async () => {
+    const made = await ownBrowserScene();
+    const { world, browser, sandbox, session } = made;
+    await withLoginPage(made);
+    browser.setVisible(false);
+    await made.passing(5 * SECOND_MS);
+    sandbox().fail("The login timed out.");
+
+    world.visitCallbackAddress(`#${CALLBACK}`);
+    await until(() => session()?.phase === "FAILED");
+
+    expect(sandbox().callbacks).toEqual([]);
+    expect(count(sandbox().lines(), CALLBACK_ROUTE)).toBe(1);
+    expect(world.originStorage.getItem(CALLBACK_KEY)).toBeNull();
+    expect(session()?.failure).toMatchObject({ body: { code: "SIGN_IN_FAILED", detail: "The login timed out." } });
+  });
+
+  it("shows the provider's refusal as a login that failed, and opens a new address on a retry in the same sandbox", async () => {
+    const made = await ownBrowserScene();
+    const { world, sandbox, session, askedAgain } = made;
+    await withLoginPage(made);
+    sandbox().endsAfterCallback = { detail: "The provider refused the sign-in: access_denied" };
+
+    world.visitCallbackAddress(`#error=access_denied&state=${STATE}`);
+    await until(() => session()?.phase === "FAILED");
+    const failed = session();
+    failed?.retry();
+    await until(() => session()?.phase === "SIGNING_IN");
+    const shownAfterTheRetry = session();
+    const secondState = "c41e77a0.cGF5bG9hZA.38021";
+    sandbox().openLoginPage(secondState);
+    await askedAgain();
+    await until(() => session()?.ownBrowser?.url != null);
+
+    expect(failed?.failure).toMatchObject({
+      body: { code: "SIGN_IN_FAILED", detail: "The provider refused the sign-in: access_denied" },
+    });
+    expect(shownAfterTheRetry?.ownBrowser).toMatchObject({ url: null, isOpened: false });
+    expect(session()?.ownBrowser?.url).toContain(encodeURIComponent(secondState));
+    expect(sandbox().signIns.map((asked) => asked["browser"])).toEqual(["OWN", "OWN"]);
+    expect(count(world.connector.lines(), MINT)).toBe(1);
+    // The session of the first try stands: none is sent for the second.
+    expect(sessionsOf(sandbox())).toEqual([null]);
+  });
+
+  it("removes the entries nobody took within twenty minutes as the web client starts", async () => {
+    const world = new WebWorld();
+    world.originStorage.setItem(
+      "minds.signInCallback.old",
+      JSON.stringify({ parameters: "code=1&state=old", receivedAt: world.clock.now() - 21 * MINUTE_MS }),
+    );
+    world.originStorage.setItem(
+      "minds.signInCallback.recent",
+      JSON.stringify({ parameters: "code=2&state=recent", receivedAt: world.clock.now() - MINUTE_MS }),
+    );
+
+    world.openBrowser();
+
+    expect(world.originStorage.getItem("minds.signInCallback.old")).toBeNull();
+    expect(world.originStorage.getItem("minds.signInCallback.recent")).not.toBeNull();
   });
 });

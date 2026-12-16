@@ -1,6 +1,8 @@
 // The service of one sign-in sandbox, as the tab calls it: the seven routes
 // of section 4.5 of
-// specs/web-desktop-consolidation/phase_11_sign_in_on_the_web.md.
+// specs/web-desktop-consolidation/phase_11_sign_in_on_the_web.md, and what
+// section 4.6 of specs/web-own-browser-sign-in/spec.md adds to them for a
+// sign-in in the owner's own browser.
 //
 // A sandbox answers at an address of its own, which is no origin of the
 // page's: a request names the whole address, carries the control token
@@ -8,6 +10,7 @@
 // given up after a time of its own, so that nothing the tab does waits on a
 // sandbox that has gone.
 
+import type { SignInBrowser } from "../../../machine/signInBrowser";
 import type { CatalogRegistration, SignInMethod } from "../../machine/operations";
 import { bodyFromText, jsonFromText } from "../../result";
 import type { ClientResult, RequestResult } from "../../result";
@@ -34,6 +37,12 @@ export interface SandboxSession {
   readonly timezone: string | null;
 }
 
+export interface SandboxSessionAnswer {
+  /** The browsers the sandbox runs a sign-in in. One from before it said so
+   * runs its own alone, and lists none. */
+  readonly signInBrowsers: readonly string[];
+}
+
 export interface SandboxSignInRequest {
   readonly service: string;
   readonly account: string | null;
@@ -45,6 +54,9 @@ export interface SandboxSignInRequest {
    * service: one from before methods ignores the field and runs the
    * service's own sign-in. */
   readonly method: SignInMethod | null;
+  /** The browser the login page opens in. Asked as `OWN` only of a sandbox
+   * that offers it: one from before the choice ignores the field. */
+  readonly browser: SignInBrowser;
 }
 
 /** What a sandbox that is up says of itself. */
@@ -71,6 +83,9 @@ export interface SandboxSignInStatus {
   readonly account: string | null;
   /** Latchkey's reason for a sign-in that failed, where it gave one. */
   readonly detail: string | null;
+  /** The address of the login page of a sign-in in the owner's own browser,
+   * once latchkey has built it. Null until then, and for any other sign-in. */
+  readonly authorizationUrl: string | null;
 }
 
 /** The one account a sign-in stored, and the store that holds it, under the
@@ -92,10 +107,13 @@ export interface SandboxClient {
    * sandbox says it can do. */
   health(): Promise<ClientResult<SandboxHealth>>;
   /** Install the session, in place of one sent before. */
-  putSession(session: SandboxSession): Promise<ClientResult<unknown>>;
+  putSession(session: SandboxSession): Promise<ClientResult<SandboxSessionAnswer>>;
   startSignIn(request: SandboxSignInRequest): Promise<ClientResult<unknown>>;
   signInStatus(): Promise<ClientResult<SandboxSignInStatus>>;
   cancelSignIn(): Promise<ClientResult<unknown>>;
+  /** Hand the sandbox the callback of a sign-in in the owner's own browser:
+   * the query the provider's redirect carried. */
+  deliverCallback(parameters: string): Promise<ClientResult<unknown>>;
   result(): Promise<ClientResult<SandboxResult>>;
   browserState(): Promise<ClientResult<SandboxBrowserState>>;
 }
@@ -114,6 +132,8 @@ const HEALTH_TIMEOUT_MS = 5_000;
 const STATUS_TIMEOUT_MS = 10_000;
 const START_TIMEOUT_MS = 30_000;
 const CANCEL_TIMEOUT_MS = 15_000;
+// The sandbox waits ten seconds on latchkey before it answers.
+const CALLBACK_TIMEOUT_MS = 20_000;
 const RESULT_TIMEOUT_MS = 30_000;
 const SESSION_TIMEOUT_MS = 60_000;
 const BROWSER_STATE_TIMEOUT_MS = 60_000;
@@ -126,12 +146,22 @@ function isStringOrNull(value: unknown): value is string | null {
   return value === null || typeof value === "string";
 }
 
-function isSignInStatus(body: unknown): body is SandboxSignInStatus {
+/** The status as a sandbox answered it, whose `authorization_url` one from
+ * before sign-ins in the owner's own browser leaves out. */
+interface AnsweredSignInStatus {
+  readonly state: string;
+  readonly account: string | null;
+  readonly detail: string | null;
+  readonly authorization_url?: string | null;
+}
+
+function isAnsweredSignInStatus(body: unknown): body is AnsweredSignInStatus {
   return (
     isRecord(body) &&
     typeof body["state"] === "string" &&
     isStringOrNull(body["account"]) &&
-    isStringOrNull(body["detail"])
+    isStringOrNull(body["detail"]) &&
+    (body["authorization_url"] === undefined || isStringOrNull(body["authorization_url"]))
   );
 }
 
@@ -155,6 +185,17 @@ function healthOf(result: RequestResult): ClientResult<SandboxHealth> {
     if (Array.isArray(methods))
       signInMethodsByService[service] = methods.filter((method): method is string => typeof method === "string");
   return { ok: true, status: result.status, body: { signInMethodsByService } };
+}
+
+/** What a session's answer lists as the sandbox's browsers: none for a
+ * sandbox from before it listed any. */
+function sessionAnswerOf(result: RequestResult): ClientResult<SandboxSessionAnswer> {
+  if (!result.ok) return result;
+  const listed = isRecord(result.body) ? result.body["sign_in_browsers"] : null;
+  const signInBrowsers = Array.isArray(listed)
+    ? listed.filter((browser): browser is string => typeof browser === "string")
+    : [];
+  return { ok: true, status: result.status, body: { signInBrowsers } };
 }
 
 function isBrowserState(body: unknown): body is SandboxBrowserState {
@@ -253,14 +294,24 @@ export function createSandboxClient(deps: SandboxClientDeps): SandboxClient {
   return {
     health: async () =>
       healthOf(await call("/health", HEALTH_TIMEOUT_MS, {}, false)),
-    putSession: (session) =>
-      call("/session", SESSION_TIMEOUT_MS, sending("PUT", session)),
+    putSession: async (session) =>
+      sessionAnswerOf(await call("/session", SESSION_TIMEOUT_MS, sending("PUT", session))),
     startSignIn: (request) =>
       call("/sign-in", START_TIMEOUT_MS, sending("POST", request)),
-    signInStatus: async () =>
-      read(await call("/sign-in", STATUS_TIMEOUT_MS), isSignInStatus),
+    signInStatus: async () => {
+      const answered = read(await call("/sign-in", STATUS_TIMEOUT_MS), isAnsweredSignInStatus);
+      if (!answered.ok) return answered;
+      const { state, account, detail, authorization_url: authorizationUrl } = answered.body;
+      return {
+        ok: true,
+        status: answered.status,
+        body: { state, account, detail, authorizationUrl: authorizationUrl ?? null },
+      };
+    },
     cancelSignIn: () =>
       call("/sign-in/cancel", CANCEL_TIMEOUT_MS, sending("POST", {})),
+    deliverCallback: (parameters) =>
+      call("/sign-in/callback", CALLBACK_TIMEOUT_MS, sending("POST", { parameters })),
     result: async () =>
       read(await call("/result", RESULT_TIMEOUT_MS), isResult),
     browserState: async () =>

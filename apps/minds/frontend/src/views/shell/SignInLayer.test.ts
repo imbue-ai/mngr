@@ -591,6 +591,97 @@ describe("the layer in each phase", () => {
   });
 });
 
+describe("the layer of a sign-in in the person's own browser", () => {
+  const LOGIN_URL = "https://provider.example/authorize?client_id=web&state=nonce.payload.41873";
+
+  /** A session with no frame, whose login page is `url`. */
+  function ownBrowserSessionOf(
+    url: string | null,
+    overrides: Partial<SignInSession> = {},
+  ): SignInSession & { asked: string[] } {
+    const session = sessionOf({ frameUrl: null, tabUrl: null, ...overrides });
+    const ownBrowser = {
+      url,
+      isOpened: false,
+      markOpened: () => {
+        ownBrowser.isOpened = true;
+        session.asked.push("opened");
+      },
+    };
+    return Object.assign(session, { ownBrowser });
+  }
+
+  it("has no frame, no tab of a frame's, no checkbox and no word of a remote desktop, and says who finishes the sign-in", () => {
+    const root = draw(ownBrowserSessionOf(LOGIN_URL));
+
+    expect(allText(part(root, "sign-in-layer-title"))).toBe("Sign in to Slack");
+    expect(byId(root, "sign-in-layer-stage")).toBeUndefined();
+    expect(byId(root, "sign-in-layer-frame")).toBeUndefined();
+    expect(byId(root, "sign-in-layer-tab-link")).toBeUndefined();
+    expect(byId(root, "sign-in-layer-remember")).toBeUndefined();
+    expect(byId(root, "sign-in-layer-remote-desktop-help")).toBeUndefined();
+    expect(allText(part(root, "sign-in-layer-own-browser-notice"))).toBe(
+      "You sign in in your own browser. Imbue finishes the sign-in on a machine it runs on Modal, which is shut " +
+        "down when you are done.",
+    );
+    expect(allText(part(root, "sign-in-layer-countdown"))).toBe("9:30 left to finish signing in");
+    expect(styleOf(root, "sign-in-layer-card")).toBe("width: 480px");
+    expect(styleOf(draw(ownBrowserSessionOf(LOGIN_URL), PHONE_WINDOW), "sign-in-layer-card")).toBe("width: 390px");
+  });
+
+  it("says the sign-in is being prepared until there is a login page to open", () => {
+    const root = draw(ownBrowserSessionOf(null));
+
+    expect(allText(part(root, "sign-in-layer-own-browser"))).toContain("Preparing your sign-in");
+    expect(byId(root, "sign-in-layer-own-browser-link")).toBeUndefined();
+    expect(
+      allText(part(draw(ownBrowserSessionOf(null, { phase: "PREPARING" })), "sign-in-layer-own-browser")),
+    ).toContain("Preparing your sign-in");
+  });
+
+  it("offers the login page as a link that opens a tab with no handle on this window", () => {
+    const root = draw(ownBrowserSessionOf(LOGIN_URL));
+    const link = part(root, "sign-in-layer-own-browser-link");
+
+    expect(allText(part(root, "sign-in-layer-own-browser-sentence"))).toBe(
+      "Sign in to Slack in a new tab of this browser.",
+    );
+    expect(allText(link)).toBe("Continue to Slack");
+    expect(link.tag).toBe("a");
+    expect(attrsOf(link)).toMatchObject({ href: LOGIN_URL, target: "_blank", rel: "noopener noreferrer" });
+  });
+
+  it("says to finish in the other tab once the link was pressed, and offers the same page again", () => {
+    const session = ownBrowserSessionOf(LOGIN_URL);
+    const view = mounted(session);
+
+    click(part(view(), "sign-in-layer-own-browser-link"));
+    const root = view();
+    const link = part(root, "sign-in-layer-own-browser-link");
+
+    expect(session.asked).toEqual(["opened"]);
+    expect(allText(part(root, "sign-in-layer-own-browser-sentence"))).toBe(
+      "Finish signing in in the other tab. This page continues by itself.",
+    );
+    expect(allText(link)).toBe("Open the sign-in tab again");
+    expect(attrsOf(link)).toMatchObject({ href: LOGIN_URL, target: "_blank", rel: "noopener noreferrer" });
+  });
+
+  it("says why a login failed in place of the link, and offers to try again", () => {
+    const session = ownBrowserSessionOf(LOGIN_URL, {
+      phase: "FAILED",
+      failure: { status: 422, body: { code: "SIGN_IN_FAILED", detail: "access_denied" } },
+    });
+    const root = draw(session);
+
+    click(buttonReading(root, "Try again"));
+
+    expect(allText(part(root, "sign-in-layer-own-browser"))).toContain("Signing in to Slack didn't finish.");
+    expect(byId(root, "sign-in-layer-own-browser-link")).toBeUndefined();
+    expect(session.asked).toEqual(["retry"]);
+  });
+});
+
 describe("a browser made ready before a sign-in is asked for", () => {
   it("is loaded in a frame nobody can see or reach, in a layer that is laid out all the same", () => {
     const ahead = sessionOf({

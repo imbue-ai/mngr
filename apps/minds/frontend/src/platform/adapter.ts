@@ -98,6 +98,12 @@ export interface PlatformAdapter {
   /** The path every route of the app is under on the page's origin: "" where
    * the app is served at the root. */
   readonly routePrefix: string;
+  /** The sentence the page shows in place of the app, at an address that
+   * asks for none of it: one a redirect ends at, in a tab nobody uses the app
+   * in. Null at every other address. Asked once as the page loads, before
+   * any account is opened, and the platform acts on such an address as it
+   * answers. */
+  landingNotice(): string | null;
   /** The state the page was served with, or null when it was served with none. */
   readBootstrap(): UiBootstrap | null;
   /** Start the page's own trace when the state it was served with asks for

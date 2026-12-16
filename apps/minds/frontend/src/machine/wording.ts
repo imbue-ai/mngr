@@ -486,6 +486,24 @@ export function signInAction(serviceLabel: string, detail: string): FailedAction
   };
 }
 
+/** What the layer of a sign-in says while the login page is one the person
+ * opens in a tab of the browser they are in
+ * (specs/web-own-browser-sign-in/spec.md, section 4.8). */
+export const OWN_BROWSER_PREPARING_SENTENCE = "Preparing your sign-in";
+export const OWN_BROWSER_OPENED_SENTENCE = "Finish signing in in the other tab. This page continues by itself.";
+export const OWN_BROWSER_OPEN_AGAIN_LABEL = "Open the sign-in tab again";
+export const OWN_BROWSER_NOTICE =
+  "You sign in in your own browser. Imbue finishes the sign-in on a machine it runs on Modal, which is shut down " +
+  "when you are done.";
+
+export function ownBrowserSentence(serviceLabel: string): string {
+  return `Sign in to ${serviceLabel} in a new tab of this browser.`;
+}
+
+export function ownBrowserOpenLabel(serviceLabel: string): string {
+  return `Continue to ${serviceLabel}`;
+}
+
 /** A sign-in that runs in a browser the page shows, as the layer that shows
  * it words a step that failed. `detail` is latchkey's reason for a sign-in
  * that failed. */
