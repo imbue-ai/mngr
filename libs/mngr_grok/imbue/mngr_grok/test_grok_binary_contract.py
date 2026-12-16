@@ -2235,6 +2235,8 @@ def _start_shell_command(agent: GrokAgent, command: str) -> str:
     return _read_recorded_root_prompt_id(agent)
 
 
+# Flaky: the message sent after the shell commands can reach the transcript after the read below (release-tests.yml, 2026-12-15).
+@pytest.mark.flaky
 @pytest.mark.release
 @pytest.mark.harness_internals(harness="grok")
 @pytest.mark.tmux
