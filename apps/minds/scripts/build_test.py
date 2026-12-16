@@ -1842,7 +1842,7 @@ def test_macos_icon_package_declares_a_flat_material() -> None:
     """Guard: ``mac.icon`` must be an Icon Composer package that turns glass off.
 
     macOS 26 reads a legacy ``.icns`` as artwork to light -- it separates the
-    cream figure from the brown plate and applies the Liquid Glass material,
+    mark from the brown plate and applies the Liquid Glass material,
     which puts a bevel, a specular rim and a top-to-bottom shade on a tile the
     brand draws flat. Pointing ``mac.icon`` at a ``.icon`` package is what
     states the material instead of leaving it to be guessed. The gloss is only

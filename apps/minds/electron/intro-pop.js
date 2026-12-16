@@ -6,6 +6,10 @@
 // overshoot and ring-down are the physics (see intro-wobble.js). Pop lands hard
 // and squashes, and the surface carries a fast ripple that dies quickly.
 //
+// The rig also runs the glue: one more spring per join between two letters,
+// let go once both have landed, which carries the crease between them shut
+// (see intro-glue.js for what that spring draws).
+//
 // Wrapped so nothing reaches the page's global scope but the namespace below:
 // shell.html loads these as classic scripts, which share one top-level lexical
 // scope, so a `const` here collides with one of the same name in a sibling.
@@ -13,7 +17,7 @@
 (function () {
   const { makeSpring, stepSpring, kick, makeRandom, modeStiffness, modalWarp } =
     typeof require === 'function' ? require('./intro-wobble') : window.mindsIntroWobble;
-  const { LETTERS } =
+  const { LETTERS, JOINS } =
     typeof require === 'function' ? require('./intro-letters') : window.mindsIntroLetters;
 
   const TUNING = {
@@ -40,6 +44,25 @@
     bulge: 0.7,
   };
 
+  const GLUE_TUNING = {
+    /**
+     * The spring that carries a join from creased (0) to glued (1): quick, and
+     * with next to no overshoot. Damped much harder than the letters' own
+     * because past 1 the join's new point and its handles are extrapolated
+     * beyond the drawing, and in a deep narrow join more than a percent or two
+     * of that squares the tip off for a few frames.
+     */
+    stiffness: 1600,
+    ratio: 0.9,
+    /**
+     * How quiet a letter has to be to count as landed, as the size of what is
+     * left of its motion: a fraction of its scale and of its radius. At 0.08
+     * the letters are still visibly ringing, so a join closes into the wobble
+     * rather than after it.
+     */
+    landed: 0.08,
+  };
+
   /** Which harmonics exist. 2 = ellipse, 3 = three-lobed roll, 4 = fast ripple. */
   const MODE_NUMBERS = [2, 3, 4];
   const SUBSTEP = 1 / 240;
@@ -54,9 +77,14 @@
    */
   const REST_EPS = 2e-3;
 
+  /** A join's rest test is looser on speed than a letter's: its whole travel is a few pixels. */
+  const GLUE_REST_SPEED = 2e-2;
+
   function createPopRig() {
     let clock = 0;
     let letters = [];
+    /** One spring per join, and whether it has been let go yet. */
+    let joins = [];
     /** Per-letter random numbers: the directions and strengths of every poke. */
     let seeds = [];
 
@@ -91,6 +119,29 @@
         for (let j = 0; j < 12; j++) s.push(random());
         return s;
       });
+      joins = JOINS.map((join) => ({
+        spring: makeSpring(0, GLUE_TUNING.stiffness, GLUE_TUNING.ratio),
+        started: false,
+        letters: join.letters,
+      }));
+    }
+
+    /**
+     * Whether a letter has visibly stopped. Each spring is measured by how much
+     * motion it has left -- its distance from rest and its speed taken together
+     * -- because an oscillating value passes through its target long before it
+     * has finished, and a test on the value alone would fire on the first
+     * crossing.
+     */
+    function landed(L) {
+      return (
+        L.born &&
+        L.all.every(
+          (s) =>
+            Math.hypot(s.value - s.target, s.velocity / Math.sqrt(s.stiffness)) <
+            GLUE_TUNING.landed,
+        )
+      );
     }
 
     /** The one poke a letter gets. Everything after this is ring-down. */
@@ -123,6 +174,13 @@
           if (!L.born) return;
           for (const sp of L.all) stepSpring(sp, h);
         });
+        for (const join of joins) {
+          if (!join.started && join.letters.every((index) => landed(letters[index]))) {
+            join.started = true;
+            join.spring.target = 1;
+          }
+          if (join.started) stepSpring(join.spring, h);
+        }
       }
     }
 
@@ -130,9 +188,18 @@
       return Math.abs(s.value - s.target) < REST_EPS && Math.abs(s.velocity) < REST_EPS;
     }
 
+    function glued(join) {
+      const s = join.spring;
+      return (
+        join.started && Math.abs(s.value - 1) < REST_EPS && Math.abs(s.velocity) < GLUE_REST_SPEED
+      );
+    }
+
     /**
      * Each letter's transform, and the warp its path data needs -- null once the
-     * letter is at rest, which the caller reads as "restore the drawing".
+     * letter is at rest, which the caller reads as "restore the drawing". `cx`,
+     * `cy`, `sx` and `sy` are the numbers behind the transform, for the glue,
+     * which has to follow single points of a letter.
      */
     function frame() {
       return letters.map((L) => {
@@ -144,37 +211,36 @@
           return {
             transform: `translate(${L.cx} ${L.cy}) scale(0 0) translate(${-L.cx} ${-L.cy})`,
             warp: null,
+            cx: L.cx,
+            cy: L.cy,
+            sx: 0,
+            sy: 0,
           };
         }
-        if (L.all.every(atRest)) return { transform: 'translate(0 0)', warp: null };
+        if (L.all.every(atRest)) {
+          return { transform: 'translate(0 0)', warp: null, cx: L.cx, cy: L.cy, sx: 1, sy: 1 };
+        }
         const stretch = L.stretch.value;
         const sy = L.scale.value * (1 + stretch);
         const sx = L.scale.value * (1 - stretch * TUNING.bulge);
         return {
           transform: `translate(${L.cx} ${L.cy}) scale(${sx} ${sy}) translate(${-L.cx} ${-L.cy})`,
           warp: modalWarp(L.cx, L.cy, L.modes),
+          cx: L.cx,
+          cy: L.cy,
+          sx,
+          sy,
         };
       });
     }
 
-    /**
-     * Snap straight to the finished word. Used for reduced motion, which must not
-     * depend on a guess at the settling time -- get that wrong and "no animation
-     * please" renders a frame from the middle of one.
-     */
-    function settleAll() {
-      for (const L of letters) {
-        L.born = true;
-        for (const sp of L.all) {
-          sp.value = sp === L.scale ? 1 : 0;
-          sp.target = sp.value;
-          sp.velocity = 0;
-        }
-      }
+    /** Each join's progress, 0 creased to 1 glued; null until it has started to close. */
+    function glue() {
+      return joins.map((join) => (join.started ? join.spring.value : null));
     }
 
     function settled() {
-      return letters.every((L) => L.born && L.all.every(atRest));
+      return letters.every((L) => L.born && L.all.every(atRest)) && joins.every(glued);
     }
 
     reset();
@@ -182,7 +248,7 @@
       reset,
       step,
       frame,
-      settleAll,
+      glue,
       settled,
       get clock() {
         return clock;
@@ -200,9 +266,9 @@
    * test re-measures the whole run and fails if anything leaves this margin, so
    * re-tuning the physics cannot quietly start clipping the mark.
    */
-  const ARRIVAL_PAD = 130;
+  const ARRIVAL_PAD = 135;
 
-  const introPop = { createPopRig, TUNING, ARRIVAL_PAD };
+  const introPop = { createPopRig, TUNING, GLUE_TUNING, ARRIVAL_PAD };
 
   // Loaded by shell.html with a plain script tag (the renderer has no require),
   // and required by the node unit tests.

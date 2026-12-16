@@ -17,15 +17,15 @@
        lands at the end of that, so the travel always means the same thing:
        the app is ready. */
     :root {
-      /* The intro's own palette, from the Manifesto frame: the page the film
-         plays on and the cream drawn on it. The mark settles to
-         --intro-surface, so it ends the colour the page began. */
+      /* The intro's own palette, the app icon's two colours: the brown the
+         film plays on and the pale green (Inspiration) drawn on it. The mark
+         settles to --intro-surface, so it ends the colour the page began. */
       --intro-surface: #492222;
-      --intro-ink: #fff8e9;
+      --intro-ink: #e9ecd9;
       --ink: #000000;
       --ink-secondary: rgb(0 0 0 / 0.65);
       --ink-tertiary: rgb(0 0 0 / 0.45);
-      --surface: #fff8e9;
+      --surface: #faf8f2;
       --fill-subtle: rgb(0 0 0 / 0.04);
       --fill-hover: rgb(0 0 0 / 0.06);
       --border-default: rgb(0 0 0 / 0.17);
@@ -39,9 +39,9 @@
          their proportions to each other at any size.
          The mark is capped against the window's HEIGHT as well, because a share
          of the width alone is unbounded in a wide, short window: at 48cqw a
-         1830x550 one draws the mark 246px tall, 45% of the height, and the
+         1830x550 one draws the mark 252px tall, 46% of the height, and the
          column it is in runs off both ends. 78vh of width is 22vh of drawing at
-         the mark's 1035:290 aspect, which is what it occupies in a window
+         the mark's 1920:551 aspect, which is what it occupies in a window
          shaped like a window. */
       --mark-width: min(48cqw, 78vh);
       --loader-gap: 0.5cqw;
@@ -107,7 +107,7 @@
        (intro-pop.js), so the numbers cannot drift apart. */
     .lockup-travel {
       width: calc(var(--mark-width) * var(--lockup-bleed, 1));
-      aspect-ratio: var(--lockup-aspect, 1035 / 289.789);
+      aspect-ratio: var(--lockup-aspect, 1920 / 550.534);
       transform-origin: top center;
       /* The mark is drawn at the size it is drawn at. When the column runs out
          of room it is the log that gives, not the artwork. */
@@ -116,8 +116,8 @@
     /* The film's lockup is drawn inline rather than loaded as an <img>: the
        arrival rewrites each letter's path data every frame, and its colour is
        then a CSS property, which is what lets the settle cross it with the
-       page's. The letters are built into it by the script, from
-       intro-letters.js. */
+       page's. The letters and the outline they land as are built into it by
+       the script, from intro-letters.js. */
     .lockup {
       display: block;
       width: 100%;
@@ -464,6 +464,7 @@
 
   <script src="intro-letters.js"></script>
   <script src="intro-wobble.js"></script>
+  <script src="intro-glue.js"></script>
   <script src="intro-pop.js"></script>
   <script src="intro-timing.js"></script>
   <script src="startup-log.js"></script>
@@ -558,8 +559,9 @@
     }
 
     // The letters, drawn into the lockup once and then rewritten in place by
-    // the arrival. Built here rather than written into the markup because the
-    // path data lives in intro-letters.js, which the arrival reads too.
+    // the arrival, and the outline the mark rests as. Built here rather than
+    // written into the markup because the path data lives in intro-letters.js,
+    // which the arrival reads too.
     function buildLockup(letters) {
       var box = letters.BOX;
       var pad = window.mindsIntroPop.ARRIVAL_PAD;
@@ -585,8 +587,25 @@
         frame.appendChild(group);
         return { group: group, path: path };
       });
+      // The glue's patches, one per join, drawn over the letters they bridge.
+      var patches = letters.JOINS.map(function() {
+        var path = document.createElementNS(svgNS, 'path');
+        frame.appendChild(path);
+        return path;
+      });
+      var mark = document.createElementNS(svgNS, 'path');
+      mark.setAttribute('d', letters.MARK.d);
       lockupEl.appendChild(frame);
-      return groups;
+      lockupEl.appendChild(mark);
+      return { frame: frame, groups: groups, patches: patches, mark: mark };
+    }
+
+    // The lockup draws one thing at a time: the letters and their joins while
+    // they move, the outline once every join has closed. By then the letters
+    // and their patches are that shape, so the swap changes nothing on screen.
+    function showLockupAtRest(lockup, isAtRest) {
+      lockup.frame.style.display = isAtRest ? 'none' : '';
+      lockup.mark.style.display = isAtRest ? '' : 'none';
     }
 
     // The lockup's travel is measured rather than written in CSS: one end is a
@@ -652,17 +671,33 @@
     // a number written somewhere else.
     function startArrival(letters) {
       var wobble = window.mindsIntroWobble;
-      var groups = buildLockup(letters);
+      var glue = window.mindsIntroGlue;
+      var lockup = buildLockup(letters);
+      var groups = lockup.groups;
       var drawings = letters.LETTERS.map(function(letter) { return wobble.parsePath(letter.d); });
       var rig = window.mindsIntroPop.createPopRig();
       var previous = null;
+      showLockupAtRest(lockup, false);
 
       function draw() {
-        rig.frame().forEach(function(letterFrame, i) {
+        var frames = rig.frame();
+        frames.forEach(function(letterFrame, i) {
           groups[i].group.setAttribute('transform', letterFrame.transform);
           groups[i].path.setAttribute(
             'd',
             letterFrame.warp ? wobble.emitPath(drawings[i], letterFrame.warp) : letters.LETTERS[i].d,
+          );
+        });
+        var maps = frames.map(glue.letterMap);
+        rig.glue().forEach(function(progress, i) {
+          var join = letters.JOINS[i];
+          // A join that has not started to close has nothing to draw: the
+          // crease is simply the two letters.
+          lockup.patches[i].setAttribute(
+            'd',
+            progress === null
+              ? ''
+              : glue.joinPath(join, progress, maps[join.letters[0]], maps[join.letters[1]]),
           );
         });
       }
@@ -676,6 +711,7 @@
         draw();
         if (rig.settled()) {
           introFrame = null;
+          showLockupAtRest(lockup, true);
           arrive();
           return;
         }
@@ -689,13 +725,7 @@
     // The mark with no film: built once and drawn at rest. What the quitting
     // page, the error takeover and a reduced-motion launch show.
     function drawSettledMark(letters) {
-      var groups = buildLockup(letters);
-      var rig = window.mindsIntroPop.createPopRig();
-      rig.settleAll();
-      rig.frame().forEach(function(letterFrame, i) {
-        groups[i].group.setAttribute('transform', letterFrame.transform);
-        groups[i].path.setAttribute('d', letters.LETTERS[i].d);
-      });
+      showLockupAtRest(buildLockup(letters), true);
     }
 
     // The mark has landed. If the app is already up, the film simply runs on.
@@ -782,7 +812,8 @@
 
     var isReducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     var canDrawMark =
-      window.mindsIntroTiming && window.mindsIntroLetters && window.mindsIntroWobble && window.mindsIntroPop;
+      window.mindsIntroTiming && window.mindsIntroLetters && window.mindsIntroWobble && window.mindsIntroGlue &&
+      window.mindsIntroPop;
     // The mark is on the page in every state, animated or not: quitting and the
     // error takeover want the drawing, not the film, and reduced motion wants
     // the drawing without the film too.

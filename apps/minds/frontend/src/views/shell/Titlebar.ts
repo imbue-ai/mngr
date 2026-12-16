@@ -187,7 +187,7 @@ export function Titlebar(): m.Component<TitlebarAttrs> {
               role: "img",
               "aria-label": "Imbue Studio",
               // 1px up within the button; the button keeps its own box.
-              class: "block h-[18px] w-[64px] -translate-y-px bg-current text-primary",
+              class: "block h-[18px] w-[63px] -translate-y-px bg-current text-primary",
               style:
                 `mask: url("${lockupUrl}") no-repeat center / contain;` +
                 ` -webkit-mask: url("${lockupUrl}") no-repeat center / contain;`,

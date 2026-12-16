@@ -1287,7 +1287,7 @@ html.typing-hides-cursor * {
  * 48px under that, the space the provider page keeps over its tiles.
  */
 :root {
-  --first-run-ground: #fff8e9;
+  --first-run-ground: #faf8f2;
   --first-run-ink: #492222;
   --first-run-ink-muted: #7a5a52;
   --first-run-line: #e8d9c4;

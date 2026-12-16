@@ -73,7 +73,7 @@ module.exports = {
   mac: {
     entitlements: 'entitlements.mac.plist',
     // macOS 26 reads a legacy `.icns` as artwork to light: it separates the
-    // cream figure from the brown plate and gives it the Liquid Glass
+    // mark from the brown plate and gives it the Liquid Glass
     // material, so the flat tile the brand draws arrives in the Dock bevelled
     // and glossy. An Icon Composer `.icon` states the material instead, which
     // is the only way to decline it. The builder compiles the package with

@@ -63,17 +63,20 @@
   }
 
   /**
-   * Parse the absolute M/C/Z that Figma emits for a closed vector into subpaths of
-   * `{ start, curves }`, each curve `[c1x, c1y, c2x, c2y, x, y]`.
+   * Parse the absolute M/C/L/Z that Figma emits for a closed vector into subpaths
+   * of `{ start, curves }`, each curve `[c1x, c1y, c2x, c2y, x, y]`. A line is
+   * kept as the cubic that draws it, so a warp bends it like the rest.
    *
    * The number pattern has to accept exponents -- Figma writes coordinates like
    * `3.05176e-05` for values that ought to be zero, and a naive `[-\d.]+` silently
    * truncates one into `3.05176` and throws that point across the glyph.
    */
   function parsePath(d) {
-    const tokens = d.match(/[MCZmcz]|-?\d*\.?\d+(?:[eE][-+]?\d+)?/g) || [];
+    const tokens = d.match(/[A-Za-z]|-?\d*\.?\d+(?:[eE][-+]?\d+)?/g) || [];
     const subpaths = [];
     let current = null;
+    /** Where the last command ended, which is where a line starts. */
+    let pen = null;
     let i = 0;
     while (i < tokens.length) {
       const op = tokens[i++];
@@ -81,9 +84,21 @@
       if (op === 'M' || op === 'm') {
         current = { start: [num(), num()], curves: [] };
         subpaths.push(current);
+        pen = current.start;
       } else if (op === 'C' || op === 'c') {
         if (!current) throw new Error('path: C before M');
-        current.curves.push([num(), num(), num(), num(), num(), num()]);
+        const curve = [num(), num(), num(), num(), num(), num()];
+        current.curves.push(curve);
+        pen = [curve[4], curve[5]];
+      } else if (op === 'L') {
+        if (!current) throw new Error('path: L before M');
+        const [x0, y0] = pen;
+        const x = num();
+        const y = num();
+        const thirdX = (x - x0) / 3;
+        const thirdY = (y - y0) / 3;
+        current.curves.push([x0 + thirdX, y0 + thirdY, x - thirdX, y - thirdY, x, y]);
+        pen = [x, y];
       } else if (op === 'Z' || op === 'z') {
         current = null;
       } else {
