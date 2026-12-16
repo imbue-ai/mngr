@@ -4,6 +4,14 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-15
+
+xAI's Grok models are priced: `xai/grok-4.7` and `xai/grok-4.6` at $2 input, $6 output and $0.50 cache read per million tokens, and `xai/grok-4.5` at $2/$6 with $0.30 cache reads; xAI bills no cache write. These are the rates xAI publishes, and litellm's map states the same. Before, a usage source reporting tokens on one of these models recorded the session as unpriced.
+
+xAI bills a request whose prompt reaches 200k tokens at twice these rates for every token, which the flat table cannot express, so such a request is priced at the lower rate.
+
+Destroying an agent on an online host first runs, once with `--single-pass`, each script a plugin names through the new `usage_final_pass_scripts` hook, then preserves its usage events. A stopped or idle agent's final usage reading is now kept. An agent destroyed mid-turn can still miss what it spends while being destroyed; whole-host and offline destroys are unchanged.
+
 ## 2026-11-13
 
 Claude Fable 5.2 (`anthropic/claude-fable-5-2`) is priced: $8 input, $40 output, $10 cache write and $0.20 cache read per million tokens, and it can be billed in fast mode at twice those rates. Before, a usage source reporting Fable 5.2 tokens recorded the session as unpriced.

@@ -6,6 +6,10 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+### Added
+
+- Added: `mngr upgrade` updates the usage writer plugin (`mngr_opencode_usage_plugin.ts`) of an opencode agent that has it.
+
 ## [v0.3.0] - 2026-12-14
 
 ## [v0.2.1] - 2026-10-28

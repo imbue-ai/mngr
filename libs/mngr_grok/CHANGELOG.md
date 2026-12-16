@@ -6,6 +6,14 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+### Added
+
+- Added: The launch script records grok's credential (`login` or `api_key`) in `plugin/grok/credential`, for usage pricing.
+
+### Changed
+
+- Changed: The grok release-test profile and stub-model fixtures (`GrokReleaseProfile`, `running_grok_profile`, `register_grok_agent_environment_fixtures`) moved into `imbue.mngr_grok.testing` for other packages' release tests.
+
 ## [v0.1.0] - 2026-12-14
 
 ### Added

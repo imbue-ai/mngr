@@ -6,6 +6,31 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+### Added
+
+- Added: "Report a bug" in the web client, sent by the page straight to the tier's Sentry project with the account's email, workspace, deploy and browser (no agent help, logs or chats); the recovery card's "Report a problem" opens it instead of "Page not found".
+- Added: The web client reports unhandled errors to Sentry once the account opts in (Settings > Account > Error reporting), without account id, email, page address or IP. The desktop page uses the same bundled code instead of a backend-injected SDK and checks `GET /ui/api/error-reporting` before each report; both builds emit source maps.
+- Added: In a browser, every workspace is framed without the microphone until allowed through Studio's prompt (embed contract v24, `minds:request-microphone`); answers are kept in the account for every browser and editable in Permissions > Client permissions or a shared workspace's About page. Workspaces on templates older than v24 get no microphone in a browser.
+- Added: Phone layout for Studio in a browser: a compact titlebar with a More menu, one row per workspace on home, and Settings, Notifications and Report a bug as centered cards; a workspace can ask to hide the titlebar while an app or chat fills the screen (embed contract v25, `minds:titlebar-wanted`).
+- Added: A workspace recolors immediately in every window when its color changes (embed contract v23, `minds:workspace-color`), instead of on its next restart.
+- Added: The Sharing page shows a workspace's last confirmed link and QR code immediately, then refreshes it; saved per workspace in `saved_share_links.json` (new `GET`/`PUT /api/v1/workspace-sharing/<workspace>/saved-link`) or the browser's `localStorage`.
+- Added: `/web?arrive=create` starts the first workspace of an account with none and opens its creation page; an account with workspaces lands on home.
+
+### Changed
+
+- Changed: Studio is set in Imbue's brand fonts (ABC Diatype, Diatype Mono and Semi-Mono, Caslon Ionic) instead of system fonts and Besley (`@fontsource/besley` removed). The front-end build fetches the licensed files from imbue.com against pinned sha256s and fails without them unless `STUDIO_FONTS_OPTIONAL=1` (set by `pnpm start`).
+- Changed: The first run's screens after sign-in follow the workspace template's first-run layout, with Caslon Ionic 28px titles; the master password question is its own step, and its button reads "Set master password" everywhere.
+- Changed: New Studio branding: a redrawn joined-letter wordmark and launch intro, a new app, Dock, taskbar and menu bar icon, a warm off-white (`#FAF8F2`) light ground, and loading, quitting and error screens in pale green-cream on brown.
+- Changed: The top bar's back arrow and wordmark form one Home button outside the home page, with slashes separating wordmark, account and workspace.
+- Changed: Settings shows the plans `explorer` and `free` as Pioneer and Basic (were Contributor and Explorer).
+
+### Fixed
+
+- Fixed: Dictation in a desktop workspace shared with you no longer fails outright: the prompt names the workspace and who shared it, offers Allow for this session or Don't allow this time, and stores nothing.
+- Fixed: A `mngr` call made after shutdown teardown returns a failed result instead of raising `MngrCallerNotInitializedError`, so requests in flight at quit no longer 500 and report a false startup-order error to Sentry.
+- Fixed: The create form's "our Discord" link uses the community's working invite; the old one had expired.
+- Fixed: A workspace card's "..." menu no longer runs off the right edge of a narrow window.
+
 ## [minds-v0.11.8] - 2026-12-15
 
 Imbue Studio 0.11.8 is a patch release over 0.11.7. A workspace created without a name is named for its account's owner, such as "Gleb's Workspace". When a workspace cannot be reached because this device does not trust its machine's key, the app says so and offers Report a bug in place of a restart that cannot help, and Report a bug pressed on a failure attaches that failure to the report. Get help opened from a workspace offers an agent's help while the workspace is responding. Settings shows plans under the names the sign-up pages use. Picking a dropdown suggestion or an autofill entry no longer raises an error in the app window.

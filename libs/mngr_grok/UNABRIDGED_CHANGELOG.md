@@ -4,6 +4,16 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-15
+
+The grok binary contract test of a `!` shell command's run marker is marked flaky: on 2026-12-15 the message sent after the shell commands reached the transcript after the test read it, and the test passed on a re-run of the same commit.
+
+`test_grok_agent_confirms_a_message_and_reports_its_turn` waits for the hook log line it checks rather than for the active marker to go. The hook handler removes the marker before it appends its log line, so the test could read the log in between and fail.
+
+Each time it starts grok, the launch script records the credential grok runs on in `plugin/grok/credential`: `login` when grok's credential file holds a sign-in, which grok uses over `XAI_API_KEY`, else `api_key`. `imbue-mngr-grok-usage` reads it to tell subscription cost from API cost.
+
+The grok release-test profile (`GrokReleaseProfile`, `running_grok_profile`) and the fixtures that keep a test's grok agents on the stub model (`register_grok_agent_environment_fixtures`) moved into `imbue.mngr_grok.testing`, so other packages' release tests can drive grok agents. The stub model can report three quarters of each prompt's tokens as cached (`GrokStubScenario.is_prompt_mostly_cached`).
+
 ## 2026-12-09
 
 `mngr create` fails before it sets anything up, naming the key, the value mngr requires and the fix, when a grok agent's `settings_overrides` changes or drops `[ui] multiline_default`, `compact_mode`, `screen_mode` or `follow_up_behavior`, `[keys] vim`, `[hints] new_session_worktree_mode` or `[sandbox] profile`, or its `cli_args` or arguments after `--` pass `--minimal` or a `--sandbox` other than `off`.

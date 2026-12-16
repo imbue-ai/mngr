@@ -6,6 +6,11 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+### Added
+
+- Added: Pricing for `xai/grok-4.7` and `xai/grok-4.6` ($2 input, $6 output, $0.50 cache read per million tokens) and `xai/grok-4.5` ($0.30 cache read); prompts over 200k tokens are priced at the base rate.
+- Added: `usage_final_pass_scripts` hook: destroying an agent on an online host runs each named script once with `--single-pass` before preserving its usage, so a stopped or idle agent's final reading is kept.
+
 ## [v0.3.0] - 2026-12-14
 
 ### Added

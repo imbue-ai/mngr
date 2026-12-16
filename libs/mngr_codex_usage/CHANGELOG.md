@@ -6,6 +6,14 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+### Added
+
+- Added: `mngr upgrade` updates the usage writer (`codex_usage.sh`, `codex_usage_emit.py`) of a codex agent that has it.
+
+### Fixed
+
+- Fixed: Destroying a codex agent on an online host runs the rollout streamer and usage writer once before preserving usage, so the last unpolled reading is kept.
+
 ## [v0.3.0] - 2026-12-14
 
 ## [v0.2.1] - 2026-10-28

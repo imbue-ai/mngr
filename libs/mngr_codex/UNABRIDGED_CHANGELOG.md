@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-15
+
+Test-only: the codex upgrade test's example of a file `mngr upgrade` keeps is no longer `commands/codex_usage.sh`, which `mngr upgrade` now rewrites when imbue-mngr-codex-usage is installed. A new codex upgrade test checks that rewrite.
+
 ## 2026-12-08
 
 A codex agent's background supervisor now refreshes `activity/agent` while a turn is open or a background task is recorded, as claude and grok agents already do. `mngr list` now reports a codex agent's `agent_activity_time`, and a docker, lima, vps or modal host with idle detection on no longer stops while a codex agent is mid-turn or has work left running.

@@ -1,1 +1,0 @@
-The grok binary contract test of a `!` shell command's run marker is marked flaky: on 2026-12-15 the message sent after the shell commands reached the transcript after the test read it, and the test passed on a re-run of the same commit.

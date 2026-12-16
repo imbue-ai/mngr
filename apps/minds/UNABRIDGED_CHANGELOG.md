@@ -6,6 +6,98 @@ For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
 ## 2026-12-15
 
+On the web, the microphone prompt says of a remembered answer: "We'll remember your answer for every browser."
+
+- In the desktop app, dictation in a workspace someone else shared with you ("Shared with me") no longer fails outright: Studio's prompt names the workspace and who shared it, and offers only **Allow for this session** (good until the app quits) and **Don't allow this time**, and nothing is stored, since the desktop gives a visitor nowhere to see or undo an answer. A page of any other share, a popup window and the chrome's own page are still refused.
+
+- Imbue Studio in a browser now asks before any workspace, your own or a shared one, may use your microphone: each is framed without it until you allow it for that workspace, so the browser's one grant to Studio's page no longer reaches every workspace. A page that asks (embed contract version 24: `minds:request-microphone`, and the `grantsMicrophoneOnRequest` capability) gets Studio's prompt, which for a shared workspace says who shared it; on the web its **Remember for this workspace** starts checked and keeps the answer in your account, so it holds in every browser, and a remembered Don't allow turns later requests down with a toast saying where to change it. The web shows the Permissions tab's **Client permissions** section, and a shared workspace's About page, to change those answers. Studio's own app opened in a browser remembers nothing. A workspace on a template older than contract version 24 cannot ask, and Studio does not fall back to giving it the microphone, so in a browser it gets none until it updates.
+
+- The web client has the desktop's "Report a bug": the bug button in the titlebar, the form it opens, and "Report a bug" on an error, on a create that failed, and on a workspace's own pages. The page sends the report itself, straight to the Sentry project of its tier, whatever the account answered about automatic error reports, and shows the report's id. A report names the signed-in account's email address, the workspace it is about, the deploy and the browser. What was written and what an error attached also travel as two files attached to the event, since Sentry blanks a whole text that holds a word such as "auth" or "token".
+
+- The web's form is the report alone. It offers no help from an agent and no workspace logs or recent chats, which the desktop's computer starts and collects. A web build made outside a deploy names nowhere to report to, and offers no bug report.
+
+- The recovery card's "Report a problem" opens the form on the web, where it led to "Page not found".
+
+- Filing a bug report is a group of the front end's platform adapter (`bugReports`) with a capability of its own (`hasBugReports`). The desktop files one through its backend as before.
+
+- A crispy-comments pass over the front-end code of the web's bug report (PR #4157): the comments that restated a name or a signature are gone, and a reason two files gave is kept in one. No behaviour changes.
+
+- The web client reports the errors its own code does not handle to Sentry, and only once the signed-in account has said yes. Each account is asked once, the first time a page of its has such an error, with neither answer chosen in advance; that error and the few raised while the question is open are sent on a yes. Settings → Account gains an "Error reporting" section that shows the answer and changes it. A report holds the error's type, text and stack, the deploy, the tier, the browser's user agent and a random id the browser keeps. It holds no account id, email address, page address, IP address or location, and no record of clicks, requests or navigation.
+
+- The desktop app's page reports through the same code, which is part of its own script: the backend no longer puts a vendored Sentry SDK into the page. The page asks the backend before each report (`GET /ui/api/error-reporting`), so turning "Report unexpected errors" off holds in every open window without a reload, and the page no longer sends Sentry a session each time it loads.
+
+- Both builds of the front end emit source maps, so a report's stack frames name the TypeScript source. The front end gains `@sentry/browser` and `@jridgewell/trace-mapping`.
+
+The titles of the first run's screens after sign-in (the welcome, the master password question's page, "Setting up <workspace>" and its ready line) are set in Caslon Ionic Regular at 28px on a 34px line, the brand's display face the sign-in screen's headline is already in. They were Diatype Bold at 24px on a 29px line. The workspace's own first-run page takes the same title type in the next template release.
+
+Imbue Studio is set in Imbue's brand fonts: ABC Diatype for everything read, ABC Diatype Mono for literal text, ABC Diatype Semi-Mono for the master password question's buttons, and Caslon Ionic for the sign-in screen's headline, in place of the system's fonts and Besley. The desktop app carries the files, so they draw from the first screen and offline; the web build at `/web` serves them from its own origin.
+
+The fonts are licensed, so none is checked in. The front end's build (`pnpm run build`, `build:web`, `dev`) runs `scripts/fetch-fonts.mjs` first, which downloads the files it lacks from `https://imbue.com/fonts/`, checks each against a pinned sha256 and writes their `@font-face` rules; a file already fetched is not fetched again. A build fails when a font cannot be fetched, so a packaged app and a deploy never ship in the wrong type. With `STUDIO_FONTS_OPTIONAL=1` it warns and the pages fall back to the system's fonts, which a launch from source (`pnpm start`) sets.
+
+Besley and its `@fontsource/besley` package are removed.
+
+The first run's screens after sign-in (the welcome, the backups question, "Setting up <workspace>" and its ready line) follow the workspace template's first-run type: a title in Diatype Bold at 24px on a 29px line, balanced across its lines, and the line under it at 17px on a 24px line in regular weight. The line stands 8px under the title, and what follows (the progress bar, Continue, Try again) 48px under that, the space the workspace's provider page keeps over its tiles; a title with no line under it has the bar 48px below. They were Caslon Ionic at 40px over lines of several sizes, 24px to 56px apart. The master password question's two buttons are drawn as the workspace's provider page draws its buttons: 36px boxes with 12px corners in Diatype Semi-Mono Medium, Set a master password filled and Not now outlined. They were pills in body type. The question is a step of its own under the welcome: its heading, "Set a master password?", is bold and stands 24px under the title with one line 8px under it ("It lets you restore this workspace's backups from any computer."), the rest of the explanation showing over a "Learn more" link on hover or focus, and the two buttons sit at the left and right edges of the form, as Skip and Next do on the workspace's provider page. The sign-in screen's "Reimagine your personal computer" keeps Caslon Ionic.
+
+The ring a workspace's tour asks for around a title-bar control fades in instead of appearing at once, as the tour's own rings inside the workspace do. A workspace on the next template release names the control once its tour card has arrived under it, so the ring comes in with the card's words. Nothing fades for someone who asks for reduced motion.
+
+The button that sets a master password reads "Set master password", as the account's card already says it, in the first run's question, the create form's dialog and the dialog that adds a connection; it read "Set a master password". The first run's white tips (the one over "Learn more", and the sign-in page's over "Help improve Studio" and "Use without an account") rise a few pixels into place as they fade in.
+
+The "our Discord" link in the create form's alpha-feature notice goes to the community's working invite; the one it carried had expired.
+
+A workspace now recolors the moment its color is changed in Imbue Studio, in every window showing it, instead of on its next restart. The chrome sends the workspace a new embed contract message, `minds:workspace-color` (contract v23, `apps/minds/docs/embed-contract.md`): the workspace wears the color at once and then confirms it against its own `color` label, which has the last word.
+
+- The chrome sends `{ hex }` (a `#rrggbb` color) whenever the workspace list it holds shows a new color for the mounted workspace, and once more right after the page announces `minds:workspace-ready`, so a page that loaded mid-change catches up.
+
+- An older workspace ignores the message; a workspace facing an older chrome never hears it and picks the color up on its next restart.
+
+The next deployment's checklist no longer asks for the analytics reader grants, which are applied on staging and production.
+
+The next deployment's checklist no longer asks to restore the privacy page's "Reject all" clause, which this change restores, and notes that imbue.com's attribution change is live.
+
+- Imbue Studio in a phone's browser has a layout of its own. The titlebar holds the wordmark (in a workspace, a back arrow to Studio's home and the workspace's name) and a More button, whose menu lists Notifications, Report a bug, Settings, Share and the way to another account.
+
+- On a phone, the home page gives each workspace a row of its own, so its name is no longer cut short, and the workspace menu starts with a "Studio home" row.
+
+- A workspace card's "..." menu opens under its button where the window has no room beside it, so it no longer runs off the right edge of a narrow window.
+
+- On a phone, Settings, Notifications and Report a bug open as centered cards with a close button, and Settings folds its list of sections into one line that opens the list in place. The Account tab stacks the picture, the name and Log out instead of squeezing them into one row.
+
+- In the browser, where a bug report cannot be filed yet, Report a bug says where to write instead: the community Slack and support@imbue.com.
+
+- A workspace on a phone can ask Studio to put its titlebar away while an app or the chat fills the screen (embed contract v25, `minds:titlebar-wanted`). The titlebar comes back on the workspace's home screen, and whenever the workspace stops running.
+
+Settings shows the stored plans `explorer` and `free` as Pioneer and Basic, the sign-up journey's final names (until now Contributor and Explorer), and the agreement to switch to `explorer` names the Pioneer edition.
+
+The first-workspace user story (`docs/user_story.md`) says what a new workspace brings up after its first conversation: the onboarding checklist, once the agent has worked for 15 seconds, with the tour run from the checklist or the launcher's "Show me around" rather than starting by itself.
+
+Promoted minds 0.11.8 on production: the alpha desktop channel serves build `261215x8q0z1kr5`, web creates on every channel start at `minds-v0.11.8`, and alpha workspaces update to `minds-v0.11.8`. Beta and stable desktops, and their workspaces' update pins, are unchanged.
+
+Recorded the minds 0.11.8 release in `docs/deploy/history/minds-v0.11.8.md` (the cut, the staging rehearsal, the production deploys, bakes and smoke runs, and the promotion) and reset `docs/deploy/next_deploy.md` after its production rollout: the state lines name 0.11.8, and the items the release discharged, the checks the deploying user took over and the work that moved to issues (#4119 for the share relays' rollout debt) are gone. The history entry also records what followed the promotion: the reader grants applied on both tiers, four dead shares retired, box `b0ddee04` going into service, and 100 never-leased pool rows at older tags destroyed. The checklist gains the cordoned box `82dd5c18`, whose 12 leased workspaces need moving.
+
+A `mngr` call made after the backend's shutdown teardown has stopped the shared mngr caller now returns a failed result ("mngr caller stopped: the backend is shutting down") that the caller's existing error handling covers, instead of raising `MngrCallerNotInitializedError`. A request still in flight when Imbue Studio quits (such as the workspace sharing GET) no longer fails with an unhandled 500 that reported a false startup-order error to Sentry. A call on a caller that was never initialized still raises.
+
+The Sharing page now shows a workspace's link and its QR code as soon as it opens, including the first open after Imbue Studio restarts, whenever Imbue Cloud has confirmed that link on this computer before. A small spinner beside the link shows while the fresh read runs. The read's answer then replaces the link, or removes it if sharing is off. Everything else on the page waits for its reads as before.
+
+- The link is kept per workspace: on the desktop in `saved_share_links.json` in the data directory, served by the new `GET` and `PUT /api/v1/workspace-sharing/<workspace>/saved-link` routes and dropped when the workspace is destroyed; on the web in the browser's `localStorage`. It holds the share's address and each app's link label, and nothing about who is granted access.
+
+The hosted sign-up deployment test (`test_hosted_pages_signup_via_playwright`) expects a password sign-up to stop at `/check-inbox`, showing the new address and leading back to the download page, since the download page now asks an unverified account to verify its email first.
+
+Imbue Studio in a browser opened at `/web?arrive=create` (the download page's "Use Studio in your browser") waits until it has read the account's workspaces. An account with no workspace of its own then gets its first workspace started at once, as in the desktop app's first run, and lands on its creation page; an account with any stays on the home page. `arrive` leaves the address before anything is sent, and each answer takes the arriving address's place in the tab's history, so a reload or Back never starts a second workspace. A first workspace that cannot be started (refused, unreadable defaults, or a master password question to answer) opens the "Create a workspace" form instead, and a create that gets no answer leaves the person on the home page. While the list cannot be read, the page stays home and keeps `arrive`.
+
+- The Studio wordmark is redrawn: the six letters now run together as one outline. The titlebar, the start flow's titlebar, and the loading, quitting and error screens all show it.
+
+- The launch intro still pops the letters in one after the next, from the new lettering. As each pair of neighbours lands, the crease between them closes into the outline's smooth join, so the letters finish as the one outline.
+
+- The app icon is the new Studio mark: a blob with a ball beside it, in pale green-cream (`#E9ECD9`) on the brand brown. The Dock and taskbar icons, the menu bar icon, and the dotted icons a development build shows are all redrawn from it.
+
+- The loading, quitting and error screens draw the wordmark and their text in the icon's pale green-cream (`#E9ECD9`) on the brown.
+
+- The app's light ground is a warm off-white (`#FAF8F2`) in place of the cream: the first run's pages, the workspaces list and the other pages outside a workspace, and the titlebar over them.
+
+The top bar's trail is respaced, with a back arrow before the Studio wordmark everywhere but the home page: the arrow and the wordmark are one Home button, which goes to the account's home page as the wordmark did. A slash now separates the wordmark from the account, as one already separated the account from the workspace, and the places of the trail sit 12px apart. The wordmark is slightly smaller (56 by 16).
+
+## 2026-12-15
+
 The next deployment's checklist lists the onboarding statistics' deploy steps: the analytics reader grants, merging the template's onboarding events first, draining a lake's log-ingest backlog by hand after an analytics deploy, and filling in the new signals' data-start dates.
 
 The next deployment's checklist asks for `VISITOR_KEY_SECRET` in each tier's `sharing` Vault entry before the services deploy that carries the web journey analytics, and for a check that a referral link sets the attribution cookie; and for `SITE_EVENTS_SECRET` in the same entry and the marketing site's Netlify environment before the site reports page views and waitlist signups.

@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-15
+
+`mngr upgrade` updates the usage writer plugin (`mngr_opencode_usage_plugin.ts`) of an opencode agent that has it, so an agent picks up a newer writer without being recreated. An agent without the writer still gets it only from `mngr create --reuse --update`.
+
 ## 2026-11-20
 
 The async/await ratchet now reads the Python syntax tree instead of matching the keyword with a regex, so JavaScript held in this project's test strings no longer counts as async code. The recorded count drops to 0.

@@ -6,6 +6,18 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+### Added
+
+- Added: `--format jsonl` emits `pair_clearing_stale_locks` and `pair_waiting_for_lock` events naming the unison lock files involved.
+
+### Changed
+
+- Changed: `pair_syncing` is emitted once unison has reached both replicas, not when it spawns; `UnisonSyncer.start`, `supervise_sync` and `describe_unison_exit` take new lock-handling parameters.
+
+### Fixed
+
+- Fixed: `mngr pair` no longer fails with `Unison exited with code 3` on a lock file left by a killed unison: a lock older than 30 seconds is cleared by restarting unison past it and a younger one is waited out. Before, every later pairing failed until the file was deleted by hand.
+
 ## [v0.4.0] - 2026-12-14
 
 ### Added

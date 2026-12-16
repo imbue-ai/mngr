@@ -4,6 +4,12 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-15
+
+- The page the browser shows after an app-driven sign-in carries the redrawn Studio wordmark, whose six letters now run together as one outline.
+
+- The sign-in result page draws its text and wordmark in the brand's brown on its off-white (`#FAF8F2`), and in dark mode in the pale green-cream (`#E9ECD9`) on the brown, as the accounts pages do.
+
 ## 2026-12-14
 
 Nothing changes for users: the README and the `invite_url` field's description call the `/invite/<code>` link a signup code's link, the name the connector's specs use.

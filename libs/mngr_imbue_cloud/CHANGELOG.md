@@ -6,6 +6,10 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+### Changed
+
+- Changed: The app sign-in result page shows the redrawn Studio wordmark in the brand colours (brown on `#FAF8F2`; `#E9ECD9` on brown in dark mode).
+
 ## [v0.4.0] - 2026-12-14
 
 ### Added

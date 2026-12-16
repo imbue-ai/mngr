@@ -4,6 +4,20 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-15
+
+Two Modal tutorial release tests are marked flaky (`test_create_modal_upload_and_extra_provision_command`, `test_snapshot_create_named`): each failed once on 2026-12-15 when Modal reported a successful deploy of the snapshot function that `mngr create` then could not look up, and passed on a re-run of the same commit.
+
+`mngr plugin install-wizard` offers `imbue-mngr-grok-usage` (`mngr usage` for grok agents) once `imbue-mngr-grok` and `imbue-mngr-usage` are installed or selected, unchecked by default like `imbue-mngr-grok` itself. The agent capability matrix marks grok's usage tracking as supported.
+
+### Changed
+
+- Changed: The generated `mngr pair` reference (`docs/commands/primary/pair.md`) now says that a lock file left by a unison killed while saving its archive is cleared by starting unison again past it.
+
+`mngr upgrade` also rewrites the files a plugin wrote into an agent when the plugin implements the new `get_files_for_upgrade` hook [experimental], as the codex, opencode and grok usage plugins now do. A plugin's files are never added to an agent that has none of them. A path that the harness and a plugin, or two plugins, both write fails that agent's upgrade, and the error names them.
+
+`imbue.mngr.api.preservation.run_final_producer_pass(agent, host, script_name)` is public: it runs one script from the agent's `commands/` dir once with a bounded `--single-pass`, reporting a failure rather than raising. A failed final pass, including a transcript one, now logs `Final producer pass failed` (was `Final transcript flush failed`).
+
 ## 2026-12-14
 
 `AgentObserver._discovery_stream_process` no longer defaults to an empty dict, which ty 1.0 reports against its `RunningProcess` annotation. It is assigned when the discovery stream starts, before anything reads it, so observing is unchanged; a read before that point now raises `AttributeError`.

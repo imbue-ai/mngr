@@ -4,6 +4,10 @@ Full, unedited changelog entries for the `mngr_opencode` project, consolidated n
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-15
+
+Docs: the README's Upgrade section says that `mngr upgrade` also rewrites the file an installed mngr plugin that supports upgrade, such as the opencode usage writer, keeps in the config dir's `plugin/`.
+
 ## 2026-11-24
 
 An opencode agent stopped or crashed mid-turn reads WAITING, not RUNNING, after its next start: the launch script clears a stale `active` turn marker before opencode starts. An agent already stuck on RUNNING clears once it is restarted on the new launch script, for example with `mngr upgrade --force NAME`.

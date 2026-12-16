@@ -4,6 +4,12 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-15
+
+`mngr upgrade` updates the usage writer (`codex_usage.sh` and `codex_usage_emit.py`) of a codex agent that has it, so an agent picks up a newer writer without being recreated. An agent without the writer still gets it only from `mngr create --reuse --update`.
+
+Destroying a codex agent on an online host runs the raw rollout streamer and then the usage writer once before its usage is preserved, so the reading the writer's poll had not yet picked up is kept.
+
 ## 2026-11-09
 
 Test-only (MIND-182): `test_ratchets.py` declares `pytest.mark.ratchet_scan(_DIR)` in place of the unused `xdist_group` marker, so this project's ratchet tests load their file scan during pytest setup instead of inside the first ratchet test's 10s timeout.
