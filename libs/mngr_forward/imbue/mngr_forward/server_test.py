@@ -199,7 +199,6 @@ def _make_forward_app(
     use_http2: bool = False,
     browser_bridge_token: str | None = None,
     embedder_origins: tuple[EmbedderOrigin, ...] = (),
-    is_default_service_origin_isolated: bool = False,
     stall_notice_seconds: float = _STALL_NOTICE_SECONDS,
     request_headers_reader: RequestHeadersFileReader | None = None,
     is_stream_manager_attached: bool = False,
@@ -230,7 +229,6 @@ def _make_forward_app(
         use_http2=use_http2,
         browser_bridge_token=browser_bridge_token,
         embedder_origins=embedder_origins,
-        is_default_service_origin_isolated=is_default_service_origin_isolated,
         stall_notice_seconds=stall_notice_seconds,
         request_headers_reader=request_headers_reader,
         stream_manager=stream_manager,
@@ -4878,122 +4876,6 @@ def test_workspace_responses_carry_the_frame_ancestors_policy(
         f"frame-ancestors 'self' https://{_TEST_AGENT_ID}.localhost:18421 "
         f"https://*.{_TEST_AGENT_ID}.localhost:18421{expected_extra_sources}"
     )
-
-
-_SHELL_LABEL: Final[str] = "system_interface-shell111"
-_EDITOR_LABEL: Final[str] = "editor-edit1111"
-
-
-def _get_from_shell_and_editor_origins(
-    tmp_path: Path,
-    backend: Callable[[httpx2.Request], httpx2.Response],
-    is_default_service_origin_isolated: bool,
-) -> tuple[httpx2.Response, httpx2.Response]:
-    """One HTML navigation to the default service's label origin and one to another service's, of one agent."""
-    preauth = "preauth-origin-isolation"
-    app, _auth_store, resolver = _make_forward_app(
-        tmp_path,
-        preauth_cookie_value=preauth,
-        is_default_service_origin_isolated=is_default_service_origin_isolated,
-    )
-    instance_key = _make_test_instance_key()
-    resolver.add_known_agent(instance_key)
-    resolver.update_services(
-        instance_key,
-        {"system_interface": "http://stub-shell", "editor": "http://stub-editor"},
-        {_SHELL_LABEL: "system_interface", _EDITOR_LABEL: "editor"},
-    )
-    mock_client = httpx2.AsyncClient(transport=_UnreadBodyMockTransport(backend), follow_redirects=False)
-    headers = {"accept": "text/html", "cookie": f"{MNGR_FORWARD_SESSION_COOKIE_NAME}={preauth}"}
-    with TestClient(app, base_url=_agent_origin(_SHELL_LABEL), follow_redirects=False) as client:
-        app.state.http_client = mock_client
-        shell_response = client.get("/", headers=headers)
-        editor_response = client.get(f"{_agent_origin(_EDITOR_LABEL)}/", headers=headers)
-    return shell_response, editor_response
-
-
-@pytest.mark.witnesses("forwarding.default-service-origin-isolated")
-def test_only_the_default_service_origin_asks_for_its_own_agent_cluster(tmp_path: Path) -> None:
-    def _answer(request: httpx2.Request) -> httpx2.Response:
-        return httpx2.Response(200, text=f"page of {request.url.host}")
-
-    shell_response, editor_response = _get_from_shell_and_editor_origins(
-        tmp_path, _answer, is_default_service_origin_isolated=True
-    )
-
-    assert shell_response.text == "page of stub-shell"
-    assert shell_response.headers.get_list("origin-agent-cluster") == ["?1"]
-    assert editor_response.text == "page of stub-editor"
-    assert "origin-agent-cluster" not in editor_response.headers
-
-
-def test_no_origin_asks_for_its_own_agent_cluster_unless_the_proxy_was_asked_to(tmp_path: Path) -> None:
-    def _answer(request: httpx2.Request) -> httpx2.Response:
-        del request
-        return httpx2.Response(200, text="ok")
-
-    shell_response, _editor_response = _get_from_shell_and_editor_origins(
-        tmp_path, _answer, is_default_service_origin_isolated=False
-    )
-
-    assert shell_response.status_code == 200
-    assert "origin-agent-cluster" not in shell_response.headers
-
-
-@pytest.mark.witnesses(
-    "forwarding.default-service-origin-isolated",
-    partial="covers only that a backend's own Origin-Agent-Cluster value is kept",
-)
-def test_a_backend_that_sets_origin_agent_cluster_keeps_its_own_value(tmp_path: Path) -> None:
-    def _answer(request: httpx2.Request) -> httpx2.Response:
-        del request
-        return httpx2.Response(200, headers=[("origin-agent-cluster", "?0")], text="ok")
-
-    shell_response, _editor_response = _get_from_shell_and_editor_origins(
-        tmp_path, _answer, is_default_service_origin_isolated=True
-    )
-
-    assert shell_response.headers.get_list("origin-agent-cluster") == ["?0"]
-
-
-@pytest.mark.witnesses("forwarding.proxy-page-origin-isolated")
-def test_the_proxys_own_page_on_the_default_service_origin_asks_for_its_own_agent_cluster(tmp_path: Path) -> None:
-    def _refuse(request: httpx2.Request) -> httpx2.Response:
-        del request
-        raise httpx2.ConnectError("backend still starting")
-
-    shell_response, editor_response = _get_from_shell_and_editor_origins(
-        tmp_path, _refuse, is_default_service_origin_isolated=True
-    )
-
-    assert shell_response.status_code == 503
-    assert _is_waiting_page(shell_response.text)
-    assert shell_response.headers.get_list("origin-agent-cluster") == ["?1"]
-    assert _is_waiting_page(editor_response.text)
-    assert "origin-agent-cluster" not in editor_response.headers
-
-
-@pytest.mark.witnesses(
-    "forwarding.proxy-page-origin-isolated",
-    partial="covers the page answered for an agent the proxy does not know yet, on the bare agent origin and on a label origin",
-)
-def test_an_unknown_agents_bare_origin_asks_for_its_own_agent_cluster_and_its_label_origins_do_not(
-    tmp_path: Path,
-) -> None:
-    preauth = "preauth-unknown-agent"
-    app, _auth_store, _resolver = _make_forward_app(
-        tmp_path, preauth_cookie_value=preauth, is_default_service_origin_isolated=True
-    )
-    headers = {"accept": "text/html", "cookie": f"{MNGR_FORWARD_SESSION_COOKIE_NAME}={preauth}"}
-    with TestClient(app, base_url=_agent_origin(), follow_redirects=False) as client:
-        bare_response = client.get("/", headers=headers)
-        label_response = client.get(f"{_agent_origin(_SHELL_LABEL)}/", headers=headers)
-
-    assert _is_waiting_page(bare_response.text)
-    assert bare_response.headers.get_list("origin-agent-cluster") == ["?1"]
-    # Nothing says yet that this label names the default service.
-    assert _is_waiting_page(label_response.text)
-    assert "origin-agent-cluster" not in label_response.headers
 
 
 def test_bare_origin_responses_carry_no_frame_ancestors(

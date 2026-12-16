@@ -63,17 +63,6 @@ Feature: HTTP byte-forwarding
     When the backend answers a forwarded request
     Then the client's response carries the backend's own headers plus the proxy's appended frame-ancestors policy
 
-  @default-service-origin-isolated
-  Scenario: A host application can have the default service's origins ask for a process of their own
-    A default service that frames the agent's other services shares a browser process with them unless its origin asks otherwise, and a browser decides that from the first document it loads on an origin.
-    Asked to, the proxy therefore adds "Origin-Agent-Cluster: ?1" to every response on an origin the default service is served on, and to no response on the agent's other service origins.
-    A backend that sets that header itself keeps its own value.
-
-    Given the proxy was started with default-service origin isolation
-    When the backend answers a forwarded request on the default service's origin
-    Then the client's response carries "Origin-Agent-Cluster: ?1"
-    And a response on another service's origin of the same agent does not carry that header
-
   @redirects-not-followed
   Scenario: Backend redirects go to the client, not the proxy
     When the backend answers with a redirect

@@ -6,27 +6,6 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
-## [minds-v0.12.0] - 2026-12-16
-
-Imbue Studio 0.12.0 is a minor release over 0.11.9. In a workspace's Permissions, "Everything (unrestricted)" now leads a connection's switches, and every other switch reads as on while it is. An app that uses more graphics memory than the browser allows no longer makes the rest of a workspace flicker or go blank in the desktop app. On a phone, the back arrow in a workspace's titlebar is easier to hit.
-Workspace changes in this release: https://github.com/imbue-ai/default-workspace-template/blob/minds-v0.12.0/CHANGELOG.md
-
-### Added
-
-- Added: `read_vault_kv_leaf` reads a single split-layout Vault secret leaf directly, without listing sibling keys or nested directories.
-
-### Changed
-
-- Changed: In a workspace's Permissions, "Everything (unrestricted)" is the first switch of a connection, under "Full access", instead of the last one under "Extras"; the dialog that answers an agent's request lists it the same way.
-- Changed: While "Everything (unrestricted)" is on, every other switch listed with it reads as on too (all of the service's, or all of one part's where a service is listed in several, as GitHub is). Turning one of them off turns "Everything (unrestricted)" off and keeps the others on; turning "Everything (unrestricted)" off brings back what was on before it. The request dialog's editor behaves the same way, where the other switches used to gray out.
-- Changed: On an account that is no longer connected, the other switches cannot be turned off while "Everything (unrestricted)" is on, since keeping only some of them is a new grant; "Everything (unrestricted)" itself can still be turned off.
-- Changed: Imbue Studio starts `mngr forward` with `--isolate-default-service-origin`, so a workspace's desktop (taskbar, window frames, avatar) is drawn in its own browser process with its own graphics memory budget, and each app's page gets a budget of its own.
-
-### Fixed
-
-- Fixed: An app that uses more graphics memory than the browser allows no longer makes the rest of a workspace flicker or go blank in the desktop app: the damage stays inside that app's own window. This applies to every workspace of your own opened in the desktop app, whatever version it runs; a workspace someone shared with you is covered once it runs a version that sends the same header.
-- Fixed: On a phone, the back arrow in a workspace's titlebar stands further from the left edge of the screen and from the workspace switcher, and its touch area takes that room, so a thumb aimed at it no longer misses it or opens the switcher instead.
-
 ## [minds-v0.11.9] - 2026-12-16
 
 Imbue Studio 0.11.9 is a patch release over 0.11.8. Studio is set in Imbue's brand fonts, with a redrawn wordmark, a new app icon, and a respaced top bar that has a back arrow to the account's home page. Imbue Studio in a browser gains a layout of its own for phones and Report a bug, reports its own unexpected errors once the account has agreed to it, and asks before each workspace may use the microphone. In the desktop app, dictation works in a workspace someone else shared with you, after a prompt whose answer holds until the app quits. A workspace recolors the moment its color is changed, and the Sharing page shows a workspace's link and QR code as soon as it opens. Opening Studio in a browser from the download page starts a new account's first workspace at once. Settings shows the plans as Pioneer and Basic.

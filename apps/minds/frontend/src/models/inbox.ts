@@ -60,7 +60,6 @@ import type {
   RequestedProxy,
   UnknownScopeDetail,
 } from "../machine/views";
-import { isCoveredByWildcard, permissionsLeftWithout } from "../machine/wildcardPermission";
 import {
   APPROVE_REQUEST,
   CANCEL_SIGN_IN,
@@ -321,11 +320,23 @@ export function isSharePathWithinRoots(
   });
 }
 
+/** While the wildcard permission is checked, the specific boxes are disabled.
+ * They keep their own state, so unticking the wildcard restores the earlier
+ * selection; `submittedPermissions` is what keeps that state off the wire. */
+export function isPermissionRowDisabled(
+  permission: string,
+  wildcardPermission: string,
+  checked: ReadonlySet<string>,
+): boolean {
+  return permission !== wildcardPermission && checked.has(wildcardPermission);
+}
+
 /** The permissions a predefined grant actually submits. The wildcard is
- * submitted alone: the specific ones keep their own state under it, so that
- * unticking it restores the earlier selection, and that state stays off the
- * wire. Enforced here, at the only place the set leaves the client, so no
- * click order (and no server-seeded set) can defeat it. */
+ * mutually exclusive with the specific ones, and disabling a row does
+ * not unset it: a permission ticked BEFORE the wildcard would otherwise ride
+ * along and grant more than the dialog shows. Enforced here, at the only
+ * place the set leaves the client, so no click order (and no server-seeded
+ * set) can defeat it. */
 export function submittedPermissions(
   checked: ReadonlySet<string>,
   wildcardPermission: string,
@@ -1087,29 +1098,6 @@ export class InboxModel {
   showPermissionEditor(): void {
     this.isPermissionEditorShown = true;
     this.redraw();
-  }
-
-  /** Turn one switch of the predefined dialog's editor. Turning off a
-   * permission the wildcard covers trades the wildcard for every other
-   * permission the dialog offers. */
-  flipPermission(permission: string, isOn: boolean): void {
-    const detail = this.detail;
-    if (
-      !isOn &&
-      detail !== null &&
-      detail.kind === "predefined" &&
-      isCoveredByWildcard(this.checkedPermissions, permission)
-    ) {
-      const offered = detail.permission_groups.flatMap((group) =>
-        group.rows.map((row) => row.permission),
-      );
-      this.checkedPermissions = new Set(
-        permissionsLeftWithout(offered, permission),
-      );
-      return;
-    }
-    if (isOn) this.checkedPermissions.add(permission);
-    else this.checkedPermissions.delete(permission);
   }
 
   /** Leave the editor for the summary, discarding the edits made in it: the

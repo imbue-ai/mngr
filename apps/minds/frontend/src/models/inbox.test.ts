@@ -41,6 +41,7 @@ import { slackConnection } from "./workspacePermissions.testing";
 import {
   InboxModel,
   expandSharePathHome,
+  isPermissionRowDisabled,
   isSharePathWithinRoots,
   submittedPermissions,
 } from "./inbox";
@@ -395,6 +396,21 @@ describe("share path helpers", () => {
 });
 
 describe("wildcard exclusivity", () => {
+  it("disables specific permissions while the wildcard is checked", () => {
+    const checked = new Set(["any"]);
+    expect(isPermissionRowDisabled("slack-read-all", "any", checked)).toBe(
+      true,
+    );
+    expect(isPermissionRowDisabled("any", "any", checked)).toBe(false);
+    expect(
+      isPermissionRowDisabled(
+        "slack-read-all",
+        "any",
+        new Set(["slack-read-all"]),
+      ),
+    ).toBe(false);
+  });
+
   it("drops the specific permissions from the submitted set whenever the wildcard is in it", () => {
     expect(
       submittedPermissions(new Set(["slack-read-all", "any"]), "any"),
@@ -791,11 +807,11 @@ describe("InboxModel", () => {
 
   it("grants only the wildcard when a specific permission was ticked before it", async () => {
     const { model, sent } = await openRequest(slackWorld());
-    // The dialog arrives with the specific permission already ticked, and it
-    // stays in the set under the wildcard.
+    // The dialog arrives with the specific permission already ticked, so
+    // ticking the wildcard second is the order the disabled checkboxes leave
+    // in the set.
     expect([...model.checkedPermissions]).toEqual(["slack-read-all"]);
-    model.flipPermission("any", true);
-    expect([...model.checkedPermissions]).toEqual(["slack-read-all", "any"]);
+    model.checkedPermissions.add("any");
 
     await model.approve();
 
@@ -806,35 +822,6 @@ describe("InboxModel", () => {
         grantedNotice("Your permission request for Slack was granted with the following permissions: any."),
       ),
     ]);
-  });
-
-  it("grants every other permission when one is turned off under the wildcard", async () => {
-    const { model, sent } = await openRequest(slackWorld());
-    model.flipPermission("any", true);
-
-    model.flipPermission("slack-read-all", false);
-    await model.approve();
-
-    expect(writesOf(sent)).toEqual([
-      operation("policy/grant", { scope: "slack-api", account: "", permissions: ["slack-chat-write"] }),
-      verdict(
-        "GRANTED",
-        grantedNotice("Your permission request for Slack was granted with the following permissions: slack-chat-write."),
-      ),
-    ]);
-  });
-
-  it("leaves nothing ticked once the only other permission is turned off under the wildcard", async () => {
-    const { model } = await openRequest(awsWorld());
-    expect(predefinedDetailOf(model).permission_groups.flatMap((group) => group.rows.map((row) => row.permission))).toEqual([
-      "any",
-      "aws-s3",
-    ]);
-    model.flipPermission("any", true);
-
-    model.flipPermission("aws-s3", false);
-
-    expect([...model.checkedPermissions]).toEqual([]);
   });
 
   it("grants what the user ticked, to the account they picked", async () => {

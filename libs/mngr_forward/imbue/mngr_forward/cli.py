@@ -105,7 +105,6 @@ class ForwardCliOptions(CommonCliOptions):
     use_http2: bool = False
     browser_bridge_token: str | None = None
     embedder_origin: tuple[str, ...] = ()
-    isolate_default_service_origin: bool = False
     trust_ca: bool = False
     request_headers_file: str | None = None
 
@@ -302,17 +301,6 @@ def _bind_listen_socket(host: str, requested_port: int | None) -> socket.socket:
     ),
 )
 @click.option(
-    "--isolate-default-service-origin",
-    is_flag=True,
-    default=False,
-    help=(
-        "Send 'Origin-Agent-Cluster: ?1' on every response from the origins the --service backend is "
-        "served on (the bare agent origin and the service's own label), the pages the proxy answers "
-        "itself included. A browser that honors it keeps that service's pages in a process of their "
-        "own, apart from the agent's other service origins they frame. Requires --service."
-    ),
-)
-@click.option(
     "--request-headers-file",
     default=None,
     help=(
@@ -464,7 +452,6 @@ def forward(ctx: click.Context, **kwargs: Any) -> None:
         use_http2=opts.use_http2,
         browser_bridge_token=opts.browser_bridge_token,
         embedder_origins=embedder_origins,
-        is_default_service_origin_isolated=opts.isolate_default_service_origin,
         request_headers_reader=(
             RequestHeadersFileReader(path=Path(opts.request_headers_file)) if opts.request_headers_file else None
         ),
@@ -839,8 +826,6 @@ def _validate_options(opts: ForwardCliOptions) -> None:
         raise click.UsageError(
             "--no-observe is only valid with --forward-port REMOTE_PORT (service URLs are not in `mngr list` output)."
         )
-    if opts.isolate_default_service_origin and opts.service is None:
-        raise click.UsageError("--isolate-default-service-origin requires --service NAME.")
     if opts.no_observe and opts.observe_via_file:
         raise click.UsageError(
             "--no-observe and --observe-via-file are mutually exclusive: one takes a single `mngr list` "

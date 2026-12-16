@@ -63,16 +63,6 @@ Feature: When the backend cannot answer
     Then the page notices on its own and loads the agent
     And the user never has to reload manually
 
-  @proxy-page-origin-isolated
-  Scenario: A page the proxy answers itself asks for the same process isolation as the default service
-    The proxy's own page can be the first document a browser loads on the default service's origin, which is the one that decides how the browser keeps that origin.
-
-    Given the proxy was started with default-service origin isolation
-    And a known agent whose backend cannot be reached
-    When a request accepting HTML arrives for the default service's origin
-    Then the response is the loading page
-    And it carries "Origin-Agent-Cluster: ?1"
-
   @mid-response-loss-502
   Scenario: A response lost after its headers, before the proxy began relaying it, yields 502
     Once the backend's response headers have arrived, a connection dropped partway through the body cannot fold back into a retry, so it resolves to a distinct lost-response status rather than the 503 loader.

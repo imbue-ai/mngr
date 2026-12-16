@@ -1421,12 +1421,6 @@ def _build_forward_command(
     # per-origin HTTP/1.1 connection limit. The Electron shell trusts the
     # proxy's CA-signed leaf for its loopback origins programmatically.
     command.append("--use-http2")
-    # The workspace's shell frames every app, and the apps' origins are the
-    # same site as the shell's, so by default a browser draws them all in one
-    # process with one graphics memory budget: an app that exhausts it leaves
-    # the shell's own taskbar and windows undrawn. With its own process the
-    # shell keeps a budget of its own.
-    command.append("--isolate-default-service-origin")
     for include in config.agent_include:
         command.extend(["--agent-include", include])
     for spec in config.reverse_specs:

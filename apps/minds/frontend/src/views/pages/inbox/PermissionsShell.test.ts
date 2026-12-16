@@ -36,10 +36,13 @@ const MANUAL_DETAIL: PredefinedPermissionDetail = {
   permission_groups: [
     {
       heading: "Full access",
-      rows: [
-        { permission: "any", label: "Everything (unrestricted)", description: "", is_wildcard: true },
-        { permission: "aws-read-all", label: "Read everything", description: "", is_wildcard: false },
-      ],
+      is_extras: false,
+      rows: [{ permission: "aws-read-all", label: "Read everything", description: "", is_wildcard: false }],
+    },
+    {
+      heading: "Extras",
+      is_extras: true,
+      rows: [{ permission: "any", label: "Everything (unrestricted)", description: "", is_wildcard: true }],
     },
   ],
   checked_permissions: ["aws-read-all"],

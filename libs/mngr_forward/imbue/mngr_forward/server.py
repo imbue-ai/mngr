@@ -76,14 +76,11 @@ from imbue.mngr_forward.cookie import classify_session_cookie
 from imbue.mngr_forward.cookie import create_session_cookie
 from imbue.mngr_forward.cookie import create_subdomain_auth_token
 from imbue.mngr_forward.cookie import verify_subdomain_auth_token
-from imbue.mngr_forward.data_types import ForwardServiceStrategy
 from imbue.mngr_forward.data_types import ProxyAnswerReason
 from imbue.mngr_forward.data_types import SystemInterfaceBackendAnsweredPayload
 from imbue.mngr_forward.data_types import SystemInterfaceBackendFailurePayload
 from imbue.mngr_forward.data_types import SystemInterfaceBackendFailureReason
 from imbue.mngr_forward.embedding import EmbedderOrigin
-from imbue.mngr_forward.embedding import ORIGIN_AGENT_CLUSTER_HEADER
-from imbue.mngr_forward.embedding import ORIGIN_KEYED_AGENT_CLUSTER
 from imbue.mngr_forward.embedding import build_frame_ancestors_policy
 from imbue.mngr_forward.envelope import EnvelopeWriter
 from imbue.mngr_forward.errors import MngrForwardError
@@ -2220,21 +2217,6 @@ async def _managed_lifespan(
         await inner_app.state.http_client.aclose()
 
 
-def _is_default_service_origin(resolver: ForwardResolver, host_info: ParsedForwardHost) -> bool:
-    """Whether an agent origin is one its agent's default service is served on.
-
-    The bare agent origin always is, known agent or not. A label origin is
-    when its label names the default service, which nothing says until the
-    agent is known and its labels are reported.
-    """
-    if host_info.service_name is None:
-        return isinstance(resolver.strategy, ForwardServiceStrategy)
-    instance_key = resolver.resolve_instance_for_coordinate(str(host_info.coordinate))
-    if instance_key is None:
-        return False
-    return resolver.is_shell_target(instance_key, host_info.service_name)
-
-
 def create_forward_app(
     auth_store: AuthStoreInterface,
     resolver: ForwardResolver,
@@ -2248,7 +2230,6 @@ def create_forward_app(
     use_http2: bool = False,
     browser_bridge_token: str | None = None,
     embedder_origins: tuple[EmbedderOrigin, ...] = (),
-    is_default_service_origin_isolated: bool = False,
     stall_notice_seconds: float = _STALL_NOTICE_SECONDS,
     request_headers_reader: RequestHeadersFileReader | None = None,
     stream_manager: ForwardStreamManager | None = None,
@@ -2280,10 +2261,6 @@ def create_forward_app(
     ``_handle_browser_bridge``); ``embedder_origins`` extends the
     ``frame-ancestors`` policy appended to every proxied workspace response
     beyond the default 'self' + workspace-family deny-external posture.
-
-    ``is_default_service_origin_isolated`` adds ``Origin-Agent-Cluster: ?1`` to
-    every response on an origin the agent's default service is served on (see
-    :mod:`imbue.mngr_forward.embedding`).
 
     ``request_headers_reader`` serves the per-agent headers a host application
     lists in its request-headers file (``--request-headers-file``): on every
@@ -2367,12 +2344,6 @@ def create_forward_app(
                 embedder_origins=embedder_origins,
             ),
         )
-        if (
-            is_default_service_origin_isolated
-            and ORIGIN_AGENT_CLUSTER_HEADER not in response.headers
-            and _is_default_service_origin(resolver, host_info)
-        ):
-            response.headers[ORIGIN_AGENT_CLUSTER_HEADER] = ORIGIN_KEYED_AGENT_CLUSTER
         return response
 
     @app.get("/login")

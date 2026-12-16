@@ -114,10 +114,17 @@ def _model_usage_blob(usage: Mapping[str, object]) -> bytes:
     return blob
 
 
+def _timestamp_blob(seconds: int, nanos: int) -> bytes:
+    """A ``google.protobuf.Timestamp``: seconds (f1) and nanos (f2), each omitted when zero."""
+    return (_varint_field(1, seconds) if seconds else b"") + (_varint_field(2, nanos) if nanos else b"")
+
+
 def _metadata(
     source: int,
     seconds: int,
     *,
+    nanos: int = 0,
+    completed_at: tuple[int, int] | None = None,
     tool_call: bytes | None = None,
     model_usage: bytes | None = None,
     metadata_index: int | None = None,
@@ -125,11 +132,13 @@ def _metadata(
 ) -> bytes:
     blob = b""
     if seconds:
-        blob += _len_field(1, _varint_field(1, seconds))
+        blob += _len_field(1, _timestamp_blob(seconds, nanos))
     if source:
         blob += _varint_field(3, source)
     if tool_call is not None:
         blob += _len_field(4, tool_call)
+    if completed_at is not None:
+        blob += _len_field(8, _timestamp_blob(*completed_at))
     if model_usage is not None:
         blob += _len_field(9, model_usage)
     if metadata_index is not None:
@@ -164,10 +173,11 @@ def step_blob(
     return blob
 
 
-def user_step(query: str, *, status: int = STATUS_DONE, seconds: int = 0) -> bytes:
+def user_step(query: str, *, status: int = STATUS_DONE, seconds: int = 0, nanos: int = 0) -> bytes:
     """A USER_INPUT step (type 14) carrying ``query`` in ``CortexStepUserInput.query`` (f19.f1)."""
     inner = _len_field(1, query.encode())
-    return step_blob(14, status, source=SOURCE_USER_EXPLICIT, seconds=seconds, content_field=19, content=inner)
+    meta = _metadata(SOURCE_USER_EXPLICIT, seconds, nanos=nanos)
+    return step_blob(14, status, metadata_bytes=meta, content_field=19, content=inner)
 
 
 def assistant_step(
@@ -180,11 +190,13 @@ def assistant_step(
     model_info_name: str = "",
     status: int = STATUS_DONE,
     seconds: int = 0,
+    completed_at: tuple[int, int] | None = None,
 ) -> bytes:
     """A PLANNER_RESPONSE step (type 15).
 
     ``response`` is f20.f1, ``thinking`` f20.f3, and each entry in ``tool_calls`` is either
     ``(name, args)`` or ``(call_id, name, args)`` encoded as a repeated ``ChatToolCall`` (f20.f7).
+    ``completed_at`` is the ``(seconds, nanos)`` the step finished, on its metadata's f8.
     """
     inner = _len_field(1, response.encode())
     if thinking:
@@ -200,6 +212,7 @@ def assistant_step(
     meta = _metadata(
         SOURCE_MODEL,
         seconds,
+        completed_at=completed_at,
         model_usage=_model_usage_blob(usage) if usage is not None else None,
         metadata_index=metadata_index,
         model_info_name=model_info_name,
@@ -215,6 +228,7 @@ def generic_tool_step(
     tool_args: str = "{}",
     status: int = STATUS_DONE,
     seconds: int = 0,
+    completed_at: tuple[int, int] | None = None,
     error_short: str = "",
     error_full: str = "",
     run_command_exit_code: int | None = None,
@@ -223,7 +237,7 @@ def generic_tool_step(
 ) -> bytes:
     """A GENERIC tool-result step (type 132) carrying ``metadata.tool_call`` and ``generic.result``."""
     call_blob = _chat_tool_call_blob(tool_name, tool_args, call_id=call_id) if (call_id or tool_name) else None
-    meta = _metadata(SOURCE_MODEL, seconds, tool_call=call_blob)
+    meta = _metadata(SOURCE_MODEL, seconds, completed_at=completed_at, tool_call=call_blob)
     result_msg = _len_field(1, result_text.encode()) if result_text else b""
     if run_command_exit_code is not None or run_command_timed_out or run_command_exit_code_unknown:
         rc_blob = b""
@@ -406,6 +420,7 @@ def transcript_event(
     source: str,
     type_: str,
     timestamp: str = _DEFAULT_TRANSCRIPT_TIMESTAMP,
+    completed_at: str | None = None,
     # Deliberately untyped: tests seed malformed raw-stream shapes through these too.
     content: Any = None,
     tool_calls: list[Any] | None = None,
@@ -429,6 +444,8 @@ def transcript_event(
         "created_at": timestamp,
         "_mngr_conv_id": conv_id,
     }
+    if completed_at is not None:
+        body["completed_at"] = completed_at
     if is_sidechain:
         body["_mngr_is_sidechain"] = True
         if parent_conv_id:

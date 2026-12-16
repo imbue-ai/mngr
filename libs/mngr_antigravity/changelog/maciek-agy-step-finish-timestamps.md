@@ -1,0 +1,1 @@
+Antigravity transcripts time each step to the microsecond, and stamp an agent reply or tool result with the moment agy finished it. A reply's step opens when its model request goes out, often seconds before the reply exists, so its opening time no longer stands in for when it was written.

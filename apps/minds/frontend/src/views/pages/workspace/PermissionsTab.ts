@@ -56,7 +56,6 @@ import type {
 } from "../../../machine/views";
 import { describeCredentialInputs } from "../../../machine/credentialsForm";
 import { isGithubAppOffered } from "../../../machine/githubApp";
-import { WILDCARD_PERMISSION_LABEL } from "../../../machine/permissionAreas";
 import { limitedGrantLabel, limitedGrantNote } from "../../../machine/wording";
 import type { PermissionsModel } from "../../../models/workspacePermissions";
 import type { ClientPermissionKeeper, ClientPermissionsModel } from "../../../models/clientPermissions";
@@ -134,7 +133,6 @@ const catalogFallbackMark = (): m.Children => m(Icon16, { name: "globe", extra: 
 const SELF_TOGGLE_BLOCKED_TITLE =
   "This grant can't be re-enabled; ask the agent to request it again.";
 const CONNECTOR_TOGGLE_BLOCKED_TITLE = "Connect this account before granting permissions.";
-const CONNECTOR_NARROWING_BLOCKED_TITLE = `Connect this account before granting only some permissions, or turn off ${WILDCARD_PERMISSION_LABEL}.`;
 /** Why every other control is inert while one change is being applied. */
 const PANE_BUSY_TITLE = "Waiting for the last change to reach this workspace.";
 
@@ -767,13 +765,10 @@ function renderConnectionPanel(
                 isGranted: toggle.is_granted,
                 isBusy: model.isRowBusy(rowKey),
                 isLocked: isLockedByAnotherWrite(model, rowKey),
-                // A grant can be turned OFF even on a disconnected account;
-                // granting needs a live connection, and so does turning off
-                // what the wildcard covers, which grants the rest in its place.
-                isBlocked: !connection.is_connected && (!toggle.is_granted || toggle.is_covered_by_wildcard),
-                blockedTitle: toggle.is_covered_by_wildcard
-                  ? CONNECTOR_NARROWING_BLOCKED_TITLE
-                  : CONNECTOR_TOGGLE_BLOCKED_TITLE,
+                // A grant can always be turned OFF, even on a disconnected
+                // account -- only turning one ON needs a live connection.
+                isBlocked: !toggle.is_granted && !connection.is_connected,
+                blockedTitle: CONNECTOR_TOGGLE_BLOCKED_TITLE,
                 label: toggle.label,
                 permission: toggle.permission,
                 onFlip: (enabled) =>

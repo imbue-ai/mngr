@@ -14,12 +14,15 @@ import type {
   PermissionGrantGroup,
   PermissionGrantRow,
 } from "../../../machine/views";
-import { isPermissionSwitchedOn } from "../../../machine/wildcardPermission";
 import type {
   InboxModel,
   PredefinedPermissionDetail as Detail,
 } from "../../../models/inbox";
-import { isOnlyNewAccountOffered, submittedPermissions } from "../../../models/inbox";
+import {
+  isOnlyNewAccountOffered,
+  isPermissionRowDisabled,
+  submittedPermissions,
+} from "../../../models/inbox";
 import { Collapsible } from "../../components/Collapsible";
 import { renderExperimentalConnectorRisk } from "../../components/ConnectorRisk";
 import { Select } from "../../components/FormControls";
@@ -164,11 +167,21 @@ function summaryView(model: InboxModel, detail: Detail): m.Children {
   ]);
 }
 
-function editorRow(model: InboxModel, row: PermissionGrantRow): m.Children {
+function editorRow(
+  model: InboxModel,
+  detail: Detail,
+  row: PermissionGrantRow,
+): m.Children {
+  const checked = model.checkedPermissions;
+  const isDisabled = isPermissionRowDisabled(
+    row.permission,
+    detail.wildcard_permission,
+    checked,
+  );
   return m(
     "label",
     {
-      class: "perm-row flex items-center justify-between gap-4 py-1.5 cursor-pointer",
+      class: `perm-row flex items-center justify-between gap-4 py-1.5 ${isDisabled ? "opacity-50" : "cursor-pointer"}`,
     },
     [
       m("span", { class: "min-w-0" }, [
@@ -190,33 +203,48 @@ function editorRow(model: InboxModel, row: PermissionGrantRow): m.Children {
           : null,
       ]),
       renderSwitch({
-        isOn: isPermissionSwitchedOn(model.checkedPermissions, row.permission),
+        isOn: checked.has(row.permission),
         label: row.label,
+        isDisabled,
         data: { "data-grant-permission": row.permission },
-        onFlip: (isOn) => model.flipPermission(row.permission, isOn),
+        onFlip: (isOn) => {
+          if (isOn) checked.add(row.permission);
+          else checked.delete(row.permission);
+        },
       }),
     ],
   );
 }
 
+// The catch-all group sits behind a divider so it never reads as one more
+// area of the service.
 function editorGroup(
   model: InboxModel,
+  detail: Detail,
   group: PermissionGrantGroup,
   // The scope's implicit-permissions hint, carried by the first group so it
   // leads the editor the way it leads the summary.
   hint: m.Children,
 ): m.Children {
-  return m("div", { class: "flex flex-col gap-1" }, [
-    m("div", { class: "flex items-center gap-1.5" }, [
-      m("p", { class: "type-section text-tertiary" }, group.heading),
-      hint,
-    ]),
-    m(
-      "div",
-      { class: "flex flex-col pr-2" },
-      group.rows.map((row) => editorRow(model, row)),
-    ),
-  ]);
+  return m(
+    "div",
+    {
+      class: group.is_extras
+        ? "flex flex-col gap-1 border-t border-subtle pt-3"
+        : "flex flex-col gap-1",
+    },
+    [
+      m("div", { class: "flex items-center gap-1.5" }, [
+        m("p", { class: "type-section text-tertiary" }, group.heading),
+        hint,
+      ]),
+      m(
+        "div",
+        { class: "flex flex-col pr-2" },
+        group.rows.map((row) => editorRow(model, detail, row)),
+      ),
+    ],
+  );
 }
 
 function editorView(model: InboxModel, detail: Detail): m.Children {
@@ -237,6 +265,7 @@ function editorView(model: InboxModel, detail: Detail): m.Children {
     ...detail.permission_groups.map((group, index) =>
       editorGroup(
         model,
+        detail,
         group,
         index === 0 ? renderImplicitPermissionsHint(detail.implicit_note) : null,
       ),

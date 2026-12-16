@@ -254,16 +254,22 @@ describe("the dialog of a predefined request", () => {
     expect(predefinedDetail({ catalog }).is_experimental).toBe(false);
   });
 
-  it("groups the offered permissions, labelled, full access first and the wildcard first in it", () => {
+  it("groups the offered permissions, labelled, full access first and the wildcard last", () => {
     const detail = predefinedDetail({
       request: slackRequest({ permissions: ["slack-chat-read"] }),
       snapshot: machineSnapshot({ accounts: [slackAccount(DEFAULT_ACCOUNT)] }),
     });
 
-    expect(detail.permission_groups.map((group) => [group.heading, group.rows.map((row) => row.permission)])).toEqual([
-      ["Full access", [WILDCARD_PERMISSION_NAME, "slack-read-all", "slack-write-all"]],
-      ["Chat", ["slack-chat-read"]],
+    expect(detail.permission_groups.map((group) => [group.heading, group.is_extras])).toEqual([
+      ["Full access", false],
+      ["Chat", false],
+      ["Extras", true],
     ]);
+    const offered = offeredPermissions(detail);
+    expect([...offered].sort()).toEqual(["any", "slack-chat-read", "slack-read-all", "slack-write-all"]);
+    expect(new Set(offered).size).toBe(offered.length);
+    const lastGroup = detail.permission_groups[detail.permission_groups.length - 1];
+    expect(lastGroup.rows.map((row) => row.permission)).toEqual([WILDCARD_PERMISSION_NAME]);
     const rows = detail.permission_groups.flatMap((group) => group.rows);
     const rowByPermission = new Map(rows.map((row) => [row.permission, row]));
     expect(rowByPermission.get("slack-chat-read")?.label).toBe("Read chat");

@@ -117,6 +117,7 @@ export function buildAccountChoices(
 export function buildPermissionGrantGroups(info: ScopeInfo): PermissionGrantGroup[] {
   return groupPermissionsByArea(info).map((group) => ({
     heading: group.heading,
+    is_extras: group.isExtras,
     rows: group.permissions.map((classified) => ({
       permission: classified.permission,
       label: classified.label,

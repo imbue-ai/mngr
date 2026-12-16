@@ -112,39 +112,6 @@ def read_vault_kv(
     return result_map
 
 
-def read_vault_kv_leaf(
-    path: VaultPath,
-    key: str,
-    *,
-    parent_concurrency_group: ConcurrencyGroup | None = None,
-    vault_binary: str = VAULT_BINARY,
-) -> str:
-    """Return the single ``value`` field of the leaf secret at ``path/key``.
-
-    Reads ``path/key`` directly without listing ``path``, so a sibling nested
-    directory under ``path`` does not interfere and unrelated leaves are not
-    fetched.
-
-    Raises :class:`VaultSecretNotFoundError` when the leaf is absent or
-    soft-deleted, and :class:`VaultReadError` for any other failure.
-    """
-    _check_vault_binary(vault_binary)
-    relative = _relative_kv_path(path)
-    if not key or "/" in key:
-        raise VaultReadError(f"Vault leaf key {key!r} must be a single non-empty segment without '/'.")
-    leaf_value = _read_leaf_value(
-        relative,
-        key,
-        path=path,
-        parent=parent_concurrency_group,
-        vault_binary=vault_binary,
-        is_not_found_distinct=True,
-    )
-    if leaf_value is None:
-        raise VaultSecretNotFoundError(f"Vault leaf {path!r}/{key} is soft-deleted (no live value).")
-    return leaf_value
-
-
 def write_vault_kv(
     path: VaultPath,
     values: Mapping[str, str],
@@ -446,8 +413,6 @@ def _read_leaf_value(
     path: VaultPath,
     parent: ConcurrencyGroup | None,
     vault_binary: str,
-    # When True, CLI exit code 2 raises VaultSecretNotFoundError instead of plain VaultReadError.
-    is_not_found_distinct: bool = False,
     # the leaf's ``value`` field, or None when the leaf is soft-deleted (listed but dataless)
 ) -> str | None:
     """Read the single ``value`` field of the leaf secret at ``relative/key``."""
@@ -455,11 +420,9 @@ def _read_leaf_value(
     command = [vault_binary, "kv", "get", "-format=json", f"-mount={_DEFAULT_MOUNT}", leaf_relative]
     result = _run_vault_command(command, parent=parent, vault_binary=vault_binary)
     if result.returncode != 0:
+        # The key was just listed, so a failure reading it now is a real error
+        # (race / auth / connectivity), never an expected "absent".
         stderr = result.stderr.strip() or result.stdout.strip()
-        if is_not_found_distinct and result.returncode == _VAULT_NOT_FOUND_EXIT_CODE:
-            raise VaultSecretNotFoundError(
-                f"No secret found at Vault path {path!r}/{key} (exit {result.returncode}): {stderr}."
-            )
         raise VaultReadError(f"`{vault_binary} kv get {leaf_relative}` failed (exit {result.returncode}): {stderr}.")
 
     try:

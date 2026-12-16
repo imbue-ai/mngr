@@ -378,40 +378,6 @@ describe("which services are connected and which are offered", () => {
     expect(view.waiting_requests).toEqual([]);
   });
 
-  it.each([
-    ["alone", ["any"]],
-    ["beside permissions of its own", ["any", "slack-chat-read"]],
-  ])("turns every switch of a scope on while the wildcard is held %s", (_how, permissions) => {
-    const snapshot = machineSnapshot({
-      accounts: storedAccounts({ slack: [ACCOUNT] }),
-      grants: [{ scope: "slack-api", account: ACCOUNT, permissions }],
-      limited_grants: [{ scope: "slack-api", account: ACCOUNT, permissions: ["slack-chat-write"], remaining_uses: 2 }],
-    });
-
-    const toggles = viewOf(snapshot).connections[0].scopes[0].groups.flatMap((group) => group.toggles);
-
-    expect(toggles.map((toggle) => [toggle.permission, toggle.is_granted, toggle.is_covered_by_wildcard])).toEqual([
-      ["any", true, false],
-      ["slack-read-all", true, true],
-      ["slack-write-all", true, true],
-      ["slack-chat-read", true, true],
-      ["slack-chat-write", true, true],
-    ]);
-    // A switch that is on needs no badge for the requests it is allowed for besides.
-    expect(toggles.map((toggle) => toggle.limited_uses_left)).toEqual(toggles.map(() => 0));
-  });
-
-  it("says the wildcard covers nothing while it is not held", () => {
-    const snapshot = machineSnapshot({
-      accounts: storedAccounts({ slack: [ACCOUNT] }),
-      grants: [{ scope: "slack-api", account: ACCOUNT, permissions: ["slack-chat-read"] }],
-    });
-
-    const toggles = viewOf(snapshot).connections[0].scopes[0].groups.flatMap((group) => group.toggles);
-
-    expect(toggles.filter((toggle) => toggle.is_covered_by_wildcard)).toEqual([]);
-  });
-
   it("says how many more requests a permission that is off is allowed for, by the grants for a number of requests", () => {
     const snapshot = machineSnapshot({
       accounts: storedAccounts({ slack: [ACCOUNT, "bob@example.com"] }),
@@ -463,8 +429,10 @@ describe("which services are connected and which are offered", () => {
       "slack-chat-read": "Read chat",
       "slack-chat-write": "Manage chat",
     });
-    expect(panel.groups[0].heading).toBe("Full access");
-    expect(toggles[0].permission).toBe("any");
+    // Full access leads and the wildcard trails, so the riskiest grant is last.
+    const headings = panel.groups.map((group) => group.heading);
+    expect(headings[0]).toBe("Full access");
+    expect(headings[headings.length - 1]).toBe("Extras");
     expect(toggles.find((toggle) => toggle.permission === "slack-chat-read")?.description).toBe("Get permalinks.");
     expect(toggles.find((toggle) => toggle.permission === "any")?.description).toBe("");
   });

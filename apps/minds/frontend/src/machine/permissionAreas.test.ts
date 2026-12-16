@@ -54,23 +54,6 @@ function notionMcpInfo(): ScopeInfo {
   );
 }
 
-/** A scope none of whose own permissions covers everything. */
-function notionSearchOnlyInfo(): ScopeInfo {
-  return onlyScopeOf(
-    catalogService({
-      name: "notion",
-      display_name: "Notion",
-      scopes: [
-        catalogScope({
-          scope: "notion-api",
-          display_name: "Notion",
-          permissions: [catalogPermission("notion-search", "Search the workspace.")],
-        }),
-      ],
-    }),
-  );
-}
-
 describe("classifyPermission", () => {
   it.each([
     ["slack-read-all", "slack-api", "slack", "Full access", "Read everything"],
@@ -83,7 +66,7 @@ describe("classifyPermission", () => {
     ["aws-s3", "aws", "aws", "S3", "S3"],
     ["slack-search", "slack-api", "slack", "Search", "Search"],
     ["everything", "claude-ai", "claude-ai", "Full access", "Everything"],
-    ["any", "slack-api", "slack", "Full access", "Everything (unrestricted)"],
+    ["any", "slack-api", "slack", "Extras", "Everything (unrestricted)"],
   ])(
     "reads %s of the scope %s under the heading and label its name's convention gives",
     (name, scope, serviceName, expectedHeading, expectedLabel) => {
@@ -95,26 +78,20 @@ describe("classifyPermission", () => {
 });
 
 describe("groupPermissionsByArea", () => {
-  it("leads with full access, the wildcard first in it, and groups every permission once", () => {
+  it("leads with full access, ends with the wildcard alone, and groups every permission once", () => {
     const info = slackInfo();
 
     const groups = groupPermissionsByArea(info);
 
-    expect(groups.map((group) => [group.heading, group.permissions.map((classified) => classified.permission)])).toEqual([
-      ["Full access", ["any", "slack-read-all", "slack-write-all"]],
-      ["Chat", ["slack-chat-read", "slack-chat-write"]],
+    expect(groups.map((group) => [group.heading, group.isExtras])).toEqual([
+      ["Full access", false],
+      ["Chat", false],
+      ["Extras", true],
     ]);
     const offered = groups.flatMap((group) => group.permissions.map((classified) => classified.permission));
     expect([...offered].sort()).toEqual([...info.permissionSchemas].sort());
-  });
-
-  it("gives the wildcard a full-access group of its own where no other permission covers everything", () => {
-    const groups = groupPermissionsByArea(notionSearchOnlyInfo());
-
-    expect(groups.map((group) => [group.heading, group.permissions.map((classified) => classified.permission)])).toEqual([
-      ["Full access", ["any"]],
-      ["Search", ["notion-search"]],
-    ]);
+    expect(new Set(offered).size).toBe(offered.length);
+    expect(groups[groups.length - 1].permissions.map((classified) => classified.permission)).toEqual(["any"]);
   });
 
   it("labels every permission in words, never by its name", () => {

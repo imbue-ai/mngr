@@ -87,11 +87,7 @@ export interface PermissionToggle {
   permission: string;
   label: string;
   description: string;
-  /** Whether its switch is on: held itself, or covered by the scope's wildcard. */
   is_granted: boolean;
-  /** Whether the scope's wildcard is held over it. Turning it off then grants
-   * every other permission of the scope in the wildcard's place. */
-  is_covered_by_wildcard: boolean;
   /** How many more requests "Allow once" answers let through for a
    * permission that is off; 0 where there is none, and for one that is on,
    * which needs none. */
@@ -204,6 +200,7 @@ export interface PermissionGrantRow {
 
 export interface PermissionGrantGroup {
   heading: string;
+  is_extras: boolean;
   rows: PermissionGrantRow[];
 }
 

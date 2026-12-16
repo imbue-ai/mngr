@@ -116,6 +116,7 @@ def test_decoder_field_map_matches_installed_antigravity_binary(tmp_path: Path) 
     # CortexStepMetadata: timestamp, source, tool call attribution, usage, and model pointers.
     metadata = messages["exa.cortex_pb.CortexStepMetadata"]
     assert metadata["created_at"] == dat._METADATA_CREATED_AT
+    assert metadata["completed_at"] == dat._METADATA_COMPLETED_AT
     assert metadata["source"] == dat._METADATA_SOURCE
     assert metadata["tool_call"] == dat._METADATA_TOOL_CALL
     assert metadata["model_usage"] == dat._METADATA_MODEL_USAGE

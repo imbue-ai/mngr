@@ -62,10 +62,6 @@ def _exec_until_reachable(
 # All tests in this file invoke the Modal CLI indirectly (via environment_create
 # during provider initialization), so they need @pytest.mark.modal to satisfy
 # the resource guard.
-#
-# Flaky: Modal can report a successful deploy of the snapshot function that then cannot be looked up,
-# and `mngr create` gives up after re-attempting the deploy (release-tests.yml, 2026-12-16).
-@pytest.mark.flaky
 @pytest.mark.release
 @pytest.mark.modal
 @pytest.mark.rsync

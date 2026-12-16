@@ -41,7 +41,6 @@
 
 import m from "mithril";
 import type { ErrorRemedy, UiFolderSyncCensus } from "../generated/ui";
-import { WILDCARD_PERMISSION_NAME } from "../machine/catalogReading";
 import { GITHUB_APP_SIGN_IN_METHOD, GITHUB_SERVICE_NAME } from "../machine/githubApp";
 import {
   connectActionFor,
@@ -56,7 +55,6 @@ import {
 } from "../machine/permissionsView";
 import { NO_COMPUTER, folderSyncRowsOf } from "../machine/thisComputer";
 import type { ThisComputer } from "../machine/thisComputer";
-import { permissionsLeftWithout } from "../machine/wildcardPermission";
 import type {
   FileSharingAccess,
   FolderSyncConflict,
@@ -111,7 +109,6 @@ import type {
   PermissionRequest,
   PolicyRouteBody,
   SignInMethod,
-  SnapshotAnswer,
   SnapshotOwnPermission,
 } from "../platform/machine/operations";
 import { refusalCodeOf } from "../platform/machine/sender";
@@ -878,68 +875,12 @@ export class PermissionsModel {
     permission: string,
     enabled: boolean,
   ): Promise<void> {
-    const policy = this.machine().policy;
-    const turn = (name: string): Promise<ClientResult<SnapshotAnswer>> =>
-      policy.toggle(this.agentId, {
-        scope,
-        account,
-        permission: name,
-        is_enabled: enabled,
-      });
+    const change = { scope, account, permission, is_enabled: enabled };
     await this.writeFlip(
       connectorToggleRowKey(scope, account, permission),
-      async () => {
-        // Worked out as the write is sent, from the view every re-read queued
-        // ahead of it has left: a grant names the whole set, so one worked
-        // out earlier could grant what the account has since lost.
-        const left = enabled
-          ? null
-          : this.permissionsLeftUnderWildcard(scope, account, permission);
-        if (left === null) return turn(permission);
-        if (left.length > 0)
-          return policy.grant(this.agentId, {
-            scope,
-            account,
-            permissions: left,
-          });
-        // A grant names at least one permission, so a scope whose only other
-        // permission this is gives up the wildcard and then the permission,
-        // which the policy may hold beside it.
-        const withoutWildcard = await this.adopting(
-          turn(WILDCARD_PERMISSION_NAME),
-        );
-        return withoutWildcard.ok ? turn(permission) : withoutWildcard;
-      },
+      () => this.machine().policy.toggle(this.agentId, change),
       enabled ? SAVE_CHANGE : takingAwayAction(SAVE_CHANGE),
     );
-  }
-
-  /** What one account is to hold for a scope in the wildcard's place once a
-   * permission the wildcard covers is turned off, or null for a permission
-   * it does not cover, which is turned off alone. */
-  private permissionsLeftUnderWildcard(
-    scope: string,
-    account: string,
-    permission: string,
-  ): string[] | null {
-    for (const connection of this.data?.connections ?? []) {
-      if (connection.account !== account) continue;
-      const toggles = connection.scopes
-        .find((panel) => panel.scope === scope)
-        ?.groups.flatMap((group) => group.toggles);
-      if (toggles === undefined) continue;
-      const isCovered = toggles.some(
-        (toggle) =>
-          toggle.permission === permission && toggle.is_covered_by_wildcard,
-      );
-      return isCovered
-        ? permissionsLeftWithout(
-            toggles.map((toggle) => toggle.permission),
-            permission,
-          )
-        : null;
-    }
-    return null;
   }
 
   /** Set where one service's requests leave from. Resolves to whether the

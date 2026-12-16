@@ -1,1 +1,0 @@
-The grok binary contract test of a turn cancelled before its first reply is marked flaky: on 2026-12-16 grok's run marker was still empty for the held turn when the test read it, and the test passed on a re-run of the same commit.

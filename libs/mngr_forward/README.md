@@ -92,21 +92,6 @@ host application (the Imbue Studio chrome). Two pieces make this work:
   own CSP still applies -- multiple CSP headers compose by intersection),
   but never touches bodies or existing headers.
 
-**Process isolation** (opt-in) is separate from those two: with
-`--isolate-default-service-origin` the proxy adds `Origin-Agent-Cluster: ?1`
-to every response on an origin the `--service` backend is served on (the bare
-agent origin and the service's own label), unless the backend set that header
-itself. A browser that honors the hint keeps those pages in a process of
-their own, apart from the agent's other service origins, which are the same
-site and would otherwise share it. This is for a default service that frames
-the others: a framed service that overloads the browser's renderer then
-cannot take the framing page down with it. A browser settles this from the
-first document it loads on an origin, so the pages the proxy answers itself
-(see "When the proxy answers a request itself") carry the header too. A label
-origin gets no header until the proxy knows its agent and that agent's labels,
-since until then nothing says which service the label names; the bare agent
-origin always gets it.
-
 **Breaking change note**: earlier versions sent no `frame-ancestors` header
 at all, so any page could iframe a workspace origin. The default is now
 deny-external; embedders must be allowlisted via `--embedder-origin`.
