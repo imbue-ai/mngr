@@ -26,6 +26,9 @@ export default defineConfig({
     outDir: path.resolve(__dirname, "../imbue/minds/desktop_client/static/ui"),
     emptyOutDir: true,
     manifest: true,
+    // The page resolves the frames of an error report from the map of its
+    // own script, which the backend serves beside the script.
+    sourcemap: true,
     // A service's mark is drawn as an <img>, and the page's policy names where images may come from, so a mark
     // stays a file the app serves and is never inlined into the bundle as a data: address.
     assetsInlineLimit: (filePath) =>

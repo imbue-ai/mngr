@@ -58,10 +58,22 @@ export default defineConfig({
     // tab compares it with the connector's to offer a reload.
     __MINDS_DEPLOY_ID__: JSON.stringify(process.env.MINDS_DEPLOY_ID ?? "dev"),
     __MINDS_ROUTE_PREFIX__: JSON.stringify(ROUTE_PREFIX),
+    // Where the page reports its errors to: the Sentry project and
+    // environment of the tier the deploy step builds for. A build made any
+    // other way names neither, and reports nothing.
+    __MINDS_ERROR_REPORT_DSN__: JSON.stringify(
+      process.env.MINDS_WEB_ERROR_REPORT_DSN ?? "",
+    ),
+    __MINDS_ERROR_REPORT_ENVIRONMENT__: JSON.stringify(
+      process.env.MINDS_WEB_ERROR_REPORT_ENVIRONMENT ?? "",
+    ),
   },
   build: {
     outDir: path.resolve(__dirname, "dist-web"),
     emptyOutDir: true,
+    // The page resolves the frames of an error report from the map of its
+    // own script, which the connector serves beside the script.
+    sourcemap: true,
     // A service's mark is drawn as an <img>, and the page's policy names where images may come from, so a mark
     // stays a file the connector serves and is never inlined into the bundle as a data: address.
     assetsInlineLimit: (filePath) =>

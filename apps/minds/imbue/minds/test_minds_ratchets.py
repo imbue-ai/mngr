@@ -40,8 +40,6 @@ _RAW_POST_MESSAGE_RULE = RatchetRuleInfo(
 _ALLOWED_POST_MESSAGE_FILES = (
     # The contract itself: the one sanctioned home for the primitives.
     "embed_contract.js",
-    # Vendored third-party bundle (Sentry's browser SDK).
-    "sentry.browser.min.js",
     # Tests stand in windows/listeners to exercise the boundary itself.
     "test/unit/*",
     "test/e2e/*",

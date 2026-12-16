@@ -72,7 +72,9 @@ from imbue.minds.errors import MindsConfigError
 from imbue.minds.errors import SettingValueError
 from imbue.minds.errors import SettingsRecordTooNewError
 from imbue.minds.utils.sentry.core import latchkey_forward_sentry_consent_path
+from imbue.minds.utils.sentry.core import resolve_anonymous_user_id
 from imbue.minds.utils.sentry.core import write_latchkey_forward_sentry_consent
+from imbue.minds.utils.sentry.frontend import resolve_frontend_sentry_config
 from imbue.mngr_latchkey.core import BROWSER_STATE_FILENAME
 from imbue.mngr_latchkey.core import LatchkeyErrorCode
 from imbue.mngr_latchkey.core import is_chrome_profile_missing_failure
@@ -409,6 +411,26 @@ def _apply_error_reporting_write(
         is_error_reporting_enabled=write.report_unexpected_errors,
     )
     return new_version
+
+
+def _handle_error_reporting_read() -> Response:
+    """GET /ui/api/error-reporting: whether the page may report an error now, and where its reports go.
+
+    The page asks before each report it makes, so a change of the setting
+    holds in every open window at that window's next report.
+    """
+    if not is_ui_request_authenticated():
+        return _unauthenticated_response()
+    minds_config = get_state().minds_config
+    if minds_config is None:
+        return _error_response("Settings storage is not configured", 503)
+    config = resolve_frontend_sentry_config(
+        is_error_reporting_enabled=minds_config.get_report_unexpected_errors(),
+        anonymous_user_id=resolve_anonymous_user_id(minds_config.data_dir),
+    )
+    response = _json_response(config)
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 def _handle_error_reporting_write() -> Response:
@@ -865,6 +887,7 @@ def register_settings_routes(blueprint: Blueprint) -> None:
     # named sub-routes below stay reachable; no real account id collides with
     # them (SuperTokens ids are UUIDs, and the device's is "local").
     blueprint.add_url_rule("/api/settings/<account_id>", view_func=_handle_account_settings, methods=["GET", "PUT"])
+    blueprint.add_url_rule("/api/error-reporting", view_func=_handle_error_reporting_read)
     blueprint.add_url_rule("/api/settings/error-reporting", view_func=_handle_error_reporting_write, methods=["POST"])
     blueprint.add_url_rule(
         "/api/settings/remote-execution", view_func=_handle_remote_execution_write, methods=["POST"]

@@ -9,6 +9,9 @@ from flask.testing import FlaskClient
 from pydantic import AnyUrl
 
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
+from imbue.imbue_common.sentry.core import fixup_release_id
+from imbue.minds.build_info import resolve_git_sha
+from imbue.minds.build_info import resolve_release_id
 from imbue.minds.config.data_types import ClientEnvConfig
 from imbue.minds.desktop_client.account_settings_store import AccountSettingsStore
 from imbue.minds.desktop_client.backup_trim import BackupTrimState
@@ -37,6 +40,9 @@ from imbue.minds.desktop_client.ui_api_settings import compute_notification_styl
 from imbue.minds.desktop_client.ui_api_settings import compute_remote_execution_version
 from imbue.minds.desktop_client.ui_api_settings import is_full_disk_access_needed
 from imbue.minds.utils.sentry.core import latchkey_forward_sentry_consent_path
+from imbue.minds.utils.sentry.core import resolve_anonymous_user_id
+from imbue.minds.utils.sentry.core import resolve_sentry_environment
+from imbue.minds.utils.sentry.frontend import frontend_sentry_dsn_for_environment
 from imbue.mngr_latchkey.core import BROWSER_STATE_FILENAME
 from imbue.mngr_latchkey.core import ChromeImportOutcome
 from imbue.mngr_latchkey.core import LatchkeyErrorCode
@@ -87,6 +93,56 @@ def test_error_reporting_write_round_trips_with_the_served_version(tmp_path: Pat
     # file too, so the opt-out takes effect without an app restart.
     consent_path = latchkey_forward_sentry_consent_path(minds_config.data_dir)
     assert json.loads(consent_path.read_text())["report_unexpected_errors"] is False
+
+
+def test_error_reporting_read_requires_authentication(tmp_path: Path) -> None:
+    client, _app, _auth_store = build_desktop_client_for_test(tmp_path, is_authenticated=False)
+
+    assert client.get("/ui/api/error-reporting").status_code == 401
+
+
+def test_error_reporting_read_answers_the_setting_and_where_the_page_reports(tmp_path: Path) -> None:
+    minds_config = MindsConfig(data_dir=tmp_path / "config")
+    client, _app, _auth_store = build_desktop_client_for_test(
+        tmp_path, is_authenticated=True, minds_config=minds_config
+    )
+
+    response = client.get("/ui/api/error-reporting")
+
+    assert response.status_code == 200
+    environment = resolve_sentry_environment()
+    assert json.loads(response.data) == {
+        "is_enabled": True,
+        "dsn": frontend_sentry_dsn_for_environment(environment),
+        "environment": environment.value,
+        "release": fixup_release_id(resolve_release_id()),
+        "git_sha": resolve_git_sha(),
+        "anonymous_user_id": resolve_anonymous_user_id(minds_config.data_dir),
+    }
+    # The page asks before each report, and must be answered by the backend each time.
+    assert response.headers["Cache-Control"] == "no-store"
+
+
+def test_error_reporting_read_follows_the_setting_as_it_changes(tmp_path: Path) -> None:
+    minds_config = MindsConfig(data_dir=tmp_path / "config")
+    client, _app, _auth_store = build_desktop_client_for_test(
+        tmp_path, is_authenticated=True, minds_config=minds_config
+    )
+
+    def is_enabled() -> bool:
+        return json.loads(client.get("/ui/api/error-reporting").data)["is_enabled"]
+
+    assert is_enabled() is True
+    minds_config.set_report_unexpected_errors(False)
+    assert is_enabled() is False
+    minds_config.set_report_unexpected_errors(True)
+    assert is_enabled() is True
+
+
+def test_error_reporting_read_without_a_minds_config_is_rejected_with_503(tmp_path: Path) -> None:
+    client, _app, _auth_store = build_desktop_client_for_test(tmp_path, is_authenticated=True)
+
+    assert client.get("/ui/api/error-reporting").status_code == 503
 
 
 def test_update_window_write_round_trips_onto_the_overview(tmp_path: Path) -> None:

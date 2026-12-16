@@ -10,13 +10,14 @@ const { getBuildMetadata } = require('./build-metadata');
 const { PRODUCT_DISPLAY_NAME } = require('./product-name');
 
 // Error reporting for the Electron MAIN process. This mirrors the Python
-// backend's Sentry setup (imbue/minds/utils/sentry/core.py) and the browser
-// web-UI reporting (imbue/minds/utils/sentry/frontend.py): gated by the same
-// per-machine `report_unexpected_errors` user setting, same environment
+// backend's Sentry setup (imbue/minds/utils/sentry/core.py) and the reporting
+// of the app's own page (frontend/src/platform/errorReports, which asks the
+// backend where to report: imbue/minds/utils/sentry/frontend.py): gated by the
+// same per-machine `report_unexpected_errors` user setting, same environment
 // selection, same release + git_sha tagging.
 //
 // The Electron main process reports to the SAME JavaScript Sentry projects as
-// the browser web UI -- one JS project set (production / staging / dev) for all
+// the app's page -- one JS project set (production / staging / dev) for all
 // of Imbue Studio's JavaScript. A "vanilla JS" Sentry project ingests events from both
 // the @sentry/browser SDK and this @sentry/electron SDK fine, so there is no
 // need for a separate Electron project. The three DSNs below are therefore the
@@ -54,12 +55,13 @@ function readUserConfig() {
 /**
  * Whether automatic error reporting is enabled (default ON).
  *
- * The browser web UI and this Electron main process both report automatic
+ * The app's page and this Electron main process both report automatic
  * errors only, so both honor the same per-machine `report_unexpected_errors`
- * user setting that gates the Python backend's automatic sends. During the alpha
- * this defaults ON and there is no opt-out, so reporting is off only if the key
- * is explicitly `false`; matches MindsConfig.get_report_unexpected_errors
- * (default True) in imbue/minds/desktop_client/minds_config.py.
+ * user setting that gates the Python backend's automatic sends. It defaults ON
+ * and is turned off at the first run's question or in Settings, so reporting
+ * is off only if the key is explicitly `false`; matches
+ * MindsConfig.get_report_unexpected_errors (default True) in
+ * imbue/minds/desktop_client/minds_config.py.
  */
 function isErrorReportingEnabled() {
   return readUserConfig().report_unexpected_errors !== false;
@@ -141,7 +143,7 @@ function dsnForEnvironment(environment) {
 /**
  * Normalize a release-candidate version into the semver form Sentry expects.
  * Mirrors imbue.minds.utils.sentry.core.fixup_release_id so the Electron shell,
- * the Python backend, and the web UI all report under the exact same release.
+ * the Python backend, and the app's page all report under the exact same release.
  */
 function fixupReleaseId(releaseId) {
   return releaseId.replace(/(\d+\.\d+\.\d+)rc(\d+)/, '$1-rc.$2');
@@ -242,7 +244,7 @@ function initSentry(options = {}) {
   );
 }
 
-// -- Backend-down report enrichment (logs + host basics) --
+// Backend-down report enrichment (logs + host basics).
 //
 // The full-app error takeover fires captureManualReport when the Python backend
 // is down, so its rich /help collector (report_collector.py) is unreachable. We

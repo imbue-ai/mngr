@@ -28,8 +28,8 @@ The local desktop client is a Flask app that handles authentication and traffic 
 > documents left are the dependency-free static pages that must work before
 > (or without) the SPA bundle: the one-time-code login flow (`ui_login.py`)
 > and the friendly error pages (`static_pages.py`). `static/` holds only the
-> embed contract module, the vendored Sentry browser bundle + its init, the
-> service icons, and the built SPA bundle (`static/ui/`, gitignored).
+> embed contract module, the service icons, and the built SPA bundle
+> (`static/ui/`, gitignored).
 
 Each workspace already runs its own `system_interface`, which serves the desktop at the workspace's bare origin; every other registered service owns its own origin (`<service>.agent-<hex>.localhost:PORT/`), so nothing proxies or rewrites service traffic. The desktop client's job is to route browser traffic for `[<service>.]agent-<hex>.localhost:PORT/*` to the right in-workspace backend -- it does not rewrite paths or inject anything itself.
 

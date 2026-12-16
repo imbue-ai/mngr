@@ -2920,8 +2920,8 @@ def create_desktop_client(
     without it that endpoint returns 501.
     """
     # Static assets served by Flask's built-in handler at the ``/_static`` URL:
-    # the embed contract module, the vendored Sentry browser bundle + its init,
-    # the service icons, and the built SPA bundle under static/ui/.
+    # the embed contract module, the service icons, and the built SPA bundle
+    # under static/ui/.
     _static_dir = Path(__file__).resolve().parent / "static"
     app = Flask(__name__, static_folder=str(_static_dir), static_url_path="/_static")
 

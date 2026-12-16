@@ -4,6 +4,7 @@
 
 import type { AccountClient } from "../../account/client";
 import type { AccountAccess } from "../../account/access";
+import type { AccountReportingChoice } from "../../account/reportingChoice";
 import { createAccountPlan } from "../../account/plan";
 import { createAccountProfile } from "../../account/profile";
 import type { Fetcher } from "../../result";
@@ -46,6 +47,8 @@ export interface WebAccountDeps {
   readonly dataKey: DataKeyStore;
   readonly records: WebWorkspaceRecords;
   readonly settings: WebSettingsDocument;
+  /** The account's own choice on whether the web client reports its errors. */
+  readonly reportingChoice: AccountReportingChoice;
   /** The release channel this browser is on. */
   readonly channel?: () => string;
   readonly now?: () => number;
@@ -154,6 +157,8 @@ export function createWebAccountClient(deps: WebAccountDeps): AccountClient {
         backupUsage: () => connectorPlan.backupUsage(),
       }),
     }),
+
+    reportingChoice: deps.reportingChoice,
 
     sessions: {
       async signOut() {

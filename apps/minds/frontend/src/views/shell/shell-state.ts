@@ -14,6 +14,7 @@ import { isReadableAnswer } from "../../platform/result";
 import type { RequestVerdict, ResolvedRequest } from "../../models/inbox";
 import type { NotificationsUiController } from "../../models/notificationsUi";
 import { AutoUpdatePromptModel } from "../../models/autoUpdatePrompt";
+import { ReportingChoiceModel } from "../../models/reportingChoice";
 import { runningWorkspaceIdsOf } from "../../models/heldSettings";
 import type { UpdateActionResult } from "../../models/updates";
 import {
@@ -211,6 +212,10 @@ export class ShellState {
   /** The one-time auto-update offer, one per window, so its answer and a
    * put-away hold across every surface the window shows. */
   readonly autoUpdatePrompt: AutoUpdatePromptModel;
+  /** The account's own choice on reporting its errors, which the shell asks
+   * for once and Settings shows; it holds nothing where the choice is not
+   * the account's. */
+  readonly reportingChoice: ReportingChoiceModel;
   private pendingUpdatesTabArrival: UpdatesTabArrival | null = null;
   private updatesTabArrivalCount = 0;
   private readonly webLogin: WebLoginModel;
@@ -379,10 +384,12 @@ export class ShellState {
     errorDialogQueue: ErrorDialogQueue = errorDialogs,
     clientPermissionPromptModel: ClientPermissionPromptModel = clientPermissionPrompt,
     private readonly platform: PlatformAdapter = getPlatform(),
+    reportingChoice: ReportingChoiceModel = new ReportingChoiceModel(platform),
   ) {
     this.stores = stores;
     this.webLogin = webLoginModel;
     this.autoUpdatePrompt = autoUpdatePrompt;
+    this.reportingChoice = reportingChoice;
     this.errorDialogs = errorDialogQueue;
     this.clientPermissionPrompt = clientPermissionPromptModel;
     this.workspaceMicrophone = new WorkspaceMicrophone({

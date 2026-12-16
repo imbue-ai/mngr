@@ -465,6 +465,28 @@
       }
     },
     {
+      "name": "a_change_keeps_the_answer_on_reporting_errors_from_the_web",
+      "about": "The web client keeps an account's answer on reporting its errors under a key of its own, which the desktop does not declare and neither client drops.",
+      "stored": {"settings_format": 1, "web_error_reporting_enabled": true},
+      "change": {"notifications_enabled": false},
+      "expect": {
+        "refusal": null,
+        "written": {
+          "settings_format": 1,
+          "web_error_reporting_enabled": true,
+          "notifications_enabled": false
+        },
+        "answer": {
+          "settings_format": 1,
+          "update_window_start_hour": 2,
+          "update_window_end_hour": 5,
+          "auto_update_workspaces": false,
+          "auto_update_prompt_decision": null,
+          "notifications_enabled": false
+        }
+      }
+    },
+    {
       "name": "a_change_replaces_the_field_it_names",
       "stored": {
         "settings_format": 1,

@@ -8,6 +8,7 @@ import type { AccountClient } from "./account/client";
 import type { Capabilities } from "./capabilities";
 import type { ComputerClient } from "./computer/client";
 import type { ConnectorClient } from "./connector/client";
+import type { PlatformErrorReports } from "./errorReports/platform";
 import type {
   UiBootstrap,
   UiBringAppToFrontMessage,
@@ -88,6 +89,9 @@ export interface PlatformAdapter {
   readonly computer: ComputerClient | null;
   /** What the platform itself has to tell whoever is at the page. */
   readonly notices: PlatformNotices;
+  /** What the page's error reporting asks of the platform: whose choice
+   * governs a report, and where a report goes. */
+  readonly errorReports: PlatformErrorReports;
   /** The path every route of the app is under on the page's origin: "" where
    * the app is served at the root. */
   readonly routePrefix: string;

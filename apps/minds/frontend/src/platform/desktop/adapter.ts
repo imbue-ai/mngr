@@ -12,6 +12,7 @@ import { startThroughLifecycle } from "../workspace/updateTracker";
 import { createDesktopAccountClient } from "./account/client";
 import { createDesktopComputerClient } from "./computer/client";
 import { createDesktopConnectorClient } from "./connector/client";
+import { createDesktopErrorReports } from "./errorReports";
 import { UiChannelClient } from "./feed/channel";
 import { installProfiling, span } from "./profiling";
 import { createDesktopLifecycleClient } from "./lifecycle/client";
@@ -43,6 +44,7 @@ function desktopCapabilities(): Capabilities {
     hasTemplateChoice: true,
     hasCreateChannelChoice: false,
     hasKeyRememberChoice: false,
+    hasAccountReportingChoice: false,
     get canQuitApp() {
       return electronBridge.canQuitApp;
     },
@@ -129,6 +131,7 @@ export function createDesktopAdapter(
     // The app's own conditions reach the page as state, through the feed. What
     // the build itself lacks is known when the page is served, and never moves.
     notices: createDesktopNotices(servedBootstrap),
+    errorReports: createDesktopErrorReports(transport),
     routePrefix: "",
     readBootstrap: servedBootstrap,
     startTracing: (bootstrap) => {

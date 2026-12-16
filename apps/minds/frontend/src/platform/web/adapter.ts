@@ -41,6 +41,21 @@ import type {
   WorkspaceRecord,
 } from "./account/workspaceRecords";
 import { builtDeployId, createDeployCheck } from "./deploy";
+import {
+  createChoiceRecord,
+  memoryStorage,
+  pageStorage,
+} from "./errorReports/choiceRecord";
+import { builtReporting } from "./errorReports/destination";
+import type { BuiltReporting } from "./errorReports/destination";
+import { createReportingQuestion } from "./errorReports/question";
+import {
+  NO_ERROR_REPORTS,
+  createWebErrorReports,
+  createWebReportingChoice,
+  keepingWhatIsLearned,
+  settleOwedRefusal,
+} from "./errorReports/reports";
 import { createWebFeed } from "./feed/feed";
 import type { WebFeedDeps } from "./feed/feed";
 import { createRequestsProducer } from "./feed/requests";
@@ -94,6 +109,7 @@ const WEB_CAPABILITIES: Capabilities = {
   hasTemplateChoice: false,
   hasCreateChannelChoice: true,
   hasKeyRememberChoice: true,
+  hasAccountReportingChoice: true,
   canQuitApp: false,
   canRelaunchApp: false,
   canPopOut: false,
@@ -139,6 +155,15 @@ export interface WebAdapterOptions {
   readonly reloadPage?: () => void;
   /** Takes the browser to another page of the connector's. */
   readonly leaveFor?: (url: string) => void;
+  /** Where this build reports its errors to: null for one that names
+   * nowhere, and the build's own when left out. */
+  readonly builtReporting?: BuiltReporting | null;
+  /** The tab's hold on the browser's storage, where what the browser keeps
+   * about reporting lives: null for a browser that keeps nothing for the
+   * page, and the page's own when left out. */
+  readonly reportingStorage?: ReturnType<typeof pageStorage>;
+  /** The query string of the page's address. */
+  readonly search?: () => string;
 }
 
 function routePrefixOfBuild(): string {
@@ -246,7 +271,61 @@ export function createWebAdapter(
     if (held === null) reloadPage();
     return held;
   };
-  const storedSettings = createWebSettingsDocument(connectorFetcher);
+  // What the browser keeps of the account's answer on reporting, which every
+  // read and write of the settings document brings up to date.
+  const reportingStorage =
+    options.reportingStorage === undefined
+      ? pageStorage()
+      : options.reportingStorage;
+  const reportingRecord = createChoiceRecord({
+    ...(reportingStorage ?? { storage: memoryStorage() }),
+    now,
+  });
+  const reportingQuestion = createReportingQuestion({
+    record: reportingRecord,
+    session,
+  });
+  const storedSettings = createWebSettingsDocument(connectorFetcher, {
+    now,
+    onReportingChoiceLearned: keepingWhatIsLearned(
+      reportingRecord,
+      session.accountId,
+      reportingQuestion,
+    ),
+  });
+  session.onChanged(() => {
+    const signedIn = session.current();
+    if (signedIn === null) {
+      reportingRecord.forget();
+      return;
+    }
+    // A no this browser asked for, and was closed before it heard back on,
+    // is stored now.
+    void settleOwedRefusal(
+      { settings: storedSettings, record: reportingRecord },
+      signedIn.user_id,
+    );
+  });
+  const errorReports =
+    reportingStorage === null
+      ? NO_ERROR_REPORTS
+      : createWebErrorReports({
+          built:
+            options.builtReporting === undefined
+              ? builtReporting()
+              : options.builtReporting,
+          deployId,
+          session,
+          settings: storedSettings,
+          record: reportingRecord,
+          question: reportingQuestion,
+          storage: reportingStorage.storage,
+          now,
+          search:
+            options.search ??
+            (() =>
+              typeof window === "undefined" ? "" : window.location.search),
+        });
   // The machines as last listed, which a create checks its name against
   // without waiting. Null until they have been listed once.
   let machinesAsLastListed: readonly Machine[] | null = null;
@@ -377,6 +456,12 @@ export function createWebAdapter(
     dataKey,
     records,
     settings,
+    reportingChoice: createWebReportingChoice({
+      session,
+      settings: storedSettings,
+      record: reportingRecord,
+      question: reportingQuestion,
+    }),
     channel: options.channel,
     now,
     onSignedOut: reloadPage,
@@ -677,6 +762,7 @@ export function createWebAdapter(
     account,
     computer: null,
     notices: { current: notices },
+    errorReports,
     routePrefix,
     // The connector inlines no state: the stores start empty, and the feed
     // fills them.

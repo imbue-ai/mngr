@@ -8,6 +8,8 @@ import {
   createWebSettingsDocument,
   DEFAULT_UPDATE_WINDOW,
   keybindingsOf,
+  REPORTING_CHOICE_KEY,
+  reportingChoiceOf,
   resolveAccountSettings,
 } from "./settingsDocument";
 
@@ -355,5 +357,164 @@ describe("changing the account's settings", () => {
       body: { reason: "SETTINGS_TOO_NEW" },
     });
     expect(connector.lines().filter((line) => line === PUT)).toHaveLength(1);
+  });
+});
+
+describe("the account's answer on reporting its errors from the web", () => {
+  function stored(metadata: Record<string, unknown>) {
+    return {
+      kind: "settings",
+      doc_id: "default",
+      state: "active",
+      revision: 2,
+      document_format: 1,
+      metadata,
+    };
+  }
+
+  it("reads no answer for an account that never gave one", async () => {
+    const { connector, settings } = world();
+    expect(await settings.readReportingChoice()).toMatchObject({
+      ok: true,
+      body: null,
+    });
+
+    connector.documents.set(KEY, stored({ auto_update_workspaces: true }));
+    expect(await settings.readReportingChoice()).toMatchObject({ body: null });
+  });
+
+  it("reads the answer the document holds, and a value that is no answer as none", async () => {
+    const { connector, settings } = world();
+
+    connector.documents.set(KEY, stored({ [REPORTING_CHOICE_KEY]: true }));
+    expect(await settings.readReportingChoice()).toMatchObject({ body: true });
+    connector.documents.set(KEY, stored({ [REPORTING_CHOICE_KEY]: false }));
+    expect(await settings.readReportingChoice()).toMatchObject({ body: false });
+
+    expect(reportingChoiceOf({ [REPORTING_CHOICE_KEY]: "yes" })).toBeNull();
+    expect(reportingChoiceOf({ [REPORTING_CHOICE_KEY]: 1 })).toBeNull();
+    expect(reportingChoiceOf(null)).toBeNull();
+  });
+
+  it("stores the answer beside every other key, and answers it as stored", async () => {
+    const { connector, settings } = world();
+    connector.documents.set(
+      KEY,
+      stored({
+        settings_format: 1,
+        notifications_enabled: false,
+        a_newer_setting: "kept",
+      }),
+    );
+
+    const written = await settings.writeReportingChoice(true);
+
+    expect(written).toMatchObject({ ok: true, body: true });
+    expect(connector.documents.get(KEY)).toMatchObject({
+      revision: 3,
+      metadata: {
+        settings_format: 1,
+        notifications_enabled: false,
+        a_newer_setting: "kept",
+        [REPORTING_CHOICE_KEY]: true,
+      },
+    });
+  });
+
+  it("makes the document of an account that had none, holding the answer alone", async () => {
+    const { connector, settings } = world();
+
+    await settings.writeReportingChoice(false);
+
+    expect(connector.documents.get(KEY)?.["metadata"]).toEqual({
+      settings_format: 1,
+      [REPORTING_CHOICE_KEY]: false,
+    });
+  });
+
+  it("keeps the answer through a change to another setting", async () => {
+    const { connector, settings } = world();
+    await settings.writeReportingChoice(true);
+
+    await settings.put("user-1", { notifications_enabled: false });
+
+    expect(connector.documents.get(KEY)?.["metadata"]).toMatchObject({
+      notifications_enabled: false,
+      [REPORTING_CHOICE_KEY]: true,
+    });
+    // The answer is no part of what a change to the settings answers.
+    expect(await settings.read()).not.toHaveProperty(
+      `body.${REPORTING_CHOICE_KEY}`,
+    );
+  });
+
+  it("builds a refused write of the answer again on the document another client left", async () => {
+    const { connector, settings } = world();
+    await settings.put("user-1", { notifications_enabled: false });
+    const theirs = {
+      ...connector.documents.get(KEY),
+      revision: 5,
+      metadata: { settings_format: 1, auto_update_workspaces: true },
+    };
+    connector.answerNext(PUT, 409, {
+      detail: {
+        code: "revision_conflict",
+        message: "revision conflict",
+        stored: theirs,
+      },
+    });
+    connector.documents.set(KEY, theirs);
+
+    expect(await settings.writeReportingChoice(false)).toMatchObject({
+      ok: true,
+      body: false,
+    });
+    expect(connector.documents.get(KEY)?.["metadata"]).toEqual({
+      settings_format: 1,
+      auto_update_workspaces: true,
+      [REPORTING_CHOICE_KEY]: false,
+    });
+  });
+
+  it("tells what it learns of the answer, with when: a read by when it was begun, a write by when it was answered", async () => {
+    const clock = new FakeClock();
+    const connector = new FakeConnector(clock);
+    const learned: [boolean | null, number][] = [];
+    const settings = createWebSettingsDocument(connector.fetcher, {
+      now: clock.now,
+      onReportingChoiceLearned: (choice, asOfMs) =>
+        learned.push([choice, asOfMs]),
+    });
+    const start = clock.now();
+
+    await settings.read();
+    await clock.advance(1_000);
+    await settings.writeReportingChoice(true);
+    await clock.advance(1_000);
+    await settings.put("user-1", { notifications_enabled: false });
+
+    expect(learned).toEqual([
+      // The read of the settings.
+      [null, start],
+      // The read a write begins with, and the write's answer.
+      [null, start + 1_000],
+      [true, start + 1_000],
+      [true, start + 2_000],
+      [true, start + 2_000],
+    ]);
+  });
+
+  it("learns nothing from a read the connector did not answer", async () => {
+    const connector = new FakeConnector(new FakeClock());
+    const learned: unknown[] = [];
+    const settings = createWebSettingsDocument(connector.fetcher, {
+      onReportingChoiceLearned: (choice) => learned.push(choice),
+    });
+    connector.answerNext("GET /sync/documents/settings", 502, {
+      detail: "Bad gateway",
+    });
+
+    expect(await settings.readReportingChoice()).toMatchObject({ ok: false });
+    expect(learned).toEqual([]);
   });
 });

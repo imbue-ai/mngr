@@ -1,6 +1,9 @@
 // SPA entry: open the account, read the bootstrap, seed the stores, start
 // the state feed, wire the Electron bridge, and mount the router.
 
+// First, so that a failure of any module below is caught: the listeners are
+// on the window before another module of the front end has run.
+import { pageCapture } from "./platform/errorReports/captureAtStart";
 import m from "mithril";
 import "./fonts.css";
 import "./style.css";
@@ -20,6 +23,7 @@ import { consumeWebLoginParams, webLogin } from "./models/webLogin";
 import { clientPermissionPrompt } from "./models/clientPermissions";
 import type { FeedHandlers } from "./platform/adapter";
 import { getPlatform } from "./platform/current";
+import { startErrorReports } from "./platform/errorReports/start";
 import { mountRouter, navigateExternalUrl } from "./router";
 import { AccountGate } from "./views/shell/AccountGate";
 import { ShellState } from "./views/shell/shell-state";
@@ -354,6 +358,15 @@ function main(root: HTMLElement, openAccountId: string | null): void {
  * pages are served with their accounts open answers at once and never draws
  * it. */
 function start(): void {
+  // Reporting that could not be started leaves the page as it was.
+  try {
+    startErrorReports(getPlatform().errorReports, pageCapture, {
+      origin: window.location.origin,
+      userAgent: navigator.userAgent,
+    });
+  } catch (error) {
+    console.warn("Error reporting could not be started", error);
+  }
   const root =
     document.getElementById("app") ??
     document.body.appendChild(document.createElement("div"));

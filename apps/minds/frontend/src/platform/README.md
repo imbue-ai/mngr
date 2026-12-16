@@ -30,6 +30,8 @@ The design is `specs/web-desktop-consolidation/phase_3_front_end_seam.md`; this 
 | `web/workspace/` | How the web reaches a workspace at its share address, and a workspace's addresses there |
 | `web/lifecycle/` | The web's lifecycle client: operations the tab itself carries out, through the connector alone |
 | `web/signing/` | What travels on the signed path: the signature profile, the client that signs a request and verifies its answer, the encrypted envelope, and the contract the doorway holds too |
+| `errorReports/` | How the page reports a failure its own code did not handle, on every platform (see "Error reports") |
+| `web/errorReports/`, `desktop/errorReports.ts` | What each platform answers about a report: whose choice governs it, and where it goes |
 
 ## Which client a call goes on
 
@@ -687,10 +689,11 @@ return capabilities.hasBackupRestore ? restoreButton(snapshot) : null;
 ```
 
 A page that only some platforms have names its capability in the route table (`needs` in `router.ts`), and on a platform without it the path is no route at all.
-Three capabilities are the web's alone.
+Four capabilities are the web's alone.
 `hasCreateChannelChoice`: the release channel a new workspace is created on is the client's to choose, in Settings, through `lifecycle.creation.channelChoice`, which is null where the build decides.
 `hasKeyRememberChoice`: an account's key is held only until the page is closed unless the user asks for it to be remembered, so a form that enters a master password offers "Remember on this device".
 `hasAccountChoicePage`: the account a page is for is changed on the connector's sign-in page, which the account menu's "Switch account..." links to (`account.sessions.chooseAccountUrl`, "" on a platform that moves a window among its accounts in place).
+`hasAccountReportingChoice`: whether the client reports its errors is the signed-in account's own choice, read and changed through `account.reportingChoice`, which is null where the choice belongs to the app's own settings (see "Error reports").
 A capability says what the platform can do; what can be done with one workspace stays in the stores.
 The places that ask `electronBridge` about the Electron shell (its window controls, its file picker, its relaunch) keep asking it.
 
@@ -1120,6 +1123,7 @@ Every group is a connector call from the tab.
 | `access`, `masterPassword` | The data key store (`web/account/dataKey.ts`): what stands in the way of the account, and its master password (see "An account's master password") |
 | `sessions`, `webLogin` | The connector's own sign-out, and its sign-in page |
 | `settingsDocument`, `heldSettings` | The account's document of kind `settings`, written as a change merged onto the document as stored; what a workspace should hold is built from it, with the browser's channel and the release feed the connector's `/version` names |
+| `reportingChoice` | The account's answer on whether the web client reports its errors: a key of the same document, which the desktop does not declare and keeps as stored (see "Error reports") |
 | `plan` | The shared read (see "An account's plan"), with the account's answer read from the connector (`GET /account`); an answer that names another account than the session's has the session read again |
 | `profile` | The shared changes (see "An account's profile"), followed by a refresh of the feed |
 | `aiKeys` | The account's records and the signed-in account, in the shape the mint page reads |
@@ -1280,6 +1284,69 @@ A workspace keeps what it holds of a share until something that reaches its mach
 A removal on the desktop asks the backend first, and removes the share at the connector itself only when the backend answers that this computer runs no such workspace (`404`, reason `NOT_HOSTED_HERE`).
 The page offers the removal of a share whose workspace is still in use only with `hasPublishing`.
 
+## Error reports
+
+`errorReports/` reports a failure the page's own code did not handle, on every platform: an exception that nothing caught, and a promise rejection that nothing handled.
+The design, and what a report holds, is `specs/web-desktop-consolidation/phase_5_web_error_reporting.md`.
+
+| File | What it holds |
+|---|---|
+| `capture.ts`, `captureAtStart.ts` | The window's two listeners. `index.ts` imports `captureAtStart.ts` before anything else, so a failure of any other module is caught, and waits until the reporting is started |
+| `thrown.ts` | What a report says of a thrown value: its type, its text and its stack, and never what a value that is no error holds |
+| `reporter.ts` | What becomes of a failure: the bounds, the two asks of the platform, and what is held while the platform cannot say or nobody has answered |
+| `platform.ts` | `PlatformErrorReports`, the adapter's `errorReports` member: what a platform answers about a report |
+| `sender.ts` | The SDK's client, the gate before its transport, and the trial that says whether a report would be made of a failure at all |
+| `event.ts` | The event built from a failure, and the parts of it that may leave the page |
+| `frames.ts`, `frames.worker.ts`, `frameResolver.ts` | A report's frames resolved from the source map of the page's own script, in a worker |
+| `start.ts` | The above put together for the running page, and the probe |
+
+**What a platform answers.**
+The reporter asks the platform about each failure when it is caught, and once more as the last thing before its report leaves.
+
+| `ask()` answers | When |
+|---|---|
+| `SEND`, with a destination | The choice that governs the page is yes, as far as the platform can know it now |
+| `DROP` | The choice is no, nobody is there to make it, or the page has nowhere to report to |
+| `UNKNOWN` | The platform could not find out. The reporter holds the failure and asks again |
+| `UNANSWERED`, with the project a report would be for | Whoever makes the choice has never made it. The reporter holds a failure a report would be made of, ten at most and the earliest, and waits on the answer's `whenAnswered()`, which has them asked. Only the web answers this |
+
+| | The web | The desktop |
+|---|---|---|
+| Whose choice | The signed-in account's, a key of its settings document (`web/errorReports/reports.ts`) | The install's, which the backend keeps (`desktop/errorReports.ts`) |
+| How `ask()` learns it | From what the browser keeps for a minute of the stored answer (`web/errorReports/choiceRecord.ts`), and from a read of the document otherwise | One request to the backend for each ask, `GET /ui/api/error-reporting` |
+| The destination | The Sentry project the deploy step built in for its tier (`web/errorReports/destination.ts`). A build made any other way names none, and reports nothing | What the backend answers with the setting |
+| The id a report carries | One the browser makes and keeps (`web/errorReports/browserId.ts`) | The install's `anonymous_user_id` |
+
+**What the browser keeps of the account's answer.**
+`web/errorReports/choiceRecord.ts` keeps two things in the browser's storage, which every tab reads when it is asked about a report.
+The record is what the connector stores, as the browser last learned it: every read and write of the settings document tells it (`onReportingChoiceLearned`), as of when the read was begun or the write answered, and what was learned as of later stands.
+The refusal is a no that was asked for in this browser: it holds from the moment it is asked for, whatever is read meanwhile, until the connector has stored it.
+One the connector never answered, because the page was closed first, is stored when the adapter next learns who is signed in (`settleOwedRefusal`).
+
+**The question of an account that never answered.**
+`web/errorReports/question.ts` holds, in the tab's memory, which account the tab is asking and what waits on its answer.
+An account is asked when a failure of the page waits on it and not before, so a page that opens asks nothing.
+The wait ends when the tab learns an answer that was given, from its own read or write of the settings document or from what another tab kept, and when the browser is no longer signed in to the account.
+`account.reportingChoice.onAsked` tells a page which account is being asked.
+
+**The rules a change keeps.**
+
+- A report holds the parts `sendableEvent` in `event.ts` copies, and no other.
+  The gate in `sender.ts` cuts every event to them as the last thing before the network, and lets nothing else the SDK hands its transport through.
+  A part is added there, in section 7.5 of the spec and in the documents that tell users what a report holds, together; `sender.test.ts` reads the request the real SDK makes and fails on a part that is not listed.
+- Nothing watches the page.
+  The client is given no integration that records clicks, requests, navigation or console output, and `Sentry.init` is never called, so the page sends Sentry nothing while nothing has failed.
+- A platform's `ask()` answers from the choice as it stands when asked, and never from something decided when the page was loaded.
+- Nobody is asked for a failure no report would be made of.
+  Whether one would be is the word of the SDK's own filters (`wouldReport` in `sender.ts`), asked before `whenAnswered()` is called.
+- Nothing here may throw into the page, or make the page wait: reporting that fails loses the report and changes nothing else.
+
+**The page's side of the choice.**
+`models/reportingChoice.ts` holds the account's answer for a page, on a platform with `hasAccountReportingChoice`.
+The shell draws the question while the platform has the account asked (`views/components/ReportingQuestionModal.ts`), and reads no stored answer for the question's sake.
+Settings' Account tab shows the answer and changes it (`views/pages/settings/ErrorReportingSection.ts`).
+A platform without the capability draws neither: its choice is one of the app's own settings.
+
 ## Tests
 
 A test hands a model the desktop adapter over its own fake, so the fake sees the path and init the running app would send.
@@ -1290,7 +1357,7 @@ A test hands a model the desktop adapter over its own fake, so the fake sees the
 | A function answering `Response` | `platformOverFetch(fake)` |
 | A `LifecycleDeps` fake | A `platform = platformOverLifecycleDeps(this)` member on the fake |
 
-The helpers are in `src/testing.ts`, with six more that change what one of those adapters is.
+The helpers are in `src/testing.ts`, with seven more that change what one of those adapters is.
 
 | Helper | What it gives |
 |---|---|
@@ -1299,6 +1366,7 @@ The helpers are in `src/testing.ts`, with six more that change what one of those
 | `withBackupReadings(platform, readings)` | `platform` with what was last read of each workspace's backups replaced, for a page drawn from a reading no workspace was asked for |
 | `withMachineSize(platform, machineSize)` | `platform` with its read of a machine's size replaced, for what a model does with the size and with the resize offer that follows it |
 | `withMachineCredentials(platform, credentials)` | `platform` with some of what its machine's credentials do replaced and everything else as it was, for what a page does with a sign-in, whichever platform runs one |
+| `withReportingChoice(platform, choice)` | `platform` as one where whether the client reports its errors is the signed-in account's own choice, which `choice` answers (`account/reportingChoice.testing.ts` holds one a test controls) |
 | `platformWithForwardOrigin(origin)` | The desktop's adapter of a page served with that origin as the local forward's |
 
 `signInSessionOf(overrides)`, beside them, is a browser sign-in as a platform that shows one hands it out (`machine/signInSession.ts`): a browser made ready before anyone asked for a sign-in, with `overrides` in place of what that says.
@@ -1340,6 +1408,8 @@ A test tells it to refuse, to sign with another key, to change either of its key
 Its doorway names every operation this front end sends, the read of the update of its own software among them, which it answers from its `update` member as that stands.
 `world.createWorkspaceWithMachine(browser)` creates a workspace whose machine is one, behind the fake gateway's machine origin; `web/machine/client.test.ts` drives the sender through one with no world around it.
 `web/signing/machineEnvelope.testing.ts` is the machine's side of the envelope alone.
+`web/errorReports/browserStorage.testing.ts` is a browser's storage as its tabs share it, which a world's browser holds as `reportingStorage`: `world.openBrowser(browser)` opens another tab of the same browser.
+`errorReports/frames.testing.ts` is a script and its source map made by hand, so that a test knows what every position of it maps to.
 
 ## The lint rule
 

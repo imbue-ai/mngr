@@ -1,6 +1,7 @@
 // An account's settings document at the connector, read and written from the
 // tab: quiet hours, auto-update and its one-time offer's answer,
-// whether notifications are on, and the keybindings a workspace's apps read.
+// whether notifications are on, the keybindings a workspace's apps read, and
+// the account's answer on whether the web client reports its errors.
 //
 // The document is the account's one document of kind `settings`, and its
 // metadata's keys are the settings' own names, as the desktop's backend
@@ -24,12 +25,7 @@ import { connectorResult, createConnectorApi } from "../../connector/api";
 import { connectorFailureOf } from "../../connector/failure";
 import { ended, moved, writeRebuildingOnRefusal } from "../../rebuiltWrite";
 import { isJsonEqual } from "./recordChanges";
-import type {
-  ClientResult,
-  Fetcher,
-  JsonObject,
-  RequestResult,
-} from "../../result";
+import type { ClientResult, Fetcher, JsonObject } from "../../result";
 
 type AccountDocument = components["schemas"]["AccountDocumentModel"];
 
@@ -78,6 +74,13 @@ const HTTP_CONFLICT = 409;
 const REVISION_CONFLICT_CODE = "revision_conflict";
 const DOCUMENT_FORMAT_TOO_NEW_CODE = "document_format_too_new";
 
+/** The key under which the document holds the account's answer on whether
+ * the web client reports its errors: true or false once the account gave
+ * one, and no key while it never has. The desktop's settings model does not
+ * declare the key, and keeps it as one it does not know
+ * (specs/web-desktop-consolidation/phase_5_web_error_reporting.md, ER-D15). */
+export const REPORTING_CHOICE_KEY = "web_error_reporting_enabled";
+
 /** Keybinding assignments, by app name then action id. */
 export type AccountKeybindings = Record<string, Record<string, string[]>>;
 
@@ -90,6 +93,24 @@ export interface ResolvedAccountSettings extends AccountSettings {
 export interface WebSettingsDocument extends AccountSettingsDocument {
   /** The account's settings as they stand at the connector. */
   read(): Promise<ClientResult<ResolvedAccountSettings>>;
+  /** The account's answer on reporting, as it stands at the connector: null
+   * while the account never gave one. */
+  readReportingChoice(): Promise<ClientResult<boolean | null>>;
+  /** Store the account's answer on reporting, and answer it as stored. */
+  writeReportingChoice(
+    isAllowed: boolean,
+  ): Promise<ClientResult<boolean | null>>;
+}
+
+export interface WebSettingsDocumentOptions {
+  readonly now?: () => number;
+  /** Called each time the tab learns what the connector stores of the
+   * account's answer on reporting, whatever the document was read or written
+   * for. `asOfMs` is when a read was begun, and when a write was answered. */
+  readonly onReportingChoiceLearned?: (
+    choice: boolean | null,
+    asOfMs: number,
+  ) => void;
 }
 
 function isHour(value: unknown): value is number {
@@ -219,6 +240,13 @@ function settingsHeldBy(stored: JsonObject): ResolvedAccountSettings | null {
   };
 }
 
+/** The account's answer on reporting as a document's metadata holds it. A
+ * value that is neither true nor false is no answer. */
+export function reportingChoiceOf(metadata: JsonObject | null): boolean | null {
+  const value = metadata?.[REPORTING_CHOICE_KEY];
+  return isSwitch(value) ? value : null;
+}
+
 /** A document's metadata as the settings it resolves to. A document that
  * holds one value its setting does not take is read as holding nothing at
  * all. */
@@ -230,12 +258,13 @@ export function resolveAccountSettings(
   );
 }
 
+/** A refusal of the tab's own, which is no answer of any shape. */
 function refusal(
   status: number,
   error: string,
   reason: string,
   detail = "",
-): RequestResult {
+): ClientResult<never> {
   return {
     ok: false,
     status,
@@ -243,7 +272,7 @@ function refusal(
   };
 }
 
-function savedByNewerClient(detail: string): RequestResult {
+function savedByNewerClient(detail: string): ClientResult<never> {
   return refusal(
     HTTP_CONFLICT,
     "These settings were saved by a newer version of Imbue Studio; reload the page to change them.",
@@ -262,10 +291,19 @@ function asWritten(metadata: JsonObject | null): AccountSettings {
 
 export function createWebSettingsDocument(
   fetcher: Fetcher,
+  options: WebSettingsDocumentOptions = {},
 ): WebSettingsDocument {
   const api = createConnectorApi(fetcher);
+  const now = options.now ?? Date.now;
+
+  function metadataOf(document: AccountDocument | null): JsonObject | null {
+    return document === null || document.state === DELETED_STATE
+      ? null
+      : document.metadata;
+  }
 
   async function stored(): Promise<ClientResult<AccountDocument | null>> {
+    const begunAt = now();
     const listed = await connectorResult(
       api.GET("/sync/documents/{kind}", {
         params: { path: { kind: SETTINGS_KIND } },
@@ -276,13 +314,127 @@ export function createWebSettingsDocument(
       listed.body.documents.find(
         (each) => each.doc_id === SETTINGS_DOCUMENT_ID,
       ) ?? null;
+    options.onReportingChoiceLearned?.(
+      reportingChoiceOf(metadataOf(document)),
+      begunAt,
+    );
     return { ...listed, body: document };
   }
 
-  function metadataOf(document: AccountDocument | null): JsonObject | null {
-    return document === null || document.state === DELETED_STATE
-      ? null
-      : document.metadata;
+  /** Merge `named` onto the document as stored, building the write again on
+   * the document the connector answers when it refuses one because the
+   * document moved. Answers the metadata as written. */
+  async function writeNamed(
+    named: JsonObject,
+  ): Promise<ClientResult<JsonObject>> {
+    const read = await stored();
+    if (!read.ok) return read;
+    return writeRebuildingOnRefusal<
+      AccountDocument | null,
+      ClientResult<JsonObject>
+    >(
+      read.body,
+      async (current, refusalCount) => {
+        const existing = metadataOf(current);
+        const format = existing?.["settings_format"];
+        if (isWholeNumber(format) && format > SUPPORTED_SETTINGS_FORMAT)
+          return ended(
+            savedByNewerClient(
+              `The stored settings record is format ${format}.`,
+            ),
+          );
+        const documentFormat =
+          current?.document_format ?? SUPPORTED_DOCUMENT_FORMAT;
+        if (documentFormat > SUPPORTED_DOCUMENT_FORMAT)
+          return ended(
+            savedByNewerClient(
+              `The stored settings document is format ${documentFormat}.`,
+            ),
+          );
+        // Only the fields the write names land: a setting never chosen stays
+        // absent from the document, which is what "never chosen" means to it.
+        const metadata = {
+          ...(existing ?? {}),
+          ...named,
+          settings_format: SUPPORTED_SETTINGS_FORMAT,
+        };
+        // Written, such a document would resolve to the defaults, and the
+        // change with them.
+        if (settingsHeldBy(metadata) === null)
+          return ended(
+            refusal(
+              HTTP_CONFLICT,
+              "These settings hold a value this version of Imbue Studio cannot read, so the change was not saved.",
+              "SETTINGS_UNREADABLE",
+            ),
+          );
+        // Another client made the same change meanwhile: a write built
+        // again on its document would change nothing, and is not sent.
+        if (
+          refusalCount > 0 &&
+          existing !== null &&
+          isJsonEqual(metadata, existing)
+        ) {
+          options.onReportingChoiceLearned?.(
+            reportingChoiceOf(existing),
+            now(),
+          );
+          return ended({ ok: true, status: 200, body: existing });
+        }
+        const stamp = new Date().toISOString();
+        const written = await connectorResult(
+          api.PUT("/sync/documents/{kind}/{doc_id}", {
+            params: {
+              path: { kind: SETTINGS_KIND, doc_id: SETTINGS_DOCUMENT_ID },
+            },
+            // The stamps are the connector's own; it ignores what a request
+            // sends for them. The payload is left out, which keeps it.
+            body: {
+              kind: SETTINGS_KIND,
+              doc_id: SETTINGS_DOCUMENT_ID,
+              document_format: SUPPORTED_DOCUMENT_FORMAT,
+              revision: (current?.revision ?? 0) + 1,
+              state: ACTIVE_STATE,
+              metadata,
+              created_at: current?.created_at ?? stamp,
+              updated_at: stamp,
+            },
+          }),
+        );
+        if (written.ok) {
+          options.onReportingChoiceLearned?.(
+            reportingChoiceOf(written.body.metadata),
+            now(),
+          );
+          return ended({
+            ok: true,
+            status: written.status,
+            body: written.body.metadata,
+          });
+        }
+        const failure = connectorFailureOf(written);
+        if (
+          written.status === HTTP_CONFLICT &&
+          failure.code === DOCUMENT_FORMAT_TOO_NEW_CODE
+        )
+          return ended(savedByNewerClient(failure.message));
+        const answered = failure.fields["stored"];
+        if (
+          written.status !== HTTP_CONFLICT ||
+          failure.code !== REVISION_CONFLICT_CODE ||
+          answered === null ||
+          typeof answered !== "object"
+        )
+          return ended(written);
+        return moved(answered as AccountDocument);
+      },
+      () =>
+        refusal(
+          HTTP_CONFLICT,
+          "Your settings kept changing while they were saved; the change was not saved. Try again.",
+          "CONFLICT",
+        ),
+    );
   }
 
   return {
@@ -336,102 +488,23 @@ export function createWebSettingsDocument(
           "Quiet hours need a start and end that differ.",
           "EMPTY_WINDOW",
         );
+      const written = await writeNamed(named);
+      return written.ok
+        ? { ...written, body: asWritten(written.body) }
+        : written;
+    },
+
+    async readReportingChoice() {
       const read = await stored();
       if (!read.ok) return read;
-      return writeRebuildingOnRefusal<AccountDocument | null, RequestResult>(
-        read.body,
-        async (current, refusalCount) => {
-          const existing = metadataOf(current);
-          const format = existing?.["settings_format"];
-          if (isWholeNumber(format) && format > SUPPORTED_SETTINGS_FORMAT)
-            return ended(
-              savedByNewerClient(
-                `The stored settings record is format ${format}.`,
-              ),
-            );
-          const documentFormat =
-            current?.document_format ?? SUPPORTED_DOCUMENT_FORMAT;
-          if (documentFormat > SUPPORTED_DOCUMENT_FORMAT)
-            return ended(
-              savedByNewerClient(
-                `The stored settings document is format ${documentFormat}.`,
-              ),
-            );
-          // Only the fields the write names land: a setting never chosen
-          // stays absent from the document, which is what "never chosen"
-          // means to it.
-          const metadata = {
-            ...(existing ?? {}),
-            ...named,
-            settings_format: SUPPORTED_SETTINGS_FORMAT,
-          };
-          // Written, such a document would resolve to the defaults, and the
-          // change with them.
-          if (settingsHeldBy(metadata) === null)
-            return ended(
-              refusal(
-                HTTP_CONFLICT,
-                "These settings hold a value this version of Imbue Studio cannot read, so the change was not saved.",
-                "SETTINGS_UNREADABLE",
-              ),
-            );
-          // Another client made the same change meanwhile: a write built
-          // again on its document would change nothing, and is not sent.
-          if (
-            refusalCount > 0 &&
-            existing !== null &&
-            isJsonEqual(metadata, existing)
-          )
-            return ended({ ok: true, status: 200, body: asWritten(existing) });
-          const now = new Date().toISOString();
-          const written = await connectorResult(
-            api.PUT("/sync/documents/{kind}/{doc_id}", {
-              params: {
-                path: { kind: SETTINGS_KIND, doc_id: SETTINGS_DOCUMENT_ID },
-              },
-              // The stamps are the connector's own; it ignores what a request
-              // sends for them. The payload is left out, which keeps it.
-              body: {
-                kind: SETTINGS_KIND,
-                doc_id: SETTINGS_DOCUMENT_ID,
-                document_format: SUPPORTED_DOCUMENT_FORMAT,
-                revision: (current?.revision ?? 0) + 1,
-                state: ACTIVE_STATE,
-                metadata,
-                created_at: current?.created_at ?? now,
-                updated_at: now,
-              },
-            }),
-          );
-          if (written.ok)
-            return ended({
-              ok: true,
-              status: written.status,
-              body: asWritten(written.body.metadata),
-            });
-          const failure = connectorFailureOf(written);
-          if (
-            written.status === HTTP_CONFLICT &&
-            failure.code === DOCUMENT_FORMAT_TOO_NEW_CODE
-          )
-            return ended(savedByNewerClient(failure.message));
-          const answered = failure.fields["stored"];
-          if (
-            written.status !== HTTP_CONFLICT ||
-            failure.code !== REVISION_CONFLICT_CODE ||
-            answered === null ||
-            typeof answered !== "object"
-          )
-            return ended(written);
-          return moved(answered as AccountDocument);
-        },
-        () =>
-          refusal(
-            HTTP_CONFLICT,
-            "Your settings kept changing while they were saved; the change was not saved. Try again.",
-            "CONFLICT",
-          ),
-      );
+      return { ...read, body: reportingChoiceOf(metadataOf(read.body)) };
+    },
+
+    async writeReportingChoice(isAllowed) {
+      const written = await writeNamed({ [REPORTING_CHOICE_KEY]: isAllowed });
+      return written.ok
+        ? { ...written, body: reportingChoiceOf(written.body) }
+        : written;
     },
   };
 }

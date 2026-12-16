@@ -1,29 +1,32 @@
 """Frontend (web-UI / browser) Sentry configuration for the desktop client.
 
 The Python backend reports errors to Sentry via ``setup_sentry`` in
-:mod:`imbue.minds.utils.sentry.core`. The browser-side SPA served by the
-backend (``serve_spa_index`` in ``desktop_client/ui_api.py``) reports its own
-JavaScript errors to Sentry too, using the vendored ``@sentry/browser`` bundle
-(``static/sentry.browser.min.js``) booted by ``static/sentry_init.js``.
+:mod:`imbue.minds.utils.sentry.core`. The page the backend serves reports its
+own JavaScript errors too, from its own script, which bundles the Sentry SDK
+(``apps/minds/frontend/src/platform/errorReports``). The page asks the backend
+before each report whether it may send one and where to
+(``GET /ui/api/error-reporting`` in ``desktop_client/ui_api_settings.py``),
+and this module resolves the answer.
 
 The Python backend reports to its own (Python) Sentry projects; all of Imbue Studio's
-**JavaScript** -- both this browser web UI and the Electron main process
-(``electron/sentry.js``) -- reports to one shared set of **JavaScript** Sentry
-projects (production / staging / dev). Backend and frontend stay on separate
-projects because a single Sentry project is tied to one platform (its issue
-grouping, source-map handling, and release-health UI are all platform-specific),
-so mixing a Python SDK and a JavaScript SDK into one project is discouraged even
-though the ingest endpoint technically accepts both. The browser and Electron
-main process, however, are both JavaScript and happily share one project set.
+**JavaScript** -- the page of the desktop app, the web client's page and the
+Electron main process (``electron/sentry.js``) -- reports to one shared set of
+**JavaScript** Sentry projects (production / staging / dev). Backend and frontend
+stay on separate projects because a single Sentry project is tied to one platform
+(its issue grouping, source-map handling, and release-health UI are all
+platform-specific), so mixing a Python SDK and a JavaScript SDK into one project
+is discouraged even though the ingest endpoint technically accepts both.
 
-The browser web UI reports automatic JavaScript errors, so it is gated by the
+The desktop's page reports automatic JavaScript errors, so it is gated by the
 same per-machine user setting as the backend's automatic error reporting
 (``report_unexpected_errors`` in :class:`MindsConfig`, surfaced via the
-first-launch consent screen and account settings). The caller passes that
-setting in as ``is_error_reporting_enabled``; the environment selection
-(activated minds env -> production / staging / development) is shared with the
-backend via :mod:`imbue.minds.utils.sentry.core`, so the backend and the
-frontend report under the same environment, release, and ``git_sha`` tag.
+first-launch consent screen and Settings). The caller passes that setting in as
+``is_error_reporting_enabled``; the environment selection (activated minds env
+-> production / staging / development) is shared with the backend via
+:mod:`imbue.minds.utils.sentry.core`, so the backend and the page report under
+the same environment, release, and ``git_sha`` tag. The deploy step reads the
+same table of projects to tell a web build where its tier reports to
+(``apps/minds_admin/imbue/minds_admin/envs/per_env_deploy.py``).
 """
 
 from collections.abc import Mapping
@@ -59,11 +62,10 @@ def frontend_sentry_dsn_for_environment(environment: SentryDeployEnvironment) ->
 
 
 class FrontendSentryConfig(FrozenModel):
-    """The frontend Sentry settings the backend injects into each web-UI page.
+    """What the backend answers its page about error reporting, asked before each report.
 
-    ``is_enabled`` reflects the user's ``report_unexpected_errors`` setting;
-    ``dsn`` is ``None`` when reporting is disabled or the environment's DSN is
-    still a placeholder. ``environment`` / ``release`` / ``git_sha`` match the
+    ``is_enabled`` is the user's ``report_unexpected_errors`` setting as it
+    stands when asked. ``environment`` / ``release`` / ``git_sha`` match the
     values the backend reports so frontend and backend events line up.
     """
 
@@ -74,35 +76,16 @@ class FrontendSentryConfig(FrozenModel):
     git_sha: str
     anonymous_user_id: str
 
-    def to_browser_payload(self) -> dict[str, str] | None:
-        """Return the JSON-safe payload for the browser SDK, or ``None`` if off.
-
-        ``None`` means the page must emit no Sentry bootstrap at all (reporting
-        disabled or no real DSN configured for this environment).
-        """
-        if not self.is_enabled or self.dsn is None:
-            return None
-        return {
-            "dsn": self.dsn,
-            "environment": self.environment,
-            "release": self.release,
-            "git_sha": self.git_sha,
-            # Attach the same anonymous user id (no PII) the backend reports so the browser web UI's
-            # events count as the same install in Sentry's per-issue user counts.
-            "anonymous_user_id": self.anonymous_user_id,
-        }
-
 
 def resolve_frontend_sentry_config(is_error_reporting_enabled: bool, anonymous_user_id: str) -> FrontendSentryConfig:
     """Resolve the frontend Sentry config for the current process.
 
     ``is_error_reporting_enabled`` is the user's ``report_unexpected_errors``
-    setting, so the web UI reports to Sentry exactly when the user has opted in.
-    The environment selection is shared with the backend so frontend and backend
-    events line up; the release id + git sha come from the same Electron-passed
-    env vars the backend uses. ``anonymous_user_id`` is the install's stable,
-    PII-free id (shared with the backend) so frontend events count as the same
-    install in Sentry's per-issue user counts.
+    setting. The environment selection is shared with the backend so frontend
+    and backend events line up; the release id + git sha come from the same
+    Electron-passed env vars the backend uses. ``anonymous_user_id`` is the
+    install's stable, PII-free id (shared with the backend) so the page's
+    events count as the same install in Sentry's per-issue user counts.
     """
     environment = resolve_sentry_environment()
     dsn = _FRONTEND_DSN_BY_ENVIRONMENT[environment]
@@ -114,15 +97,3 @@ def resolve_frontend_sentry_config(is_error_reporting_enabled: bool, anonymous_u
         git_sha=resolve_git_sha(),
         anonymous_user_id=anonymous_user_id,
     )
-
-
-def frontend_sentry_browser_payload(is_error_reporting_enabled: bool, anonymous_user_id: str) -> dict[str, str] | None:
-    """Browser-ready Sentry payload for the current process, or ``None`` if off.
-
-    ``is_error_reporting_enabled`` is the user's ``report_unexpected_errors``
-    setting. This is the entry point the SPA index page (``serve_spa_index`` in
-    ``desktop_client/ui_api.py``, which supplies the live setting and the
-    install's anonymous user id) reaches to decide whether -- and with what
-    config -- to emit the Sentry bootstrap.
-    """
-    return resolve_frontend_sentry_config(is_error_reporting_enabled, anonymous_user_id).to_browser_payload()

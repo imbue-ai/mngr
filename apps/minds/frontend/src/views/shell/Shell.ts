@@ -50,6 +50,7 @@ import {
 import { UpdateReadyCard } from "./UpdateReadyCard";
 import { RecoveryModal } from "../recovery/RecoveryModal";
 import { AutoUpdatePromptModal } from "../components/AutoUpdatePromptModal";
+import { ReportingQuestionModal } from "../components/ReportingQuestionModal";
 import { UpdateApplyModal } from "../components/UpdateApplyModal";
 import { WebLoginModal } from "../components/WebLoginModal";
 import { ErrorDialogLayer } from "../components/ErrorDialog";
@@ -423,6 +424,20 @@ export function Shell(): m.Component<ShellAttrs> {
           )
         : null;
 
+      // The question an account that never answered is asked once a failure
+      // of the page waits on its answer, over whatever page it is on. It
+      // waits out Settings, any other dialog of the Shell's and a browser
+      // sign-in rather than stacking on one.
+      const isReportingQuestionDue =
+        getPlatform().capabilities.hasAccountReportingChoice &&
+        popout === null &&
+        overlay === null &&
+        settingsLayer === null &&
+        !isRecoveryOpen &&
+        !isApplyCovering &&
+        getPlatform().machine.credentials.signInSession() === null &&
+        shell.reportingChoice.isQuestionDue;
+
       return m("div", { style: "display: contents" }, [
         popout === null
           ? m(Titlebar, { shell, routePath })
@@ -469,6 +484,9 @@ export function Shell(): m.Component<ShellAttrs> {
           : null,
         autoUpdatePromptTrigger !== null
           ? m(AutoUpdatePromptModal, { model: shell.autoUpdatePrompt })
+          : null,
+        isReportingQuestionDue
+          ? m(ReportingQuestionModal, { model: shell.reportingChoice })
           : null,
         // The color that covers the window as a first run's provider page is
         // left; it covers the title bar too, so the shell owns it.

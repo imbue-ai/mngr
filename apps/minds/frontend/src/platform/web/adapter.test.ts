@@ -40,7 +40,14 @@ import { MANAGED_FROM_DESKTOP_LOCATION } from "./feed/rows";
 import { READY_POLL_INTERVAL_MS } from "./lifecycle/context";
 import { GATEWAY_ORIGIN } from "./workspace/fakeGateway.testing";
 import { ownStorageEnvOf, resticEnvOf } from "./workspace/fakeShell.testing";
-import { MASTER_PASSWORD, WebWorld, count, polled } from "./world.testing";
+import { CHOICE_RECORD_KEY } from "./errorReports/choiceRecord";
+import {
+  MASTER_PASSWORD,
+  WORLD_REPORTING,
+  WebWorld,
+  count,
+  polled,
+} from "./world.testing";
 import type { Browser } from "./world.testing";
 
 const PUT_DESTINATION = "PUT /api/workspace/backups/destination";
@@ -91,8 +98,9 @@ describe("the web adapter", () => {
     // sandbox the connector lends. And what a desktop lacks: its account is
     // chosen on the sign-in page, its create is made on a channel the
     // browser chooses, an account's key is the tab's unless the browser is
-    // asked to remember it, and what a workspace's pages may use of the
-    // user's computer is kept in the account.
+    // asked to remember it, what a workspace's pages may use of the user's
+    // computer is kept in the account, and whether its errors are reported is
+    // the account's own choice.
     expect(
       Object.entries(platform.capabilities).filter(([, value]) => value),
     ).toEqual([
@@ -102,9 +110,135 @@ describe("the web adapter", () => {
       ["keepsClientPermissionsInAccount", true],
       ["hasCreateChannelChoice", true],
       ["hasKeyRememberChoice", true],
+      ["hasAccountReportingChoice", true],
     ]);
     expect(platform.lifecycle.creation.channelChoice?.read()).toBe("stable");
     expect(platform.span("anything", () => 7)).toBe(7);
+  });
+
+  it("reports an error only once the account has said yes, and stops when it says no", async () => {
+    const world = new WebWorld();
+    const browser = await signedIn(world);
+    const { errorReports, account } = browser.platform;
+    const choice = account.reportingChoice;
+    if (choice === null) throw new Error("the web has the account's choice");
+
+    expect(await choice.read(OWNER_USER_ID)).toMatchObject({ body: null });
+    expect(await errorReports.ask()).toMatchObject({ kind: "UNANSWERED" });
+
+    await choice.write(OWNER_USER_ID, true);
+    expect(await errorReports.ask()).toEqual({
+      kind: "SEND",
+      destination: {
+        dsn: WORLD_REPORTING.dsn,
+        environment: "development",
+        release: `minds-web@${world.connector.deployId}`,
+        client: "web",
+        userId: expect.stringMatching(/^[0-9a-f]{32}$/),
+        tags: {},
+      },
+    });
+
+    await choice.write(OWNER_USER_ID, false);
+    expect(await errorReports.ask()).toEqual({ kind: "DROP" });
+  });
+
+  it("asks an account that never answered once a failure waits on its answer, until it answers or the browser is signed out", async () => {
+    const world = new WebWorld();
+    /** A browser whose page has a failure waiting on the account's answer. */
+    const withFailureWaiting = async () => {
+      const browser = await signedIn(world);
+      const { errorReports, account } = browser.platform;
+      const choice = account.reportingChoice;
+      if (choice === null) throw new Error("the web has the account's choice");
+      const asked: (string | null)[] = [];
+      choice.onAsked((accountId) => asked.push(accountId));
+      const answer = await errorReports.ask();
+      if (answer.kind !== "UNANSWERED")
+        throw new Error(`answered ${answer.kind}`);
+      // Nobody is asked until a failure waits.
+      expect(asked).toEqual([null]);
+      return { account, choice, asked, waiting: answer.whenAnswered() };
+    };
+
+    const leaving = await withFailureWaiting();
+    expect(leaving.asked).toEqual([null, OWNER_USER_ID]);
+    await leaving.account.sessions.signOut(OWNER_USER_ID);
+    expect(await leaving.waiting).toBe(false);
+    expect(leaving.asked).toEqual([null, OWNER_USER_ID, null]);
+
+    world.connector.isSignedIn = true;
+    const answering = await withFailureWaiting();
+    // A change to another setting says nothing of an answer.
+    await answering.account.settingsDocument.put(OWNER_USER_ID, {
+      notifications_enabled: false,
+    });
+    expect(answering.asked).toEqual([null, OWNER_USER_ID]);
+    await answering.choice.write(OWNER_USER_ID, true);
+    expect(await answering.waiting).toBe(true);
+    expect(answering.asked).toEqual([null, OWNER_USER_ID, null]);
+  });
+
+  it("learns the account's answer on reporting from every read and write of its settings", async () => {
+    const world = new WebWorld();
+    world.connector.documents.set("settings/default", {
+      kind: "settings",
+      doc_id: "default",
+      state: "active",
+      revision: 1,
+      document_format: 1,
+      metadata: { settings_format: 1, web_error_reporting_enabled: true },
+    });
+    const browser = await signedIn(world);
+    const settingsReads = (): number =>
+      count(world.connector.lines(), "GET /sync/documents/settings");
+
+    // A change to another setting reads the document, and answers it.
+    await browser.platform.account.settingsDocument.put(OWNER_USER_ID, {
+      notifications_enabled: false,
+    });
+    const readsBefore = settingsReads();
+
+    expect(await browser.platform.errorReports.ask()).toMatchObject({
+      kind: "SEND",
+    });
+    expect(settingsReads()).toBe(readsBefore);
+  });
+
+  it("stores a no that was asked for and never answered when the browser next opens the account", async () => {
+    const world = new WebWorld();
+    const browser = await signedIn(world);
+    const storedAnswer = (): unknown =>
+      (
+        world.connector.documents.get("settings/default")?.["metadata"] as
+          Record<string, unknown> | undefined
+      )?.["web_error_reporting_enabled"];
+    await browser.platform.account.reportingChoice?.write(OWNER_USER_ID, true);
+    // The page is closed before the connector has answered the no.
+    world.connector.holdNext("GET /sync/documents/settings");
+    void browser.platform.account.reportingChoice?.write(OWNER_USER_ID, false);
+    await world.clock.advance(60_000);
+    expect(storedAnswer()).toBe(true);
+
+    const reopened = world.openBrowser("/web/", browser);
+    await reopened.openAccount();
+
+    await until(() => storedAnswer() === false);
+    expect(await reopened.platform.errorReports.ask()).toEqual({
+      kind: "DROP",
+    });
+  });
+
+  it("keeps nothing of the account's answer on reporting once the browser is signed out", async () => {
+    const world = new WebWorld();
+    const browser = await signedIn(world);
+    await browser.platform.account.reportingChoice?.write(OWNER_USER_ID, true);
+    expect(browser.reportingStorage.getItem(CHOICE_RECORD_KEY)).not.toBeNull();
+
+    await browser.platform.account.sessions.signOut(OWNER_USER_ID);
+
+    expect(browser.reportingStorage.getItem(CHOICE_RECORD_KEY)).toBeNull();
+    expect(await browser.platform.errorReports.ask()).toEqual({ kind: "DROP" });
   });
 
   it("reads the account's plan from the connector, with the backup store's count, and adds nothing of a computer's", async () => {

@@ -11,6 +11,7 @@ import { embedContract } from "../../embedContract";
 import { createEmptyStores } from "../../models/boot";
 import { FORWARD_PAGE_SPINNER_ONLY_MS } from "../../models/forwardPages";
 import { LOCAL_PROFILE_USER_ID } from "../../models/providers";
+import { FakeReportingChoice } from "../../platform/account/reportingChoice.testing";
 import type { PlatformAdapter } from "../../platform/adapter";
 import type { Capabilities } from "../../platform/capabilities";
 import type { AnyVnode } from "../../testing";
@@ -36,6 +37,7 @@ import {
   withAttr,
   withCapabilities,
   withMachineCredentials,
+  withReportingChoice,
   withoutComputer,
   workspacesMessage,
 } from "../../testing";
@@ -46,6 +48,7 @@ import {
   FakeClientPermissionsConnector,
   keepingClientPermissionsIn,
 } from "../../platform/connector/clientPermissions.testing";
+import { ReportingQuestionModal } from "../components/ReportingQuestionModal";
 import { AccountSwitcherMenu } from "./AccountSwitcher";
 import type { ShellAttrs } from "./Shell";
 import { Shell } from "./Shell";
@@ -482,6 +485,123 @@ describe("the shell around a workspace with no computer", () => {
     expect(root.querySelector("#forward-page-overlay")).toBeNull();
     expect(loads.mock.calls).toEqual([[shell.stores.workspaces.workspaceFrameUrl(WORKSPACE.id)]]);
     m.mount(root, null);
+  });
+});
+
+describe("the question whether the page may report its errors", () => {
+  /** A window on Alice's account, on a platform where the choice is the
+   * account's own (`choice`), or where it is not (null). */
+  function shellAsking(choice: FakeReportingChoice | null): ShellState {
+    const base = withoutComputer(
+      platformOverFetch(
+        recordingFetch(() => Promise.resolve(jsonResponse({}))).fetchImpl,
+      ),
+    );
+    const platform = choice === null ? base : withReportingChoice(base, choice);
+    running.platform = platform;
+    const shell = new ShellState(
+      createEmptyStores(),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      platform,
+    );
+    shell.accountId = ALICE.user_id;
+    shell.stores.workspaces.applyWorkspacesMessage(workspacesMessage());
+    registerAppContext({ stores: shell.stores, shell });
+    vi.spyOn(m.route, "get").mockReturnValue(WORKSPACE_PATH);
+    return shell;
+  }
+
+  /** The shell as the router mounts it: `open` is the mount, `move` a
+   * navigation, and `isAsking` whether it draws the question now. */
+  function mounted(shell: ShellState) {
+    const instance = Shell() as unknown as m.Component;
+    const vnodeOf = (
+      routePath: string,
+      settingsContent: m.Children,
+    ): m.Vnode => {
+      Object.assign(shell, { currentRoutePath: () => routePath });
+      return m(instance, {
+        shell,
+        routePath,
+        workspaceParam: routePath === WORKSPACE_PATH ? WORKSPACE.id : null,
+        content: m("div#routed-content"),
+        homeContent: m("div#home-content"),
+        behindContent: null,
+        settingsContent,
+      } as unknown as m.Attributes) as m.Vnode;
+    };
+    const call = (hook: "oncreate" | "onupdate" | "view", vnode: m.Vnode) =>
+      (instance[hook] as unknown as (v: m.Vnode) => unknown).call(
+        instance,
+        vnode,
+      );
+    return {
+      async open(): Promise<void> {
+        call("oncreate", vnodeOf(WORKSPACE_PATH, null));
+        await settle();
+      },
+      async move(routePath: string): Promise<void> {
+        call("onupdate", vnodeOf(routePath, null));
+        await settle();
+      },
+      isAsking(
+        routePath = WORKSPACE_PATH,
+        settingsContent: m.Children = null,
+      ): boolean {
+        return collectVnodes(
+          call("view", vnodeOf(routePath, settingsContent)),
+        ).some((vnode) => vnode.tag === ReportingQuestionModal);
+      },
+    };
+  }
+
+  it("asks nothing when a page is opened, and asks the account once a failure of the page waits on its answer", async () => {
+    const choice = new FakeReportingChoice(null);
+    const page = mounted(shellAsking(choice));
+
+    await page.open();
+    await page.move("/account/user-1/create");
+    // The stored answer is not read for the question's sake.
+    expect(choice.calls).toEqual([]);
+    expect(page.isAsking()).toBe(false);
+
+    choice.ask(ALICE.user_id);
+
+    expect(page.isAsking()).toBe(true);
+    expect(page.isAsking("/account/user-1/create")).toBe(true);
+  });
+
+  it("asks nothing where the choice is not the account's", async () => {
+    const page = mounted(shellAsking(null));
+    await page.open();
+
+    expect(page.isAsking()).toBe(false);
+  });
+
+  it("stops asking once the account has answered", async () => {
+    const choice = new FakeReportingChoice(null);
+    const shell = shellAsking(choice);
+    const page = mounted(shell);
+    await page.open();
+    choice.ask(ALICE.user_id);
+
+    await shell.reportingChoice.choose(false);
+
+    expect(page.isAsking()).toBe(false);
+  });
+
+  it("waits while Settings is open, and asks nothing in a pulled-out window", async () => {
+    const choice = new FakeReportingChoice(null);
+    const page = mounted(shellAsking(choice));
+    await page.open();
+    choice.ask(ALICE.user_id);
+
+    expect(page.isAsking(WORKSPACE_PATH, m("div#settings"))).toBe(false);
+    expect(page.isAsking(`/popout/${WORKSPACE.id}/win-0123`)).toBe(false);
+    expect(page.isAsking()).toBe(true);
   });
 });
 

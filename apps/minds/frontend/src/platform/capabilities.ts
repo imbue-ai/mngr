@@ -59,6 +59,10 @@ export interface Capabilities {
    * asks for it to be remembered on the device. Without it the key is always
    * kept on the device. */
   readonly hasKeyRememberChoice: boolean;
+  /** Whether the client reports its errors is the signed-in account's own
+   * choice, which the page asks for and Settings changes. Without it the
+   * choice belongs to the app's own settings. */
+  readonly hasAccountReportingChoice: boolean;
   readonly canQuitApp: boolean;
   readonly canRelaunchApp: boolean;
   readonly canPopOut: boolean;

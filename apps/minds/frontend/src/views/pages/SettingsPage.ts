@@ -44,6 +44,7 @@ import type { IconName } from "../components/icons";
 import { Spinner } from "../components/Spinner";
 import { navEntryClass, splitPane } from "../components/SplitPane";
 import { AccountCard } from "./settings/AccountCard";
+import { ErrorReportingSection } from "./settings/ErrorReportingSection";
 import { AccountProviders } from "./settings/Providers";
 import { newWorkspaceChannelSection } from "./settings/NewWorkspaceChannel";
 import { studioSettingsPanel } from "./settings/SettingsSections";
@@ -392,6 +393,8 @@ export function SettingsPage(): m.Component {
       // The card is keyed by its account, so a window that moves to another draws a fresh one. A keyed vnode needs
       // every sibling keyed, so it is its wrapper's one child.
       m("div", [m("div", { key: account.user_id }, m(AccountCard, { model: accountsDetail, account }))]),
+      // The choice is that of the account the window is on.
+      m(ErrorReportingSection, { model: shell.reportingChoice, accountId: account.user_id }),
       getPlatform().capabilities.hasLocalProviders
         ? m("div", [
             m(

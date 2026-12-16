@@ -983,6 +983,17 @@ describe("Settings with no computer, and with a capability missing", () => {
     expect(byId(desktop.view(), "settings-new-workspaces")).toBeUndefined();
   });
 
+  it("offers no choice of the account's on reporting errors where the app's own settings hold that choice", () => {
+    const desktop = openSettings(
+      `/settings?account=${ALICE.user_id}&tab=account`,
+      desktopWithout({}),
+    );
+
+    expect(has(desktop.view(), AccountCard)).toBe(true);
+    expect(byId(desktop.view(), "settings-error-reporting")).toBeUndefined();
+    expect(byId(desktop.view(), "web-report-errors-toggle")).toBeUndefined();
+  });
+
   it("still says who shared a workspace with the account", () => {
     const { view } = openSettings(
       `/settings?account=${ALICE.user_id}&tab=workspace`,

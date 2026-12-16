@@ -15,6 +15,7 @@ import type {
 import type { UiDeviceResourcesMessage, UiSharedWorkspace } from "./generated/ui";
 import { createEmptyStores } from "./models/boot";
 import type { RequestResult } from "./models/errors";
+import type { AccountReportingChoice } from "./platform/account/reportingChoice";
 import type { PlatformAdapter } from "./platform/adapter";
 import type { Capabilities } from "./platform/capabilities";
 import type { AccountInfo, BackupUsage } from "./platform/connector/plan";
@@ -1672,6 +1673,16 @@ export function withMachineSize(
   return Object.create(platform, { lifecycle: { value: lifecycle } }) as PlatformAdapter;
 }
 
+/** `platform` as one where whether the client reports its errors is the
+ * signed-in account's own choice, which `choice` answers, and everything else
+ * as it was: for what a page does with that choice. */
+export function withReportingChoice(platform: PlatformAdapter, choice: AccountReportingChoice): PlatformAdapter {
+  const account: PlatformAdapter["account"] = { ...platform.account, reportingChoice: choice };
+  return withCapabilities(Object.create(platform, { account: { value: account } }) as PlatformAdapter, {
+    hasAccountReportingChoice: true,
+  });
+}
+
 /** `platform` with some of what its machine's credentials do replaced and
  * everything else as it was: for what a page does with a sign-in, whichever
  * platform runs one. */
@@ -1731,6 +1742,7 @@ export function withoutComputer(platform: PlatformAdapter, capabilities: Partial
       hasTemplateChoice: false,
       hasCreateChannelChoice: false,
       hasKeyRememberChoice: false,
+      hasAccountReportingChoice: false,
       get canQuitApp() {
         return shell.canQuitApp;
       },
@@ -1764,6 +1776,7 @@ export function withoutComputer(platform: PlatformAdapter, capabilities: Partial
     get notices() {
       return platform.notices;
     },
+    errorReports: platform.errorReports,
     routePrefix: platform.routePrefix,
     readBootstrap: () => null,
     startTracing: () => undefined,

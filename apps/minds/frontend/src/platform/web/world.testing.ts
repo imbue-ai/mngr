@@ -30,6 +30,8 @@ import type { RecordSecrets } from "./account/recordSecrets";
 import type { KeyValueStore } from "./account/rememberedKeys";
 import { base64ToBytes } from "./account/secretbox";
 import { createWebAdapter } from "./adapter";
+import { SharedStorage } from "./errorReports/browserStorage.testing";
+import type { BuiltReporting } from "./errorReports/destination";
 import {
   FakeClock,
   FakeConnector,
@@ -82,10 +84,19 @@ function memoryStorage(): Pick<Storage, "getItem" | "setItem" | "removeItem"> {
   };
 }
 
+/** Where the page of a world's browser reports its errors to: the project a
+ * build for a development tier names. */
+export const WORLD_REPORTING: BuiltReporting = {
+  dsn: "https://worldkey@ingest.example/11",
+  environment: "development",
+};
+
 /** One browser at the connector's page. */
 export interface Browser {
   readonly platform: PlatformAdapter;
   readonly stores: AppStores;
+  /** What the browser keeps for the page about reporting its errors. */
+  readonly reportingStorage: SharedStorage;
   /** The health frames the feed delivered, as "workspace: status". */
   readonly healthFrames: string[];
   /** The workspaces the feed said stopped. */
@@ -163,8 +174,11 @@ export class WebWorld {
     this.gateway.session = "OWNER";
   }
 
-  /** `address` is the path and query the page was opened at. */
-  openBrowser(address = "/web/"): Browser {
+  /** Open a browser on the world's connector. `address` is the path and
+   * query the page was opened at. The browser is another tab of
+   * `sameBrowserAs` when one is given, which shares what that browser keeps
+   * for the page. */
+  openBrowser(address = "/web/", sameBrowserAs?: Browser): Browser {
     const visibilityListeners = new Set<() => void>();
     const browser: Browser = {
       // Set below: the adapter's own callbacks name the browser.
@@ -174,6 +188,7 @@ export class WebWorld {
       stopped: [],
       notificationFrames: [],
       tabKeys: memoryStorage(),
+      reportingStorage: sameBrowserAs?.reportingStorage ?? new SharedStorage(),
       channel: "stable",
       reloadCount: 0,
       leftFor: [],
@@ -265,6 +280,9 @@ export class WebWorld {
       redraw: () => {
         browser.redrawCount += 1;
       },
+      builtReporting: WORLD_REPORTING,
+      reportingStorage: browser.reportingStorage.tab(),
+      search: () => "",
     });
     const workspaces = new WorkspacesStore(platform);
     Object.assign(browser, {

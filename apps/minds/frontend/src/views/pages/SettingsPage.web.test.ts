@@ -925,6 +925,42 @@ describe("a workspace's settings on the web", () => {
 });
 
 describe("the web's own settings", () => {
+  it("shows the account's choice on reporting its errors, and stores a change of it with the account", async () => {
+    const { world, browser } = await workspaceOnTheWeb();
+    const storedAnswer = (): unknown =>
+      (
+        world.connector.documents.get("settings/default")?.["metadata"] as
+          | Record<string, unknown>
+          | undefined
+      )?.["web_error_reporting_enabled"];
+    vi.spyOn(m.route, "get").mockReturnValue(
+      `/settings?account=${OWNER_USER_ID}&tab=account`,
+    );
+    const root = mountInBody(() => m(SettingsPage));
+    cleanups.push(() => m.mount(root, null));
+    const toggle = await shown<HTMLInputElement>(
+      root,
+      "#web-report-errors-toggle",
+    );
+    await until(() => !toggle.disabled);
+    // An account that never answered is one whose errors wait for its yes.
+    expect(toggle.checked).toBe(false);
+    expect(await browser.platform.errorReports.ask()).toMatchObject({ kind: "UNANSWERED" });
+
+    toggle.click();
+
+    await until(() => storedAnswer() === true);
+    expect(await browser.platform.errorReports.ask()).toMatchObject({
+      kind: "SEND",
+    });
+
+    toggle.click();
+
+    // A no holds before the connector has stored it.
+    expect(await browser.platform.errorReports.ask()).toEqual({ kind: "DROP" });
+    await until(() => storedAnswer() === false);
+  });
+
   it("offers the channel a new workspace is created on, keeps the choice in the browser, and claims the next workspace on it", async () => {
     const { world, browser, workspaceId } = await workspaceOnTheWeb();
     // The stand-in workspace holds no update settings until the tab that

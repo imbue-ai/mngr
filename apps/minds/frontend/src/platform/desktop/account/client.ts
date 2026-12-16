@@ -31,6 +31,8 @@ export function createDesktopAccountClient(
     masterPassword: createDesktopMasterPassword(transport),
     plan: createDesktopPlan(transport, connector),
     profile: createDesktopProfile(transport, connector),
+    // The choice is the install's, which the app's own settings hold.
+    reportingChoice: null,
     sessions: createDesktopSessions(transport),
     settingsDocument: createDesktopSettingsDocument(transport),
     webLogin: createDesktopWebLogin(transport),
