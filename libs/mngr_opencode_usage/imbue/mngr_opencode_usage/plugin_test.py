@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import stat
 from pathlib import Path
 
 from imbue.mngr.agents.base_agent import BaseAgent
@@ -9,6 +10,7 @@ from imbue.mngr.cli.testing import create_test_agent
 from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.hosts.host import Host
 from imbue.mngr.hosts.host import get_agent_state_dir_path
+from imbue.mngr.interfaces.data_types import HarnessFileSpec
 from imbue.mngr.providers.local.instance import LocalProviderInstance
 from imbue.mngr_opencode.opencode_config import get_opencode_config_dir
 from imbue.mngr_opencode.opencode_config import get_opencode_plugin_path
@@ -16,6 +18,7 @@ from imbue.mngr_opencode.plugin import OpenCodeAgent
 from imbue.mngr_opencode.plugin import OpenCodeAgentConfig
 from imbue.mngr_opencode_usage.plugin import _USAGE_PLUGIN_FILENAME
 from imbue.mngr_opencode_usage.plugin import _provision_usage_writer_plugin
+from imbue.mngr_opencode_usage.plugin import get_files_for_upgrade
 from imbue.mngr_opencode_usage.plugin import on_after_provisioning
 
 
@@ -74,3 +77,66 @@ def test_hookimpl_provisions_opencode_agent(
     on_after_provisioning(agent=agent, host=agent.host, mngr_ctx=temp_mngr_ctx)
     state_dir = get_agent_state_dir_path(agent.host.host_dir, agent.id)
     assert _expected_writer_path(state_dir).is_file()
+
+
+def test_upgrade_gives_an_opencode_agent_exactly_the_file_provisioning_writes(
+    local_provider: LocalProviderInstance, temp_mngr_ctx: MngrContext, tmp_path: Path
+) -> None:
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    agent = create_test_agent(
+        local_provider,
+        work_dir,
+        agent_config=OpenCodeAgentConfig(),
+        agent_type=None,
+        extra_data=None,
+        agent_class=OpenCodeAgent,
+    )
+
+    upgrade_files = get_files_for_upgrade(agent=agent)
+    on_after_provisioning(agent=agent, host=agent.host, mngr_ctx=temp_mngr_ctx)
+
+    assert upgrade_files is not None
+    assert list(upgrade_files) == [_expected_writer_path(Path())]
+    state_dir = get_agent_state_dir_path(agent.host.host_dir, agent.id)
+    assert {
+        relative_path: HarnessFileSpec(
+            content=(state_dir / relative_path).read_text(),
+            mode=f"{stat.S_IMODE((state_dir / relative_path).stat().st_mode):04o}",
+        )
+        for relative_path in upgrade_files
+    } == upgrade_files
+
+
+def test_the_plugin_manager_gives_upgrade_the_usage_writer_file_of_an_opencode_agent(
+    local_provider: LocalProviderInstance, temp_mngr_ctx: MngrContext, tmp_path: Path
+) -> None:
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    agent = create_test_agent(
+        local_provider,
+        work_dir,
+        agent_config=OpenCodeAgentConfig(),
+        agent_type=None,
+        extra_data=None,
+        agent_class=OpenCodeAgent,
+    )
+
+    assert get_files_for_upgrade(agent=agent) in temp_mngr_ctx.pm.hook.get_files_for_upgrade(agent=agent)
+
+
+def test_upgrade_gives_any_other_agent_no_opencode_usage_file(
+    local_provider: LocalProviderInstance, tmp_path: Path
+) -> None:
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    agent = create_test_agent(
+        local_provider,
+        work_dir,
+        agent_config=None,
+        agent_type=None,
+        extra_data=None,
+        agent_class=BaseAgent,
+    )
+
+    assert get_files_for_upgrade(agent=agent) is None

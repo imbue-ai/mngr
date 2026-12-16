@@ -21,11 +21,16 @@ usage piece:
 
 from __future__ import annotations
 
+import importlib.resources
+from pathlib import Path
+
 from imbue.mngr import hookimpl
+from imbue.mngr.agents.upgrade import build_command_script_files
 from imbue.mngr.config.data_types import MngrContext
+from imbue.mngr.hosts.file_upload import upload_harness_files
 from imbue.mngr.hosts.host import get_agent_state_dir_path
-from imbue.mngr.hosts.host import install_packaged_script_on_host
 from imbue.mngr.interfaces.agent import AgentInterface
+from imbue.mngr.interfaces.data_types import HarnessFileSpec
 from imbue.mngr.interfaces.host import OnlineHostInterface
 from imbue.mngr_codex.codex_config import RAW_TRANSCRIPT_SCRIPT_NAME
 from imbue.mngr_codex.plugin import CodexAgent
@@ -47,6 +52,16 @@ _USAGE_EMIT_SCRIPT = "codex_usage_emit.py"
 _CODEX_USAGE_SOURCE_NAME = "codex"
 
 
+def _build_usage_writer_files() -> dict[Path, HarnessFileSpec]:
+    """The usage writer and its emitter, as executable scripts in the agent's ``commands/`` dir."""
+    return build_command_script_files(
+        {
+            script_name: importlib.resources.files(_resources).joinpath(script_name).read_text()
+            for script_name in (_USAGE_WRITER_SCRIPT, _USAGE_EMIT_SCRIPT)
+        }
+    )
+
+
 @hookimpl
 def on_after_provisioning(agent: AgentInterface, host: OnlineHostInterface, mngr_ctx: MngrContext) -> None:
     """Install the Codex usage writer into the agent's commands/ dir (executable).
@@ -56,19 +71,13 @@ def on_after_provisioning(agent: AgentInterface, host: OnlineHostInterface, mngr
     """
     if not isinstance(agent, CodexAgent):
         return
-    commands_dir = get_agent_state_dir_path(host.host_dir, agent.id) / "commands"
-    install_packaged_script_on_host(
-        host,
-        module=_resources,
-        filename=_USAGE_WRITER_SCRIPT,
-        dest=commands_dir / _USAGE_WRITER_SCRIPT,
-    )
-    install_packaged_script_on_host(
-        host,
-        module=_resources,
-        filename=_USAGE_EMIT_SCRIPT,
-        dest=commands_dir / _USAGE_EMIT_SCRIPT,
-    )
+    upload_harness_files(host, get_agent_state_dir_path(host.host_dir, agent.id), _build_usage_writer_files())
+
+
+@hookimpl
+def get_files_for_upgrade(agent: AgentInterface) -> dict[Path, HarnessFileSpec] | None:
+    """The usage writer and its emitter for a Codex agent; None for any other."""
+    return _build_usage_writer_files() if isinstance(agent, CodexAgent) else None
 
 
 @hookimpl

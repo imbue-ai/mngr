@@ -97,7 +97,7 @@ Note that we cannot have callbacks for most host lifecycle events because they c
 
 ### Agent lifecycle hooks
 
-Called during `mngr create` and `mngr destroy` operations:
+Called during `mngr create`, `mngr destroy` and `mngr upgrade` operations:
 
 | Hook                          | Description                                                                                                          |
 |-------------------------------|----------------------------------------------------------------------------------------------------------------------|
@@ -109,6 +109,7 @@ Called during `mngr create` and `mngr destroy` operations:
 | `on_agent_created`            | After an agent is fully created and started.                                                                         |
 | `on_before_agent_destroy`     | Before an online agent is destroyed. Does not fire for offline host destruction. [experimental]                      |
 | `on_agent_destroyed`          | After an online agent has been destroyed. The Python object is still available for metadata. [experimental]          |
+| `get_files_for_upgrade`       | Return the generated files (scripts, plugins) the plugin writes into the agent's state directory, keyed by path relative to it, with the bytes and mode provisioning writes; not per-agent state it records. Reads no host and no config. `mngr upgrade` rewrites the whole set when the agent has any file of it and adds nothing otherwise. A MngrError, or a path the harness or another plugin also writes, fails only that agent's upgrade. None when the plugin writes nothing into the agent. [experimental] |
 
 The following agent lifecycle hooks are planned but not yet implemented:
 

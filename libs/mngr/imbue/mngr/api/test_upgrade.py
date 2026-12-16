@@ -20,6 +20,7 @@ from click.testing import CliRunner
 from pydantic import Field
 
 from imbue.imbue_common.model_update import to_update
+from imbue.mngr import hookimpl
 from imbue.mngr.agents.upgrade import AGENT_DATA_RELATIVE_PATH
 from imbue.mngr.agents.upgrade import build_shared_shell_lib_files
 from imbue.mngr.api.conftest import PinnedLookupHarness
@@ -76,6 +77,7 @@ from imbue.mngr.errors import HostConnectionError
 from imbue.mngr.errors import HostNotFoundError
 from imbue.mngr.errors import LockLostError
 from imbue.mngr.errors import MessageLockTimeoutError
+from imbue.mngr.errors import PluginMngrError
 from imbue.mngr.hosts.common import get_agent_state_dir_path
 from imbue.mngr.hosts.common import get_agents_root_dir
 from imbue.mngr.hosts.host import Host
@@ -122,6 +124,38 @@ _SHORT_MESSAGE_LOCK_WAIT_SECONDS: Final[float] = 0.5
 _SHARED_SHELL_LIB_PATHS: Final[tuple[Path, ...]] = tuple(Path("commands") / name for name in SHARED_SHELL_LIB_NAMES)
 # What an upgrade rewrites for an agent whose state dir holds none of the shared shell libs.
 _ALL_STAGED_PATHS: Final[tuple[Path, ...]] = tuple(sorted([*_SHARED_SHELL_LIB_PATHS, _UPGRADED_SCRIPT_PATH]))
+
+_PLUGIN_WRITER_FILES: Final[dict[Path, HarnessFileSpec]] = {
+    Path("commands") / "usage-writer-61732.sh": HarnessFileSpec(content="echo writer-61732\n", mode="0755"),
+    Path("commands") / "usage-writer-61732.py": HarnessFileSpec(content="print('writer-61732')\n", mode="0755"),
+}
+_PLUGIN_ABSENT_FILES: Final[dict[Path, HarnessFileSpec]] = {
+    Path("plugin") / "absent-61732.ts": HarnessFileSpec(content="export {}\n", mode="0644"),
+}
+_PLUGIN_CURRENT_FILES: Final[dict[Path, HarnessFileSpec]] = {
+    Path("plugin") / "current-61732.ts": HarnessFileSpec(content="export const current = 61732\n", mode="0644"),
+}
+_STALE_PLUGIN_WRITER_PATH: Final[Path] = Path("commands") / "usage-writer-61732.sh"
+_PLUGIN_BUILD_ERROR_MESSAGE: Final[str] = "cannot build the usage writer 61732"
+
+
+class _FileSetPlugin:
+    """A plugin that writes ``files`` into every agent."""
+
+    def __init__(self, files: Mapping[Path, HarnessFileSpec]) -> None:
+        self.files = files
+
+    @hookimpl
+    def get_files_for_upgrade(self, agent: AgentInterface) -> Mapping[Path, HarnessFileSpec] | None:
+        return self.files
+
+
+class _FailingFileSetPlugin:
+    """A plugin whose files for any agent cannot be built."""
+
+    @hookimpl
+    def get_files_for_upgrade(self, agent: AgentInterface) -> Mapping[Path, HarnessFileSpec] | None:
+        raise PluginMngrError(_PLUGIN_BUILD_ERROR_MESSAGE)
 
 
 class _StartRecordingHost(Host):
@@ -1810,6 +1844,153 @@ def test_upgrade_whose_host_lock_is_lost_by_the_end_fails_a_real_upgrade_at_unlo
     )
     assert (get_agent_state_dir_path(host.host_dir, agent.id) / _UPGRADED_SCRIPT_PATH).read_text() == _NEW_SCRIPT
     assert current_outcome == make_current_outcome(agent)
+
+
+@pytest.mark.tmux
+@pytest.mark.rsync
+def test_upgrade_rewrites_each_plugin_file_set_a_stopped_agent_has_a_file_of_and_adds_none_it_has_no_file_of(
+    local_host: Host, tmp_path: Path, temp_mngr_ctx: MngrContext
+) -> None:
+    for plugin_files in (_PLUGIN_WRITER_FILES, _PLUGIN_ABSENT_FILES, _PLUGIN_CURRENT_FILES):
+        temp_mngr_ctx.pm.register(_FileSetPlugin(plugin_files))
+    agent = _make_stopped_agent_with_old_files(local_host, tmp_path, temp_mngr_ctx, build_error_message=None)
+    state_dir = get_agent_state_dir_path(local_host.host_dir, agent.id)
+    (state_dir / _STALE_PLUGIN_WRITER_PATH).write_text("echo stale-writer-61732\n")
+    ((current_path, current_file),) = _PLUGIN_CURRENT_FILES.items()
+    (state_dir / current_path).parent.mkdir()
+    (state_dir / current_path).write_text(current_file.content)
+
+    outcome = upgrade_agent(
+        agent, local_host, is_forced=False, is_dry_run=False, is_caller=False, mngr_ctx=temp_mngr_ctx
+    )
+
+    assert outcome == AgentUpgraded(
+        agent_id=agent.id,
+        agent_name=agent.name,
+        host=make_upgrade_outcome_host(local_host),
+        plan=UpgradePlan.LEAVE_STOPPED,
+        prior_state=AgentLifecycleState.STOPPED,
+        changed_paths=tuple(sorted([*_ALL_STAGED_PATHS, *_PLUGIN_WRITER_FILES])),
+        is_dry_run=False,
+    )
+    for writer_path, writer_file in _PLUGIN_WRITER_FILES.items():
+        assert (state_dir / writer_path).read_text() == writer_file.content
+        assert os.access(state_dir / writer_path, os.X_OK)
+    assert not any((state_dir / absent_path).exists() for absent_path in _PLUGIN_ABSENT_FILES)
+    assert (state_dir / current_path).read_text() == current_file.content
+    assert upgrade_agent(
+        agent, local_host, is_forced=False, is_dry_run=False, is_caller=False, mngr_ctx=temp_mngr_ctx
+    ) == make_current_outcome(agent)
+
+
+def test_upgrade_refuses_a_plugin_file_outside_the_state_dir_and_leaves_the_agent_untouched(
+    local_host: Host, tmp_path: Path, temp_mngr_ctx: MngrContext
+) -> None:
+    escaping_path = Path("..") / "escaped-61732.sh"
+    temp_mngr_ctx.pm.register(_FileSetPlugin({escaping_path: HarnessFileSpec(content="echo 61732\n", mode="0755")}))
+    agent = _make_stopped_agent_with_old_files(local_host, tmp_path, temp_mngr_ctx, build_error_message=None)
+    state_dir = get_agent_state_dir_path(local_host.host_dir, agent.id)
+    files_before = _read_state_dir_files(state_dir)
+
+    outcome = upgrade_agent(
+        agent, local_host, is_forced=False, is_dry_run=False, is_caller=False, mngr_ctx=temp_mngr_ctx
+    )
+
+    assert outcome == AgentUpgradeFailed(
+        agent_id=agent.id,
+        agent_name=agent.name,
+        host=make_upgrade_outcome_host(local_host),
+        step=UpgradeFailedStep.PREPARE,
+        error_message=f"{escaping_path} is not a path inside the agent's state dir",
+    )
+    assert not (state_dir.parent / "escaped-61732.sh").exists()
+    assert _read_state_dir_files(state_dir) == files_before
+
+
+def test_upgrade_whose_plugin_cannot_build_its_files_fails_the_agent_at_prepare_and_leaves_it_untouched(
+    local_host: Host, tmp_path: Path, temp_mngr_ctx: MngrContext
+) -> None:
+    temp_mngr_ctx.pm.register(_FailingFileSetPlugin())
+    agent = _make_stopped_agent_with_old_files(local_host, tmp_path, temp_mngr_ctx, build_error_message=None)
+    state_dir = get_agent_state_dir_path(local_host.host_dir, agent.id)
+    files_before = _read_state_dir_files(state_dir)
+
+    outcome = upgrade_agent(
+        agent, local_host, is_forced=False, is_dry_run=False, is_caller=False, mngr_ctx=temp_mngr_ctx
+    )
+
+    assert outcome == AgentUpgradeFailed(
+        agent_id=agent.id,
+        agent_name=agent.name,
+        host=make_upgrade_outcome_host(local_host),
+        step=UpgradeFailedStep.PREPARE,
+        error_message=_PLUGIN_BUILD_ERROR_MESSAGE,
+    )
+    assert _read_state_dir_files(state_dir) == files_before
+
+
+def test_upgrade_whose_two_plugins_write_one_path_fails_the_agent_at_prepare_naming_both_and_leaves_it_untouched(
+    local_host: Host, tmp_path: Path, temp_mngr_ctx: MngrContext
+) -> None:
+    temp_mngr_ctx.pm.register(_FileSetPlugin(_PLUGIN_WRITER_FILES), name="usage-writer-plugin-61732")
+    colliding_files = {_STALE_PLUGIN_WRITER_PATH: HarnessFileSpec(content="echo other-61732\n", mode="0755")}
+    temp_mngr_ctx.pm.register(_FileSetPlugin(colliding_files), name="other-writer-plugin-61732")
+    agent = _make_stopped_agent_with_old_files(local_host, tmp_path, temp_mngr_ctx, build_error_message=None)
+    state_dir = get_agent_state_dir_path(local_host.host_dir, agent.id)
+    files_before = _read_state_dir_files(state_dir)
+
+    outcome = upgrade_agent(
+        agent, local_host, is_forced=False, is_dry_run=False, is_caller=False, mngr_ctx=temp_mngr_ctx
+    )
+
+    assert outcome == AgentUpgradeFailed(
+        agent_id=agent.id,
+        agent_name=agent.name,
+        host=make_upgrade_outcome_host(local_host),
+        step=UpgradeFailedStep.PREPARE,
+        error_message=(
+            f"{_STALE_PLUGIN_WRITER_PATH} is written by plugin usage-writer-plugin-61732 "
+            "and plugin other-writer-plugin-61732"
+        ),
+    )
+    assert _read_state_dir_files(state_dir) == files_before
+
+
+@pytest.mark.rsync
+def test_upgrade_that_rebuilds_its_files_after_an_input_changed_at_the_stop_still_rewrites_the_plugin_files(
+    local_provider: LocalProviderInstance, tmp_path: Path, temp_mngr_ctx: MngrContext
+) -> None:
+    temp_mngr_ctx.pm.register(_FileSetPlugin(_PLUGIN_WRITER_FILES))
+    host = make_local_host_of_class(
+        local_provider,
+        _SettingsWritingHost,
+        written_settings={"mngr_key": "old", "fastMode": True},
+        is_written_at_staging_upload=False,
+    )
+    agent = _with_lifecycle_states(
+        make_recorded_upgradable_agent(host, tmp_path, temp_mngr_ctx, {}, _NEW_SCRIPT, _SettingsMergingCommandAgent),
+        (AgentLifecycleState.WAITING,),
+    )
+    state_dir = get_agent_state_dir_path(host.host_dir, agent.id)
+    (state_dir / _MERGED_SETTINGS_PATH).write_text(json.dumps({"mngr_key": "old"}))
+    (state_dir / _STALE_PLUGIN_WRITER_PATH).parent.mkdir()
+    (state_dir / _STALE_PLUGIN_WRITER_PATH).write_text("echo stale-writer-61732\n")
+
+    outcome = upgrade_agent(agent, host, is_forced=False, is_dry_run=False, is_caller=False, mngr_ctx=temp_mngr_ctx)
+
+    assert outcome == AgentUpgraded(
+        agent_id=agent.id,
+        agent_name=agent.name,
+        host=make_upgrade_outcome_host(host),
+        plan=UpgradePlan.RESTART_IDLE,
+        prior_state=AgentLifecycleState.WAITING,
+        changed_paths=tuple(sorted([_MERGED_SETTINGS_PATH, *_PLUGIN_WRITER_FILES])),
+        is_dry_run=False,
+    )
+    assert host.is_written
+    assert json.loads((state_dir / _MERGED_SETTINGS_PATH).read_text()) == {"mngr_key": "new", "fastMode": True}
+    for writer_path, writer_file in _PLUGIN_WRITER_FILES.items():
+        assert (state_dir / writer_path).read_text() == writer_file.content
 
 
 def test_upgrade_reads_each_input_exactly_in_one_host_command(local_host: Host, tmp_path: Path) -> None:

@@ -1,0 +1,1 @@
+`mngr upgrade` updates the usage writer (`grok_usage.sh` and `grok_usage_writer.py`) of a grok agent that has it, and keeps the token totals the agent started with. An agent without the writer still gets it only from `mngr create --reuse --update`.

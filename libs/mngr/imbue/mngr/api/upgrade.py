@@ -15,7 +15,9 @@ from typing import Final
 from typing import assert_never
 
 from loguru import logger
+from pydantic import ConfigDict
 from pydantic import Field
+from pydantic import TypeAdapter
 
 from imbue.imbue_common.enums import UpperCaseStrEnum
 from imbue.imbue_common.frozen_model import FrozenModel
@@ -76,6 +78,12 @@ _INPUT_MISSING_MARKER: Final[str] = "---MNGR_UPGRADE_INPUT_MISSING---"
 
 # Makes the upload replace whatever an earlier upload left in the staging dir, even a file of the same size and time.
 _STAGING_UPLOAD_RSYNC_ARGS: Final[str] = "--delete -I"
+
+_HARNESS_WRITER_LABEL: Final[str] = "the agent's harness"
+
+_PLUGIN_FILES_ADAPTER: Final[TypeAdapter[dict[Path, HarnessFileSpec] | None]] = TypeAdapter(
+    dict[Path, HarnessFileSpec] | None
+)
 
 _SHARED_SHELL_LIB_RELATIVE_PATHS: Final[tuple[Path, ...]] = tuple(
     Path("commands") / name for name in SHARED_SHELL_LIB_NAMES
@@ -254,7 +262,70 @@ class _HostCommandFailedError(MngrError):
 
 
 class _PathOutsideStateDirError(MngrError):
-    """A harness named a path that is absolute or leaves the agent's state dir."""
+    """A harness or plugin named a path that is absolute or leaves the agent's state dir."""
+
+
+class _FileWrittenTwiceError(MngrError):
+    """More than one of an agent's harness and plugins writes a file at the same path."""
+
+
+class UpgradeWithPluginFiles(FrozenModel, UpgradableAgentMixin):
+    """An agent's harness upgrade, which also rewrites each set of files a plugin writes into the agent when the agent has any file of it."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    harness_upgrade: UpgradableAgentMixin = Field(description="The agent, as the view that builds its harness's files")
+    files_by_plugin_name: dict[str, dict[Path, HarnessFileSpec]] = Field(
+        description="Each plugin's files for the agent, keyed by path relative to its state dir, under the plugin's name"
+    )
+
+    def get_upgrade_input_paths(self) -> tuple[Path, ...]:
+        plugin_paths = (path for plugin_files in self.files_by_plugin_name.values() for path in plugin_files)
+        return tuple(dict.fromkeys((*self.harness_upgrade.get_upgrade_input_paths(), *plugin_paths)))
+
+    def get_upgrade_unsupported_detail(self, input_content_by_path: Mapping[Path, str | None]) -> str | None:
+        return self.harness_upgrade.get_upgrade_unsupported_detail(self._get_harness_inputs(input_content_by_path))
+
+    def build_upgraded_files(self, input_content_by_path: Mapping[Path, str | None]) -> dict[Path, HarnessFileSpec]:
+        """The harness's files, with every file of each plugin set the agent has a file of; raises when the harness and a plugin, or two plugins, name one path, whether or not the agent has it."""
+        harness_files = self.harness_upgrade.build_upgraded_files(self._get_harness_inputs(input_content_by_path))
+        _require_one_writer_per_path(
+            {
+                _HARNESS_WRITER_LABEL: harness_files,
+                **{f"plugin {plugin_name}": files for plugin_name, files in self.files_by_plugin_name.items()},
+            }
+        )
+        present_plugin_files = (
+            plugin_files
+            for plugin_files in self.files_by_plugin_name.values()
+            if any(input_content_by_path[path] is not None for path in plugin_files)
+        )
+        return {
+            **harness_files,
+            **{path: plugin_file for files in present_plugin_files for path, plugin_file in files.items()},
+        }
+
+    def get_ready_signal_paths(self) -> tuple[Path, ...]:
+        return self.harness_upgrade.get_ready_signal_paths()
+
+    def wait_for_ready_after_restart(self, timeout: float) -> None:
+        self.harness_upgrade.wait_for_ready_after_restart(timeout)
+
+    def _get_harness_inputs(self, input_content_by_path: Mapping[Path, str | None]) -> dict[Path, str | None]:
+        return {path: input_content_by_path[path] for path in self.harness_upgrade.get_upgrade_input_paths()}
+
+
+@pure
+def _require_one_writer_per_path(files_by_writer_label: Mapping[str, Mapping[Path, HarnessFileSpec]]) -> None:
+    writer_labels_by_path: dict[Path, list[str]] = {}
+    for writer_label, files in files_by_writer_label.items():
+        for path in files:
+            writer_labels_by_path.setdefault(path, []).append(writer_label)
+    shared_paths = sorted(path for path, writer_labels in writer_labels_by_path.items() if len(writer_labels) > 1)
+    if shared_paths:
+        raise _FileWrittenTwiceError(
+            "; ".join(f"{path} is written by {' and '.join(writer_labels_by_path[path])}" for path in shared_paths)
+        )
 
 
 @pure
@@ -458,8 +529,29 @@ def _upgrade_connected_agent(
     target = _get_upgrade_target(agent, host)
     if not isinstance(agent, UpgradableAgentMixin):
         return _skipped(target, _describe_missing_upgrade_support(agent, mngr_ctx), is_dry_run)
-    outcome = _run_agent_upgrade(target, agent, agent, host, is_forced, is_dry_run, is_caller, mngr_ctx)
+    try:
+        files_by_plugin_name = _get_files_by_plugin_name(agent, mngr_ctx)
+    except MngrError as e:
+        return _skip_if_destroyed(_failed(target, UpgradeFailedStep.PREPARE, e), target, host, is_dry_run)
+    upgrade_with_plugin_files = UpgradeWithPluginFiles(
+        harness_upgrade=agent, files_by_plugin_name=files_by_plugin_name
+    )
+    outcome = _run_agent_upgrade(
+        target, agent, upgrade_with_plugin_files, host, is_forced, is_dry_run, is_caller, mngr_ctx
+    )
     return _skip_if_destroyed(outcome, target, host, is_dry_run)
+
+
+def _get_files_by_plugin_name(
+    agent: AgentInterface[Any], mngr_ctx: MngrContext
+) -> dict[str, dict[Path, HarnessFileSpec]]:
+    """Each plugin's files for ``agent``, under the plugin's name, from the plugins that write files into it."""
+    files_by_plugin_name: dict[str, dict[Path, HarnessFileSpec]] = {}
+    for hookimpl in mngr_ctx.pm.hook.get_files_for_upgrade.get_hookimpls():
+        plugin_files = _PLUGIN_FILES_ADAPTER.validate_python(hookimpl.function(agent=agent))
+        if plugin_files is not None:
+            files_by_plugin_name[hookimpl.plugin_name] = plugin_files
+    return files_by_plugin_name
 
 
 def _get_upgrade_target(agent: AgentInterface[Any], host: OnlineHostInterface) -> AgentMatch:
@@ -475,7 +567,7 @@ def _get_upgrade_target(agent: AgentInterface[Any], host: OnlineHostInterface) -
 def _run_agent_upgrade(
     target: AgentMatch,
     agent: AgentInterface[Any],
-    # The same agent, as the view that builds its upgraded files.
+    # The view that builds the agent's upgraded files, its harness's and its plugins'.
     upgradable_agent: UpgradableAgentMixin,
     host: OnlineHostInterface,
     is_forced: bool,

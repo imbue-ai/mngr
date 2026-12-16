@@ -1,0 +1,1 @@
+Test-only: the codex upgrade test's example of a file `mngr upgrade` keeps is no longer `commands/codex_usage.sh`, which `mngr upgrade` now rewrites when imbue-mngr-codex-usage is installed. A new codex upgrade test checks that rewrite.

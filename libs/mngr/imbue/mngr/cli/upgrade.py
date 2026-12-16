@@ -339,8 +339,10 @@ Those files stay at the version of mngr that created the agent, while the
 mngr you run later reads what they record. `mngr upgrade` rewrites them
 to match the version of mngr running the command, so an agent created by
 an older mngr works the way the newer one expects, without being
-recreated. Only those files change: the agent keeps its options, branch
-and conversation.
+recreated. Files a plugin wrote into the agent are rewritten too, if the
+plugin supports upgrade; an agent created without them gets them only
+from `mngr create <name> --reuse --update`. Only those files change: the
+agent keeps its options, branch and conversation.
 
 An idle agent is restarted (closing any attached terminal) and resumes
 its conversation. A stopped agent gets the new files and stays stopped;

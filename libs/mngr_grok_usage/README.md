@@ -11,7 +11,8 @@ mngr plugin add imbue-mngr-grok-usage
 
 It needs `imbue-mngr-grok` and `imbue-mngr-usage`. A grok agent records usage once it is provisioned with the plugin
 installed: an agent created after the install, or an older one from its next
-`mngr create <name> --reuse --update`, counting from then on. `mngr upgrade` does not install or update the writer.
+`mngr create <name> --reuse --update`, counting from then on. `mngr upgrade` updates the writer of an agent that has
+one, and installs none.
 
 ## What gets captured
 

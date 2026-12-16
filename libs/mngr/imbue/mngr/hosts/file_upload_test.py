@@ -6,6 +6,7 @@ behavior by ``test_rsync_does_not_delete_existing_files_by_default`` in test_hos
 These unit tests cover the branch-agnostic logic and the local branch.
 """
 
+import os
 import stat
 from pathlib import Path
 from typing import Any
@@ -18,14 +19,13 @@ from imbue.mngr.errors import MngrError
 from imbue.mngr.hosts.file_upload import resolve_remote_path
 from imbue.mngr.hosts.file_upload import upload_file_specs
 from imbue.mngr.hosts.file_upload import upload_files_in_bulk
+from imbue.mngr.hosts.file_upload import upload_harness_files
+from imbue.mngr.interfaces.data_types import HarnessFileSpec
 from imbue.mngr.interfaces.host import UploadFileSpec
 
 
 def _local_host() -> Any:
     return FakeHost(host_dir=Path("/tmp/mngr-test/host"), is_local=True)
-
-
-# --- resolve_remote_path ---
 
 
 def test_resolve_remote_path_bare_tilde() -> None:
@@ -42,9 +42,6 @@ def test_resolve_remote_path_relative_resolves_under_home() -> None:
 
 def test_resolve_remote_path_absolute_unchanged() -> None:
     assert resolve_remote_path(Path("/etc/thing"), "/home/u") == Path("/etc/thing")
-
-
-# --- upload_files_in_bulk: local branch ---
 
 
 def test_local_upload_writes_each_source_type(tmp_path: Path) -> None:
@@ -100,9 +97,6 @@ def test_local_upload_does_not_delete_existing_files(tmp_path: Path) -> None:
     assert (dest_dir / "preexisting.txt").read_text() == "keep me"
 
 
-# --- missing sources: skip vs error ---
-
-
 def test_missing_source_raises_when_skip_missing_false(tmp_path: Path) -> None:
     files: dict[Path, bytes | str | Path] = {tmp_path / "dest" / "a.txt": tmp_path / "missing.txt"}
 
@@ -124,9 +118,6 @@ def test_skip_missing_true_skips_missing_sources(tmp_path: Path) -> None:
     assert count == 1
     assert (dest_dir / "a.txt").read_text() == "here"
     assert not (dest_dir / "b.txt").exists()
-
-
-# --- upload_file_specs ---
 
 
 class _RemoteHostRecordingStagedModes(FakeHost):
@@ -254,3 +245,67 @@ def test_upload_file_specs_raises_for_a_source_that_does_not_exist(tmp_path: Pat
         upload_file_specs(_local_host(), (spec,), "")
 
     assert not (tmp_path / "dest.json").exists()
+
+
+def test_upload_harness_files_writes_each_file_under_the_state_dir_with_its_mode(tmp_path: Path) -> None:
+    state_dir = tmp_path / "agents" / "agent-61732"
+    writer_path = Path("commands") / "writer-61732.sh"
+    plugin_path = Path("plugin") / "writer-61732.ts"
+    # A file already there with another mode ends with the mode its spec names.
+    (state_dir / writer_path).parent.mkdir(parents=True)
+    (state_dir / writer_path).write_text("echo old-61732\n")
+    (state_dir / writer_path).chmod(0o644)
+
+    upload_harness_files(
+        _local_host(),
+        state_dir,
+        {
+            writer_path: HarnessFileSpec(content="echo new-61732\n", mode="0755"),
+            plugin_path: HarnessFileSpec(content="export {}\n", mode="0644"),
+        },
+    )
+
+    assert (state_dir / writer_path).read_text() == "echo new-61732\n"
+    assert stat.S_IMODE((state_dir / writer_path).stat().st_mode) == 0o755
+    assert (state_dir / plugin_path).read_text() == "export {}\n"
+    assert stat.S_IMODE((state_dir / plugin_path).stat().st_mode) == 0o644
+
+
+def test_upload_harness_files_replaces_a_local_file_whole_rather_than_writing_through_it(tmp_path: Path) -> None:
+    state_dir = tmp_path / "agents" / "agent-61732"
+    writer_path = Path("commands") / "writer-61732.sh"
+    (state_dir / writer_path).parent.mkdir(parents=True)
+    (state_dir / writer_path).write_text("echo old-61732\n")
+    # A second name for the old file, as a reader that opened it before the write holds it.
+    held_path = tmp_path / "held-writer-61732.sh"
+    os.link(state_dir / writer_path, held_path)
+
+    upload_harness_files(
+        _local_host(), state_dir, {writer_path: HarnessFileSpec(content="echo new-61732\n", mode="0755")}
+    )
+
+    assert (state_dir / writer_path).read_text() == "echo new-61732\n"
+    assert held_path.read_text() == "echo old-61732\n"
+    assert [path.name for path in (state_dir / "commands").iterdir()] == ["writer-61732.sh"]
+
+
+def test_upload_harness_files_sends_a_remote_host_one_transfer_with_each_files_mode(tmp_path: Path) -> None:
+    state_dir = tmp_path / "agents" / "agent-61732"
+    host = _RemoteHostRecordingStagedModes(host_dir=Path("/tmp/mngr-test/host"), is_local=False)
+
+    target_host: Any = host
+    upload_harness_files(
+        target_host,
+        state_dir,
+        {
+            Path("commands") / "writer-61732.sh": HarnessFileSpec(content="echo 61732\n", mode="0755"),
+            Path("commands") / "writer-61732.py": HarnessFileSpec(content="print(61732)\n", mode="0644"),
+        },
+    )
+
+    assert host.transfer_targets == [state_dir / "commands"]
+    assert host.staged_modes == {
+        str(state_dir / "commands" / "writer-61732.sh"): 0o755,
+        str(state_dir / "commands" / "writer-61732.py"): 0o644,
+    }
+    assert (state_dir / "commands" / "writer-61732.sh").read_text() == "echo 61732\n"

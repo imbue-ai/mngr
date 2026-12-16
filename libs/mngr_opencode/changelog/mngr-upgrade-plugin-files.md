@@ -1,0 +1,1 @@
+Docs: the README's Upgrade section says that `mngr upgrade` also rewrites the file an installed mngr plugin that supports upgrade, such as the opencode usage writer, keeps in the config dir's `plugin/`.

@@ -1,4 +1,6 @@
+import importlib.resources
 import json
+import os
 from pathlib import Path
 from typing import Any
 from typing import Final
@@ -27,6 +29,8 @@ from imbue.mngr_codex.plugin import CodexAgentConfig
 from imbue.mngr_codex.plugin_test import HOOKS_BEFORE_THE_TURN_HOOK
 from imbue.mngr_codex.plugin_test import command_stored_before_the_hook_trust_step
 from imbue.mngr_codex.plugin_test import make_codex_agent
+from imbue.mngr_codex_usage import resources as codex_usage_resources
+from imbue.mngr_codex_usage.plugin import on_after_provisioning as provision_codex_usage_writer
 
 _HOOKS_PATH: Final[Path] = get_codex_hooks_path(get_codex_home(Path()))
 _CONFIG_TOML_PATH: Final[Path] = get_codex_config_path(get_codex_home(Path()))
@@ -34,6 +38,7 @@ _COMMON_TRANSCRIPT_SCRIPT_PATHS: Final[tuple[Path, ...]] = (
     Path("commands/common_transcript.sh"),
     Path("commands/common_transcript_convert.py"),
 )
+_CODEX_USAGE_WRITER_PATH: Final[Path] = Path("commands/codex_usage.sh")
 
 _USER_HOOK_GROUP: Final[dict[str, Any]] = {
     "hooks": [{"type": "command", "command": 'bash "$MNGR_AGENT_WORK_DIR/scripts/guard-60417.sh"'}]
@@ -107,9 +112,14 @@ def test_upgrade_rewrites_only_the_generated_files_of_a_stopped_codex_agent(
     old_hooks = {"hooks": {"SessionStart": [_USER_HOOK_GROUP], **HOOKS_BEFORE_THE_TURN_HOOK["hooks"]}}
     (state_dir / _HOOKS_PATH).write_text(serialize_codex_hooks(old_hooks))
     (state_dir / _CONFIG_TOML_PATH).write_text((state_dir / _CONFIG_TOML_PATH).read_text() + _CODEX_TRUST_STATE)
-    (state_dir / "commands" / "codex_usage.sh").write_text("echo other-plugin-60417\n")
+    (state_dir / "commands" / "other_plugin_tool.sh").write_text("echo other-plugin-60417\n")
     (state_dir / "codex_root_session").write_text("01a1f892-2d59-7d63-8854-dfc83cc8a876")
-    kept_paths = (Path("data.json"), _CONFIG_TOML_PATH, Path("commands/codex_usage.sh"), Path("codex_root_session"))
+    kept_paths = (
+        Path("data.json"),
+        _CONFIG_TOML_PATH,
+        Path("commands/other_plugin_tool.sh"),
+        Path("codex_root_session"),
+    )
     kept_files = _read_texts(state_dir, kept_paths)
 
     first_outcome = run_upgrade_as_cli(agent)
@@ -133,6 +143,28 @@ def test_upgrade_rewrites_only_the_generated_files_of_a_stopped_codex_agent(
     assert _read_texts(state_dir, kept_paths) == kept_files
     assert not (state_dir / UPGRADE_STAGING_DIR_NAME).exists()
     assert agent.get_lifecycle_state() == AgentLifecycleState.STOPPED
+
+
+@pytest.mark.tmux
+@pytest.mark.rsync
+def test_upgrade_rewrites_the_stale_usage_writer_of_a_codex_agent_provisioned_with_it(
+    local_provider: LocalProviderInstance, tmp_path: Path, isolated_codex_home: Path
+) -> None:
+    agent = _create_codex_agent(local_provider, tmp_path)
+    provision_codex_usage_writer(agent=agent, host=agent.host, mngr_ctx=agent.mngr_ctx)
+    writer_path = agent._get_agent_dir() / _CODEX_USAGE_WRITER_PATH
+    writer_path.write_text("echo old-usage-writer-60417\n")
+
+    first_outcome = run_upgrade_as_cli(agent)
+    second_outcome = run_upgrade_as_cli(agent)
+
+    assert first_outcome == make_upgraded_while_stopped_outcome(agent, (_CODEX_USAGE_WRITER_PATH,))
+    assert second_outcome == make_current_outcome(agent)
+    assert (
+        writer_path.read_bytes()
+        == importlib.resources.files(codex_usage_resources).joinpath(_CODEX_USAGE_WRITER_PATH.name).read_bytes()
+    )
+    assert os.access(writer_path, os.X_OK)
 
 
 @pytest.mark.rsync

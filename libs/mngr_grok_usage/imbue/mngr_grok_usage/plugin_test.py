@@ -1,6 +1,7 @@
 import importlib.resources
 import json
 import os
+import stat
 from pathlib import Path
 from typing import Any
 from typing import Final
@@ -12,6 +13,7 @@ from imbue.mngr.agents.base_agent import BaseAgent
 from imbue.mngr.cli.testing import create_test_agent
 from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.hosts.host import get_agent_state_dir_path
+from imbue.mngr.interfaces.data_types import HarnessFileSpec
 from imbue.mngr.providers.local.instance import LocalProviderInstance
 from imbue.mngr_grok import resources as grok_resources
 from imbue.mngr_grok.grok_config import GROK_PLUGIN_STATE_RELATIVE_PATH
@@ -24,6 +26,7 @@ from imbue.mngr_grok_usage.plugin import GrokUsageBaselineError
 from imbue.mngr_grok_usage.plugin import USAGE_WRITER_MODULE_NAME
 from imbue.mngr_grok_usage.plugin import USAGE_WRITER_SCRIPT_NAME
 from imbue.mngr_grok_usage.plugin import aggregate_usage_source
+from imbue.mngr_grok_usage.plugin import get_files_for_upgrade
 from imbue.mngr_grok_usage.plugin import on_after_provisioning
 from imbue.mngr_grok_usage.plugin import usage_final_pass_scripts
 from imbue.mngr_grok_usage.resources.grok_usage_writer import BASELINE_PATH
@@ -100,6 +103,46 @@ def test_provisioning_skips_other_agents(
     assert not (
         get_agent_state_dir_path(agent.host.host_dir, agent.id) / "commands" / USAGE_WRITER_SCRIPT_NAME
     ).exists()
+
+
+def test_upgrade_gives_a_grok_agent_exactly_the_writer_files_provisioning_writes_and_never_its_baseline(
+    local_provider: LocalProviderInstance, temp_mngr_ctx: MngrContext, tmp_path: Path
+) -> None:
+    agent = _create_grok_agent_with_copied_session(local_provider, tmp_path)
+
+    upgrade_files = get_files_for_upgrade(agent=agent)
+    on_after_provisioning(agent=agent, host=agent.host, mngr_ctx=temp_mngr_ctx)
+
+    assert upgrade_files is not None
+    assert set(upgrade_files) == {
+        Path("commands") / USAGE_WRITER_SCRIPT_NAME,
+        Path("commands") / USAGE_WRITER_MODULE_NAME,
+    }
+    state_dir = get_agent_state_dir_path(agent.host.host_dir, agent.id)
+    assert {
+        relative_path: HarnessFileSpec(
+            content=(state_dir / relative_path).read_text(),
+            mode=f"{stat.S_IMODE((state_dir / relative_path).stat().st_mode):04o}",
+        )
+        for relative_path in upgrade_files
+    } == upgrade_files
+    assert (state_dir / BASELINE_PATH).is_file()
+
+
+def test_the_plugin_manager_gives_upgrade_the_usage_writer_files_of_a_grok_agent(
+    local_provider: LocalProviderInstance, temp_mngr_ctx: MngrContext, tmp_path: Path
+) -> None:
+    agent = _create_agent(local_provider, tmp_path, GrokAgent, GrokAgentConfig())
+
+    assert get_files_for_upgrade(agent=agent) in temp_mngr_ctx.pm.hook.get_files_for_upgrade(agent=agent)
+
+
+def test_upgrade_gives_any_other_agent_no_grok_usage_files(
+    local_provider: LocalProviderInstance, tmp_path: Path
+) -> None:
+    agent = _create_agent(local_provider, tmp_path, BaseAgent, None)
+
+    assert get_files_for_upgrade(agent=agent) is None
 
 
 def test_final_pass_scripts_hook_names_the_writer_for_a_grok_agent(

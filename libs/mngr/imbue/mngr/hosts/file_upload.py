@@ -5,11 +5,13 @@ from collections.abc import Mapping
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Final
+from uuid import uuid4
 
 from loguru import logger
 
 from imbue.imbue_common.logging import log_span
 from imbue.mngr.errors import MngrError
+from imbue.mngr.interfaces.data_types import HarnessFileSpec
 from imbue.mngr.interfaces.host import OnlineHostInterface
 from imbue.mngr.interfaces.host import UploadFileSpec
 from imbue.mngr.utils.file_utils import write_bytes_with_mode
@@ -126,6 +128,34 @@ def upload_file_specs(target_host: OnlineHostInterface, specs: Sequence[UploadFi
         skip_missing=False,
         is_one_transfer_per_directory=True,
     )
+
+
+def upload_harness_files(
+    target_host: OnlineHostInterface, state_dir: Path, files: Mapping[Path, HarnessFileSpec]
+) -> None:
+    """Write ``files``, keyed by path relative to the agent's ``state_dir``, to ``target_host`` with their modes, each replacing the file at its path whole; a remote host gets them in one transfer."""
+    resolved = [
+        (state_dir / relative_path, harness_file.content.encode(), int(harness_file.mode, 8))
+        for relative_path, harness_file in files.items()
+    ]
+    if target_host.is_local:
+        for path, content, mode in resolved:
+            _replace_file_with_mode(path, content, mode)
+    else:
+        # rsync moves each file into place only once it is whole.
+        _rsync_into_common_ancestor(target_host, resolved)
+
+
+def _replace_file_with_mode(path: Path, content: bytes, mode: int) -> None:
+    """Write ``content`` with ``mode`` to a sibling temp file and rename it over ``path``, so a reader sees the old file or the whole new one."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+    try:
+        write_bytes_with_mode(temp_path, content, mode)
+        os.replace(temp_path, path)
+    except OSError:
+        temp_path.unlink(missing_ok=True)
+        raise
 
 
 def _upload_in_bulk(

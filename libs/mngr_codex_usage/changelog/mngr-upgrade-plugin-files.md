@@ -1,0 +1,1 @@
+`mngr upgrade` updates the usage writer (`codex_usage.sh` and `codex_usage_emit.py`) of a codex agent that has it, so an agent picks up a newer writer without being recreated. An agent without the writer still gets it only from `mngr create --reuse --update`.

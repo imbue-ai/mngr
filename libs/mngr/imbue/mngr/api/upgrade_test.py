@@ -1,10 +1,14 @@
+import re
 from collections.abc import Callable
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Final
 
 import pytest
 
+from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.model_update import to_update
+from imbue.imbue_common.pure import pure
 from imbue.mngr.agents.base_agent import SendKeysAgent
 from imbue.mngr.agents.default_plugins.headless_command_agent import HeadlessCommand
 from imbue.mngr.agents.default_plugins.headless_command_agent import HeadlessCommandConfig
@@ -41,6 +45,7 @@ from imbue.mngr.api.upgrade import UpgradeOutcomeHost
 from imbue.mngr.api.upgrade import UpgradePlan
 from imbue.mngr.api.upgrade import UpgradeSkip
 from imbue.mngr.api.upgrade import UpgradeSkipKind
+from imbue.mngr.api.upgrade import UpgradeWithPluginFiles
 from imbue.mngr.api.upgrade import _append_recreate_command
 from imbue.mngr.api.upgrade import format_agent_label
 from imbue.mngr.api.upgrade import is_upgrade_caller
@@ -54,6 +59,8 @@ from imbue.mngr.errors import InvalidUpgradeInputError
 from imbue.mngr.errors import MngrError
 from imbue.mngr.hosts.common import get_agent_state_dir_path
 from imbue.mngr.hosts.host import Host
+from imbue.mngr.interfaces.agent import UpgradableAgentMixin
+from imbue.mngr.interfaces.data_types import HarnessFileSpec
 from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import AgentInstanceKey
 from imbue.mngr.primitives import AgentLifecycleState
@@ -593,3 +600,145 @@ def test_parse_upgrade_inputs_output_refuses_content_that_does_not_decode() -> N
 def test_parse_upgrade_inputs_output_refuses_an_input_that_is_not_utf8_text() -> None:
     with pytest.raises(InvalidUpgradeInputError, match=f"^{_INPUT_A} is not UTF-8 text: "):
         parse_upgrade_inputs_output("---MNGR_UPGRADE_INPUT_PRESENT---\n//4=\n", (_INPUT_A,))
+
+
+_HARNESS_INPUT_PATH: Final[Path] = Path("harness-input-61732.json")
+_HARNESS_FILE_PATH: Final[Path] = Path("commands") / "harness-61732.sh"
+_HARNESS_READY_PATH: Final[Path] = Path("harness-ready-61732")
+_WRITER_SCRIPT_PATH: Final[Path] = Path("commands") / "usage-writer-61732.sh"
+_WRITER_MODULE_PATH: Final[Path] = Path("commands") / "usage-writer-61732.py"
+_OTHER_PLUGIN_FILE_PATH: Final[Path] = Path("plugin") / "other-61732.ts"
+
+_WRITER_FILES: Final[dict[Path, HarnessFileSpec]] = {
+    _WRITER_SCRIPT_PATH: HarnessFileSpec(content="echo writer-61732\n", mode="0755"),
+    _WRITER_MODULE_PATH: HarnessFileSpec(content="print('writer-61732')\n", mode="0755"),
+}
+_OTHER_PLUGIN_FILES: Final[dict[Path, HarnessFileSpec]] = {
+    _OTHER_PLUGIN_FILE_PATH: HarnessFileSpec(content="export {}\n", mode="0644"),
+}
+_WRITER_PLUGIN_NAME: Final[str] = "writer-plugin-61732"
+_OTHER_PLUGIN_NAME: Final[str] = "other-plugin-61732"
+
+
+@pure
+def _describe_inputs(input_content_by_path: Mapping[Path, str | None]) -> str:
+    return ", ".join(f"{path}={content}" for path, content in input_content_by_path.items())
+
+
+class _InputNamingHarnessUpgrade(FrozenModel, UpgradableAgentMixin):
+    """A harness upgrade whose unsupported detail and one built file each name the inputs it is given."""
+
+    def get_upgrade_input_paths(self) -> tuple[Path, ...]:
+        return (_HARNESS_INPUT_PATH,)
+
+    def get_upgrade_unsupported_detail(self, input_content_by_path: Mapping[Path, str | None]) -> str | None:
+        return f"given {_describe_inputs(input_content_by_path)}"
+
+    def build_upgraded_files(self, input_content_by_path: Mapping[Path, str | None]) -> dict[Path, HarnessFileSpec]:
+        return {_HARNESS_FILE_PATH: HarnessFileSpec(content=_describe_inputs(input_content_by_path), mode="0755")}
+
+    def get_ready_signal_paths(self) -> tuple[Path, ...]:
+        return (_HARNESS_READY_PATH,)
+
+    def wait_for_ready_after_restart(self, timeout: float) -> None:
+        return None
+
+
+def _upgrade_with_plugin_files(
+    files_by_plugin_name: dict[str, dict[Path, HarnessFileSpec]],
+) -> UpgradeWithPluginFiles:
+    return UpgradeWithPluginFiles(
+        harness_upgrade=_InputNamingHarnessUpgrade(), files_by_plugin_name=files_by_plugin_name
+    )
+
+
+def _harness_file_given(harness_input: str | None) -> dict[Path, HarnessFileSpec]:
+    return {_HARNESS_FILE_PATH: HarnessFileSpec(content=f"{_HARNESS_INPUT_PATH}={harness_input}", mode="0755")}
+
+
+def test_upgrade_with_plugin_files_reads_the_harness_inputs_and_then_every_plugin_file() -> None:
+    upgrade = _upgrade_with_plugin_files({_WRITER_PLUGIN_NAME: _WRITER_FILES, _OTHER_PLUGIN_NAME: _OTHER_PLUGIN_FILES})
+
+    assert upgrade.get_upgrade_input_paths() == (
+        _HARNESS_INPUT_PATH,
+        _WRITER_SCRIPT_PATH,
+        _WRITER_MODULE_PATH,
+        _OTHER_PLUGIN_FILE_PATH,
+    )
+
+
+def test_upgrade_with_plugin_files_gives_the_harness_only_its_own_inputs_and_its_ready_signals() -> None:
+    upgrade = _upgrade_with_plugin_files({_WRITER_PLUGIN_NAME: _WRITER_FILES})
+    input_content_by_path = {
+        _HARNESS_INPUT_PATH: "{}",
+        _WRITER_SCRIPT_PATH: "echo old-writer-61732\n",
+        _WRITER_MODULE_PATH: None,
+    }
+
+    assert upgrade.get_upgrade_unsupported_detail(input_content_by_path) == f"given {_HARNESS_INPUT_PATH}={{}}"
+    assert (
+        upgrade.build_upgraded_files(input_content_by_path)[_HARNESS_FILE_PATH]
+        == (_harness_file_given("{}")[_HARNESS_FILE_PATH])
+    )
+    assert upgrade.get_ready_signal_paths() == (_HARNESS_READY_PATH,)
+
+
+@pytest.mark.parametrize("present_path", [_WRITER_SCRIPT_PATH, _WRITER_MODULE_PATH])
+def test_upgrade_with_plugin_files_writes_every_file_of_a_plugin_set_the_agent_has_any_file_of(
+    present_path: Path,
+) -> None:
+    upgrade = _upgrade_with_plugin_files({_WRITER_PLUGIN_NAME: _WRITER_FILES})
+    input_content_by_path = {path: None for path in upgrade.get_upgrade_input_paths()}
+
+    upgraded_files = upgrade.build_upgraded_files({**input_content_by_path, present_path: "stale-61732\n"})
+
+    assert upgraded_files == {**_harness_file_given(None), **_WRITER_FILES}
+
+
+def test_upgrade_with_plugin_files_adds_no_file_of_a_plugin_set_the_agent_has_none_of() -> None:
+    upgrade = _upgrade_with_plugin_files({_WRITER_PLUGIN_NAME: _WRITER_FILES, _OTHER_PLUGIN_NAME: _OTHER_PLUGIN_FILES})
+    input_content_by_path = {path: None for path in upgrade.get_upgrade_input_paths()}
+
+    upgraded_files = upgrade.build_upgraded_files({**input_content_by_path, _OTHER_PLUGIN_FILE_PATH: "export {}\n"})
+
+    assert upgraded_files == {**_harness_file_given(None), **_OTHER_PLUGIN_FILES}
+
+
+def test_upgrade_with_plugin_files_refuses_a_path_the_harness_and_a_plugin_write_and_names_both() -> None:
+    plugin_files = {_HARNESS_FILE_PATH: HarnessFileSpec(content="echo plugin-61732\n", mode="0755")}
+    upgrade = _upgrade_with_plugin_files({_WRITER_PLUGIN_NAME: plugin_files})
+    input_content_by_path = {path: None for path in upgrade.get_upgrade_input_paths()}
+
+    with pytest.raises(
+        MngrError,
+        match=re.escape(f"{_HARNESS_FILE_PATH} is written by the agent's harness and plugin {_WRITER_PLUGIN_NAME}")
+        + "$",
+    ):
+        upgrade.build_upgraded_files(input_content_by_path)
+
+
+@pytest.mark.parametrize(
+    "present_paths",
+    [
+        pytest.param((), id="no_set_present"),
+        pytest.param((_WRITER_MODULE_PATH,), id="one_set_present"),
+        pytest.param((_WRITER_SCRIPT_PATH,), id="both_sets_present"),
+    ],
+)
+def test_upgrade_with_plugin_files_refuses_a_path_two_plugins_write_and_names_both_whatever_the_agent_has(
+    present_paths: tuple[Path, ...],
+) -> None:
+    colliding_files = {_WRITER_SCRIPT_PATH: HarnessFileSpec(content="echo other-writer-61732\n", mode="0755")}
+    upgrade = _upgrade_with_plugin_files({_WRITER_PLUGIN_NAME: _WRITER_FILES, _OTHER_PLUGIN_NAME: colliding_files})
+    input_content_by_path = {
+        path: "present-61732\n" if path in present_paths else None for path in upgrade.get_upgrade_input_paths()
+    }
+
+    with pytest.raises(
+        MngrError,
+        match=re.escape(
+            f"{_WRITER_SCRIPT_PATH} is written by plugin {_WRITER_PLUGIN_NAME} and plugin {_OTHER_PLUGIN_NAME}"
+        )
+        + "$",
+    ):
+        upgrade.build_upgraded_files(input_content_by_path)

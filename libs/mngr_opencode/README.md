@@ -101,7 +101,9 @@ Notes:
 mngr's launch script (`commands/opencode_launch.sh`) and lifecycle plugin
 (`mngr_opencode_plugin.ts` in the agent's opencode config dir), restarting it if
 idle; it resumes its session. `opencode.json`, `AGENTS.md` and every other file
-stay as they are, including other plugins in the config dir's `plugin/`.
+stay as they are, including other plugins in the config dir's `plugin/`, except
+those of an installed mngr plugin that supports upgrade, such as the usage
+writer of `imbue-mngr-opencode-usage`, which are rewritten.
 
 - An agent whose launch command does not run `commands/opencode_launch.sh` is
   skipped until `mngr create <name> --reuse --update` re-creates it.

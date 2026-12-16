@@ -14,6 +14,7 @@ from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.config.data_types import ProviderInstanceConfig
 from imbue.mngr.interfaces.agent import AgentInterface
+from imbue.mngr.interfaces.data_types import HarnessFileSpec
 from imbue.mngr.interfaces.data_types import HostDetails
 from imbue.mngr.interfaces.help_topic import TopicHelpPage
 from imbue.mngr.interfaces.host import CreateAgentOptions
@@ -94,9 +95,6 @@ def register_agent_aliases() -> Mapping[str, str] | None:
     """
 
 
-# --- Host lifecycle hooks ---
-
-
 @hookspec
 def on_before_host_create(name: HostName, provider_name: ProviderInstanceName, mngr_ctx: MngrContext) -> None:
     """[experimental] Called before a new host is created.
@@ -136,9 +134,6 @@ def on_host_destroyed(host: HostInterface, mngr_ctx: MngrContext) -> None:
     infrastructure is gone but the Python object is still available for
     reading metadata (name, id, etc.).
     """
-
-
-# --- Agent lifecycle hooks ---
 
 
 @hookspec
@@ -220,6 +215,19 @@ def on_agent_destroyed(agent: AgentInterface, host: OnlineHostInterface) -> None
 
     Only fires for online agents. When an offline host is destroyed (which
     implicitly destroys its agents), on_host_destroyed fires instead.
+    """
+
+
+@hookspec
+def get_files_for_upgrade(agent: AgentInterface) -> Mapping[Path, HarnessFileSpec] | None:
+    """[experimental] Return the generated files (scripts, plugins) this plugin writes into the agent's state dir, keyed by path relative to it.
+
+    Only generated files, not per-agent state the plugin records. Reads no host and no config. Each file has the
+    bytes and mode the plugin writes at provisioning. The mapping is one set: `mngr upgrade` rewrites the whole set
+    when the agent already has any file of it, and adds nothing otherwise.
+    Raises a MngrError when the files cannot be built, which fails only that agent's upgrade. A path the harness or
+    another plugin also writes fails the agent's upgrade.
+    Returns None when the plugin writes nothing into the agent.
     """
 
 
@@ -483,9 +491,6 @@ def modify_env_vars_for_deploy(
     """
 
 
-# --- Field generators ---
-
-
 @hookspec
 def agent_field_generators() -> tuple[str, dict[str, Callable[[AgentInterface, OnlineHostInterface], Any]]] | None:
     """[experimental] Return field generators for computing plugin-specific agent fields during listing.
@@ -572,9 +577,6 @@ def on_before_create(args: OnBeforeCreateArgs, mngr_ctx: MngrContext) -> OnBefor
                 )
             return None
     """
-
-
-# --- Program lifecycle hooks ---
 
 
 @hookspec
