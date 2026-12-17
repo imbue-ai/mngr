@@ -12,6 +12,7 @@ from imbue.mngr.primitives import PublishedEndpoint
 from imbue.mngr_imbue_cloud.data_types import BoxManagementTrust
 from imbue.mngr_imbue_cloud.data_types import SliceProvisionResult
 from imbue.mngr_imbue_cloud.data_types import StorageVolumeState
+from imbue.mngr_imbue_cloud.slices.gen2_scripts.box_commands import BoxBudgetUsage
 from imbue.mngr_imbue_cloud.slices.gen2_scripts.box_commands import SliceInstanceObservation
 from imbue.mngr_imbue_cloud.slices.gen2_scripts.layout import SlicePortDeclaration
 from imbue.mngr_vps.vps_client import VpsClientInterface
@@ -177,6 +178,10 @@ class SliceVmClientInterface(VpsClientInterface, ABC):
     @abstractmethod
     def list_disk_names(self) -> set[str]:
         """Return the identifiers of all slice data disks currently on the box."""
+
+    @abstractmethod
+    def read_budget_usage(self) -> BoxBudgetUsage:
+        """Read what the box's slices consume of its memory and disk budgets, summed as the reserve sums them."""
 
     @abstractmethod
     def destroy_disk(self, disk_name: str) -> None:

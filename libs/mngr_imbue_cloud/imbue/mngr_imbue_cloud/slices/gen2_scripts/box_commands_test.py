@@ -5,10 +5,13 @@ from pathlib import Path
 import pytest
 from inline_snapshot import snapshot
 
+from imbue.mngr_imbue_cloud.slices.gen2_scripts.box_commands import BoxBudgetUsage
 from imbue.mngr_imbue_cloud.slices.gen2_scripts.box_commands import build_qemu_destroy_script
 from imbue.mngr_imbue_cloud.slices.gen2_scripts.box_commands import build_qemu_list_instance_observations_command
 from imbue.mngr_imbue_cloud.slices.gen2_scripts.box_commands import build_qemu_list_instances_command
 from imbue.mngr_imbue_cloud.slices.gen2_scripts.box_commands import build_qemu_slice_env_file
+from imbue.mngr_imbue_cloud.slices.gen2_scripts.box_commands import build_read_gen2_budget_usage_command
+from imbue.mngr_imbue_cloud.slices.gen2_scripts.box_commands import parse_gen2_budget_usage_output
 from imbue.mngr_imbue_cloud.slices.gen2_scripts.box_commands import parse_slice_instance_observations
 from imbue.mngr_imbue_cloud.slices.gen2_scripts.box_commands import render_gen2_budget_guard_lines
 from imbue.mngr_imbue_cloud.slices.gen2_scripts.box_commands import render_gen2_ordinal_derivation_lines
@@ -233,6 +236,51 @@ def test_budget_guard_can_exclude_one_instance_for_in_place_resizes() -> None:
         excluded_instance_name="mngr-slice-dev-x-abc",
     )
     assert '[ "$(basename "$(dirname "$env_file")")" = mngr-slice-dev-x-abc ] && continue' in guard
+
+
+def _read_budget_usage_of(instances_dir: Path) -> BoxBudgetUsage:
+    result = subprocess.run(
+        ["bash", "-c", "set -euo pipefail\n" + build_read_gen2_budget_usage_command(str(instances_dir))],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    return parse_gen2_budget_usage_output(result.stdout)
+
+
+def test_budget_usage_sums_each_slice_at_its_recorded_size(tmp_path: Path) -> None:
+    for instance_name, env_text in (
+        ("mngr-slice-production-default", "MNGR_SLICE_UNITS=8\nMNGR_SLICE_DATA_DISK_GIB=44\n"),
+        ("mngr-slice-production-resized", "MNGR_SLICE_UNITS=16\nMNGR_SLICE_DATA_DISK_GIB=56\n"),
+        ("mngr-slice-production-pre-sizing", "MNGR_SLICE_VCPUS=4\n"),
+    ):
+        instance_dir = tmp_path / instance_name
+        instance_dir.mkdir()
+        (instance_dir / "env").write_text(env_text)
+
+    usage = _read_budget_usage_of(tmp_path)
+
+    # The resized machine counts for its 16 units, not for one default machine,
+    # and the env file with no sizing columns counts at the default size.
+    assert usage == BoxBudgetUsage(used_memory_mib=(8 + 16 + 8) * 1024 + 3 * 512, used_disk_gib=3 * 10 + 44 + 56 + 44)
+
+
+def test_budget_usage_of_a_box_with_no_slices_is_zero(tmp_path: Path) -> None:
+    assert _read_budget_usage_of(tmp_path) == BoxBudgetUsage(used_memory_mib=0, used_disk_gib=0)
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        "",
+        "some other line\n",
+        "MNGR_SLICE_BUDGET_USAGE used_mib= used_gib=12\n",
+        "MNGR_SLICE_BUDGET_USAGE used_mib=12\n",
+    ],
+)
+def test_parse_budget_usage_refuses_output_without_both_figures(output: str) -> None:
+    with pytest.raises(MalformedBoxOutputError):
+        parse_gen2_budget_usage_output(output)
 
 
 def test_destroy_script_targets_the_recorded_ordinal_and_tolerates_partial_state() -> None:

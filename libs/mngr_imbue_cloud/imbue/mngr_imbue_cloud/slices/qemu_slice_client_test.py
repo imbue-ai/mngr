@@ -8,6 +8,9 @@ from imbue.mngr.primitives import HostId
 from imbue.mngr_imbue_cloud.errors import BareMetalProvisioningError
 from imbue.mngr_imbue_cloud.errors import SliceCommandError
 from imbue.mngr_imbue_cloud.errors import SliceReserveOutputError
+from imbue.mngr_imbue_cloud.slices.gen2_scripts.box_commands import BoxBudgetUsage
+from imbue.mngr_imbue_cloud.slices.gen2_scripts.layout import GEN2_BUDGET_USAGE_MARKER
+from imbue.mngr_imbue_cloud.slices.gen2_scripts.layout import GEN2_INSTANCES_DIR
 from imbue.mngr_imbue_cloud.slices.qemu_slice_client import QemuSliceVpsClient
 from imbue.mngr_vps.primitives import VpsInstanceId
 from imbue.mngr_vps.primitives import VpsInstanceStatus
@@ -216,6 +219,28 @@ def test_list_disk_names_on_a_box_with_no_slices_is_empty() -> None:
     client = _recording_client({"datadisk.qcow2": (0, "", "")})
     assert client.list_disk_names() == set()
     assert "|| continue" in client.recorded_commands[0]
+
+
+def test_read_budget_usage_parses_the_figures_the_box_reports() -> None:
+    client = _recording_client(
+        {GEN2_BUDGET_USAGE_MARKER: (0, f"{GEN2_BUDGET_USAGE_MARKER} used_mib=103936 used_gib=594\n", "")}
+    )
+    assert client.read_budget_usage() == BoxBudgetUsage(used_memory_mib=103936, used_disk_gib=594)
+    assert f"INSTANCES_DIR={GEN2_INSTANCES_DIR}\n" in client.recorded_commands[0]
+
+
+def test_read_budget_usage_raises_when_the_box_command_fails() -> None:
+    client = _recording_client({GEN2_BUDGET_USAGE_MARKER: (255, "", "connection timed out")})
+    with pytest.raises(SliceCommandError, match="read budget usage failed .exit code 255.: connection timed out"):
+        client.read_budget_usage()
+
+
+def test_read_budget_usage_reports_malformed_box_output_as_a_slice_command_error() -> None:
+    # The shared parser raises the subpackage's own error type; callers of the
+    # client only handle SliceCommandError, so the client must translate.
+    client = _recording_client({GEN2_BUDGET_USAGE_MARKER: (0, "", "")})
+    with pytest.raises(SliceCommandError, match=f"no {GEN2_BUDGET_USAGE_MARKER} line"):
+        client.read_budget_usage()
 
 
 def test_get_instance_status_maps_systemd_states() -> None:

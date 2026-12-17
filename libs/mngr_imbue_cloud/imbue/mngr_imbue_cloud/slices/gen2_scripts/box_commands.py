@@ -7,6 +7,7 @@ from pydantic import Field
 from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.pure import pure
 from imbue.mngr_imbue_cloud.slices.gen2_scripts.errors import MalformedBoxOutputError
+from imbue.mngr_imbue_cloud.slices.gen2_scripts.layout import GEN2_BUDGET_USAGE_MARKER
 from imbue.mngr_imbue_cloud.slices.gen2_scripts.layout import GEN2_BY_ORDINAL_DIR
 from imbue.mngr_imbue_cloud.slices.gen2_scripts.layout import GEN2_GATEWAY_IP_PLACEHOLDER
 from imbue.mngr_imbue_cloud.slices.gen2_scripts.layout import GEN2_INSTANCES_DIR
@@ -39,6 +40,17 @@ class SliceInstanceObservation(FrozenModel):
     is_active: bool = Field(description="Whether the instance's VM is running right now (its unit is active)")
     age_seconds: float = Field(
         ge=0, description="Seconds since the instance's on-box state was created, by the box's clock"
+    )
+
+
+class BoxBudgetUsage(FrozenModel):
+    """What the slices on a box consume of its two budgets, summed the way the reserve sums them."""
+
+    used_memory_mib: int = Field(
+        ge=0, description="Memory budget in use: each slice's units x 1024 plus the per-VM overhead"
+    )
+    used_disk_gib: int = Field(
+        ge=0, description="Disk budget in use: each slice's boot disk plus its recorded data disk"
     )
 
 
@@ -118,6 +130,72 @@ def build_qemu_slice_env_file(
 
 
 @pure
+def _render_gen2_budget_sum_lines(
+    # A bash line that skips one instance dir, or the empty string to sum every recorded env file.
+    exclusion_line: str,
+) -> str:
+    """The bash loop that sums the recorded per-slice env files into ``$used_budget_mib`` and ``$used_disk_gib``.
+
+    Memory is ``units x 1024`` plus the per-VM overhead; disk is the boot disk
+    plus the recorded data-disk GiB. Env files predating the sizing columns
+    fall back to the default machine size so a mixed box stays conservatively
+    counted. Reads ``$INSTANCES_DIR``.
+    """
+    default_data_disk_gib = compute_machine_data_disk_gib(DEFAULT_MACHINE_UNITS)
+    return f"""\
+used_budget_mib=0
+used_disk_gib=0
+for env_file in "$INSTANCES_DIR"/*/env; do
+    [ -e "$env_file" ] || continue
+{exclusion_line}\
+    inst_units=$(grep -s '^MNGR_SLICE_UNITS=' "$env_file" | cut -d= -f2 || true)
+    case "$inst_units" in ''|*[!0-9]*) inst_units={DEFAULT_MACHINE_UNITS} ;; esac
+    inst_disk=$(grep -s '^MNGR_SLICE_DATA_DISK_GIB=' "$env_file" | cut -d= -f2 || true)
+    case "$inst_disk" in ''|*[!0-9]*) inst_disk={default_data_disk_gib} ;; esac
+    used_budget_mib=$(( used_budget_mib + inst_units * 1024 + {PER_VM_RAM_OVERHEAD_MIB} ))
+    used_disk_gib=$(( used_disk_gib + {GEN2_BOOT_DISK_GIB} + inst_disk ))
+done
+"""
+
+
+@pure
+def build_read_gen2_budget_usage_command(
+    # The directory holding one sub-directory per slice instance (``GEN2_INSTANCES_DIR`` on a box).
+    instances_dir: str,
+) -> str:
+    """The box command that reports what its slices consume of the two budgets, summed as the reserve sums them.
+
+    Unlocked, so the figures can be a moment stale: they serve the bake's
+    pre-check, and the reserve's own guard, under the lock, stays the authority.
+    """
+    return (
+        f"INSTANCES_DIR={shlex.quote(instances_dir)}\n"
+        f"{_render_gen2_budget_sum_lines('')}"
+        f'echo "{GEN2_BUDGET_USAGE_MARKER} used_mib=$used_budget_mib used_gib=$used_disk_gib"\n'
+    )
+
+
+@pure
+def parse_gen2_budget_usage_output(output: str) -> BoxBudgetUsage:
+    """Parse :func:`build_read_gen2_budget_usage_command` output.
+
+    Raises :class:`MalformedBoxOutputError` when the marker line is missing or
+    malformed: the command is ours, so that means the box did not run it whole.
+    """
+    for raw_line in output.splitlines():
+        parts = raw_line.strip().split()
+        if not parts or parts[0] != GEN2_BUDGET_USAGE_MARKER:
+            continue
+        tokens = dict(part.split("=", 1) for part in parts[1:] if "=" in part)
+        used_mib = tokens.get("used_mib", "")
+        used_gib = tokens.get("used_gib", "")
+        if not used_mib.isdigit() or not used_gib.isdigit():
+            raise MalformedBoxOutputError(f"unparseable budget usage line: {raw_line!r}")
+        return BoxBudgetUsage(used_memory_mib=int(used_mib), used_disk_gib=int(used_gib))
+    raise MalformedBoxOutputError(f"no {GEN2_BUDGET_USAGE_MARKER} line in the budget usage output")
+
+
+@pure
 def render_gen2_budget_guard_lines(
     *,
     # The new machine's size in units and data-disk GiB.
@@ -140,7 +218,6 @@ def render_gen2_budget_guard_lines(
     does not fit. Env files predating the sizing columns fall back to the
     default machine size so a mixed box stays conservatively counted.
     """
-    default_data_disk_gib = compute_machine_data_disk_gib(DEFAULT_MACHINE_UNITS)
     new_footprint_mib = units * 1024 + PER_VM_RAM_OVERHEAD_MIB
     exclusion_line = (
         f'    [ "$(basename "$(dirname "$env_file")")" = {shlex.quote(excluded_instance_name)} ] && continue\n'
@@ -148,18 +225,7 @@ def render_gen2_budget_guard_lines(
         else ""
     )
     return f"""\
-used_budget_mib=0
-used_disk_gib=0
-for env_file in "$INSTANCES_DIR"/*/env; do
-    [ -e "$env_file" ] || continue
-{exclusion_line}\
-    inst_units=$(grep -s '^MNGR_SLICE_UNITS=' "$env_file" | cut -d= -f2 || true)
-    case "$inst_units" in ''|*[!0-9]*) inst_units={DEFAULT_MACHINE_UNITS} ;; esac
-    inst_disk=$(grep -s '^MNGR_SLICE_DATA_DISK_GIB=' "$env_file" | cut -d= -f2 || true)
-    case "$inst_disk" in ''|*[!0-9]*) inst_disk={default_data_disk_gib} ;; esac
-    used_budget_mib=$(( used_budget_mib + inst_units * 1024 + {PER_VM_RAM_OVERHEAD_MIB} ))
-    used_disk_gib=$(( used_disk_gib + {GEN2_BOOT_DISK_GIB} + inst_disk ))
-done
+{_render_gen2_budget_sum_lines(exclusion_line)}\
 if [ $(( used_budget_mib + {new_footprint_mib} )) -gt {unit_budget_mib} ]; then
     echo "{GEN2_NO_UNITS_MARKER} used_mib=$used_budget_mib requested_mib={new_footprint_mib} budget_mib={unit_budget_mib}" >&2
     exit 4

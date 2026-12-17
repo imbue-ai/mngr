@@ -26,11 +26,14 @@ from imbue.mngr_imbue_cloud.slices.bare_metal import parse_storage_volume_output
 from imbue.mngr_imbue_cloud.slices.bare_metal import slice_instance_name
 from imbue.mngr_imbue_cloud.slices.box_known_hosts import remove_box_known_hosts_file
 from imbue.mngr_imbue_cloud.slices.box_known_hosts import write_box_known_hosts_file
+from imbue.mngr_imbue_cloud.slices.gen2_scripts.box_commands import BoxBudgetUsage
 from imbue.mngr_imbue_cloud.slices.gen2_scripts.box_commands import SliceInstanceObservation
 from imbue.mngr_imbue_cloud.slices.gen2_scripts.box_commands import build_qemu_destroy_script
 from imbue.mngr_imbue_cloud.slices.gen2_scripts.box_commands import build_qemu_list_instance_observations_command
 from imbue.mngr_imbue_cloud.slices.gen2_scripts.box_commands import build_qemu_list_instances_command
 from imbue.mngr_imbue_cloud.slices.gen2_scripts.box_commands import build_qemu_slice_env_file
+from imbue.mngr_imbue_cloud.slices.gen2_scripts.box_commands import build_read_gen2_budget_usage_command
+from imbue.mngr_imbue_cloud.slices.gen2_scripts.box_commands import parse_gen2_budget_usage_output
 from imbue.mngr_imbue_cloud.slices.gen2_scripts.box_commands import parse_slice_instance_observations
 from imbue.mngr_imbue_cloud.slices.gen2_scripts.errors import MalformedBoxOutputError
 from imbue.mngr_imbue_cloud.slices.gen2_scripts.guest import build_qemu_slice_meta_data
@@ -377,6 +380,19 @@ class QemuSliceVpsClient(SliceVmClientInterface):
         if list_rc != 0:
             raise SliceCommandError("disk list", list_rc or 1, list_err)
         return {gen2_disk_name(line.strip()) for line in list_out.splitlines() if line.strip()}
+
+    def read_budget_usage(self) -> BoxBudgetUsage:
+        usage_rc, usage_out, usage_err = self.run_on_box(
+            build_read_gen2_budget_usage_command(GEN2_INSTANCES_DIR),
+            timeout=_SHORT_TIMEOUT_SECONDS,
+            label="read-budget-usage",
+        )
+        if usage_rc != 0:
+            raise SliceCommandError("read budget usage", usage_rc or 1, usage_err)
+        try:
+            return parse_gen2_budget_usage_output(usage_out)
+        except MalformedBoxOutputError as e:
+            raise SliceCommandError("read budget usage", 1, str(e)) from e
 
     def destroy_disk(self, disk_name: str) -> None:
         """Delete a slice's data disk file, tolerating it already being absent."""

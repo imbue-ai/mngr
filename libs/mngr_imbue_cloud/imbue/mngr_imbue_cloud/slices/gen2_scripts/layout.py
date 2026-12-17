@@ -170,6 +170,9 @@ GEN2_NO_DISK_MARKER: Final[str] = "MNGR_SLICE_NO_DISK"
 # virtual size (the carve-time df guard -- something outside the budget model
 # leaked space).
 GEN2_NO_SPACE_MARKER: Final[str] = "MNGR_SLICE_NO_SPACE"
+# Not a refusal: the line the budget-usage read prints, carrying the two sums
+# the capacity guard compares against the budgets.
+GEN2_BUDGET_USAGE_MARKER: Final[str] = "MNGR_SLICE_BUDGET_USAGE"
 
 # Identifier suffix for a slice's data disk.
 GEN2_DISK_SUFFIX: Final[str] = "-data"

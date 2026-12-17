@@ -10,6 +10,7 @@ from imbue.mngr_imbue_cloud.data_types import StorageVolumeState
 from imbue.mngr_imbue_cloud.errors import SliceCommandError
 from imbue.mngr_imbue_cloud.interfaces import SliceVmClientInterface
 from imbue.mngr_imbue_cloud.slices.bare_metal import SLICE_DISK_SUFFIX
+from imbue.mngr_imbue_cloud.slices.gen2_scripts.box_commands import BoxBudgetUsage
 from imbue.mngr_imbue_cloud.slices.gen2_scripts.box_commands import SliceInstanceObservation
 from imbue.mngr_imbue_cloud.slices.gen2_scripts.layout import SlicePortDeclaration
 from imbue.mngr_vps.primitives import VpsInstanceId
@@ -30,6 +31,10 @@ class MockSliceVmClient(SliceVmClientInterface):
         default_factory=list, description="The slice VM instances currently on the box, with their state and age"
     )
     disk_names: set[str] = Field(default_factory=set, description="The slice data disks currently on the box")
+    budget_usage: BoxBudgetUsage = Field(
+        default=BoxBudgetUsage(used_memory_mib=0, used_disk_gib=0),
+        description="What the box's slices consume of its memory and disk budgets",
+    )
     failing_resource_names: set[str] = Field(
         default_factory=set, description="Instance and disk names whose destroy raises SliceCommandError"
     )
@@ -82,6 +87,9 @@ class MockSliceVmClient(SliceVmClientInterface):
 
     def list_disk_names(self) -> set[str]:
         return set(self.disk_names)
+
+    def read_budget_usage(self) -> BoxBudgetUsage:
+        return self.budget_usage
 
     def destroy_instance(self, instance_id: VpsInstanceId) -> None:
         instance_name = str(instance_id)
