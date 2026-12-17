@@ -214,3 +214,10 @@ Feature: Home page routing
     When they visit a home page
     Then "Studio settings" is at the right of the active tab's first section head
     And the account switcher's menu ends with "Account settings", under a line, which opens Settings on its Account tab, for the window's account
+
+  @community-links
+  Scenario: The home page ends with links to the community's Slack and Discord
+    Given an authenticated user who has answered the consent question
+    When they visit a home page
+    Then after everything else on the page, whichever tab is up, "Join our:" is followed by links to Slack and to Discord
+    And choosing either opens the community's page in the user's browser, leaving the window where it was

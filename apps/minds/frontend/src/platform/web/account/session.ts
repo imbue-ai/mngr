@@ -21,6 +21,9 @@ const VERIFY_EMAIL_PATH = "/check-inbox";
 // What asks the sign-in page for its choice of account
 // (apps/remote_service_connector/frontend/src/flow.ts reads it).
 const CHOOSE_ACCOUNT_PARAMETER = "choose=1";
+/** The accounts pages' download page of the desktop app
+ * (`DOWNLOAD_PAGE_PATH` in apps/remote_service_connector/frontend/src/flow.ts). */
+export const DESKTOP_DOWNLOAD_PATH = "/downloads";
 
 /** Who is signed in to the browser. */
 export interface SessionAccount {

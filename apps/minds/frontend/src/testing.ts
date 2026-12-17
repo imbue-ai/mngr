@@ -1767,6 +1767,7 @@ export function withoutComputer(platform: PlatformAdapter, capabilities: Partial
       hasKeyRememberChoice: false,
       hasAccountReportingChoice: false,
       hasBugReports: false,
+      hasDesktopDownloadPage: false,
       get canQuitApp() {
         return shell.canQuitApp;
       },

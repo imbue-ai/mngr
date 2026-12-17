@@ -114,6 +114,7 @@ const WEB_CAPABILITIES: Omit<Capabilities, "hasBugReports"> = {
   hasCreateChannelChoice: true,
   hasKeyRememberChoice: true,
   hasAccountReportingChoice: true,
+  hasDesktopDownloadPage: true,
   canQuitApp: false,
   canRelaunchApp: false,
   canPopOut: false,

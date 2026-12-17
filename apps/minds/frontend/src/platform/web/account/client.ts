@@ -24,7 +24,7 @@ import type { DataKeyStore } from "./dataKey";
 import { createWebDestroyedWorkspaces } from "./destroyedWorkspaces";
 import { createWebHeldSettings } from "./heldSettings";
 import { createWebMasterPassword } from "./masterPassword";
-import { sessionFailureSentence } from "./session";
+import { DESKTOP_DOWNLOAD_PATH, sessionFailureSentence } from "./session";
 import type { WebSession } from "./session";
 import type { WebSettingsDocument } from "./settingsDocument";
 import type { WebWorkspaceRecords } from "./workspaceRecords";
@@ -171,6 +171,7 @@ export function createWebAccountClient(deps: WebAccountDeps): AccountClient {
         return result;
       },
       chooseAccountUrl: () => session.chooseAccountUrl(),
+      desktopDownloadUrl: () => DESKTOP_DOWNLOAD_PATH,
     },
 
     settingsDocument: settings,

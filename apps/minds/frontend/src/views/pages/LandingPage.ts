@@ -52,6 +52,7 @@ import type { UiAccountEntry, UiWorkspaceEntry } from "../../platform/feed/messa
 import type { UiSharedWorkspace } from "../../generated/ui";
 import { Button, ButtonSubmit } from "../components/Button";
 import { Card } from "../components/Card";
+import { COMMUNITY_DISCORD_URL, COMMUNITY_SLACK_URL } from "../components/community";
 import { ErrorNotice, restartAppActions, updateAppActions } from "../components/ErrorDisplay";
 import { Icon16 } from "../components/Icon";
 import type { IconName } from "../components/icons";
@@ -295,6 +296,36 @@ function otherAccountsNotice(others: readonly OtherAccountWithWorkspaces[]): m.C
         ),
       ),
     ]),
+  );
+}
+
+/** One of the footer's community links: a new tab in a browser, the system browser in the desktop app. */
+function communityLink(id: string, href: string, icon: IconName, label: string): m.Children {
+  return m(
+    "a",
+    {
+      id,
+      href,
+      target: "_blank",
+      rel: "noopener",
+      class:
+        "inline-flex items-center gap-1.5 rounded-md type-label text-primary no-underline hover:underline " +
+        "focus-visible:outline-2 focus-visible:outline-accent",
+    },
+    [m(Icon16, { name: icon, extra: "shrink-0" }), m("span", label)],
+  );
+}
+
+/** The home page's last line, at its right: where to find Imbue's team and other Studio users. */
+function communityFooter(): m.Children {
+  return m(
+    "footer#home-community",
+    { class: "mt-auto self-end flex flex-wrap items-center justify-end gap-x-6 gap-y-2 px-4 pb-4" },
+    [
+      m("span", { class: "type-label text-tertiary" }, "Join our:"),
+      communityLink("home-community-slack", COMMUNITY_SLACK_URL, "slack", "Slack"),
+      communityLink("home-community-discord", COMMUNITY_DISCORD_URL, "discord", "Discord"),
+    ],
   );
 }
 
@@ -1931,7 +1962,7 @@ export const LandingPage: m.ClosureComponent = () => {
         return [invitationsSection(openInvitations, sharedRows.settledDeclined)];
       }
 
-      return m(PageContainer, [
+      const page = m(PageContainer, { extra: "w-full" }, [
         state.isExtrasFailed
           ? m(ErrorNotice, {
               id: "landing-extras-error",
@@ -2040,8 +2071,9 @@ export const LandingPage: m.ClosureComponent = () => {
           { class: "flex flex-col gap-12", "data-home-tab-panel": tab },
           tab === "workspaces" ? workspacesTabSections() : tab === "apps" ? appsTabSections() : invitationsTabSections(),
         ),
-        m("div", { class: "h-20", "aria-hidden": "true" }),
       ]);
+      // At least the window's height, so that the footer rests at its bottom under a short page and follows a long one.
+      return m("div", { class: "min-h-full flex flex-col" }, [page, communityFooter()]);
     },
   };
 };

@@ -7,4 +7,7 @@ export interface AccountSessions {
    * which brings the browser back to this page as that account. "" on a
    * platform that has no such page. */
   chooseAccountUrl(): string;
+  /** Where the desktop app is downloaded (`hasDesktopDownloadPage`). "" on a
+   * platform that has no such page. */
+  desktopDownloadUrl(): string;
 }

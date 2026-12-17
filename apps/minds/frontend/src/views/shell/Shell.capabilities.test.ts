@@ -22,6 +22,7 @@ import {
   attrsOf,
   buttonLabelled,
   byId,
+  classTokensOf,
   collectVnodes,
   jsonResponse,
   mountInBody,
@@ -192,6 +193,79 @@ describe("the titlebar with no computer", () => {
         "account-switcher-btn",
       ),
     ).toBeDefined();
+  });
+
+  /** The ids of the right group's text and icon buttons, in the bar's order. */
+  function rightGroupIds(bar: AnyVnode[]): string[] {
+    const right = ["share-btn", "download-app-link", "notifications-toggle", "help-toggle", "settings-btn"];
+    return bar.map((vnode) => String(attrsOf(vnode).id)).filter((id) => right.includes(id));
+  }
+
+  /** The adapter `platform`, with the connector's download page as where the desktop app is downloaded. */
+  function withDownloadPage(platform: PlatformAdapter): PlatformAdapter {
+    return Object.create(platform, {
+      account: {
+        value: {
+          ...platform.account,
+          sessions: { ...platform.account.sessions, desktopDownloadUrl: () => "/downloads" },
+        },
+      },
+    }) as PlatformAdapter;
+  }
+
+  const BAR_CAPABILITIES: Partial<Capabilities> = { hasMachinePermissions: true, hasBugReports: true };
+
+  /** A window on a client that links to the desktop app's download page. */
+  function shellWithDownloadLink(): ShellState {
+    return shellWithoutComputer({ ...BAR_CAPABILITIES, hasDesktopDownloadPage: true }, true, withDownloadPage);
+  }
+
+  it("links to the desktop app's download page in a tab of its own where the client offers one, its text buttons ahead of the icons", () => {
+    const bar = renderBar(shellWithDownloadLink());
+
+    const link = required(byId(bar, "download-app-link"));
+    expect(link.tag).toBe("a");
+    expect(attrsOf(link)).toMatchObject({ href: "/downloads", target: "_blank", rel: "noopener" });
+    expect(allText(link)).toBe("Download the app");
+    expect(rightGroupIds(bar)).toEqual([
+      "share-btn",
+      "download-app-link",
+      "notifications-toggle",
+      "help-toggle",
+      "settings-btn",
+    ]);
+  });
+
+  it("draws no download link where the client offers none, Share still ahead of the icons", () => {
+    const bar = renderBar(shellWithoutComputer(BAR_CAPABILITIES, true, withDownloadPage));
+
+    expect(byId(bar, "download-app-link")).toBeUndefined();
+    expect(rightGroupIds(bar)).toEqual(["share-btn", "notifications-toggle", "help-toggle", "settings-btn"]);
+  });
+
+  it("leaves the download link's label to screen readers below a tablet's width, where its icon stands alone", () => {
+    const bar = renderBar(shellWithDownloadLink());
+
+    const parts = collectVnodes(required(byId(bar, "download-app-link")).children);
+    expect(parts.map((part) => attrsOf(part).name).filter((name) => name !== undefined)).toEqual(["download"]);
+    const label = required(parts.find((part) => part.tag === "span"));
+    expect(allText(label)).toBe("Download the app");
+    expect(classTokensOf(label)).toContain("max-md:sr-only");
+  });
+
+  it("draws no download link on a phone, whose download page only says to open it on a computer", () => {
+    setPhoneLayoutForTests(true);
+    const bar = renderBar(shellWithDownloadLink());
+
+    expect(byId(bar, "phone-menu-btn")).toBeDefined();
+    expect(byId(bar, "download-app-link")).toBeUndefined();
+  });
+
+  it("hides the download link with the other buttons while a flyout raises their copies", () => {
+    const shell = shellWithDownloadLink();
+    shell.openWorkspaceSwitcher();
+
+    expect(classTokensOf(required(byId(renderBar(shell), "download-app-link")))).toContain("invisible");
   });
 
   it("marks waiting permission requests on the gear only where permissions can be answered", () => {

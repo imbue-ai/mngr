@@ -691,11 +691,12 @@ return capabilities.hasBackupRestore ? restoreButton(snapshot) : null;
 ```
 
 A page that only some platforms have names its capability in the route table (`needs` in `router.ts`), and on a platform without it the path is no route at all.
-Four capabilities are the web's alone.
+Five capabilities are the web's alone.
 `hasCreateChannelChoice`: the release channel a new workspace is created on is the client's to choose, in Settings, through `lifecycle.creation.channelChoice`, which is null where the build decides.
 `hasKeyRememberChoice`: an account's key is held only until the page is closed unless the user asks for it to be remembered, so a form that enters a master password offers "Remember on this device".
 `hasAccountChoicePage`: the account a page is for is changed on the connector's sign-in page, which the account menu's "Switch account..." links to (`account.sessions.chooseAccountUrl`, "" on a platform that moves a window among its accounts in place).
 `hasAccountReportingChoice`: whether the client reports its errors is the signed-in account's own choice, read and changed through `account.reportingChoice`, which is null where the choice belongs to the app's own settings (see "Error reports").
+`hasDesktopDownloadPage`: the desktop app is downloaded from the connector's download page, which the titlebar's "Download the app" opens in a tab of its own (`account.sessions.desktopDownloadUrl`, "" on a platform that is the desktop app's own).
 One capability both platforms have, and a web build may lack.
 `hasBugReports`: a bug report can be filed by hand, which every way into the report form asks for: the titlebar's bug button, the phone bar's More menu, the `/help` route, an error's "Report a bug", the recovery card's "Report a problem", and a workspace frame's own ask.
 A desktop always has it, and the web has it in a build that names where its tier reports to (see "Bug reports").
@@ -1128,7 +1129,7 @@ Every group is a connector call from the tab.
 | Group | On the web |
 |---|---|
 | `access`, `masterPassword` | The data key store (`web/account/dataKey.ts`): what stands in the way of the account, and its master password (see "An account's master password") |
-| `sessions`, `webLogin` | The connector's own sign-out, and its sign-in page |
+| `sessions`, `webLogin` | The connector's own sign-out, its sign-in page, and its download page of the desktop app |
 | `settingsDocument`, `heldSettings` | The account's document of kind `settings`, written as a change merged onto the document as stored; what a workspace should hold is built from it, with the browser's channel and the release feed the connector's `/version` names |
 | `reportingChoice` | The account's answer on whether the web client reports its errors: a key of the same document, which the desktop does not declare and keeps as stored (see "Error reports") |
 | `plan` | The shared read (see "An account's plan"), with the account's answer read from the connector (`GET /account`); an answer that names another account than the session's has the session read again |

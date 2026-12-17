@@ -1,6 +1,6 @@
 Feature: What the top bar shows
   The trail names where the window is: the Studio wordmark, then the account switcher, then the workspace switcher or the name of the page.
-  The right side offers the notification bell, Report a bug, and Settings, and Share where the workspace on screen is the account's to share.
+  The right side offers the notification bell, Report a bug, and Settings, and before them Share where the workspace on screen is the account's to share.
 
   @trail-follows-the-window
   Scenario Outline: The trail's last place follows what the window shows
@@ -38,7 +38,7 @@ Feature: What the top bar shows
   @share-only-for-own-workspaces
   Scenario Outline: Share is offered only where the workspace on screen is the account's to share
     Given a main window showing <content>
-    Then the bar <offering> Share, after Settings
+    Then the bar <offering> Share, before the notification bell
 
     Examples:
       | content                                             | offering       |

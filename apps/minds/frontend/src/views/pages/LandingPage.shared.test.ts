@@ -28,6 +28,7 @@ import {
 } from "../../testing";
 import {
   appIcons,
+  communityFooterOf,
   initPageOnAlicesHub,
   menuItem,
   menuItems,
@@ -405,6 +406,23 @@ describe("apps shared with the account", () => {
     const marked = withAttr(rendered, "data-share-selected");
     expect(marked).toHaveLength(2);
     expect(marked.filter((v) => attrsOf(v).id === `shared-with-me-row-${SHARE_KEY}`)).toHaveLength(1);
+  });
+});
+
+describe("the community footer", () => {
+  it("ends every tab with the links to Slack and Discord, each opening outside the app", () => {
+    const { view } = initPageWithShares(sharedEntry());
+    const links = [
+      { text: "Slack", href: "https://tryimbue.link/studioslack", target: "_blank", rel: "noopener" },
+      { text: "Discord", href: "https://tryimbue.link/studiodiscord", target: "_blank", rel: "noopener" },
+    ];
+
+    for (const tab of ["workspaces", "apps", "invitations"]) {
+      selectTab(view(), tab);
+      const rendered = view();
+      expect(panelOf(rendered)).toBe(tab);
+      expect(communityFooterOf(rendered), tab).toEqual(links);
+    }
   });
 });
 

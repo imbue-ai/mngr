@@ -3,13 +3,15 @@
 // discovery settled with nothing locked.
 
 import m from "mithril";
-import { vi } from "vitest";
+import { expect, vi } from "vitest";
 import type { UiWorkspaceEntry } from "../../platform/feed/messages";
 import type { AnyVnode } from "../../testing";
 import {
   accountEntry,
   accountsMessage,
+  allText,
   attrsOf,
+  byId,
   collectVnodes,
   jsonResponse,
   recordingFetch,
@@ -130,4 +132,17 @@ export function menuItem(node: unknown, label: string): CardMenuItem {
 /** Which tab's panel the page rendered. */
 export function panelOf(rendered: unknown): string {
   return String(attrsOf(required(withAttr(rendered, "data-home-tab-panel")[0]))["data-home-tab-panel"]);
+}
+
+/** The page's footer of community links, as each link's text and where it goes: required, and the last thing the page
+ * draws. */
+export function communityFooterOf(rendered: unknown): { text: string; href: unknown; target: unknown; rel: unknown }[] {
+  const root = rendered as AnyVnode;
+  const children = (root.children as AnyVnode[]).filter((child) => child !== null);
+  expect(attrsOf(children[children.length - 1]).id, "the footer is not the page's last part").toBe("home-community");
+  const footer = required(byId(rendered, "home-community"));
+  expect(allText(footer)).toMatch(/^Join our:/);
+  return collectVnodes(footer)
+    .filter((vnode) => vnode.tag === "a")
+    .map((link) => ({ text: allText(link), href: attrsOf(link).href, target: attrsOf(link).target, rel: attrsOf(link).rel }));
 }

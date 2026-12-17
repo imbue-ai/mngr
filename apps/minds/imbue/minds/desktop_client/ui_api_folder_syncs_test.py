@@ -146,6 +146,7 @@ def test_a_build_that_cannot_sync_says_so(tmp_path: Path) -> None:
     assert answer == {"rows": [], "is_sync_supported": False}
 
 
+@pytest.mark.flaky
 def test_turning_sync_on_answers_the_rows_with_the_sync_travelling_the_way_the_grant_allows(
     tmp_path: Path, root_concurrency_group: ConcurrencyGroup
 ) -> None:

@@ -170,15 +170,15 @@ function makeShell(overrides: Partial<ShellState> = {}): FakeShell {
 }
 
 /** The bar's measurable boxes in a 1000px window, laid out as the real one
- * lays them out: the trail's account and workspace buttons at the left; the
- * bell, the bug-report button, the gear and Share at the right. */
+ * lays them out: the trail's account and workspace buttons at the left;
+ * Share, the bell, the bug-report button and the gear at the right. */
 const TITLEBAR_RECTS: Record<string, StubRect> = {
   "account-switcher-btn": { left: 96, top: 8, width: 160, height: 28 },
   "workspace-switcher-btn": { left: 272, top: 8, width: 120, height: 28 },
+  "share-btn": { left: 728, top: 8, width: 76, height: 28 },
   "notifications-toggle": { left: 812, top: 8, width: 28, height: 28 },
   "help-toggle": { left: 844, top: 8, width: 28, height: 28 },
   "settings-btn": { left: 876, top: 8, width: 28, height: 28 },
-  "share-btn": { left: 912, top: 8, width: 76, height: 28 },
 };
 
 /** The bar of a hub page other than Home: no workspace button, and no Share. */

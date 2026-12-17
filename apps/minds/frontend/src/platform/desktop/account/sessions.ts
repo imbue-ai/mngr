@@ -14,5 +14,6 @@ export function createDesktopSessions(
         formPostInit({}),
       ),
     chooseAccountUrl: () => "",
+    desktopDownloadUrl: () => "",
   };
 }

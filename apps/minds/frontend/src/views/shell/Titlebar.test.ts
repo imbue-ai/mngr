@@ -408,12 +408,14 @@ describe("Titlebar right cluster", () => {
     expect(openHelp).toHaveBeenCalledTimes(1);
   });
 
-  it("orders the right group bell, Report a bug, Settings, Share", () => {
-    const right = ids(renderBar(makeShell(), WORKSPACE_PATH)).filter((id) =>
-      ["notifications-toggle", "help-toggle", "settings-btn", "share-btn"].includes(String(id)),
+  it("orders the right group Share, bell, Report a bug, Settings, with no download link on the desktop", () => {
+    const nodes = renderBar(makeShell(), WORKSPACE_PATH);
+    const right = ids(nodes).filter((id) =>
+      ["share-btn", "notifications-toggle", "help-toggle", "settings-btn"].includes(String(id)),
     );
 
-    expect(right).toEqual(["notifications-toggle", "help-toggle", "settings-btn", "share-btn"]);
+    expect(right).toEqual(["share-btn", "notifications-toggle", "help-toggle", "settings-btn"]);
+    expect(ids(nodes)).not.toContain("download-app-link");
   });
 });
 

@@ -34,10 +34,12 @@ import {
 } from "../../testing";
 import { CloudAccountsModal } from "./create/CloudAccountsModal";
 import { firstWorkspaceCreateBody } from "./create/first-workspace";
+import { COMMUNITY_DISCORD_URL, COMMUNITY_SLACK_URL } from "../components/community";
 import {
   ALICE,
   ALICES_FORM_ACCOUNT,
   appIcons,
+  communityFooterOf,
   initPageOnAlicesHub,
   menuItems,
   routeAt,
@@ -100,6 +102,16 @@ describe("the home page with no computer", () => {
     expect(byId(page, "landing-create")).toBeDefined();
     expect(requests).toEqual([]);
     expect(byId(page, "landing-extras-error")).toBeUndefined();
+  });
+
+  it("ends with the links to Slack and Discord, as on the desktop", () => {
+    runWithoutComputer({ hasDesktopDownloadPage: true, hasAccountChoicePage: true });
+    const { view } = initPageOnAlicesHub();
+
+    expect(communityFooterOf(view()).map((link) => [link.text, link.href])).toEqual([
+      ["Slack", COMMUNITY_SLACK_URL],
+      ["Discord", COMMUNITY_DISCORD_URL],
+    ]);
   });
 
   it("reads an empty list as empty, with no discovery to wait for", () => {

@@ -101,9 +101,10 @@ describe("the web adapter", () => {
     // chosen on the sign-in page, its create is made on a channel the
     // browser chooses, an account's key is the tab's unless the browser is
     // asked to remember it, what a workspace's pages may use of the user's
-    // computer is kept in the account, and whether its errors are reported is
-    // the account's own choice. A bug report is filed from the page itself,
-    // since the build names where its tier reports to.
+    // computer is kept in the account, whether its errors are reported is
+    // the account's own choice, and the desktop app is downloaded from a page
+    // of the connector's. A bug report is filed from the page itself, since
+    // the build names where its tier reports to.
     expect(
       Object.entries(platform.capabilities).filter(([, value]) => value),
     ).toEqual([
@@ -114,6 +115,7 @@ describe("the web adapter", () => {
       ["hasCreateChannelChoice", true],
       ["hasKeyRememberChoice", true],
       ["hasAccountReportingChoice", true],
+      ["hasDesktopDownloadPage", true],
       ["hasBugReports", true],
     ]);
     expect(platform.lifecycle.creation.channelChoice?.read()).toBe("stable");
@@ -975,6 +977,13 @@ describe("opening the account", () => {
     expect(browser.platform.account.sessions.chooseAccountUrl()).toBe(
       "/login?choose=1&next=%2Fweb%2F",
     );
+  });
+
+  it("names the connector's download page as where the desktop app is downloaded", async () => {
+    const world = new WebWorld();
+    const browser = await signedIn(world);
+
+    expect(browser.platform.account.sessions.desktopDownloadUrl()).toBe("/downloads");
   });
 
   it("starts the page over when the session of an open account is gone, and forgets the key it held", async () => {

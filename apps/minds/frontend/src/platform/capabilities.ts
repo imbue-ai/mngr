@@ -66,6 +66,10 @@ export interface Capabilities {
   /** A bug report can be filed by hand: the platform has somewhere to send
    * one. */
   readonly hasBugReports: boolean;
+  /** The desktop app is downloaded from a page of the site that served this
+   * client (`account.sessions.desktopDownloadUrl`). Without it the client is
+   * the desktop app's own. */
+  readonly hasDesktopDownloadPage: boolean;
   readonly canQuitApp: boolean;
   readonly canRelaunchApp: boolean;
   readonly canPopOut: boolean;

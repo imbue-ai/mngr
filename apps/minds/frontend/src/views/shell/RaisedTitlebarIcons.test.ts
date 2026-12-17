@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { UiWorkspaceEntry } from "../../platform/feed/messages";
 import { createEmptyStores } from "../../models/boot";
 import { forgetWarmedPermissionsOverview, readWarmedPermissionsOverview } from "../../models/permissionsPrefetch";
+import { getPlatform } from "../../platform/current";
 import { ShellState } from "./shell-state";
 import { Titlebar } from "./Titlebar";
 import type { TitlebarPopupId } from "./RaisedTitlebarIcons";
@@ -351,6 +352,33 @@ describe("the strip's live copy of Share", () => {
   });
 });
 
+describe("the strip's live copy of Download the app", () => {
+  function raisedDownload(strip: AnyVnode): AnyVnode | undefined {
+    return byId(strip, "download-app-link-raised");
+  }
+
+  it("is drawn over the bar's link, and opens the download page in a tab of its own", () => {
+    vi.spyOn(getPlatform().account.sessions, "desktopDownloadUrl").mockReturnValue("/downloads");
+    const link = required(raisedDownload(renderStrip(makeShell(), [...WORKSPACE_BAR_IDS, "download-app-link"], "workspace")));
+
+    expect(link.tag).toBe("a");
+    expect(attrsOf(link)).toMatchObject({
+      href: "/downloads",
+      target: "_blank",
+      rel: "noopener",
+      style: "left: 100px; top: 5px; width: 28px; height: 28px",
+    });
+    expect(allText(link)).toBe("Download the app");
+    expect(glyphNames(link)).toEqual(["download"]);
+    expect(classTokensOf(link)).toEqual(expect.arrayContaining(["titlebar-surface", "pointer-events-auto"]));
+    expect(attrsOf(link)["data-titlebar-popup"]).toBeUndefined();
+  });
+
+  it("is absent where the bar shows no download link", () => {
+    expect(raisedDownload(renderStrip(makeShell(), WORKSPACE_BAR_IDS, "workspace"))).toBeUndefined();
+  });
+});
+
 describe("the strip's live copy of the status pill", () => {
   function shellWithUpdateOnOffer(): ShellState {
     const shell = makeShell();
@@ -384,10 +412,11 @@ describe("the strip's live copy of the status pill", () => {
 });
 
 describe("titlebarAnchors", () => {
-  it("reads each flyout button's rect, Share's and the status pill's, and nothing for what the bar is not showing", () => {
+  it("reads each flyout button's rect, the text buttons' and the status pill's, and nothing for what the bar is not showing", () => {
     stubTitlebarRects({
       "help-toggle": { left: 700, top: 8, width: 28, height: 28 },
       "share-btn": { left: 780, top: 8, width: 72, height: 28 },
+      "download-app-link": { left: 560, top: 8, width: 150, height: 28 },
       "titlebar-status-pill": { left: 300, top: 10, width: 120, height: 24 },
       // A button in a hidden crumb is in the document and measures at nothing.
       "workspace-switcher-btn": { left: 0, top: 0, width: 0, height: 0 },
@@ -397,6 +426,7 @@ describe("titlebarAnchors", () => {
 
     expect(anchors.rectOf("help")).toEqual({ x: 700, y: 8, width: 28, height: 28 });
     expect(anchors.shareRect()).toEqual({ x: 780, y: 8, width: 72, height: 28 });
+    expect(anchors.downloadAppRect()).toEqual({ x: 560, y: 8, width: 150, height: 28 });
     expect(anchors.statusPillRect()).toEqual({ x: 300, y: 10, width: 120, height: 24 });
     expect(anchors.rectOf("workspace")).toBeNull();
     expect(anchors.rectOf("account")).toBeNull();
@@ -435,8 +465,16 @@ describe("titlebarAnchors", () => {
     expect(redraw).toHaveBeenCalledTimes(4);
     expect(anchors.shareRect()).toBeNull();
 
+    rects["download-app-link"] = { left: 560, top: 8, width: 150, height: 28 };
     anchors.remeasure();
-    expect(redraw).toHaveBeenCalledTimes(4);
+    expect(redraw).toHaveBeenCalledTimes(5);
+    delete rects["download-app-link"];
+    anchors.remeasure();
+    expect(redraw).toHaveBeenCalledTimes(6);
+    expect(anchors.downloadAppRect()).toBeNull();
+
+    anchors.remeasure();
+    expect(redraw).toHaveBeenCalledTimes(6);
   });
 });
 

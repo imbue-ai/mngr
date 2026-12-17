@@ -1,8 +1,11 @@
 // The fixed titlebar. At its left, after the window controls, the trail: Home
 // (a back arrow and the wordmark), the window's account, and the workspace open in it, the last
-// two each a button that opens its own menu. At its right: the new-referrals
-// gift, the notification bell, Report a bug, the Settings gear, Share, and the
-// non-mac window controls. The start flow's bar is the centered mark alone.
+// two each a button that opens its own menu. At its right: the text buttons
+// (Share, and Download the app where the client links to the desktop app's
+// download page), the new-referrals gift, the notification bell, Report a bug,
+// the Settings gear, and the non-mac window controls. The text buttons come
+// first so the icon buttons keep their places whether or not Share is offered.
+// The start flow's bar is the centered mark alone.
 //
 // On a phone the bar is the way Home (the wordmark, or a back arrow in a
 // workspace), the workspace button, and More, whose menu (PhoneMenu.ts) holds
@@ -26,10 +29,12 @@ import { chromeAnchorRingClass } from "./chrome-anchors";
 import { classifyRoute } from "./classify";
 import { DeviceResourceWarning, DeviceResourceWarningSlot } from "./ResourceWarning";
 import {
+  BAR_TEXT_BUTTON_CLASS,
+  DOWNLOAD_APP_LINK_ID,
   HELP_BUTTON_ID,
   SETTINGS_BUTTON_ID,
-  SHARE_BUTTON_CLASS,
   SHARE_BUTTON_ID,
+  downloadAppLinkContent,
   isTitlebarFlyoutOpen,
   shareButtonContent,
 } from "./RaisedTitlebarIcons";
@@ -266,6 +271,40 @@ export function Titlebar(): m.Component<TitlebarAttrs> {
           ]),
         );
 
+      // Sharing, the workspace's one action in the bar. Not in someone else's workspace.
+      const shareButton = isShareOffered(shell, routePath)
+        ? m(
+            "button",
+            {
+              type: "button",
+              id: SHARE_BUTTON_ID,
+              "aria-label": "Share",
+              class: `${BAR_TEXT_BUTTON_CLASS} ${popupHiddenClass}${chromeAnchorRingClass(shell, SHARE_BUTTON_ID)}`,
+              onclick: () => shell.pressShare(),
+            },
+            shareButtonContent(),
+          )
+        : null;
+      const downloadAppLink = capabilities.hasDesktopDownloadPage
+        ? m(
+            "a",
+            {
+              id: DOWNLOAD_APP_LINK_ID,
+              href: getPlatform().account.sessions.desktopDownloadUrl(),
+              target: "_blank",
+              rel: "noopener",
+              class: `no-underline ${BAR_TEXT_BUTTON_CLASS} ${popupHiddenClass}`,
+            },
+            downloadAppLinkContent(),
+          )
+        : null;
+      // Set a little further off the icon buttons than they are from each other; left out when neither is drawn, so
+      // that its margin takes no room from the trail.
+      const textButtons =
+        shareButton !== null || downloadAppLink !== null
+          ? m("div", { class: "flex items-center gap-1 mr-1" }, [shareButton, downloadAppLink])
+          : null;
+
       const bar = isPhoneLayout() ? phoneBar() : m(
         "div#minds-titlebar",
         {
@@ -321,6 +360,7 @@ export function Titlebar(): m.Component<TitlebarAttrs> {
           // This computer's resource warning: about the device, not the account. Only its place is kept
           // here; the live pill is drawn above the bar (see ResourceWarning.ts).
           capabilities.hasComputer ? m(DeviceResourceWarningSlot, { store: shell.stores.deviceResources }) : null,
+          textButtons,
           newReferralsGift(shell, popupHiddenClass),
           // The feed's entries are what the app keeps on the user's computer, and the requests a
           // workspace's agents wait on, which a platform with no computer has too.
@@ -372,20 +412,6 @@ export function Titlebar(): m.Component<TitlebarAttrs> {
                 : null,
             ],
           ),
-          // Sharing, the workspace's one action in the bar. Not in someone else's workspace.
-          isShareOffered(shell, routePath)
-            ? m(
-                "button",
-                {
-                  type: "button",
-                  id: SHARE_BUTTON_ID,
-                  "aria-label": "Share",
-                  class: `ml-1 ${SHARE_BUTTON_CLASS} ${popupHiddenClass}${chromeAnchorRingClass(shell, SHARE_BUTTON_ID)}`,
-                  onclick: () => shell.pressShare(),
-                },
-                shareButtonContent(),
-              )
-            : null,
           m("div", { class: "flex" + (hasOwnWindowButtons(shell) ? "" : " hidden") }, [
             m(
               TitlebarButton,

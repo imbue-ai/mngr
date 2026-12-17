@@ -47,6 +47,7 @@ function desktopCapabilities(): Capabilities {
     hasKeyRememberChoice: false,
     hasAccountReportingChoice: false,
     hasBugReports: true,
+    hasDesktopDownloadPage: false,
     get canQuitApp() {
       return electronBridge.canQuitApp;
     },

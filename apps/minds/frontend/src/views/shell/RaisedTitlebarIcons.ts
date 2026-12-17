@@ -1,7 +1,8 @@
 // The bar's flyout buttons -- the account and workspace switchers, the
 // notification bell, the bug-report button, and the Settings gear -- and the
 // raised copy of them that every flyout draws over the dimmed bar while it is
-// open.
+// open, with live copies of the bar's text buttons (Share, Download the app)
+// and of the status pill beside them.
 //
 // Every flyout raises the same strip, so any button is one click from any
 // other -- no clicking out first -- and the strip reads as one strip wherever
@@ -40,6 +41,7 @@ export type TitlebarPopupId = "account" | "workspace" | "notifications" | "help"
 
 export const SETTINGS_BUTTON_ID = "settings-btn";
 export const SHARE_BUTTON_ID = "share-btn";
+export const DOWNLOAD_APP_LINK_ID = "download-app-link";
 export const HELP_BUTTON_ID = "help-toggle";
 
 export interface TitlebarPopupIcon {
@@ -96,6 +98,8 @@ export interface TitlebarAnchors {
   rectOf(id: TitlebarPopupId): AnchorRect | null;
   /** The bar's Share button's rect, or null where the bar shows none. */
   shareRect(): AnchorRect | null;
+  /** The bar's Download the app link's rect, or null where the bar shows none. */
+  downloadAppRect(): AnchorRect | null;
   /** The titlebar status pill's rect, or null while there is no pill. */
   statusPillRect(): AnchorRect | null;
   /** Re-read every rect, redrawing only if one actually moved. */
@@ -109,6 +113,7 @@ export interface TitlebarAnchors {
 export function titlebarAnchors(): TitlebarAnchors {
   const rects = new Map<string, AnchorRect>();
   let share: AnchorRect | null = null;
+  let downloadApp: AnchorRect | null = null;
   let statusPill: AnchorRect | null = null;
 
   function measure(): boolean {
@@ -129,10 +134,15 @@ export function titlebarAnchors(): TitlebarAnchors {
         hasChanged = true;
       }
     }
-    // Like the pill below, Share comes and goes with what the bar shows.
+    // Like the pill below, the text buttons come and go with what the bar shows.
     const nextShare = readAnchorRect(SHARE_BUTTON_ID);
     if (nextShare === null ? share !== null : !isSameRect(share, nextShare)) {
       share = nextShare;
+      hasChanged = true;
+    }
+    const nextDownloadApp = readAnchorRect(DOWNLOAD_APP_LINK_ID);
+    if (nextDownloadApp === null ? downloadApp !== null : !isSameRect(downloadApp, nextDownloadApp)) {
+      downloadApp = nextDownloadApp;
       hasChanged = true;
     }
     // Unlike the icons, the pill comes and goes with its status, so its absence is a reading too.
@@ -153,6 +163,7 @@ export function titlebarAnchors(): TitlebarAnchors {
       return rects.get(entry.buttonId) ?? null;
     },
     shareRect: () => share,
+    downloadAppRect: () => downloadApp,
     statusPillRect: () => statusPill,
     remeasure() {
       if (measure()) m.redraw();
@@ -180,8 +191,8 @@ const RAISED_SELECTED = "bg-surface-primary rounded-b-none text-primary";
 const RAISED_UNSELECTED = "titlebar-surface hover:bg-fill-hover active:bg-fill-active hover:text-primary";
 
 /** The raised copy of the bar's flyout buttons, drawn over the dimmed real
- * ones at their measured rects, with live copies of Share and the status pill
- * beside them. A plain component so every flyout draws the identical strip
+ * ones at their measured rects, with live copies of the text buttons and the
+ * status pill beside them. A plain component so every flyout draws the identical strip
  * from the identical registry.
  *
  * Emit it AFTER the flyout it belongs to: the flyout's `shadow-overlay` halo
@@ -198,6 +209,7 @@ export function RaisedTitlebarIcons(): m.Component<RaisedTitlebarIconsAttrs> {
       const status = titlebarStatusFor(shell, agentId);
       const statusPillRect = anchors.statusPillRect();
       const shareRect = anchors.shareRect();
+      const downloadAppRect = anchors.downloadAppRect();
       return m(
         "div",
         {
@@ -270,6 +282,7 @@ export function RaisedTitlebarIcons(): m.Component<RaisedTitlebarIconsAttrs> {
             );
           }),
           shareRect !== null ? raisedShareButton(shell, shareRect) : null,
+          downloadAppRect !== null ? raisedDownloadAppLink(downloadAppRect) : null,
           status !== null && statusPillRect !== null ? raisedStatusPill(status, statusPillRect) : null,
         ],
       );
@@ -282,8 +295,14 @@ export function shareButtonContent(): m.Children {
   return [m(Icon16, { name: "share" }), m("span", { class: "type-label" }, "Share")];
 }
 
-/** The classes the bar's Share and its raised copy share: a ghost in the bar's own text colour. */
-export const SHARE_BUTTON_CLASS =
+/** What the bar's Download the app shows, for the real link and its raised copy alike. Below a tablet's width the
+ * label is left to screen readers, so that the trail keeps room for its names. */
+export function downloadAppLinkContent(): m.Children {
+  return [m(Icon16, { name: "download" }), m("span", { class: "type-label max-md:sr-only" }, "Download the app")];
+}
+
+/** The classes the bar's text buttons and their raised copies share: a ghost in the bar's own text colour. */
+export const BAR_TEXT_BUTTON_CLASS =
   "inline-flex items-center justify-center gap-1.5 h-7 px-2.5 rounded-md cursor-pointer text-primary " +
   "hover:bg-fill-hover active:bg-fill-active focus-visible:outline-2 focus-visible:outline-accent";
 
@@ -295,11 +314,27 @@ function raisedShareButton(shell: ShellState, rect: AnchorRect): m.Children {
       type: "button",
       id: `${SHARE_BUTTON_ID}-raised`,
       "aria-label": "Share",
-      class: `titlebar-surface pointer-events-auto fixed ${SHARE_BUTTON_CLASS}`,
+      class: `titlebar-surface pointer-events-auto fixed ${BAR_TEXT_BUTTON_CLASS}`,
       style: `left: ${rect.x}px; top: ${rect.y}px; width: ${rect.width}px; height: ${rect.height}px`,
       onclick: () => shell.pressShare(),
     },
     shareButtonContent(),
+  );
+}
+
+/** Download the app's raised copy, at the real link's rect: the same link, so the strip loses nothing to it. */
+function raisedDownloadAppLink(rect: AnchorRect): m.Children {
+  return m(
+    "a",
+    {
+      id: `${DOWNLOAD_APP_LINK_ID}-raised`,
+      href: getPlatform().account.sessions.desktopDownloadUrl(),
+      target: "_blank",
+      rel: "noopener",
+      class: `titlebar-surface pointer-events-auto fixed no-underline ${BAR_TEXT_BUTTON_CLASS}`,
+      style: `left: ${rect.x}px; top: ${rect.y}px; width: ${rect.width}px; height: ${rect.height}px`,
+    },
+    downloadAppLinkContent(),
   );
 }
 

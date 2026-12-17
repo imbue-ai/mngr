@@ -4,7 +4,8 @@ import type { CloudAccountOption, ConnectionBackendOption } from "../../../model
 import { requireComputer } from "../../../platform/adapter";
 import type { AnyVnode } from "../../../testing";
 import { allText, attrsOf, collectVnodes, jsonResponse, platformOverFetch } from "../../../testing";
-import { ALPHA_FEATURE_TITLE, COMMUNITY_DISCORD_URL } from "./ComputeNotices";
+import { COMMUNITY_DISCORD_URL } from "../../components/community";
+import { ALPHA_FEATURE_TITLE } from "./ComputeNotices";
 import { LOCAL_ACCOUNT_LABEL, LOCAL_PROFILE_USER_ID } from "../../../models/providers";
 import { CONNECTION_BACKEND_OPTIONS } from "../../../testing";
 import type { CloudAccountsModalAttrs } from "./CloudAccountsModal";
