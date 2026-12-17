@@ -1538,7 +1538,7 @@ dependencies = [
 requires-dist = [
     { name = "dockerfile-parse", specifier = ">=2.0.0" },
     { name = "imbue-mngr", editable = "../../../../libs/mngr" },
-    { name = "modal", specifier = "==1.6.1" },
+    { name = "modal", specifier = "==1.6.4" },
     { name = "modal-proxy", editable = "../../../../libs/modal_proxy" },
 ]
 
@@ -1961,7 +1961,7 @@ requires-dist = [
 
 [[package]]
 name = "modal"
-version = "1.6.1"
+version = "1.6.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
@@ -1978,9 +1978,9 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "watchfiles" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/65/ba/2b36899ea5633bf101e6ba6f7e95a4da3e4b1f57f52bd0ba8f4cfd12e808/modal-1.6.1.tar.gz", hash = "sha256:ff17768f67a65595aa7882e893e6cb78e2e001b3653aa52cfe98d4051d8d9e9e", size = 942670, upload-time = "2026-10-03T16:05:05.428Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/9d/e3/d2204428fcbce9e017cb9a3daac5eb55f3bed9253adadd802ffe27f4d45c/modal-1.6.4.tar.gz", hash = "sha256:3c94bbe27444dbb1ce3631f7be5b16ef6e21a7b126a485a6feb3fcd62343abe6", size = 1057595, upload-time = "2026-11-12T04:15:34.357Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d2/3c/6b7d9a15dab9af2833ce674bbc72b5654d4099d5b088f1cc1eda3f8249ca/modal-1.6.1-py3-none-any.whl", hash = "sha256:f408ef88563003a83e491a6be09d4221eaa6e038fa4faa2ad8b15b25afe949a4", size = 1063454, upload-time = "2026-10-03T16:05:02.554Z" },
+    { url = "https://files.pythonhosted.org/packages/e2/83/4ba3719b4367ecd2bd295e993767f9db45722e35a08f6fc7350c9bcc4d2b/modal-1.6.4-py3-none-any.whl", hash = "sha256:1bb631edeb7c4eae86be330430924784bf54b646cd16dc996a229c1ef81f6c9d", size = 1190877, upload-time = "2026-11-12T04:15:31.029Z" },
 ]
 
 [[package]]
@@ -2000,7 +2000,7 @@ requires-dist = [
     { name = "concurrency-group", editable = "../../../../libs/concurrency_group" },
     { name = "imbue-common", editable = "../../../../libs/imbue_common" },
     { name = "imbue-mngr", editable = "../../../../libs/mngr" },
-    { name = "modal", specifier = "==1.6.1" },
+    { name = "modal", specifier = "==1.6.4" },
     { name = "resource-guards", editable = "../../../../libs/resource_guards" },
 ]
 

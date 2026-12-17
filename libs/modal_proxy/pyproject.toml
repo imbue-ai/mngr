@@ -8,7 +8,7 @@ dependencies = [
     "concurrency-group==0.1.23",
     "imbue-common==0.1.23",
     "imbue-mngr==0.4.0",
-    "modal==1.6.1",
+    "modal==1.6.4",
     "resource-guards==0.1.10",
 ]
 

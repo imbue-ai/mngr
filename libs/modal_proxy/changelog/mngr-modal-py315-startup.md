@@ -1,0 +1,1 @@
+`modal-proxy` pins the Modal SDK at 1.6.4 (previously 1.6.1), which supports Python 3.15. Under Python 3.15, Modal 1.6.1 raised `RuntimeError` on import, which took down any process that imported `modal-proxy`.
