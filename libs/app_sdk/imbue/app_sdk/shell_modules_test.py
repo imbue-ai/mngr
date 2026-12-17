@@ -1,3 +1,4 @@
+import pytest
 from flask import Flask
 
 from imbue.app_sdk.api_schema import SchemalessRoute
@@ -20,18 +21,27 @@ def _app_serving_shell_modules() -> Flask:
     return app
 
 
-def test_each_module_is_served_from_the_apps_own_origin_as_the_shell_built_it(shell_stand_in: ShellStandIn) -> None:
-    shell_stand_in.body_by_path["/_static/app_contract.js"] = _CONTRACT_SOURCE
-    shell_stand_in.body_by_path["/_static/context_menu.js"] = _MENU_SOURCE
+@pytest.mark.parametrize(
+    ("name", "content_type"),
+    [
+        ("app_contract.js", "text/javascript"),
+        ("context_menu.js", "text/javascript"),
+        ("workspace_theme.js", "text/javascript"),
+        ("workspace_theme.css", "text/css"),
+    ],
+)
+def test_each_file_is_served_from_the_apps_own_origin_as_the_shell_built_it(
+    shell_stand_in: ShellStandIn, name: str, content_type: str
+) -> None:
+    source = f"/* {name} as the shell built it */".encode()
+    shell_stand_in.body_by_path[f"/_static/{name}"] = source
     client = _app_serving_shell_modules().test_client()
 
-    contract = client.get("/_static/app_contract.js")
-    menu = client.get("/_static/context_menu.js")
+    served = client.get(f"/_static/{name}")
 
-    assert contract.status_code == 200
-    assert contract.data == _CONTRACT_SOURCE
-    assert contract.mimetype == "text/javascript"
-    assert menu.data == _MENU_SOURCE
+    assert served.status_code == 200
+    assert served.data == source
+    assert served.mimetype == content_type
 
 
 def test_a_module_is_fetched_from_the_shell_once_per_process(shell_stand_in: ShellStandIn) -> None:
@@ -47,7 +57,7 @@ def test_a_module_is_fetched_from_the_shell_once_per_process(shell_stand_in: She
     assert shell_stand_in.requested_paths == ["/_static/app_contract.js"]
 
 
-def test_a_name_that_is_not_one_of_the_two_modules_never_reaches_the_shell(shell_stand_in: ShellStandIn) -> None:
+def test_a_name_that_is_not_one_of_the_shells_files_never_reaches_the_shell(shell_stand_in: ShellStandIn) -> None:
     shell_stand_in.body_by_path["/_static/secrets.js"] = b"export const leaked = true;"
     client = _app_serving_shell_modules().test_client()
 

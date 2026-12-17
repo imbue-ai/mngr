@@ -17,7 +17,7 @@ pip install imbue-app-sdk
 | `imbue.app_sdk.identity` | The `X-Imbue-Identity` header a proxy stamps on each request, parsed into a `RequestIdentity`, and the rule the guard applies. |
 | `imbue.app_sdk.api_schema` | `register_api_schema_route(...)`: serves an OpenAPI 3.1 document built from the app's Flask routes and its route table. |
 | `imbue.app_sdk.routes` | `parse_request_body`, `model_response`, and `error_response`, which check every parse and every answer against the route table, so the document cannot drift from the routes. `error_response(detail, status, user_facing_message=None, routine=None, kind=None)` answers the `ErrorResponse` every route refuses or fails with: `detail` for the caller, and optionally a sentence the workspace's frontends show a person as written, whether the refusal is routine (nothing is broken, so no help is owed), and which kind of refusal it was. Each optional field is left out of the JSON when unset. |
-| `imbue.app_sdk.shell_modules` | `register_shell_module_routes(app)`: serves the shell's two browser modules, `app_contract.js` and `context_menu.js`, from the app's own origin. |
+| `imbue.app_sdk.shell_modules` | `register_shell_module_routes(app)`: serves the browser-side files the shell builds, under `/_static/` on the app's own origin: its two modules, `app_contract.js` and `context_menu.js`, and the page kit, `workspace_theme.js` and `workspace_theme.css`. |
 | `imbue.app_sdk.apps` | `resolve_app_url(name)`: the URL of another app in the same workspace, found by name. |
 | `imbue.app_sdk.shell_client` | `shell_base_url()` and `fetch_from_shell(path)`: where the workspace shell is (`MINDS_WORKSPACE_SERVER_URL`) and one bounded GET to it. |
 | `imbue.app_sdk.primitives` | `UserId` and `ParticipantKey`, the validated strings the identity header carries. |
@@ -70,7 +70,7 @@ def health() -> Response:
 
 Nothing here needs a workspace to import or to run.
 The shell is found at `MINDS_WORKSPACE_SERVER_URL` (default `http://127.0.0.1:8000`).
-When no shell answers, the two browser modules are a 404 and the app's pages run without the shell's features, and `resolve_app_url` raises `ShellUnreachableError`.
+When no shell answers, the shell's browser-side files are a 404 and the app's pages run without the shell's features, and `resolve_app_url` raises `ShellUnreachableError`.
 
 ## Testing an app
 
