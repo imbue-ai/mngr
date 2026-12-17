@@ -836,3 +836,38 @@ def test_sqlite_decode_through_atif_trajectory_marks_subagent_sidechain_and_keep
     assert sub_step.model_name == "gemini-3.8-flash"
     assert (sub_step.extra or {}).get("is_sidechain") is True
     assert (sub_step.extra or {}).get("parent_conversation_id") == root_id
+
+
+def test_agent_steps_and_observations_are_stamped_when_their_step_finished(tmp_path: Path) -> None:
+    in_f, out_f = tmp_path / "in.jsonl", tmp_path / "out.jsonl"
+    _write(
+        in_f,
+        [
+            _user_input("c1", 0, "hi", timestamp="2026-12-15T02:10:39.968167Z"),
+            _planner_response(
+                "c1",
+                1,
+                tool_calls=[{"id": "call_1", "name": "run_command", "args": "{}"}],
+                timestamp="2026-12-15T02:10:39.984103Z",
+                completed_at="2026-12-15T02:10:44.724987Z",
+            ),
+            _generic_tool(
+                "c1",
+                2,
+                "ok",
+                call_id="call_1",
+                timestamp="2026-12-15T02:10:44.616372Z",
+                completed_at="2026-12-15T02:10:44.740311Z",
+            ),
+            _planner_response("c1", 3, text="done", timestamp="2026-12-15T02:10:44.744131Z"),
+        ],
+    )
+    common_transcript_convert.convert(str(in_f), str(out_f))
+
+    user_step, tool_step, answer_step = _steps(out_f)
+    assert user_step["timestamp"] == "2026-12-15T02:10:39.968167Z"
+    assert tool_step["timestamp"] == "2026-12-15T02:10:44.724987Z"
+    assert _observations(out_f)[0]["timestamp"] == "2026-12-15T02:10:44.740311Z"
+    # A step that carries no finish keeps its creation time.
+    assert answer_step["timestamp"] == "2026-12-15T02:10:44.744131Z"
+    _assert_all_conform(_records(out_f))

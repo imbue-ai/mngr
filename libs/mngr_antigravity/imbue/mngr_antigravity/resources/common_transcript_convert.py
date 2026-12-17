@@ -26,6 +26,12 @@ from ``CortexStepPlannerResponse``'s thinking field and hangs it on the same
 PLANNER_RESPONSE record as a ``thinking`` key, so it lands directly on that step's
 ``reasoning_content`` with no cross-record merging to do.
 
+A user step is stamped when agy recorded the message (``created_at``); an agent
+step and an observation are stamped when their step finished (``completed_at``),
+falling back to ``created_at`` for a step that carries no finish. A planner step's
+``created_at`` is when the model request went out, seconds before the reply it
+holds existed.
+
 Records are appended in input-stream order, never sorted: the doc-builder treats
 append order as authoritative, and a record whose ``created_at`` the decoder
 degraded takes conversion time as its timestamp, which would sort a tool output
@@ -371,7 +377,8 @@ def convert(input_file: str, output_file: str, agent_id: str = "") -> int:
             step_index = raw.get("step_index")
             if step_index is None:
                 continue
-            timestamp = _iso_timestamp(raw.get("created_at"))
+            created_timestamp = _iso_timestamp(raw.get("created_at"))
+            finished_timestamp = _iso_timestamp(raw.get("completed_at") or raw.get("created_at"))
             source = raw.get("source", "")
             type_ = raw.get("type", "")
             is_sidechain = raw.get("_mngr_is_sidechain") is True
@@ -393,7 +400,7 @@ def convert(input_file: str, output_file: str, agent_id: str = "") -> int:
                 records.append(
                     _step_record(
                         event_id,
-                        timestamp,
+                        created_timestamp,
                         "user",
                         text,
                         _annotations(conv_id, step_index, is_sidechain=is_sidechain, parent_conv_id=parent_conv_id),
@@ -427,7 +434,7 @@ def convert(input_file: str, output_file: str, agent_id: str = "") -> int:
                     records.append(
                         _agent_step_record(
                             event_id,
-                            timestamp,
+                            finished_timestamp,
                             raw,
                             text if isinstance(text, str) else "",
                             tool_calls,
@@ -458,7 +465,7 @@ def convert(input_file: str, output_file: str, agent_id: str = "") -> int:
                 records.append(
                     _tool_result_record(
                         event_id,
-                        timestamp,
+                        finished_timestamp,
                         raw,
                         content,
                         call_id,

@@ -44,7 +44,7 @@ def test_decode_user_input_extracts_clean_query() -> None:
     assert record["source"] == "USER_EXPLICIT"
     assert record["status"] == "DONE"
     assert record["content"] == "hello there"
-    assert record["created_at"] == "2026-05-28T20:26:40Z"
+    assert record["created_at"] == "2026-05-28T20:26:40.000000Z"
     assert record["_mngr_conv_id"] == _CONV
 
 
@@ -562,11 +562,11 @@ def test_stream_conversation_falls_back_to_caller_lineage_on_a_truncated_metadat
 
 def test_iso_timestamp_handles_missing_and_partial_metadata() -> None:
     # No metadata at all.
-    assert dat._iso_timestamp(None) == ""
+    assert dat._iso_timestamp(None, field_number=dat._METADATA_CREATED_AT) == ""
     # Metadata present but no created_at (only source f3 = 0x18 0x05).
-    assert dat._iso_timestamp(b"\x18\x05") == ""
+    assert dat._iso_timestamp(b"\x18\x05", field_number=dat._METADATA_CREATED_AT) == ""
     # created_at present (f1) but empty, so no seconds (f1.f1).
-    assert dat._iso_timestamp(b"\x0a\x00") == ""
+    assert dat._iso_timestamp(b"\x0a\x00", field_number=dat._METADATA_CREATED_AT) == ""
 
 
 def test_iso_timestamp_tolerates_out_of_range_seconds() -> None:
@@ -581,7 +581,7 @@ def test_iso_timestamp_tolerates_out_of_range_seconds() -> None:
     # built step, then render it directly -- the same value decode_step would hand _iso_timestamp.
     metadata = dat._first_message(_user_step("x", seconds=2**63), dat._STEP_METADATA)
     assert metadata is not None
-    assert dat._iso_timestamp(metadata) == ""
+    assert dat._iso_timestamp(metadata, field_number=dat._METADATA_CREATED_AT) == ""
 
 
 def test_decode_step_with_garbage_timestamp_does_not_raise() -> None:
@@ -683,3 +683,28 @@ def test_main_runs_one_pass(tmp_path: Path) -> None:
     state_dir, app_data_dir = _setup(tmp_path, _CONV, [(0, 14, 3, _user_step("via main"))])
     dat.main(["--state-dir", str(state_dir), "--app-data-dir", str(app_data_dir)])
     assert [event["content"] for event in _read_events(state_dir)] == ["via main"]
+
+
+def test_decode_keeps_microseconds_and_the_step_finish() -> None:
+    # A planner step opened at the model request and finished 4.7 s later, as agy records it.
+    record = dat.decode_step(
+        _CONV,
+        4,
+        15,
+        3,
+        _assistant_step("reply", seconds=1797300639, completed_at=(1797300644, 724987000)),
+    )
+    assert record["created_at"] == "2026-12-15T02:10:39.000000Z"
+    assert record["completed_at"] == "2026-12-15T02:10:44.724987Z"
+
+
+def test_decode_omits_completed_at_on_a_step_without_one() -> None:
+    record = dat.decode_step(_CONV, 0, 14, 3, _user_step("hi", seconds=1797300639, nanos=968167000))
+    assert record["created_at"] == "2026-12-15T02:10:39.968167Z"
+    assert "completed_at" not in record
+
+
+def test_iso_timestamp_rejects_out_of_range_nanos() -> None:
+    metadata = dat._first_message(_user_step("x", seconds=1797300639, nanos=10**9), dat._STEP_METADATA)
+    assert metadata is not None
+    assert dat._iso_timestamp(metadata, field_number=dat._METADATA_CREATED_AT) == ""

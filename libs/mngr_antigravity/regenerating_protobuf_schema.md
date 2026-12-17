@@ -73,9 +73,10 @@ gemini_coder.Step:
   f1   type             enum exa.cortex_pb.CortexStepType
   f4   status           enum exa.cortex_pb.CortexStepStatus
   f5   metadata         exa.cortex_pb.CortexStepMetadata {
-                          f1  created_at { f1 sec; f2 nanos }
+                          f1  created_at { f1 sec; f2 nanos }   (step opened; a planner's model request went out)
                           f3  source
                           f4  tool_call -> exa.codeium_common_pb.ChatToolCall { f1 id; f2 name; f3 arguments_json }
+                          f8  completed_at { f1 sec; f2 nanos } (step settled; a planner's reply finished)
                           f9  model_usage -> exa.codeium_common_pb.ModelUsageStats {
                                 f2 input_tokens (cache-exclusive); f3 output_tokens (thinking-inclusive);
                                 f4 cache_write_tokens; f5 cache_read_tokens; f7 message_id;

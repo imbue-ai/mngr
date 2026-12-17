@@ -24,9 +24,10 @@ versions wrote a per-conversation JSONL transcript that ``stream_transcript.sh``
 This module replaces that source: it reads new ``steps`` rows from each of this agent's
 conversation ``.db`` files and emits one JSON record per step. Each record keeps the old
 JSONL's keys (``step_index``/``source``/``type``/``status``/``created_at``/``content`` plus
-``_mngr_conv_id``) and adds what only the protobuf store carries (tool-call ids, a tool
-step's ``tool_call``/``exit_code``/``timed_out``, and a planner step's ``model_name``/
-``reasoning_effort``/``usage``), which ``common_transcript_convert.py`` maps into ATIF.
+``_mngr_conv_id``) and adds what only the protobuf store carries (when a settled step
+finished, ``completed_at``; tool-call ids, a tool step's ``tool_call``/``exit_code``/
+``timed_out``; and a planner step's ``model_name``/``reasoning_effort``/``usage``), which
+``common_transcript_convert.py`` maps into ATIF.
 
 Records from a subagent's conversation also carry ``_mngr_is_sidechain`` (and
 ``_mngr_parent_conv_id`` when the parent is known), which the converter turns into ATIF
@@ -70,14 +71,19 @@ _STEP_ERROR_MESSAGE = 24
 # CortexErrorDetails populated directly on Step when a tool invocation fails at the harness layer.
 _STEP_ERROR = 31
 _STEP_GENERIC = 140
-# CortexStepMetadata. created_at is a google.protobuf.Timestamp { f1 seconds; f2 nanos }.
+# CortexStepMetadata. created_at and completed_at are google.protobuf.Timestamps { f1 seconds;
+# f2 nanos }. created_at is when agy opened the step: for a planner step that is when the model
+# request went out, seconds before the reply. completed_at is set as the step settles, and on a
+# planner step it is when the model finished generating.
 _METADATA_CREATED_AT = 1
+_METADATA_COMPLETED_AT = 8
 _METADATA_SOURCE = 3
 _METADATA_TOOL_CALL = 4
 _METADATA_MODEL_USAGE = 9
 _METADATA_SOURCE_TRAJECTORY_STEP_INFO = 20
 _METADATA_MODEL_INFO = 24
 _TIMESTAMP_SECONDS = 1
+_TIMESTAMP_NANOS = 2
 # CortexStepUserInput: the typed message lands in query (f1) or user_response (f2).
 _USER_INPUT_QUERY = 1
 _USER_INPUT_RESPONSE = 2
@@ -521,25 +527,34 @@ def _load_generator_models(connection: sqlite3.Connection) -> _GeneratorModelLoo
     return lookup
 
 
-def _iso_timestamp(metadata: bytes | None) -> str:
-    """Render ``metadata.created_at`` (a protobuf Timestamp) as ``YYYY-MM-DDTHH:MM:SSZ``."""
+def _iso_timestamp(metadata: bytes | None, field_number: int) -> str:
+    """Render one of ``metadata``'s protobuf Timestamps as ``YYYY-MM-DDTHH:MM:SS.ffffffZ``.
+
+    agy stamps to the microsecond, so the fraction is kept: whole seconds would misplace a step
+    by up to a second, and reorder steps that land within one.
+    """
     if metadata is None:
         return ""
-    created_at = _first_message(metadata, _METADATA_CREATED_AT)
-    if created_at is None:
+    timestamp = _first_message(metadata, field_number)
+    if timestamp is None:
         return ""
-    seconds = _first_varint(created_at, _TIMESTAMP_SECONDS)
+    seconds = _first_varint(timestamp, _TIMESTAMP_SECONDS)
     if seconds is None:
         return ""
+    nanos = _first_varint(timestamp, _TIMESTAMP_NANOS) or 0
     # A varint is unsigned and unbounded, but ``time.gmtime`` rejects values outside the
-    # platform's ``time_t`` range (raising OverflowError, or OSError on some libc). created_at
-    # is informational, so an out-of-range value -- from a corrupt or truncated payload, not
+    # platform's ``time_t`` range (raising OverflowError, or OSError on some libc). Timestamps
+    # are informational, so an out-of-range value -- from a corrupt or truncated payload, not
     # normal schema drift -- must degrade to an empty timestamp, not propagate out and abort the
-    # whole decode pass.
+    # whole decode pass. Valid nanos are below 10**9; anything else is equally corrupt.
+    if nanos >= 1_000_000_000:
+        return ""
     try:
-        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
+        whole_seconds = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(seconds))
     except (OverflowError, OSError, ValueError):
         return ""
+    # Always six digits, so the stamps sort as strings too.
+    return f"{whole_seconds}.{nanos // 1000:06d}Z"
 
 
 def decode_step(
@@ -569,9 +584,12 @@ def decode_step(
         "source": _STEP_SOURCE_NAMES.get(source_value or 0, f"STEP_SOURCE_{source_value}"),
         "type": _STEP_TYPE_NAMES.get(step_type, f"STEP_TYPE_{step_type}"),
         "status": _STEP_STATUS_NAMES.get(status, f"STEP_STATUS_{status}"),
-        "created_at": _iso_timestamp(metadata),
+        "created_at": _iso_timestamp(metadata, field_number=_METADATA_CREATED_AT),
         "_mngr_conv_id": conv_id,
     }
+    completed_at = _iso_timestamp(metadata, field_number=_METADATA_COMPLETED_AT)
+    if completed_at:
+        record["completed_at"] = completed_at
     if is_sidechain:
         record["_mngr_is_sidechain"] = True
         if parent_conv_id and parent_conv_id != conv_id:
