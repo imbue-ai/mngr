@@ -848,7 +848,7 @@ class HostLocation(FrozenModel):
 class CreateWorkDirResult(FrozenModel):
     """Result of creating an agent work directory."""
 
-    path: Path = Field(description="Path to the created work directory")
+    path: Path = Field(description="Path to the agent's work directory")
     created_branch_name: str | None = Field(
         default=None,
         description="Name of the git branch created for this work directory, if any",
@@ -861,6 +861,10 @@ class CreateWorkDirResult(FrozenModel):
     checked_out_branch_name: str | None = Field(
         default=None,
         description="Name of the git branch this work directory is on, whether created or pre-existing",
+    )
+    is_created_worktree: bool = Field(
+        default=False,
+        description="Whether this call created a new git worktree at path, rather than using a directory that existed",
     )
 
 

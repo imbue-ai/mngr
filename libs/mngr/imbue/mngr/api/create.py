@@ -173,27 +173,11 @@ def _cleanup_failed_worktree_create(
     created_branch_name: str | None,
     mngr_ctx: MngrContext,
 ) -> None:
-    """Best-effort cleanup of a worktree (and any branch we created) after a failed create.
+    """Best-effort removal of the worktree a failed create made, and of the branch it made for it, if any.
 
-    Caller must only invoke this when `create()` actually created the work_dir
-    (i.e. `create_work_dir=True`); when the work_dir was provided by the
-    caller, this function must not be called -- removing a caller-provided
-    worktree would silently delete data we do not own.
-
-    The worktree is always removed when we can locate a source repo for it,
-    because in worktree mode `host.create_agent_work_dir` always creates the
-    worktree itself. The branch is only deleted when we actually created it
-    during this invocation (caller passes a non-None `created_branch_name`),
-    which mirrors the destroy-time safety so pre-existing branches the user
-    attached to are left alone.
-
-    For mirror mode (and other non-worktree work_dirs) `find_source_repo_of_worktree`
-    returns None, so this is a no-op. In those modes the branch lives inside the
-    work_dir's own .git rather than in a shared source repo, so failing to clean
-    it up here does not leak refs into anything the user owns.
-
-    All errors are logged and swallowed so they cannot mask the original
-    creation failure.
+    Only for a worktree this create made: removing a work dir that already existed would delete data we do
+    not own. A non-None ``created_branch_name`` means the create made that branch; a pre-existing branch is
+    left alone. Errors are logged and swallowed so they cannot mask the original creation failure.
     """
     cg = mngr_ctx.concurrency_group
     source_repo_path = find_source_repo_of_worktree(work_dir_path)
@@ -364,6 +348,7 @@ def create(
                         work_dir_path = work_dir_result.path
                         created_branch_name = work_dir_result.created_branch_name
                         checked_out_branch_name = work_dir_result.checked_out_branch_name
+                        is_created_worktree = work_dir_result.is_created_worktree
             else:
                 # Work dir was already created (e.g. by CLI's early copy).
                 # Use target_path if set (it should contain the actual work_dir path),
@@ -371,16 +356,9 @@ def create(
                 work_dir_path = (
                     agent_options.target_path if agent_options.target_path is not None else source_location.path
                 )
+                is_created_worktree = False
 
-            # If anything below fails, the worktree (and any branch we created for
-            # it) is orphaned. On failure, remove the worktree we created and -- if
-            # we also created a new branch -- delete that branch, so neither leaks
-            # into the source repo. The branch deletion is gated on created_branch_name
-            # so pre-existing branches the user attached to are left alone (mirrors
-            # the destroy-path safety check); the worktree removal is unconditional
-            # for worktree mode because we always create the worktree ourselves
-            # there. Cleanup is also gated on create_work_dir, since when False the
-            # work_dir was provided by the caller and we must not remove it.
+            # On failure, remove a worktree this call created, so it does not leak into the source repo.
             is_success = False
             try:
                 if create_work_dir:
@@ -509,7 +487,7 @@ def create(
                 emit_discovery_events_for_host(mngr_ctx.config, host)
                 is_success = True
             finally:
-                if not is_success and create_work_dir:
+                if not is_success and is_created_worktree:
                     _cleanup_failed_worktree_create(work_dir_path, created_branch_name, mngr_ctx)
 
         return result

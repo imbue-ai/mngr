@@ -8,6 +8,7 @@ import subprocess
 import time
 from pathlib import Path
 from typing import cast
+from uuid import uuid4
 
 import pytest
 
@@ -546,6 +547,21 @@ class _RaiseAfterFileCopy:
         raise RuntimeError("simulated failure after file copy")
 
 
+def _create_failing_after_file_copy(
+    mngr_ctx: MngrContext, source_path: Path, agent_options: CreateAgentOptions
+) -> None:
+    """Run create() from source_path on the local host, failing it right after its work dir is set up."""
+    test_ctx = make_ctx_with_plugins(mngr_ctx, [_RaiseAfterFileCopy()])
+    local_host, source_location = _get_local_host_and_location(test_ctx, source_path)
+    with pytest.raises(RuntimeError, match="simulated failure after file copy"):
+        create(
+            source_location=source_location,
+            target_host=local_host,
+            agent_options=agent_options,
+            mngr_ctx=test_ctx,
+        )
+
+
 def _list_branches(repo: Path) -> list[str]:
     """List local branch names in the given git repo."""
     result = subprocess.run(
@@ -585,13 +601,10 @@ def test_worktree_branch_is_cleaned_up_when_create_fails(
 
     Reuses the destroy-time safety mechanism: only the branch we created
     (recorded in created_branch_name) is deleted; pre-existing branches are not.
-    The worktree itself is always removed because we always create it ourselves.
+    The worktree is removed because this create made it.
     """
     agent_name = AgentName(f"test-cleanup-fail-{int(time.time())}")
     leaked_branch = f"mngr/{agent_name}"
-
-    test_ctx = make_ctx_with_plugins(temp_mngr_ctx, [_RaiseAfterFileCopy()])
-    local_host, source_location = _get_local_host_and_location(test_ctx, temp_git_repo)
 
     agent_options = _make_options(
         agent_name,
@@ -604,13 +617,7 @@ def test_worktree_branch_is_cleaned_up_when_create_fails(
     assert leaked_branch not in branches_before
     worktrees_before = _list_worktree_paths(temp_git_repo)
 
-    with pytest.raises(RuntimeError, match="simulated failure after file copy"):
-        create(
-            source_location=source_location,
-            target_host=local_host,
-            agent_options=agent_options,
-            mngr_ctx=test_ctx,
-        )
+    _create_failing_after_file_copy(temp_mngr_ctx, temp_git_repo, agent_options)
 
     branches_after = _list_branches(temp_git_repo)
     assert leaked_branch not in branches_after, (
@@ -634,16 +641,13 @@ def test_preexisting_branch_is_preserved_when_create_fails(
 
     Mirrors the destroy-time safety: created_branch_name is None when the user
     reused an existing branch, so branch deletion is skipped. The worktree
-    itself is always removed because we always create it ourselves.
+    is removed because this create made it.
     """
     existing_branch = "feature/preexisting"
     subprocess.run(
         ["git", "-C", str(temp_git_repo), "branch", existing_branch],
         check=True,
     )
-
-    test_ctx = make_ctx_with_plugins(temp_mngr_ctx, [_RaiseAfterFileCopy()])
-    local_host, source_location = _get_local_host_and_location(test_ctx, temp_git_repo)
 
     agent_options = _make_options(
         AgentName(f"test-preserve-{int(time.time())}"),
@@ -655,13 +659,7 @@ def test_preexisting_branch_is_preserved_when_create_fails(
 
     worktrees_before = _list_worktree_paths(temp_git_repo)
 
-    with pytest.raises(RuntimeError, match="simulated failure after file copy"):
-        create(
-            source_location=source_location,
-            target_host=local_host,
-            agent_options=agent_options,
-            mngr_ctx=test_ctx,
-        )
+    _create_failing_after_file_copy(temp_mngr_ctx, temp_git_repo, agent_options)
 
     branches_after = _list_branches(temp_git_repo)
     assert existing_branch in branches_after, (
@@ -675,6 +673,58 @@ def test_preexisting_branch_is_preserved_when_create_fails(
     )
     for path in leaked_worktrees:
         assert not path.exists(), f"worktree directory {path} should be removed"
+
+
+def _add_existing_worktree(repo: Path, parent_dir: Path) -> tuple[Path, str]:
+    """Add a git worktree of repo on a new branch under parent_dir, returning its path and branch."""
+    branch = f"feature/{uuid4().hex}"
+    worktree = parent_dir / f"existing-worktree-{uuid4().hex}"
+    subprocess.run(
+        ["git", "-C", str(repo), "worktree", "add", "-b", branch, str(worktree)],
+        check=True,
+        capture_output=True,
+    )
+    return worktree, branch
+
+
+def test_in_place_create_keeps_the_worktree_it_runs_in_when_it_fails(
+    temp_mngr_ctx: MngrContext,
+    temp_git_repo: Path,
+    tmp_path: Path,
+) -> None:
+    """An in-place create runs in a worktree that already existed, so a failure must leave that worktree in place."""
+    existing_worktree, _ = _add_existing_worktree(temp_git_repo, tmp_path)
+    agent_options = _make_options(
+        AgentName(f"test-in-place-{uuid4().hex}"), "sleep 60", transfer_mode=TransferMode.NONE
+    )
+
+    _create_failing_after_file_copy(temp_mngr_ctx, existing_worktree, agent_options)
+
+    assert existing_worktree.resolve() in _list_worktree_paths(temp_git_repo)
+    assert (existing_worktree / ".git").exists()
+
+
+def test_failed_update_keeps_the_agent_worktree_and_its_branch(
+    temp_mngr_ctx: MngrContext,
+    temp_git_repo: Path,
+    tmp_path: Path,
+) -> None:
+    """A worktree-mode update runs in a worktree that already existed, so a failure must keep it and its branch."""
+    existing_worktree, branch = _add_existing_worktree(temp_git_repo, tmp_path)
+    agent_options = _make_options(
+        AgentName(f"test-update-{uuid4().hex}"),
+        "sleep 60",
+        transfer_mode=TransferMode.GIT_WORKTREE,
+        git=AgentGitOptions(new_branch_name=branch),
+        target_path=existing_worktree,
+        is_update=True,
+    )
+
+    _create_failing_after_file_copy(temp_mngr_ctx, temp_git_repo, agent_options)
+
+    assert existing_worktree.resolve() in _list_worktree_paths(temp_git_repo)
+    assert (existing_worktree / ".git").exists()
+    assert branch in _list_branches(temp_git_repo)
 
 
 # is_generated_work_dir Tests
