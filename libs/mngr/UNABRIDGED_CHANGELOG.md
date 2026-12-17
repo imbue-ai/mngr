@@ -4,6 +4,12 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-16
+
+The Modal tutorial release test `test_create_provider_modal` is marked flaky: it failed once on 2026-12-16 when Modal reported a successful deploy of the snapshot function that `mngr create` then could not look up, and passed on a re-run of the same commit.
+
+The `mngr forward` command reference lists the new `--isolate-default-service-origin` option (see the mngr_forward changelog).
+
 ## 2026-12-15
 
 Two Modal tutorial release tests are marked flaky (`test_create_modal_upload_and_extra_provision_command`, `test_snapshot_create_named`): each failed once on 2026-12-15 when Modal reported a successful deploy of the snapshot function that `mngr create` then could not look up, and passed on a re-run of the same commit.

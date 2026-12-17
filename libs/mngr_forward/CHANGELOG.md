@@ -6,6 +6,10 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+### Added
+
+- Added: `mngr forward --isolate-default-service-origin` (requires `--service`) adds `Origin-Agent-Cluster: ?1` to responses on the default service's origins unless the backend set it, so browsers keep those pages in their own process.
+
 ## [v0.3.0] - 2026-12-14
 
 ### Added

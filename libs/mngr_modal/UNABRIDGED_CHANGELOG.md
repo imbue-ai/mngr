@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-16
+
+`imbue-mngr-modal` pins the Modal SDK at 1.6.4 (previously 1.6.1), the same version `modal-proxy` pins. Modal 1.6.1 raises `RuntimeError: This version of Modal does not support Python 3.15+` on import, so on Python 3.15 any installed plugin that imports Modal at startup (such as `imbue-mngr-schedule`) made every `mngr` command, `mngr --help` included, exit with that error. 1.6.4 supports Python 3.15.
+
 ## 2026-12-14
 
 `mngr create` on Modal no longer spends its whole deploy budget re-deploying the snapshot endpoint into an app whose deploys Modal refuses over a function it cannot find (`Function fu-<id> not found`). A deploy reuses the function ids of the app's current deployment, so when a deploy is refused over the same id a second time, the create fails at once with `ModalDeployRefusedForMissingFunctionMngrError`, which names the app, the environment and the function id. A refusal over a different id, which is what a deploy that lost a race to a concurrent one reports, is still re-attempted.

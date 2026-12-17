@@ -6,6 +6,10 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+### Changed
+
+- Changed: Antigravity transcripts time steps to the microsecond and stamp agent replies and tool results with when agy finished them, not when the model request went out.
+
 ### Fixed
 
 - Fixed: `mngr message` to an antigravity agent confirms promptly when the model refuses a prompt without entering a busy state, instead of timing out after 90s.

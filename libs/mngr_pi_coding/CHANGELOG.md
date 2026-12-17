@@ -6,6 +6,10 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed: pi agents on pi 0.80.4+ stay `RUNNING` until `agent_settled`, so an agent retrying a failed model call no longer reads `WAITING` and chats no longer take the error as its reply; existing agents need `mngr c <name> --reuse --update`.
+
 ## [v0.3.0] - 2026-12-14
 
 ### Added

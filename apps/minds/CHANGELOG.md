@@ -6,6 +6,11 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+### Changed
+
+- Changed: On a phone, Report a bug in the More menu opens the bug report form instead of a note pointing at Slack and support email.
+- Changed: The desktop app's Python bundle pins `modal` 1.6.4 (was 1.6.1).
+
 ## [minds-v0.12.0] - 2026-12-16
 
 Imbue Studio 0.12.0 is a minor release over 0.11.9. In a workspace's Permissions, "Everything (unrestricted)" now leads a connection's switches, and every other switch reads as on while it is. An app that uses more graphics memory than the browser allows no longer makes the rest of a workspace flicker or go blank in the desktop app. On a phone, the back arrow in a workspace's titlebar is easier to hit.

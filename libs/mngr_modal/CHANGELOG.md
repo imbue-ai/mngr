@@ -13,6 +13,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 ### Fixed
 
 - Fixed: `mngr create` fails at once with `ModalDeployRefusedForMissingFunctionMngrError` when Modal refuses the snapshot endpoint deploy twice over the same missing function id, instead of retrying until the deploy budget runs out.
+- Fixed: Pins the Modal SDK at 1.6.4 (was 1.6.1), which supports Python 3.15; under 1.6.1, any plugin importing Modal at startup made every `mngr` command, including `mngr --help`, fail on Python 3.15.
 
 ## [v0.4.0] - 2026-12-14
 

@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-16
+
+`modal-proxy` pins the Modal SDK at 1.6.4 (previously 1.6.1), which supports Python 3.15. Under Python 3.15, Modal 1.6.1 raised `RuntimeError` on import, which took down any process that imported `modal-proxy`.
+
 ## 2026-12-14
 
 ty 1.0 renamed `invalid-return-type` to `invalid-explicit-return`, so the direct client's `ty: ignore` comment uses the new name. Type-checker-only; behavior is unchanged.

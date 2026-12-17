@@ -10,6 +10,10 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 - Changed: `DirectModalInterface.deploy` raises `ModalProxyDeployFunctionNotFoundError` (carrying the function id) instead of `ModalProxyAppLockedError` for a `Function fu-<id> not found` refusal, and `find_deploy_missing_function_id` replaces `is_deploy_function_vanished_error`.
 
+### Fixed
+
+- Fixed: Pins the Modal SDK at 1.6.4 (was 1.6.1); 1.6.1 raised `RuntimeError` on import under Python 3.15.
+
 ## [v0.3.0] - 2026-12-14
 
 ### Added

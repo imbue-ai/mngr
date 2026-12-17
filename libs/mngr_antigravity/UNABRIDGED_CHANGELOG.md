@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-16
+
+Antigravity transcripts time each step to the microsecond, and stamp an agent reply or tool result with the moment agy finished it. A reply's step opens when its model request goes out, often seconds before the reply exists, so its opening time no longer stands in for when it was written.
+
 ## 2026-12-14
 
 ty 1.0 renamed `unresolved-attribute` to `missing-attribute`, so the proto-schema test's `ty: ignore` comments use the new name. Type-checker-only; behavior is unchanged.

@@ -4,6 +4,16 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-16
+
+The desktop app's Python bundle moves `modal` from 1.6.1 to 1.6.4, following the `imbue-mngr-modal` and `modal-proxy` pins; `electron/pyproject/uv.lock` is regenerated to match.
+
+- On a phone, Report a bug in the More menu opens the report form, which sends the report and shows its id, as the bug button on a wider window does. It used to open a note that pointed at the community Slack and support@imbue.com.
+
+Promoted minds 0.12.0 on production: the alpha desktop channel serves build `261216ozwk59xqz`, web creates on every channel start at `minds-v0.12.0`, and alpha workspaces update to `minds-v0.12.0`. Beta and stable desktops, and their workspaces' update pins, are unchanged.
+
+Stable and beta move to Imbue Studio 0.12.0 on mac and Linux at 100%: `[channels.stable]` and `[channels.beta]` point at build `261216ozwk59xqz` (version 0.12.0, `fallback_branch` `minds-v0.12.0`, mac gated at `minimumSystemVersion` 22.0.0), the build alpha serves. Stable and beta workspaces update to `minds-v0.12.0` as well: `[workspace_channels.stable]` and `[workspace_channels.beta]` move off `minds-v0.11.3`, so every channel's desktop, web creates and workspace updates are on 0.12.0.
+
 ## 2026-12-15
 
 On the web, the microphone prompt says of a remembered answer: "We'll remember your answer for every browser."

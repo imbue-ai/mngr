@@ -1,1 +1,0 @@
-- On a phone, Report a bug in the More menu opens the report form, which sends the report and shows its id, as the bug button on a wider window does. It used to open a note that pointed at the community Slack and support@imbue.com.

@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-16
+
+`mngr forward` gains `--isolate-default-service-origin`: with it the proxy adds `Origin-Agent-Cluster: ?1` to every response on an origin the `--service` backend is served on (the bare agent origin and the service's own label), including the loading and connection-dropped pages it answers itself, unless the backend set that header. A browser that honors it keeps the default service's pages in a process of their own, apart from the agent's other service origins they frame. The flag requires `--service`. A label origin gets no header until the proxy knows its agent and that agent's labels; the bare agent origin always does.
+
 ## 2026-12-14
 
 ty 1.0 renamed several rules, so `ty: ignore` comments use the new names (`missing-attribute`, `incompatible-method-override`). Type-checker-only; behavior is unchanged.

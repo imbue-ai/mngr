@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-16
+
+The grok binary contract test of a turn cancelled before its first reply is marked flaky: on 2026-12-16 grok's run marker was still empty for the held turn when the test read it, and the test passed on a re-run of the same commit.
+
 ## 2026-12-15
 
 The grok binary contract test of a `!` shell command's run marker is marked flaky: on 2026-12-15 the message sent after the shell commands reached the transcript after the test read it, and the test passed on a re-run of the same commit.

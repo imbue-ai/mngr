@@ -4,6 +4,10 @@ Full, unedited changelog entries for the `mngr_pi_coding` project, consolidated 
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-16
+
+pi agents on pi 0.80.4 or later, including the 0.87.1 the workspace template installs, stay `RUNNING` until pi's `agent_settled` rather than `agent_end`. pi fires `agent_end` before it retries a failed model call (a provider's 429, for example), so a retrying agent no longer reads `WAITING` between attempts, and a chat no longer treats the error as the agent's reply. Recording how the turn ended (`turn_end`) still needs pi 1.1.0. Agents created before this version keep the old behaviour until `mngr c <name> --reuse --update`.
+
 ## 2026-11-24
 
 `mngr upgrade` covers pi-coding agents. It rewrites the agent's lifecycle extension, `commands/mngr_pi_lifecycle.ts`; `APPEND_SYSTEM.md`, pi's settings, auth, trust and session store, and every other file stay as they are. An idle agent restarts and resumes its pi session. The upgrade is `ready` once the restarted extension writes its readiness sentinel; otherwise it fails at `ready`.
