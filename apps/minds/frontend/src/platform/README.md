@@ -697,7 +697,7 @@ Four capabilities are the web's alone.
 `hasAccountChoicePage`: the account a page is for is changed on the connector's sign-in page, which the account menu's "Switch account..." links to (`account.sessions.chooseAccountUrl`, "" on a platform that moves a window among its accounts in place).
 `hasAccountReportingChoice`: whether the client reports its errors is the signed-in account's own choice, read and changed through `account.reportingChoice`, which is null where the choice belongs to the app's own settings (see "Error reports").
 One capability both platforms have, and a web build may lack.
-`hasBugReports`: a bug report can be filed by hand, which every way into the report form asks for: the titlebar's bug button, the `/help` route, an error's "Report a bug", the recovery card's "Report a problem", and a workspace frame's own ask.
+`hasBugReports`: a bug report can be filed by hand, which every way into the report form asks for: the titlebar's bug button, the phone bar's More menu, the `/help` route, an error's "Report a bug", the recovery card's "Report a problem", and a workspace frame's own ask.
 A desktop always has it, and the web has it in a build that names where its tier reports to (see "Bug reports").
 A workspace's frame is told the same (`opensHelp` of `minds:embedder-capabilities`), so a workspace's own pages show their "Report a bug" only where the form opens.
 A capability says what the platform can do; what can be done with one workspace stays in the stores.

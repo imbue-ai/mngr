@@ -32,7 +32,7 @@ import type { OverlayShellAttrs } from "./OverlayShell";
 import { ANCHORED_CARD_CLASS, OverlayShell } from "./OverlayShell";
 import { WorkspaceSwitcherMenu } from "./WorkspaceSwitcher";
 import { AccountSwitcherMenu } from "./AccountSwitcher";
-import { BugReportContactDialog, PhoneMenu } from "./PhoneMenu";
+import { PhoneMenu } from "./PhoneMenu";
 import { isPhoneLayout } from "./phone";
 import { Titlebar } from "./Titlebar";
 import { ToastLayer } from "./ToastLayer";
@@ -597,7 +597,6 @@ export function Shell(): m.Component<ShellAttrs> {
         // After the overlay slot, which shares its z-[110], so it paints over
         // the Settings that opened it.
         m(WebLoginModal, { backdrop: routePath === "/start" ? "wash" : "dim" }),
-        m(BugReportContactDialog, { shell }),
         // Main's question about the workspace underneath (may its pages use
         // the microphone?), whose request waits on the answer. Last of the
         // z-[110] surfaces, so it paints over every other one, the sign-in

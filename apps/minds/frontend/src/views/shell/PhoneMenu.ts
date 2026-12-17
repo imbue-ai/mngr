@@ -5,21 +5,14 @@
 
 import m from "mithril";
 import { Badge } from "../components/Badge";
-import { Button } from "../components/Button";
 import { Icon16 } from "../components/Icon";
 import type { IconName } from "../components/icons";
-import { Link } from "../components/Link";
-import { Modal } from "../components/Modal";
 import { getPlatform } from "../../platform/current";
 import { MENU_CLASS, MENU_ROW_CLASS, MenuHighlight, menuDivider, phoneMenuStyle } from "./menu-kit";
 import type { ShellState } from "./shell-state";
 import { accountButtonLabel, barStatusWorkspaceAgentId, isShareOffered } from "./trail";
 
 export const PHONE_MENU_BUTTON_ID = "phone-menu-btn";
-
-/** Where Imbue's team and other Studio users talk; the workspace tour's feedback card links to the same place. */
-export const COMMUNITY_SLACK_URL = "https://tryimbue.link/studioslack";
-export const SUPPORT_EMAIL = "support@imbue.com";
 
 /** A row tall enough for a thumb. */
 const PHONE_ROW_CLASS = MENU_ROW_CLASS + " !min-h-11 !px-3 no-underline";
@@ -133,17 +126,17 @@ export function PhoneMenu(): m.Component<PhoneMenuAttrs> {
                   },
                 })
               : null,
-            row({
-              id: "phone-menu-help",
-              icon: "bug",
-              label: "Report a bug",
-              onclick: () => {
-                close();
-                // A bug report is filed from the user's computer; without one the app says where to write instead.
-                if (capabilities.hasComputer) shell.openHelp();
-                else shell.openBugReportContact();
-              },
-            }),
+            capabilities.hasBugReports
+              ? row({
+                  id: "phone-menu-help",
+                  icon: "bug",
+                  label: "Report a bug",
+                  onclick: () => {
+                    close();
+                    shell.openHelp();
+                  },
+                })
+              : null,
             row({
               id: "phone-menu-settings",
               icon: "settings",
@@ -169,31 +162,6 @@ export function PhoneMenu(): m.Component<PhoneMenuAttrs> {
           ],
         ),
       );
-    },
-  };
-}
-
-export interface BugReportContactDialogAttrs {
-  shell: ShellState;
-}
-
-/** Where to write about a bug, on a platform the app cannot file a report from. */
-export function BugReportContactDialog(): m.Component<BugReportContactDialogAttrs> {
-  return {
-    view(vnode) {
-      const { shell } = vnode.attrs;
-      const close = () => shell.closeBugReportContact();
-      return m(Modal, { isOpen: shell.isBugReportContactOpen, id: "bug-report-contact-dialog", onClose: close }, [
-        m("h2", { class: "type-heading text-primary mb-2" }, "Ran into a bug?"),
-        m("p", { class: "type-body text-primary mb-4" }, [
-          "Reporting a bug from here is on its way. Until then, tell us about it in ",
-          m(Link, { id: "bug-report-contact-slack", href: COMMUNITY_SLACK_URL, target: "_blank", rel: "noopener" }, "our Slack"),
-          ", or write to ",
-          m(Link, { id: "bug-report-contact-email", href: `mailto:${SUPPORT_EMAIL}` }, SUPPORT_EMAIL),
-          ".",
-        ]),
-        m("div", { class: "flex justify-end" }, m(Button, { variant: "secondary", onclick: close }, "Close")),
-      ]);
     },
   };
 }

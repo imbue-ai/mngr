@@ -23,7 +23,7 @@ import {
   withoutComputer,
   workspacesMessage,
 } from "../../testing";
-import { BugReportContactDialog, COMMUNITY_SLACK_URL, PhoneMenu, SUPPORT_EMAIL } from "./PhoneMenu";
+import { PhoneMenu } from "./PhoneMenu";
 import { ShellState } from "./shell-state";
 
 // The adapter the menu finds as the running app's.
@@ -42,13 +42,14 @@ const HOME_PATH = `/account/${ALICE.user_id}/`;
 const SHARED = sharedWorkspaceEntry({ status: "accepted" });
 const CHOOSE_ACCOUNT_URL = "/login?choose=1&next=%2Fweb%2F";
 
-/** A window on Alice's account, on a platform like the web's: no computer, and the account chosen on a page of its
- * own. `capabilities` changes what that platform can do. */
+/** A window on Alice's account, on a platform like the web's: no computer, a bug report the page files itself, and
+ * the account chosen on a page of its own. `capabilities` changes what that platform can do. */
 function makeShell(capabilities: Partial<Capabilities> = {}): ShellState {
   const backend = recordingFetch(() => Promise.resolve(jsonResponse({})));
   const platform = withoutComputer(platformOverFetch(backend.fetchImpl), {
     hasAccountChoicePage: true,
     hasMachinePermissions: true,
+    hasBugReports: true,
     ...capabilities,
   });
   running.platform = Object.create(platform, {
@@ -141,25 +142,22 @@ describe("PhoneMenu", () => {
     expect(shell.isPhoneMenuOpen).toBe(false);
   });
 
-  it("says where to write about a bug where there is no computer to file a report from", () => {
+  it("opens the bug report with no computer behind the page, and closes itself", () => {
     const shell = makeShell();
     const openHelp = vi.spyOn(shell, "openHelp").mockImplementation(() => undefined);
 
     press(openMenu(shell, HOME_PATH), "phone-menu-help");
 
-    expect(openHelp).not.toHaveBeenCalled();
-    expect(shell.isBugReportContactOpen).toBe(true);
+    expect(openHelp).toHaveBeenCalledOnce();
     expect(shell.isPhoneMenuOpen).toBe(false);
   });
 
-  it("opens the bug report where a computer can file one", () => {
-    const shell = makeShell({ hasComputer: true });
-    const openHelp = vi.spyOn(shell, "openHelp").mockImplementation(() => undefined);
-
-    press(openMenu(shell, HOME_PATH), "phone-menu-help");
-
-    expect(openHelp).toHaveBeenCalledOnce();
-    expect(shell.isBugReportContactOpen).toBe(false);
+  it("leaves Report a bug out where a report cannot be filed", () => {
+    expect(rowIds(openMenu(makeShell({ hasBugReports: false }), HOME_PATH))).toEqual([
+      "phone-menu-notifications",
+      "phone-menu-settings",
+      "phone-menu-account",
+    ]);
   });
 
   it("names the account and links to the page that chooses another", () => {
@@ -194,30 +192,5 @@ describe("PhoneMenu", () => {
     shell.stores.notifications.applyNotificationsMessage({ entries: [], unresolved_count: 4 });
     const badge = required(byId(openMenu(shell, HOME_PATH), "phone-menu-notifications-badge"));
     expect(attrsOf(badge).count).toBe(4);
-  });
-});
-
-describe("BugReportContactDialog", () => {
-  function dialogNodes(shell: ShellState): AnyVnode[] {
-    const instance = BugReportContactDialog() as unknown as m.Component;
-    const root = (instance.view as unknown as (v: m.Vnode) => unknown).call(
-      instance,
-      m(instance, { shell } as unknown as m.Attributes) as m.Vnode,
-    );
-    return collectVnodes(root);
-  }
-
-  it("links to the community Slack and the support address, and closes", () => {
-    const shell = makeShell();
-    shell.openBugReportContact();
-    const nodes = dialogNodes(shell);
-
-    expect(attrsOf(required(byId(nodes, "bug-report-contact-dialog"))).isOpen).toBe(true);
-    expect(attrsOf(required(byId(nodes, "bug-report-contact-slack"))).href).toBe(COMMUNITY_SLACK_URL);
-    expect(attrsOf(required(byId(nodes, "bug-report-contact-email"))).href).toBe(`mailto:${SUPPORT_EMAIL}`);
-
-    (attrsOf(required(byId(nodes, "bug-report-contact-dialog"))).onClose as () => void)();
-    expect(shell.isBugReportContactOpen).toBe(false);
-    expect(attrsOf(required(byId(dialogNodes(shell), "bug-report-contact-dialog"))).isOpen).toBe(false);
   });
 });

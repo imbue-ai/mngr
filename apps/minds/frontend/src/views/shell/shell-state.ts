@@ -258,8 +258,6 @@ export class ShellState {
   isWorkspaceSwitcherOpen = false;
   /** The phone bar's More menu, local state like the feed. */
   isPhoneMenuOpen = false;
-  /** The dialog that says how to reach Imbue about a bug, where the app cannot file a report itself. */
-  isBugReportContactOpen = false;
   /** Whether the workspace on screen asked for the bar to be put away (its phone layout does while a window fills
    * the screen). Reset whenever the chrome navigates or reloads the frame, so a page that never asks keeps the bar,
    * and while the chrome's own notice covers a frame whose address nothing answers at. */
@@ -528,15 +526,6 @@ export class ShellState {
 
   closePhoneMenu(): void {
     this.isPhoneMenuOpen = false;
-  }
-
-  openBugReportContact(): void {
-    this.isPhoneMenuOpen = false;
-    this.isBugReportContactOpen = true;
-  }
-
-  closeBugReportContact(): void {
-    this.isBugReportContactOpen = false;
   }
 
   closeAccountSwitcher(): void {
