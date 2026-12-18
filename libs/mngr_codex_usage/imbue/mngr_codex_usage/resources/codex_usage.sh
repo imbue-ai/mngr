@@ -10,8 +10,9 @@
 # rate-limit windows, but no dollar cost -- so cost is left null (the reader
 # estimates it from tokens via the pricing table) and the reader aggregates
 # session-cumulatively (freshest token_count per session wins). codex's
-# input_tokens INCLUDES cached, so we emit input = input_tokens - cached and
-# cache_read = cached (the wire convention; OpenAI has no cache-write surcharge).
+# input_tokens INCLUDES the cached and cache-written tokens, so we emit
+# input = input_tokens - cached - cache_write, cache_read = cached and
+# cache_creation = cache_write (the wire convention).
 #
 # token_count carries 5h (primary) / 7d (secondary) windows in subscription
 # (ChatGPT-plan) mode; we map them onto the rate_limits window schema, which also

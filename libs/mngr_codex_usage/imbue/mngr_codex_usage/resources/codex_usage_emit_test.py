@@ -12,7 +12,12 @@ import json
 from pathlib import Path
 from typing import Any
 
+from imbue.mngr_codex import resources as mngr_codex_resources
 from imbue.mngr_codex_usage.resources import codex_usage_emit
+
+_REAL_0172_ROLLOUT = (
+    Path(mngr_codex_resources.__file__).parent / "test_fixtures" / "codex_0172_rollout_client_ids.jsonl"
+)
 
 
 def _session_meta(session_id: str) -> dict[str, Any]:
@@ -48,6 +53,20 @@ def _events(output_file: Path) -> list[dict[str, Any]]:
 def test_tokens_subtract_cache_from_input() -> None:
     tokens = codex_usage_emit._tokens_from_total_usage(
         {"input_tokens": 100, "cached_input_tokens": 30, "output_tokens": 50}
+    )
+    assert tokens == {"input": 70, "output": 50, "cache_read": 30, "cache_creation": None}
+
+
+def test_tokens_take_cache_writes_out_of_input() -> None:
+    tokens = codex_usage_emit._tokens_from_total_usage(
+        {"input_tokens": 100, "cached_input_tokens": 30, "cache_write_input_tokens": 20, "output_tokens": 50}
+    )
+    assert tokens == {"input": 50, "output": 50, "cache_read": 30, "cache_creation": 20}
+
+
+def test_tokens_ignore_a_cache_write_count_that_is_not_an_int() -> None:
+    tokens = codex_usage_emit._tokens_from_total_usage(
+        {"input_tokens": 100, "cached_input_tokens": 30, "cache_write_input_tokens": "20", "output_tokens": 50}
     )
     assert tokens == {"input": 70, "output": 50, "cache_read": 30, "cache_creation": None}
 
@@ -243,3 +262,12 @@ def test_emit_no_input_file_is_noop(tmp_path: Path) -> None:
     state_file = tmp_path / "state" / ".usage_cursor"
     codex_usage_emit.emit(str(tmp_path / "missing.jsonl"), str(output_file), str(state_file))
     assert not output_file.exists()
+
+
+def test_emit_reads_the_cache_writes_of_a_real_codex_0172_rollout(tmp_path: Path) -> None:
+    output_file = tmp_path / "out" / "events.jsonl"
+    codex_usage_emit.emit(str(_REAL_0172_ROLLOUT), str(output_file), str(tmp_path / "state" / ".usage_cursor"))
+
+    final_event = _events(output_file)[-1]
+    assert final_event["model"] == "openai/gpt-6.1-sol"
+    assert final_event["tokens"] == {"input": 6, "output": 10, "cache_read": 14034, "cache_creation": 14052}

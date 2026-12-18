@@ -1,0 +1,1 @@
+Fixed: a prompt-cache write on a model with no cache-write rate is priced at the model's input rate, as litellm bills it, rather than as free. Every OpenAI row but the GPT-6 ones, and every xAI row, leaves `cache_creation_input_token_cost` out of `model_prices.toml` instead of stating 0, and a stated 0 is rejected when the table loads.

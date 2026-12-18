@@ -48,17 +48,19 @@ def _tokens_from_total_usage(total_usage: JsonValue) -> dict[str, Any] | None:
         return None
     input_tokens = total_usage.get("input_tokens")
     cached = total_usage.get("cached_input_tokens")
+    cache_write = total_usage.get("cache_write_input_tokens")
     output_tokens = total_usage.get("output_tokens")
-    if isinstance(input_tokens, int) and isinstance(cached, int):
-        non_cached_input = input_tokens - cached
+    cache_creation = cache_write if isinstance(cache_write, int) else None
+    # codex counts both the cached and the cache-written tokens inside input_tokens.
+    if isinstance(input_tokens, int):
+        non_cached_input = input_tokens - sum(count for count in (cached, cache_creation) if isinstance(count, int))
     else:
         non_cached_input = input_tokens
     buckets = {
         "input": non_cached_input,
         "output": output_tokens,
         "cache_read": cached,
-        # OpenAI caching is automatic (read discount only); no cache-write bucket.
-        "cache_creation": None,
+        "cache_creation": cache_creation,
     }
     if all(value is None for value in buckets.values()):
         return None

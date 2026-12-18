@@ -70,9 +70,17 @@ class PerTokenPrices(FrozenModel):
     # on it, so a 1-hour write is priced at 62.5% of what it actually cost. Modeling
     # the difference means splitting that bucket in every writer that fills it, not
     # just adding a rate here.
-    cache_creation_input_token_cost: NonNegativeFloat = Field(
-        description="USD per input token written to the prompt cache; 0 when a model bills no cache-write surcharge."
+    cache_creation_input_token_cost: PositiveFloat | None = Field(
+        default=None,
+        description="USD per input token written to the prompt cache; None when a write bills at the input rate.",
     )
+
+    @property
+    def cache_write_cost_per_token(self) -> float:
+        """USD a token written to the prompt cache bills at: the cache-write rate, else the input rate."""
+        if self.cache_creation_input_token_cost is None:
+            return self.input_cost_per_token
+        return self.cache_creation_input_token_cost
 
 
 # Keys are "<provider>/<model>": the provider qualifier disambiguates
@@ -153,7 +161,7 @@ def compute_cost(model: str, tokens: TokenSnapshot, *, is_fast_mode: bool = Fals
     cost = (
         (tokens.input or 0) * prices.input_cost_per_token
         + (tokens.cache_read or 0) * prices.cache_read_input_token_cost
-        + (tokens.cache_creation or 0) * prices.cache_creation_input_token_cost
+        + (tokens.cache_creation or 0) * prices.cache_write_cost_per_token
         + (tokens.output or 0) * prices.output_cost_per_token
     )
     return cost * FAST_MODE_PRICE_MULTIPLIER if is_fast_mode else cost

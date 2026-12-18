@@ -25,6 +25,17 @@ def test_compute_cost_sums_each_bucket_at_its_own_rate() -> None:
     assert compute_cost("anthropic/claude-opus-4-8", one_million) == pytest.approx(36.75)
 
 
+def test_a_cache_write_bills_at_the_input_rate_on_a_model_with_no_cache_write_rate() -> None:
+    one_million_written = TokenSnapshot(cache_creation=1_000_000)
+    assert MODEL_PRICING["openai/gpt-5"].cache_creation_input_token_cost is None
+    assert compute_cost("openai/gpt-5", one_million_written) == pytest.approx(1.25)
+    assert compute_cost("xai/grok-4.7", one_million_written) == pytest.approx(2.0)
+
+
+def test_a_cache_write_bills_at_the_cache_write_rate_on_a_model_that_has_one() -> None:
+    assert compute_cost("openai/gpt-6.1-sol", TokenSnapshot(cache_creation=1_000_000)) == pytest.approx(2.5)
+
+
 def test_compute_cost_unknown_model_is_none_not_zero() -> None:
     tokens = TokenSnapshot(input=100, output=100, cache_read=0, cache_creation=0)
     assert compute_cost("openai/gpt-does-not-exist", tokens) is None
@@ -73,6 +84,35 @@ def test_load_model_prices_rejects_a_zero_input_rate(tmp_path: Path) -> None:
         "output_cost_per_token = 2.5e-05\n"
         "cache_read_input_token_cost = 5e-07\n"
         "cache_creation_input_token_cost = 6.25e-06\n"
+    )
+
+    with pytest.raises(ModelPricingError, match="Invalid price entry"):
+        load_model_prices(table_path)
+
+
+def test_load_model_prices_reads_an_entry_with_no_cache_write_rate(tmp_path: Path) -> None:
+    table_path = tmp_path / "model_prices.toml"
+    table_path.write_text(
+        '["openai/gpt-5"]\n'
+        "input_cost_per_token = 1.25e-06\n"
+        "output_cost_per_token = 1e-05\n"
+        "cache_read_input_token_cost = 1.25e-07\n"
+    )
+
+    prices = load_model_prices(table_path)["openai/gpt-5"]
+
+    assert prices.cache_creation_input_token_cost is None
+    assert prices.cache_write_cost_per_token == 1.25e-06
+
+
+def test_load_model_prices_rejects_a_zero_cache_write_rate(tmp_path: Path) -> None:
+    table_path = tmp_path / "model_prices.toml"
+    table_path.write_text(
+        '["openai/gpt-5"]\n'
+        "input_cost_per_token = 1.25e-06\n"
+        "output_cost_per_token = 1e-05\n"
+        "cache_read_input_token_cost = 1.25e-07\n"
+        "cache_creation_input_token_cost = 0.0\n"
     )
 
     with pytest.raises(ModelPricingError, match="Invalid price entry"):
