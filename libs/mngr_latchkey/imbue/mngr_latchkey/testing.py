@@ -183,14 +183,6 @@ class FakeLatchkey(Latchkey):
             raise self._auth_list_error
         return dict(self._accounts_by_service)
 
-    def auth_prepare(self, service_name: str, client_id: str, client_secret: str) -> tuple[bool, str]:
-        del service_name, client_id, client_secret
-        return (True, "")
-
-    def auth_prepare_redirect_uri(self, service_name: str, redirect_uri: str) -> tuple[bool, str]:
-        del service_name, redirect_uri
-        return (True, "")
-
     def auth_clear(
         self,
         service_name: str,
@@ -208,8 +200,15 @@ class FakeLatchkey(Latchkey):
         is_ephemeral: bool = False,
         account: str | None = None,
         is_system_browser: bool = False,
+        preparation: Mapping[str, str] | None = None,
     ) -> tuple[bool, str]:
-        del service_name, is_ephemeral, account, is_system_browser
+        del service_name, is_ephemeral, account, is_system_browser, preparation
+        return (True, "")
+
+    def auth_browser_in_own_browser(
+        self, service_name: str, *, state_payload: str, account: str | None = None
+    ) -> tuple[bool, str]:
+        del service_name, state_payload, account
         return (True, "")
 
     def auth_browser(

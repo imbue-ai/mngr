@@ -197,10 +197,9 @@ PERMISSIONS_CONFIG_FILENAME: Final[str] = "permissions.json"
 # (:data:`imbue.mngr_latchkey.remote.provisioning.LATCHKEY_VERSION` and the
 # in-workspace pin in default-workspace-template). The newest release with a
 # hard dependency here is 3.31.0, the first whose ``auth browser`` takes a
-# preparation for one sign-in (:data:`LATCHKEY_WITH_PREPARATION_FLAG`), which
-# is how a sign-in to GitHub through the app is run
-# (:meth:`Latchkey.auth_browser_github_app`); an older CLI refuses the option,
-# and with it the sign-in. Nothing this package runs as a command needs
+# preparation for one sign-in (:data:`LATCHKEY_WITH_PREPARATION_FLAG`), a
+# state payload in it, and the empty one; an older CLI refuses the option, and
+# with it the sign-in. Nothing this package runs as a command needs
 # 3.33.2: the floor is there because the doorway (``libs/doorway``) loads that
 # release as a library, and one computer is not left running two releases of
 # latchkey.
@@ -369,7 +368,9 @@ LATCHKEY_SYSTEM_BROWSER_FLAG: Final[str] = "--system"
 # ``latchkey auth browser`` option (latchkey >= 3.31.0) that takes, as JSON in
 # the format ``latchkey auth prepare`` accepts, the preparation one sign-in
 # runs with. It stands in for the preparation the directory's store holds,
-# which is left as it is, and nothing of it is stored.
+# which is left as it is, and for everything the sign-in would take from the
+# credential of an account it names. Nothing of it is stored as the service's
+# preparation.
 LATCHKEY_WITH_PREPARATION_FLAG: Final[str] = "--with-preparation"
 
 # Key latchkey uses for a service's single unnamed "default" account in the
@@ -405,12 +406,13 @@ MINDS_GOOGLE_OAUTH_SERVICES: Final[frozenset[str]] = frozenset(
 # already holds.
 ACCOUNT_CHOOSING_SYSTEM_BROWSER_SERVICES: Final[frozenset[str]] = MINDS_GOOGLE_OAUTH_SERVICES
 
-# The Google OAuth client Imbue Studio provides, registered for a ``google-*``
-# service via ``latchkey auth prepare`` so the user signs in against the
-# Imbue Studio consent screen instead of self-provisioning their own Google
-# Cloud project. A single pair is reused for every google service. This is an
-# installed/desktop-app OAuth client, so the "secret" is not truly
-# confidential -- it ships inside the distributed client.
+# The Google OAuth client Imbue Studio provides, handed to every sign-in to a
+# ``google-*`` service in its preparation (:func:`build_sign_in_preparation`)
+# so the user signs in against the Imbue Studio consent screen instead of
+# self-provisioning their own Google Cloud project. A single pair is reused
+# for every google service. This is an installed/desktop-app OAuth client, so
+# the "secret" is not truly confidential -- it ships inside the distributed
+# client. Google lets such a client redirect to a loopback address alone.
 MINDS_GOOGLE_OAUTH_CLIENT_ID: Final[str] = "991889009876-ms5ln5jnvqmsrgpmi2nipkv7atmoaks8.apps.googleusercontent.com"
 MINDS_GOOGLE_OAUTH_CLIENT_SECRET: Final[str] = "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"
 
@@ -418,13 +420,14 @@ MINDS_GOOGLE_OAUTH_CLIENT_SECRET: Final[str] = "GOCSPX-LShFyD_CV6Ncc948Wg7D6wY8a
 # (:func:`is_mcp_oauth_service`). Such a service registers its OAuth client
 # dynamically at sign-in (no client of ours to hand over), and would send the
 # user back through latchkey's loopback callback, a scary-looking localhost URL
-# on the consent screen. Pinned for the service via ``latchkey auth prepare
-# <service> '{"redirectUri": ...}'`` right before the sign-in that would
-# register the client; the page forwards the authorization result to the
-# loopback port latchkey encodes in ``state``. It is updated from
-# https://github.com/imbue-ai/oauth-callback. The GitHub app
+# on the consent screen. The preparation such a sign-in runs with names the
+# page (:func:`build_sign_in_preparation`); the page forwards the
+# authorization result to the loopback port latchkey encodes in ``state``. It
+# is updated from https://github.com/imbue-ai/oauth-callback. The GitHub app
 # (:data:`STUDIO_GITHUB_APP_CLIENT_ID`) sends the user back through the same
-# page, which the preparation its sign-in runs with names.
+# page, and so does every sign-in in the owner's own browser
+# (:meth:`Latchkey.auth_browser_in_own_browser`), whose state payload tells
+# the page which web client to forward to instead.
 MINDS_OAUTH_REDIRECT_URI: Final[str] = "https://imbue-ai.github.io/oauth-callback/"
 
 # Latchkey's name for its builtin GitHub service.
@@ -459,6 +462,12 @@ SIGN_IN_METHODS_BY_SERVICE: Final[Mapping[str, frozenset[SignInMethod]]] = {
 # one of which signs in through the same OAuth flow with dynamic client
 # registration.
 _BUILTIN_MCP_SERVICE_NAME_SUFFIX: Final[str] = "-mcp"
+
+# Services whose sign-in in the system browser reads nothing from a
+# preparation: latchkey refuses one for them, the empty one included. Ramp's
+# sign-in uses a client and a loopback callback path of its own whatever it is
+# given, so it has nothing a stored account could change either.
+SERVICES_SIGNED_IN_WITHOUT_PREPARATION: Final[frozenset[str]] = frozenset({"ramp"})
 
 
 class EncryptedCredentialStore(FrozenModel):
@@ -1031,6 +1040,56 @@ def is_mcp_oauth_service(service_name: str, registered_services: Mapping[str, Js
     if isinstance(registration, dict):
         return is_mcp_login_registration(registration)
     return service_name.endswith(_BUILTIN_MCP_SERVICE_NAME_SUFFIX)
+
+
+def build_sign_in_preparation(
+    service_name: str, *, is_mcp_oauth: bool, own_browser_state_payload: str | None
+) -> dict[str, str]:
+    """The preparation one browser sign-in to ``service_name`` runs with (:data:`LATCHKEY_WITH_PREPARATION_FLAG`).
+
+    A sign-in handed a preparation takes nothing from the directory's store:
+    neither the service's stored preparation nor the credential of an account
+    it names. That is the point. An account stored by a sign-in in the owner's
+    own browser carries the relay page and a state payload that sends the
+    callback to a web client, and a later sign-in that reused them would
+    return to the wrong place.
+
+    ``is_mcp_oauth`` is :func:`is_mcp_oauth_service` for the directory the
+    sign-in runs against. ``own_browser_state_payload`` is the payload of a
+    sign-in in the owner's own browser
+    (:meth:`Latchkey.auth_browser_in_own_browser`), and None for every other
+    sign-in.
+
+    The result is empty for a sign-in that needs none of its members: latchkey
+    then runs it as a first sign-in to a service that needs no preparation,
+    registering a client with the provider where the service has one to
+    register.
+
+    Raises:
+        LatchkeyError: for a sign-in in the owner's own browser to a Google
+            service, which needs an OAuth client Google lets redirect to the
+            relay page. Such a client's secret cannot be a constant here, and
+            this package is handed none yet.
+    """
+    preparation: dict[str, str] = {}
+    if service_name in MINDS_GOOGLE_OAUTH_SERVICES:
+        if own_browser_state_payload is not None:
+            # CLEANUP: hand such a sign-in a Google web client in place of this refusal once it can be given one
+            # whose secret is kept out of this repository (P-D7 of specs/web-own-browser-sign-in/spec.md), and
+            # take the Google services off the front end's exclusion list
+            # (apps/minds/frontend/src/machine/signInBrowser.ts) and out of the set
+            # apps/minds/imbue/minds/test_own_browser_sign_in_alignment.py holds that list to.
+            raise LatchkeyError(
+                f"The service '{service_name}' cannot be signed in to in the owner's own browser: "
+                "its OAuth client redirects to a loopback address alone"
+            )
+        preparation["clientId"] = MINDS_GOOGLE_OAUTH_CLIENT_ID
+        preparation["clientSecret"] = MINDS_GOOGLE_OAUTH_CLIENT_SECRET
+    if is_mcp_oauth or own_browser_state_payload is not None:
+        preparation["redirectUri"] = MINDS_OAUTH_REDIRECT_URI
+    if own_browser_state_payload is not None:
+        preparation["statePayload"] = own_browser_state_payload
+    return preparation
 
 
 def custom_service_registration_entries(latchkey_directory: Path) -> dict[str, JsonValue]:
@@ -2383,9 +2442,10 @@ class Latchkey(MutableModel):
         (:func:`is_account_chosen_in_system_browser_login`); any other would be
         silently signed in as the account already logged in, so it is refused.
 
-        Either way the service-level preparation is renewed rather than
-        reused, so the new account is never bound to a client an existing
-        account left behind. Returns ``(is_success, detail)``.
+        Either way the new account is never bound to a client an existing
+        account left behind: the sign-in is handed a preparation of its own,
+        or has the service's renewed first (see :meth:`auth_browser`). Returns
+        ``(is_success, detail)``.
         """
         if not is_system_browser:
             return self.auth_browser(service_name, is_ephemeral=True)
@@ -2394,7 +2454,7 @@ class Latchkey(MutableModel):
                 f"An account cannot be added to '{service_name}' in the system browser: "
                 "its sign-in there takes the account already logged in."
             )
-        return self._authenticate_with_minds_google_client(service_name, is_system_browser=True)
+        return self.auth_browser(service_name, is_system_browser=True)
 
     def auth_browser(
         self,
@@ -2422,56 +2482,52 @@ class Latchkey(MutableModel):
         minutes) rather than as soon as the window goes.
 
         ``account`` targets one already-stored account of the service (the
-        unnamed default account is :data:`DEFAULT_ACCOUNT`): latchkey then
-        reuses that account's stored OAuth client instead of the service-level
-        preparation, which is what a re-sign-in of a specific account needs.
-        Latchkey still stores the result under whichever account the user
-        actually logs in as, so callers must read the account back rather than
-        assume it. Passing an account latchkey does not know about makes the
-        call fail, so callers only pass one they have just seen in
-        :meth:`services_info`.
+        unnamed default account is :data:`DEFAULT_ACCOUNT`), which is what a
+        re-sign-in of a specific account needs. Latchkey still stores the
+        result under whichever account the user actually logs in as, so
+        callers must read the account back rather than assume it. Passing an
+        account latchkey does not know about makes the call fail, so callers
+        only pass one they have just seen in :meth:`services_info`.
 
         Returns ``(True, "")`` on a clean exit. Any non-zero exit -- whether
         from a cancelled browser flow, network failure, or something else --
         returns ``(False, message)`` where ``message`` carries the latchkey
         stderr (or stdout, or a generic fallback).
 
-        Some services need a pre-registered OAuth client. A service has none
-        until one is prepared, and until then the bare sign-in fails asking the
-        caller to run ``latchkey auth browser-prepare <service>`` first. That
-        error is the signal that nothing is registered yet, and it drives two
-        recovery paths:
+        A sign-in that could take its OAuth client, its redirect URI or its
+        state payload from the directory's store is handed a preparation of
+        its own instead (:func:`build_sign_in_preparation`), and runs as one
+        ``latchkey auth browser``:
 
-        * For an Imbue Studio Google OAuth service (:data:`MINDS_GOOGLE_OAUTH_SERVICES`),
-          register the client Imbue Studio provides and retry, so the user signs in
-          against the Imbue Studio consent screen instead of self-provisioning their
-          own Google Cloud project (see
-          :meth:`_authenticate_with_minds_google_client`). That client is the
-          only one ever registered here for a Google service: a failure there
-          (the user closing the consent screen, say) is reported as-is rather
-          than followed by a second browser flow.
+        * A sign-in to an Imbue Studio Google OAuth service
+          (:data:`MINDS_GOOGLE_OAUTH_SERVICES`) runs against the client Imbue
+          Studio provides, so the user signs in against the Imbue Studio
+          consent screen instead of self-provisioning their own Google Cloud
+          project. A failure there (the user closing the consent screen, say)
+          is reported as-is. An account that was stored with another client
+          moves to this one when it is signed in to again.
 
-        * Otherwise, run the self-setup ``auth browser-prepare`` step and
-          retry the sign-in once.
+        * A sign-in to an MCP server (:func:`is_mcp_oauth_service`: a builtin
+          MCP service, or a custom service registered with the ``mcp`` login
+          flow) returns through the redirect page Imbue Studio hosts
+          (:data:`MINDS_OAUTH_REDIRECT_URI`), whether or not it names an
+          account. It registers a client with the server each time, a stored
+          account's included.
 
-        In the normal (non-ephemeral) mode the bare sign-in is attempted first,
-        rather than probing which client is registered up front, so the two
-        common cases (already registered and no registration needed) cost a
-        single latchkey call. In ephemeral mode (adding a *new* account) the
-        bare sign-in is skipped entirely and the prepare path runs unconditionally,
-        so a fresh account is never bound to the client/session an existing
-        account already left behind.
+        * A sign-in to any other service in the system browser is handed the
+          empty preparation, unless latchkey takes none for the service
+          (:data:`SERVICES_SIGNED_IN_WITHOUT_PREPARATION`).
 
-        An MCP server's OAuth sign-in (:func:`is_mcp_oauth_service`: a builtin
-        MCP service, or a custom service registered with the ``mcp`` login
-        flow) needs no client of ours but does need the redirect URI Imbue
-        Studio hosts (:data:`MINDS_OAUTH_REDIRECT_URI`) in place before the
-        sign-in registers a client, so that is pinned first (via
-        :meth:`auth_prepare_redirect_uri`) whenever the sign-in draws on the
-        service-level preparation -- that is, unless ``account`` names a stored
-        account, whose own stored client and redirect URI latchkey reuses
-        instead. A failed pin fails the sign-in outright: a loopback sign-in is
-        exactly what the pin exists to avoid.
+        Any other service in the browser latchkey controls is signed in to
+        bare, against whatever its store holds. Such a service may need a
+        pre-registered OAuth client, has none until one is prepared, and until
+        then the bare sign-in fails asking the caller to run ``latchkey auth
+        browser-prepare <service>`` first. That error is the signal that
+        nothing is registered yet: the self-setup ``auth browser-prepare`` step
+        is run and the sign-in retried once. In ephemeral mode (adding a *new*
+        account) the bare sign-in is skipped and the prepare step runs
+        unconditionally, so a fresh account is never bound to the
+        client/session an existing account already left behind.
 
         GitHub (:data:`GITHUB_SERVICE_NAME`) is signed in to here as latchkey
         signs in to it by itself, with a personal access token it creates in
@@ -2482,14 +2538,22 @@ class Latchkey(MutableModel):
         """
         _require_browser_modes_compatible(is_ephemeral=is_ephemeral, is_system_browser=is_system_browser)
         named_account = None if service_name == GITHUB_SERVICE_NAME else account
-        if named_account is None and is_mcp_oauth_service(
-            service_name, read_registered_services(self.latchkey_directory)
-        ):
-            is_redirect_prepared, redirect_prepare_detail = self.auth_prepare_redirect_uri(
-                service_name, MINDS_OAUTH_REDIRECT_URI
+        is_mcp_oauth = is_mcp_oauth_service(service_name, read_registered_services(self.latchkey_directory))
+        is_prepared_here = (
+            service_name in MINDS_GOOGLE_OAUTH_SERVICES
+            or is_mcp_oauth
+            or (is_system_browser and service_name not in SERVICES_SIGNED_IN_WITHOUT_PREPARATION)
+        )
+        if is_prepared_here:
+            return self.auth_browser_login(
+                service_name,
+                is_ephemeral=is_ephemeral,
+                account=named_account,
+                is_system_browser=is_system_browser,
+                preparation=build_sign_in_preparation(
+                    service_name, is_mcp_oauth=is_mcp_oauth, own_browser_state_payload=None
+                ),
             )
-            if not is_redirect_prepared:
-                return False, redirect_prepare_detail
         if not is_ephemeral:
             is_success, detail = self.auth_browser_login(
                 service_name, account=named_account, is_system_browser=is_system_browser
@@ -2500,10 +2564,6 @@ class Latchkey(MutableModel):
                 return False, detail
         # No client is registered yet (that is exactly what the browser-prepare
         # hint means) or we're in the ephemeral mode (typically a new account).
-        if service_name in MINDS_GOOGLE_OAUTH_SERVICES:
-            return self._authenticate_with_minds_google_client(
-                service_name, is_ephemeral=is_ephemeral, is_system_browser=is_system_browser
-            )
         logger.info(
             "latchkey auth browser {} reports preparation required; running 'auth browser-prepare' and retrying",
             service_name,
@@ -2520,34 +2580,45 @@ class Latchkey(MutableModel):
             service_name, is_ephemeral=is_ephemeral, account=named_account, is_system_browser=is_system_browser
         )
 
-    def _authenticate_with_minds_google_client(
-        self, service_name: str, *, is_ephemeral: bool = False, is_system_browser: bool = False
+    def auth_browser_in_own_browser(
+        self, service_name: str, *, state_payload: str, account: str | None = None
     ) -> tuple[bool, str]:
-        """Register the Imbue Studio Google OAuth client and run the bare sign-in against it.
+        """Sign in to ``service_name`` in a browser this machine does not run, and report success or failure.
 
-        Reached for a service in :data:`MINDS_GOOGLE_OAUTH_SERVICES` -- either
-        from :meth:`auth_browser` because the bare sign-in reported that no
-        client is registered yet, or because a new account is being added
-        (:meth:`add_account`, or :meth:`auth_browser` in ephemeral mode) and we
-        deliberately re-prepare rather than reuse an existing client. Registers
-        the client Imbue Studio provides via :meth:`auth_prepare` (so the user
-        signs in against the Imbue Studio consent screen) and runs
-        :meth:`auth_browser_login`.
+        The sign-in of a web client's owner in their own browser: latchkey
+        builds the authorization address and hands it to the system's opener
+        (:data:`LATCHKEY_SYSTEM_BROWSER_FLAG`), where the caller has put
+        something that carries the address to that browser. The provider
+        redirects to the page Imbue Studio hosts
+        (:data:`MINDS_OAUTH_REDIRECT_URI`), which reads ``state_payload`` out of
+        ``state`` to learn which web client to forward the callback to, and the
+        caller hands the callback to latchkey's loopback server, whose port is
+        the last dot-separated part of the ``state`` of the address.
 
-        On a failed sign-in the just-registered client is left in place: the
-        next attempt signs in against it (or, when adding an account,
-        re-registers the same one), and a clear would wipe every other
-        account's stored credentials for the service. Returns
-        ``(is_success, detail)``.
+        Runs one ``latchkey auth browser``, with ``--account`` when one is
+        given, and has no fallback: a login that fails is the sign-in's
+        failure. Returns ``(is_success, detail)``.
+
+        Raises:
+            LatchkeyError: for a service this cannot sign in to
+                (:func:`build_sign_in_preparation`, and a service latchkey
+                takes no preparation for, whose callback cannot be made to
+                return through the page).
         """
-        is_prepared, prepare_detail = self.auth_prepare(
+        if service_name in SERVICES_SIGNED_IN_WITHOUT_PREPARATION:
+            raise LatchkeyError(
+                f"The service '{service_name}' cannot be signed in to in the owner's own browser: "
+                "its sign-in takes no redirect URI"
+            )
+        is_mcp_oauth = is_mcp_oauth_service(service_name, read_registered_services(self.latchkey_directory))
+        return self.auth_browser_login(
             service_name,
-            MINDS_GOOGLE_OAUTH_CLIENT_ID,
-            MINDS_GOOGLE_OAUTH_CLIENT_SECRET,
+            account=account,
+            is_system_browser=True,
+            preparation=build_sign_in_preparation(
+                service_name, is_mcp_oauth=is_mcp_oauth, own_browser_state_payload=state_payload
+            ),
         )
-        if not is_prepared:
-            return False, prepare_detail
-        return self.auth_browser_login(service_name, is_ephemeral=is_ephemeral, is_system_browser=is_system_browser)
 
     def auth_browser_by_method(
         self, service_name: str, method: SignInMethod, *, is_ephemeral: bool, is_system_browser: bool
@@ -2583,27 +2654,15 @@ class Latchkey(MutableModel):
         authorize, which is why its ``services info`` never advertises the
         capability. Returns ``(is_success, detail)``.
         """
-        _require_browser_modes_compatible(is_ephemeral=is_ephemeral, is_system_browser=is_system_browser)
-        preparation = {
-            "clientId": STUDIO_GITHUB_APP_CLIENT_ID,
-            "clientSecret": STUDIO_GITHUB_APP_CLIENT_SECRET,
-            "redirectUri": MINDS_OAUTH_REDIRECT_URI,
-        }
-        argv = [
-            "auth",
-            "browser",
+        return self.auth_browser_login(
             GITHUB_SERVICE_NAME,
-            "--strict",
-            LATCHKEY_WITH_PREPARATION_FLAG,
-            json.dumps(preparation),
-        ]
-        if is_system_browser:
-            argv.append(LATCHKEY_SYSTEM_BROWSER_FLAG)
-        return self._run_latchkey_auth_command(
-            log_label="auth browser",
-            argv=argv,
-            service_name=GITHUB_SERVICE_NAME,
             is_ephemeral=is_ephemeral,
+            is_system_browser=is_system_browser,
+            preparation={
+                "clientId": STUDIO_GITHUB_APP_CLIENT_ID,
+                "clientSecret": STUDIO_GITHUB_APP_CLIENT_SECRET,
+                "redirectUri": MINDS_OAUTH_REDIRECT_URI,
+            },
         )
 
     def auth_browser_login(
@@ -2613,12 +2672,16 @@ class Latchkey(MutableModel):
         is_ephemeral: bool = False,
         account: str | None = None,
         is_system_browser: bool = False,
+        preparation: Mapping[str, str] | None = None,
     ) -> tuple[bool, str]:
         """Run a single ``latchkey auth browser <service> --strict`` with no preparation fallback.
 
         ``account`` is passed through to latchkey's global ``--account`` option
         and ``is_system_browser`` adds :data:`LATCHKEY_SYSTEM_BROWSER_FLAG`, which
         cannot be combined with ``is_ephemeral`` (see :meth:`auth_browser`).
+        ``preparation`` is handed to this one sign-in
+        (:data:`LATCHKEY_WITH_PREPARATION_FLAG`), the empty one too; None
+        leaves the sign-in to whatever the directory's store holds.
 
         ``--strict`` (latchkey >= 3.17.0) makes the sign-in fail, instead of
         storing a partial credential, when the user grants fewer permissions
@@ -2628,18 +2691,15 @@ class Latchkey(MutableModel):
         is a no-op, so it is passed unconditionally.
 
         Unlike :meth:`auth_browser`, this never auto-runs ``auth
-        browser-prepare`` on failure. It is the bare sign-in used once the
-        service's preparation is in place -- a registered client (the Imbue Studio
-        OAuth client via :meth:`auth_prepare`, or one ``auth browser-prepare``
-        left behind), or just a pinned redirect URI (via
-        :meth:`auth_prepare_redirect_uri`) for a service that registers its
-        client during the sign-in itself. Returns ``(True, "")`` on a clean
-        exit, otherwise ``(False, detail)``.
+        browser-prepare`` on failure. Returns ``(True, "")`` on a clean exit,
+        otherwise ``(False, detail)``.
         """
         _require_browser_modes_compatible(is_ephemeral=is_ephemeral, is_system_browser=is_system_browser)
         argv = ["auth", "browser", service_name, "--strict"]
         if account is not None:
             argv.extend(["--account", account])
+        if preparation is not None:
+            argv.extend([LATCHKEY_WITH_PREPARATION_FLAG, json.dumps(preparation)])
         if is_system_browser:
             argv.append(LATCHKEY_SYSTEM_BROWSER_FLAG)
         return self._run_latchkey_auth_command(
@@ -2647,37 +2707,6 @@ class Latchkey(MutableModel):
             argv=argv,
             service_name=service_name,
             is_ephemeral=is_ephemeral,
-        )
-
-    def auth_prepare(self, service_name: str, client_id: str, client_secret: str) -> tuple[bool, str]:
-        """Register a service's OAuth client id/secret via ``latchkey auth prepare``.
-
-        Runs ``latchkey auth prepare <service>
-        '{"clientId":...,"clientSecret":...}'`` so a subsequent
-        :meth:`auth_browser_login` signs the user in against that client
-        (e.g. the Imbue Studio Google consent screen) instead of requiring them to
-        self-provision their own OAuth project. Returns ``(True, "")`` on a
-        clean exit, otherwise ``(False, detail)``.
-        """
-        return self._auth_prepare_with_payload(service_name, {"clientId": client_id, "clientSecret": client_secret})
-
-    def auth_prepare_redirect_uri(self, service_name: str, redirect_uri: str) -> tuple[bool, str]:
-        """Pin the redirect URI a service's next dynamic client registration uses, via ``latchkey auth prepare``.
-
-        Runs ``latchkey auth prepare <service> '{"redirectUri":...}'`` so a
-        subsequent :meth:`auth_browser_login` registers its OAuth client with,
-        and sends the user back through, that page instead of latchkey's
-        loopback callback. Stores nothing but the preparation: no browser, no
-        network. Returns ``(True, "")`` on a clean exit, otherwise
-        ``(False, detail)``.
-        """
-        return self._auth_prepare_with_payload(service_name, {"redirectUri": redirect_uri})
-
-    def _auth_prepare_with_payload(self, service_name: str, payload: Mapping[str, str]) -> tuple[bool, str]:
-        return self._run_latchkey_auth_command(
-            log_label="auth prepare",
-            argv=["auth", "prepare", service_name, json.dumps(payload)],
-            service_name=service_name,
         )
 
     def auth_clear(

@@ -1,8 +1,9 @@
 // A browser sign-in that runs in a browser the page itself has to show: what
 // the shell draws of it, and what a person can do with it from there
 // (specs/web-desktop-consolidation/phase_11_sign_in_on_the_web.md, section
-// 4.9, and specs/sign-in-layer-cleanup/spec.md). A platform whose sign-in
-// opens a browser of its own has none.
+// 4.9, specs/sign-in-layer-cleanup/spec.md, and
+// specs/web-own-browser-sign-in/spec.md, section 4.8). A platform whose
+// sign-in opens a browser of its own has none.
 
 import type { RequestOutcome } from "../result";
 
@@ -26,6 +27,15 @@ export interface SignInRemember {
   set(isOn: boolean): void;
 }
 
+/** The login page of a sign-in that runs in the browser the page itself is
+ * shown in, in a tab of its own. */
+export interface SignInOwnBrowser {
+  /** Null until there is one. */
+  readonly url: string | null;
+  readonly isOpened: boolean;
+  markOpened(): void;
+}
+
 export interface SignInSession {
   /** The display name of the service being signed in to. Null while a
    * browser is made ready ahead of anyone asking for a sign-in: nothing is
@@ -41,6 +51,10 @@ export interface SignInSession {
   readonly expiresAt: number | null;
   /** Null where the machine cannot keep a browser, or is not asked to. */
   readonly remember: SignInRemember | null;
+  /** Null for a sign-in in a browser the page shows in a frame. For one in
+   * the person's own browser there is no frame, no tab of the frame's and
+   * nothing to remember. */
+  readonly ownBrowser: SignInOwnBrowser | null;
   /** The refusal, when the phase is `FAILED` or `EXPIRED`. */
   readonly failure: RequestOutcome | null;
   /** Run the step that failed again, or start over after the time ran out. */

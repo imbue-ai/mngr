@@ -79,6 +79,9 @@ import {
   UNSUPPORTED_BROWSER_SENTENCE,
 } from "./workspace/reach";
 import type { WorkspaceReachDeps } from "./workspace/reach";
+import { browserCallbackStorage } from "./signin/callbackEntries";
+import type { CallbackStorage } from "./signin/callbackEntries";
+import { finishSignInCallback } from "./signin/callbackPage";
 import type { WebSignInDeps } from "./signin/flow";
 import { createWebWorkspaceRoutes } from "./workspace/routes";
 
@@ -153,6 +156,10 @@ export interface WebAdapterOptions {
   readonly writeChannel?: WebLifecycleDeps["writeChannel"];
   readonly isVisible?: () => boolean;
   readonly onVisibilityChange?: WebFeedDeps["onVisibilityChange"];
+  /** Where the callback of a sign-in in the owner's own browser waits for
+   * the tab that takes it, or null for a browser that keeps none. */
+  readonly callbackStorage?: CallbackStorage | null;
+  readonly onCallbackStored?: WebSignInDeps["onCallbackStored"];
   /** Draws the page again after something it shows has changed. */
   readonly redraw?: () => void;
   /** Loads the page again, which is how the web starts over: signed out, or
@@ -212,6 +219,8 @@ export function createWebAdapter(
   });
   let isAccountOpen = false;
   const routePrefix = options.routePrefix ?? routePrefixOfBuild();
+  const callbackStorage =
+    options.callbackStorage === undefined ? browserCallbackStorage() : options.callbackStorage;
   const session = createWebSession(connectorFetcher, {
     currentAddress: options.currentAddress,
     signedOutLandingPath: `${routePrefix}${SIGNED_OUT_ROUTE}`,
@@ -454,6 +463,8 @@ export function createWebAdapter(
       schedule: cancellableSchedule,
       isVisible: options.isVisible,
       onVisibilityChange: options.onVisibilityChange,
+      callbackStorage,
+      onCallbackStored: options.onCallbackStored,
       redraw,
     },
   });
@@ -791,6 +802,17 @@ export function createWebAdapter(
     errorReports,
     bugReports,
     routePrefix,
+    landingNotice: () =>
+      finishSignInCallback({
+        routePrefix,
+        path: window.location.pathname,
+        fragment: window.location.hash,
+        storage: callbackStorage,
+        now,
+        removeFragment: () =>
+          window.history.replaceState(null, "", window.location.pathname + window.location.search),
+        closeTab: () => window.close(),
+      }),
     // The connector inlines no state: the stores start empty, and the feed
     // fills them.
     readBootstrap: () => null,

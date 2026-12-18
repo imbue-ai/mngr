@@ -55,6 +55,8 @@ export interface WebMachineClientDeps {
     | "schedule"
     | "isVisible"
     | "onVisibilityChange"
+    | "callbackStorage"
+    | "onCallbackStored"
     | "redraw"
   >;
 }

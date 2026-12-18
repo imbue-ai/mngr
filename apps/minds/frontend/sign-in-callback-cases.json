@@ -1,0 +1,11 @@
+{
+  "about": [
+    "The path of the web client's callback address, where a provider's redirect ends for a sign-in that ran in",
+    "the owner's own browser (specs/web-own-browser-sign-in/spec.md, section 4.5).",
+    "Everything that names the path is held to 'callback_path': the connector",
+    "(imbue/remote_service_connector/accounts_web.py, WEB_BUILD_SIGN_IN_CALLBACK_PATH), which serves the web",
+    "build's page there, its deploy (imbue/minds_admin/envs/sign_in_callback_payload.py, SIGN_IN_CALLBACK_PATH),",
+    "which puts the address into what a sign-in sandbox hands latchkey, and the web build's handler of the path."
+  ],
+  "callback_path": "/web/sign-in-callback"
+}

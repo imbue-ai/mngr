@@ -1,6 +1,7 @@
 // A stand-in for a sign-in sandbox's own service, for the tests of the web's
 // browser sign-in: the seven routes of section 4.5 of
-// specs/web-desktop-consolidation/phase_11_sign_in_on_the_web.md, with the
+// specs/web-desktop-consolidation/phase_11_sign_in_on_the_web.md and what
+// section 4.6 of specs/web-own-browser-sign-in/spec.md adds to them, with the
 // rules of the real one that the tab relies on.
 //
 // - Every route but the health one needs the token whose digest the claim
@@ -9,9 +10,14 @@
 // - A sign-in is taken once a session is installed, and again after one that
 //   failed or was cancelled.
 // - The result and the browser state are answered once a sign-in succeeded.
+// - A callback is taken while a sign-in in the owner's own browser runs and
+//   has a login page, and only one that carries that page's `state`.
 //
 // A test ends the login itself (`succeed`, `fail`), as the person in the
-// streamed browser would, and can have the sandbox stop answering.
+// streamed browser would, and can have the sandbox stop answering. For a
+// sign-in in the owner's own browser it has latchkey build the login page's
+// address (`openLoginPage`), and says how the sign-in ends once the callback
+// was handed over (`endsAfterCallback`).
 //
 // Deliberately NOT named *.test.ts so vitest does not collect it.
 
@@ -54,6 +60,16 @@ export class FakeSandbox {
   /** The sign-in methods the sandbox's health lists, by service. A sandbox
    * from before methods lists none. */
   signInMethods: Record<string, string[]> | null = { github: ["APP"] };
+  /** The browsers the sandbox's answer to a session lists. A sandbox from
+   * before the choice lists none. */
+  signInBrowsers: string[] | null = ["SANDBOX", "OWN"];
+  /** The login page of the sign-in that runs, once latchkey has built it. */
+  authorizationUrl: string | null = null;
+  /** The queries of the callbacks handed over, oldest first. */
+  readonly callbacks: string[] = [];
+  /** How a sign-in in the owner's own browser ends once its callback was
+   * handed over, or null for one that goes on running. */
+  endsAfterCallback: { account: string } | { detail: string } | null = { account: "" };
   /** Whether requests are accepted and never answered. */
   isDropping = false;
   state: SandboxSignInState = "IDLE";
@@ -131,6 +147,31 @@ export class FakeSandbox {
     this.detail = detail;
   }
 
+  /** Latchkey built the login page of the sign-in that runs, whose `state`
+   * is `state`. */
+  openLoginPage(state: string, address = "https://provider.example/authorize"): void {
+    this.authorizationUrl = `${address}?client_id=web&state=${encodeURIComponent(state)}`;
+  }
+
+  private isOwnBrowserSignIn(): boolean {
+    return this.signIns[this.signIns.length - 1]?.["browser"] === "OWN";
+  }
+
+  private takeCallback(body: JsonObject | null): Response {
+    const parameters = body?.["parameters"];
+    if (typeof parameters !== "string") return refusal(400, "BAD_REQUEST");
+    if (this.state !== "RUNNING" || !this.isOwnBrowserSignIn() || this.authorizationUrl === null)
+      return refusal(409, "CALLBACK_NOT_EXPECTED");
+    const expected = new URL(this.authorizationUrl).searchParams.get("state");
+    if (new URLSearchParams(parameters).get("state") !== expected)
+      return refusal(409, "CALLBACK_NOT_EXPECTED");
+    this.callbacks.push(parameters);
+    const ending = this.endsAfterCallback;
+    if (ending !== null && "account" in ending) this.succeed(ending.account);
+    else if (ending !== null) this.fail(ending.detail);
+    return jsonResponse({});
+  }
+
   private isNewAccount(): boolean {
     return this.signIns[this.signIns.length - 1]?.["is_new_account"] === true;
   }
@@ -188,24 +229,36 @@ export class FakeSandbox {
         if (this.state === "SUCCEEDED") return refusal(409, "SIGNED_IN");
         this.session = body;
         this.sessions.push(body ?? {});
-        return jsonResponse({});
+        return jsonResponse(this.signInBrowsers === null ? {} : { sign_in_browsers: this.signInBrowsers });
       case "POST /sign-in":
         if (this.session === null) return refusal(409, "NO_SESSION");
         if (this.state === "RUNNING") return refusal(409, "SIGN_IN_RUNNING");
         if (this.state === "SUCCEEDED") return refusal(409, "SIGNED_IN");
         // An account is a name or null: the unnamed default is not named "".
         if (body?.["account"] === "") return refusal(400, "BAD_REQUEST");
+        if (body?.["browser"] === "OWN" && !(this.signInBrowsers ?? []).includes("OWN"))
+          return refusal(400, "BAD_REQUEST");
         this.signIns.push(body ?? {});
         this.state = "RUNNING";
         this.account = null;
         this.detail = null;
+        this.authorizationUrl = null;
         return jsonResponse({}, 202);
       case "GET /sign-in":
         return jsonResponse({
           state: this.state,
           account: this.account,
           detail: this.detail,
+          // A sandbox from before the choice answers neither member.
+          ...(this.signInBrowsers === null
+            ? {}
+            : {
+                browser: this.isOwnBrowserSignIn() ? "OWN" : "SANDBOX",
+                authorization_url: this.isOwnBrowserSignIn() ? this.authorizationUrl : null,
+              }),
         });
+      case "POST /sign-in/callback":
+        return this.takeCallback(body);
       case "POST /sign-in/cancel":
         if (this.state === "RUNNING") this.state = "CANCELLED";
         return jsonResponse({});
@@ -232,6 +285,9 @@ export class FakeSandbox {
 /** What runs the sandboxes and serves each at addresses of its own. */
 export class FakeSandboxHost {
   readonly sandboxes: FakeSandbox[] = [];
+  /** The browsers each sandbox made from now on lists in its answer to a
+   * session, or null for sandboxes from before the choice. */
+  signInBrowsers: string[] | null = ["SANDBOX", "OWN"];
   private readonly now: () => number;
 
   constructor(now: () => number) {
@@ -253,6 +309,7 @@ export class FakeSandboxHost {
       endsAt,
       this.now,
     );
+    sandbox.signInBrowsers = this.signInBrowsers;
     this.sandboxes.push(sandbox);
     return sandbox;
   }

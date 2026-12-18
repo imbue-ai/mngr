@@ -329,7 +329,7 @@ def test_a_sign_in_for_a_doorway_runs_where_the_machines_registered_services_are
     }
     assert is_sharing_this_computers_key
     # The sign-in of a service that says it supports the user's own browser is run there.
-    assert "auth browser custom_https_mcp_example_com --system" in stand_in_latchkey_calls(script)
+    assert "auth browser custom_https_mcp_example_com --with-preparation --system" in stand_in_latchkey_calls(script)
     # Ended by the page: the request answers that it was cancelled, nothing reached the machine, no directory is left.
     assert [refusal.code for refusal in refusals] == [OperationErrorCode.SIGN_IN_CANCELLED]
     assert [request.path for request in machine.received] == ["doorway/v1/status", "doorway/v1/catalog"]
@@ -401,11 +401,10 @@ def test_adding_a_google_account_signs_in_in_the_users_own_browser(tmp_path: Pat
         for call in stand_in_latchkey_calls(Path(latchkey.latchkey_binary))
         if call.startswith(("auth prepare google-gmail", "auth browser google-gmail"))
     ]
-    # The second account is signed in against a client registered anew, never the one the first left behind.
+    # Each sign-in carries its client with it, so the second account is not signed in against what the first stored.
     assert sign_in_commands == [
-        "auth browser google-gmail --system",
-        "auth prepare google-gmail",
-        "auth browser google-gmail --system",
+        "auth browser google-gmail --with-preparation --system",
+        "auth browser google-gmail --with-preparation --system",
     ]
 
 

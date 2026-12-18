@@ -53,6 +53,14 @@ async function scene(controlToken = CONTROL_TOKEN): Promise<Scene> {
   return { clock, sandbox, client };
 }
 
+const SLACK_SIGN_IN = {
+  service: "slack",
+  account: null,
+  is_new_account: false,
+  registration: null,
+  method: null,
+};
+
 describe("a call to a sandbox's service", () => {
   it("names the sandbox's own address, carries the token and a JSON body, and never the page's cookies", async () => {
     const { sandbox, client } = await scene();
@@ -64,15 +72,16 @@ describe("a call to a sandbox's service", () => {
       is_new_account: false,
       registration: null,
       method: null,
+      browser: "SANDBOX",
     });
     const status = await client.signInStatus();
 
-    expect(installed).toMatchObject({ ok: true, status: 200 });
+    expect(installed).toEqual({ ok: true, status: 200, body: { signInBrowsers: ["SANDBOX", "OWN"] } });
     expect(asked).toMatchObject({ ok: true, status: 202 });
     expect(status).toEqual({
       ok: true,
       status: 200,
-      body: { state: "RUNNING", account: null, detail: null },
+      body: { state: "RUNNING", account: null, detail: null, authorizationUrl: null },
     });
     expect(sandbox.requests).toEqual([
       {
@@ -91,6 +100,7 @@ describe("a call to a sandbox's service", () => {
           is_new_account: false,
           registration: null,
           method: null,
+          browser: "SANDBOX",
         },
         authorization: `Bearer ${CONTROL_TOKEN}`,
         credentials: "omit",
@@ -148,6 +158,7 @@ describe("a call to a sandbox's service", () => {
       is_new_account: false,
       registration: null,
       method: null,
+      browser: "SANDBOX",
     });
     sandbox.succeed("me");
 
@@ -172,6 +183,43 @@ describe("a call to a sandbox's service", () => {
     expect(cancelled).toMatchObject({ ok: true });
     // A sign-in that succeeded a moment earlier stays succeeded.
     expect(sandbox.state).toBe("SUCCEEDED");
+  });
+
+  it("reads a sandbox from before the choice of a browser as one that offers its own alone, with no login page", async () => {
+    const { sandbox, client } = await scene();
+    sandbox.signInBrowsers = null;
+
+    const installed = await client.putSession(SESSION);
+    await client.startSignIn({ ...SLACK_SIGN_IN, browser: "SANDBOX" });
+    const status = await client.signInStatus();
+
+    expect(installed).toEqual({ ok: true, status: 200, body: { signInBrowsers: [] } });
+    expect(status).toMatchObject({ ok: true, body: { state: "RUNNING", authorizationUrl: null } });
+  });
+
+  it("answers the login page of a sign-in in the owner's own browser once latchkey has built it, and hands its callback over", async () => {
+    const { sandbox, client } = await scene();
+    await client.putSession(SESSION);
+    await client.startSignIn({ ...SLACK_SIGN_IN, browser: "OWN" });
+
+    const statusBefore = await client.signInStatus();
+    sandbox.openLoginPage("nonce.payload.41873");
+    const statusAfter = await client.signInStatus();
+    const delivered = await client.deliverCallback("code=c-7731&state=nonce.payload.41873");
+
+    expect(statusBefore).toMatchObject({ ok: true, body: { authorizationUrl: null } });
+    expect(statusAfter).toMatchObject({
+      ok: true,
+      body: { authorizationUrl: "https://provider.example/authorize?client_id=web&state=nonce.payload.41873" },
+    });
+    expect(delivered).toMatchObject({ ok: true, status: 200 });
+    expect(sandbox.requests[sandbox.requests.length - 1]).toEqual({
+      method: "POST",
+      path: "/sign-in/callback",
+      body: { parameters: "code=c-7731&state=nonce.payload.41873" },
+      authorization: `Bearer ${CONTROL_TOKEN}`,
+      credentials: "omit",
+    });
   });
 
   it("reads an answer that is not of the shape it reads as a failure", async () => {

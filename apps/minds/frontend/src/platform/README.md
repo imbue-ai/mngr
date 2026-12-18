@@ -22,8 +22,8 @@ The design is `specs/web-desktop-consolidation/phase_3_front_end_seam.md`; this 
 | `web/account/` | The web's account client, and what it holds of an account in the tab: its data key, encryption, a workspace's SSH key, and reading and writing workspace records at the connector |
 | `web/feed/` | The web's state feed: the producers of the frames the desktop's socket delivers |
 | `web/machine/` | The web's machine client: the signed path to a workspace's machine, the keys it is travelled with, and the requests group of a platform with no backend |
-| `web/signin/` | A browser sign-in from a tab: the sandbox the connector lends, the client of its service, and the flow that carries an account from it to a workspace's machine |
-| `machine/signInSession.ts` | What the shell draws of a sign-in whose browser the page shows |
+| `web/signin/` | A browser sign-in from a tab: the sandbox the connector lends, the client of its service, the flow that carries an account from it to a workspace's machine, and the callback address of a sign-in whose login page opens in the owner's own browser |
+| `machine/signInSession.ts` | What the shell draws of a sign-in the page itself has to show: a browser in a frame, or the login page it opens in a tab of the person's own browser |
 | `machine/operations.ts`, `machine/shapes.ts` | The owner's operations as the front end sends and reads them, and the check that an answer has the shape it is read in |
 | `machine/choosing.ts` | Which of two senders an operation goes through, by the machine's status, and the status kept for the life of the window |
 | `web/transport.ts`, `web/deploy.ts`, `web/channel.ts` | How the web reaches the connector that served the page, the check that a tab is not behind that connector, and the browser's release channel |
@@ -166,6 +166,9 @@ The web's runs in a browser the page itself has to show, so two more methods say
 | `prepareSignIn(workspaceId)` | Starts on a sandbox for a sign-in that is likely to follow | Does nothing |
 | `signInSession()` | What the shell's layer draws (`machine/signInSession.ts`), or null | Always null |
 
+A session's `ownBrowser` is null for a sign-in in a browser the page shows in a frame.
+For one whose login page the person opens in a tab of their own browser it holds that page's address once there is one, and whether they have opened it, and the session then has no frame, no tab of a frame's and nothing to remember.
+
 The shared code calls `prepareSignIn` when a request's dialog opens on a service that signs in through a browser and whose selected account has no credential that works (`InboxModel`), and gives a browser nobody asked a sign-in of up when the dialog closes or moves on to a request that runs no browser sign-in.
 The Permissions tab's Add connection prepares nothing ahead.
 
@@ -253,23 +256,36 @@ An update of the machine's software gives its doorway a new encryption key, whic
 
 **A browser sign-in from a tab.**
 A tab has no browser latchkey could drive, so the connector lends a sandbox that runs one, the shell shows its streamed browser in a frame, and the tab carries the account from the sandbox to the machine (`specs/web-desktop-consolidation/phase_11_sign_in_on_the_web.md`).
+A sign-in that is a plain OAuth redirect shows no browser of the sandbox's: its login page opens in a new tab of the browser the owner runs the page in, and the sandbox only builds that page's address and exchanges the code the login ends with (`specs/web-own-browser-sign-in/spec.md`).
 
 | File | What it holds |
 |---|---|
 | `connector/authSandboxes.ts` | The connector's four operations on a sandbox: claim one, start its session's clock, read how it stands, destroy it |
+| `src/machine/signInBrowser.ts` | Which of the two browsers a sign-in runs in (`signInBrowserFor`), and the services whose sign-in is known not to work in the owner's own |
 | `web/signin/secrets.ts` | The three secrets of one sign-in: the key the account travels under, and a token each for the sandbox's service and its Screen. The connector is given the digests of the two tokens and nothing else |
 | `web/signin/sandbox.ts` | The client of a sandbox's own service, at an address of its own: each call but the one for its health carries the control token, none carries a cookie, and each is given up after a time of its own |
 | `web/signin/flow.ts` | The sign-in: `signIn`, `cancelSignIn`, `prepareSignIn` and `signInSession` |
+| `web/signin/callbackEntries.ts` | The entries of the origin's `localStorage` that carry the callback of a sign-in in the owner's own browser from the tab the provider redirected to the tab that waits for it, each under a key that holds the sign-in's `state` |
+| `web/signin/callbackPage.ts` | The callback address, `<routePrefix>/sign-in-callback`: what a visit of it leaves for the waiting tab, and the sentence it shows (see "The web adapter") |
 | `web/signin/refusals.ts` | The codes the flow refuses with |
 
 | Step | What the tab does |
 |---|---|
-| Prepare | Claims a sandbox and, side by side, asks the machine for its browser under the sign-in's key (`browserState.export`, where the doorway names it); sends a claim again a second later, up to ten times, while the connector refuses it because another of the account's is under way; waits for a sandbox that was made for this claim to come up, for at most 180 seconds; gives it the key and no browser state |
-| Start, when the sign-in is asked for | Starts the session's clock at the connector, gives the sandbox the browser the machine handed out (none for an account that is new), and names the service, with the machine's registration of one it registered itself |
+| Prepare | Claims a sandbox and, side by side, asks the machine for its browser under the sign-in's key (`browserState.export`, where the doorway names it); sends a claim again a second later, up to ten times, while the connector refuses it because another of the account's is under way; waits for a sandbox that was made for this claim to come up, for at most 180 seconds; gives it the key and no browser state, and reads from its answer the browsers it runs a sign-in in (`sign_in_browsers`) |
+| Start, when the sign-in is asked for | Decides the browser the sign-in runs in, starts the session's clock at the connector, gives the sandbox the browser the machine handed out (none for an account that is new, and no second session at all for a sign-in in the owner's own browser), and names the service and the browser, with the machine's registration of a service it registered itself |
 | Follow | Asks the sandbox how the sign-in stands once a second while the tab is seen, and at once when it is seen again |
+| Hand over, in the owner's own browser | Takes the address of the login page from the sandbox's answer, for the layer's button to open; finds the callback that page's redirect left under the sign-in's `state`, sends it to the sandbox, and from then on asks how the sign-in stands whether or not the tab is seen |
 | Deliver | Reads the one account the sign-in stored and sends it to the machine as the `bundle` of `credentials.add`, whose answer is the snapshot `signIn` answers |
-| Remember | Where the layer offers it: has the machine keep the sandbox's browser (`browserState.import`), or keep none. A browser larger than a machine takes back is not sent |
+| Remember, in the sandbox's browser | Where the layer offers it: has the machine keep the sandbox's browser (`browserState.import`), or keep none. A browser larger than a machine takes back is not sent |
 | End | Asks the connector to destroy the sandbox, without waiting |
+
+A sign-in runs in the owner's own browser when the sandbox lists `OWN` among its browsers, the catalog says the service's sign-in runs in a system browser, the sign-in is not of another account of a service that has one and names no `method`, and the service is not on the exclusion list (`signInBrowserFor`).
+A sandbox from before it listed its browsers, or one its tier gave no callback payload, runs every sign-in in its own.
+Until the sandbox has answered, the layer is drawn for the browser the sign-in will run in if the sandbox offers it.
+The address of a login page is taken only when it is an `https:` address that carries a `state`: for any other the login the sandbox waits on is ended, nothing is opened, and the sign-in fails with `SIGN_IN_FAILED`.
+The tab looks for the callback when a `storage` event names its key, when the tab is seen again, and each time it asks the sandbox how the sign-in stands, and takes only the entry under the `state` of its own sign-in.
+An entry is removed once the sandbox has answered for it, with 200 or with `CALLBACK_NOT_EXPECTED` (the sign-in has ended), and is left for the next look when no answer arrived; every entry older than twenty minutes is removed as the page loads.
+Nothing of a browser is sent to the sandbox or taken back for such a sign-in, and what the machine keeps of its browser stays as it was.
 
 Nothing of the owner's reaches a sandbox before the sign-in is asked for.
 A step that failed stands in the session with `retry`: a login that failed is tried again in the same sandbox, and a delivery that did not reach the machine is sent again without a second login.
@@ -1098,7 +1114,7 @@ A rename and a recolour change the record's field: the record is the truth for a
 `web/adapter.ts` assembles the adapter of a page the connector serves, and `web/*/client.ts` assembles each client from small files, as the desktop's does.
 It has no computer client, one account (the browser session's), and the capabilities of the spec's section 4.4.
 `hasMachinePermissions` is true: the Permissions tab, the request dialog, the titlebar's count of pending requests and the bell are drawn, over the web's machine client.
-`hasServiceSignIn` is true: a workspace is signed in to a service in a sandbox the connector lends, whose browser the shell shows in a layer of its own (`views/shell/SignInLayer.ts`).
+`hasServiceSignIn` is true: a workspace is signed in to a service in a sandbox the connector lends, and the shell draws the sign-in in a layer of its own (`views/shell/SignInLayer.ts`), which shows the sandbox's browser in a frame or, for a sign-in in the owner's own browser, a button that opens the login page in a new tab.
 `hasBugReports` is the build's to say: true in a build the deploy step made, which names the Sentry project of its tier, and false in any other, which has nowhere to file a report (see "Bug reports").
 
 **Which build carries it.**
@@ -1122,6 +1138,14 @@ So is a page the gate had opened when the connector refuses one of its requests 
 A page the gate has not opened is not loaded again for that refusal, since the gate is what it already shows.
 A sign-out on the connector's accounts pages cannot reach the keys this page keeps in its own origin's storage, so it sends the browser to `<routePrefix>/signed-out` (`SIGNED_OUT_ROUTE` in `account/access.ts`): the read that finds no session there forgets the keys, as any such read does, and then leaves for the path of the connector's site that the address's `next` names, which is the page the sign-out would have ended on, or for the sign-in page when it names none or names anything else.
 A page that is signed in at that address is sent by the router to the account's hub.
+
+**An address that asks for none of the app.**
+`landingNotice()` on the adapter answers the sentence the page shows in place of the app at such an address, and null at every other; `index.ts` asks it once as the page loads, before the gate, and draws the sentence alone (`views/shell/LandingNotice.ts`), so no account is read and the connector is asked nothing.
+The desktop has no such address.
+The web has one, `<routePrefix>/sign-in-callback` (`web/signin/callbackPage.ts`), where the redirect of a sign-in in the owner's own browser ends, in the tab the owner logged in with and with the provider's callback in the address's fragment.
+The adapter acts on the visit as it answers: it leaves the callback in the origin's `localStorage` under the callback's `state`, takes the fragment out of the address, and tries to close the tab.
+An address with no `state` in its fragment is told that there is no sign-in to finish, and a browser that keeps no storage for the origin that the sign-in cannot be finished there.
+The connector names the same path (`WEB_BUILD_SIGN_IN_CALLBACK_PATH` in its `accounts_web.py`), and `sign-in-callback-cases.json` holds the two equal.
 
 **The account client.**
 Every group is a connector call from the tab.

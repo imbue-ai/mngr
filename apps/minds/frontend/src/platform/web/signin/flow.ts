@@ -14,6 +14,13 @@
 // Every step is a request that may be sent again, and the sign-in is followed
 // by asking the sandbox how it stands. No step waits on one request that has
 // to outlive a tab the browser has suspended.
+//
+// A sign-in that is a plain OAuth redirect shows no browser of the sandbox's:
+// its login page opens in a new tab of the browser the owner runs this tab
+// in, and the sandbox only exchanges the code that tab comes back with
+// (specs/web-own-browser-sign-in/spec.md, sections 4.1 and 4.8). The browser
+// the machine handed out is never sent to the sandbox for such a sign-in, and
+// none is taken back.
 
 import type {
   AuthSandbox,
@@ -40,6 +47,8 @@ import type {
   MachineSnapshot,
 } from "../../machine/operations";
 import { ownValue } from "../../../machine/ownValue";
+import { SIGN_IN_BROWSERS, signInBrowserFor } from "../../../machine/signInBrowser";
+import type { SignInBrowser } from "../../../machine/signInBrowser";
 import { refusalCodeOf } from "../../machine/sender";
 import type {
   SignInPhase,
@@ -56,6 +65,14 @@ import {
 } from "../feed/feed";
 import { browserTimezone } from "../lifecycle/creation";
 import { webSenderRefusal } from "../machine/sender";
+import {
+  browserCallbackStorage,
+  readSignInCallback,
+  removeOldSignInCallbacks,
+  removeSignInCallback,
+  signInCallbackKey,
+} from "./callbackEntries";
+import type { CallbackStorage } from "./callbackEntries";
 import {
   signInCancelled,
   signInFailed,
@@ -91,6 +108,9 @@ const BROWSER_STATE_OPERATIONS = [
 ];
 const KEEP = "KEEP";
 const DISCARD = "DISCARD";
+/** What a sandbox refuses a callback with when no sign-in of its own waits
+ * for it: the sign-in has ended. */
+const CALLBACK_NOT_EXPECTED = "CALLBACK_NOT_EXPECTED";
 
 /** What the flow asks of the workspace's machine. */
 export interface SignInMachine {
@@ -118,6 +138,12 @@ export interface WebSignInDeps {
   readonly now?: () => number;
   readonly isVisible?: () => boolean;
   readonly onVisibilityChange?: (listener: () => void) => () => void;
+  /** Where the callback of a sign-in in the owner's own browser waits for
+   * this tab, or null for a browser that keeps none. */
+  readonly callbackStorage?: CallbackStorage | null;
+  /** Tells of each entry another tab of the origin wrote to that storage, by
+   * its key. */
+  readonly onCallbackStored?: (listener: (key: string) => void) => () => void;
   /** Draws the page again after the session it shows has changed. */
   readonly redraw?: () => void;
 }
@@ -136,6 +162,7 @@ interface Claimed {
   readonly screenAddress: string;
   readonly fingerprintSeed: string | null;
   readonly timezone: string | null;
+  readonly signInBrowsers: readonly string[];
   /** When the claim ends, in milliseconds since the epoch. */
   readonly claimEndsAt: number;
   /** What the machine handed out of its browser. Null where its doorway
@@ -156,7 +183,21 @@ interface Run {
   /** The sign-in asked for, and null until one is. */
   request: CredentialsSignInBody | null;
   serviceLabel: string;
+  /** The service as the machine's catalog lists it, once that is known. */
+  listed: CatalogService | null;
   registration: CatalogRegistration | null;
+  /** The browser the sign-in runs in, and null until that is decided. */
+  browser: SignInBrowser | null;
+  /** The address of the login page of a sign-in in the owner's own browser,
+   * once the sandbox has answered one the owner can be sent to. */
+  authorizationUrl: string | null;
+  /** The `state` of that address, which the callback of this sign-in carries. */
+  callbackState: string | null;
+  isLoginPageOpened: boolean;
+  /** Whether the sandbox was handed the callback, and the sign-in is about
+   * to end whether or not anyone looks at this tab. */
+  isCallbackDelivered: boolean;
+  isHandingOver: boolean;
   /** Settles the promise `signIn` answered. */
   resolve: ((result: ClientResult<CredentialsSignInAnswer>) => void) | null;
   phase: SignInPhase;
@@ -247,6 +288,30 @@ function isSignInUnderWay(result: RequestResult): boolean {
   return code === "SIGN_IN_RUNNING" || code === "SIGNED_IN";
 }
 
+/** The `state` of a login page's address, or null for an address the owner
+ * is not sent to: one that is no `https:` address, or carries no `state` for
+ * its callback to be told by. */
+function callbackStateOf(authorizationUrl: string): string | null {
+  let address: URL;
+  try {
+    address = new URL(authorizationUrl);
+  } catch {
+    return null;
+  }
+  if (address.protocol !== "https:") return null;
+  const state = address.searchParams.get("state");
+  return state === null || state === "" ? null : state;
+}
+
+function onBrowserStorageChange(listener: (key: string) => void): () => void {
+  if (typeof window === "undefined") return () => undefined;
+  const heard = (event: StorageEvent): void => {
+    if (event.key !== null) listener(event.key);
+  };
+  window.addEventListener("storage", heard);
+  return () => window.removeEventListener("storage", heard);
+}
+
 function endOf(expiresAt: string): number | null {
   const end = Date.parse(expiresAt);
   return Number.isNaN(end) ? null : end;
@@ -268,6 +333,9 @@ export function createWebSignIn(deps: WebSignInDeps): WebSignIn {
   const channel = deps.channel ?? readWebChannel;
   const fetchAddress: AddressFetcher =
     deps.fetchAddress ?? ((address, init) => fetch(address, init));
+  const callbackStorage =
+    deps.callbackStorage === undefined ? browserCallbackStorage() : deps.callbackStorage;
+  if (callbackStorage !== null) removeOldSignInCallbacks(callbackStorage, now());
 
   let current: Run | null = null;
 
@@ -467,6 +535,7 @@ export function createWebSignIn(deps: WebSignInDeps): WebSignIn {
       screenAddress: `${sandbox.screen_url}/?owner_token=${encodeURIComponent(secrets.screenToken)}&strip=off`,
       fingerprintSeed: hostId,
       timezone: zone,
+      signInBrowsers: installed.body.signInBrowsers,
       claimEndsAt,
       exported: exported !== null && exported.ok ? exported.body : null,
     };
@@ -485,7 +554,14 @@ export function createWebSignIn(deps: WebSignInDeps): WebSignIn {
       claimed: null,
       request: null,
       serviceLabel: "",
+      listed: null,
       registration: null,
+      browser: null,
+      authorizationUrl: null,
+      callbackState: null,
+      isLoginPageOpened: false,
+      isCallbackDelivered: false,
+      isHandingOver: false,
       resolve: null,
       phase: "PREPARING",
       turn: 0,
@@ -559,10 +635,12 @@ export function createWebSignIn(deps: WebSignInDeps): WebSignIn {
   }
 
   /** Step 2: start the session's clock, give the sandbox the browser the
-   * machine handed out, and tell it which service to sign in to. */
+   * machine handed out, and tell it which service to sign in to. A sign-in
+   * in the owner's own browser runs with the session the sandbox was given
+   * while it was made ready, which holds no browser. */
   async function startSession(run: Run): Promise<void> {
-    const { claimed, request, sandboxId } = run;
-    if (claimed === null || request === null || sandboxId === null) return;
+    const { claimed, request, sandboxId, browser } = run;
+    if (claimed === null || request === null || sandboxId === null || browser === null) return;
     const isStale = enter(run, "PREPARING");
     const again = (): void => void startSession(run);
     const started = await deps.sandboxes.start(sandboxId);
@@ -578,29 +656,38 @@ export function createWebSignIn(deps: WebSignInDeps): WebSignIn {
       return;
     }
     armExpiry(run, expiresAt);
+    run.authorizationUrl = null;
+    run.callbackState = null;
+    run.isLoginPageOpened = false;
+    run.isCallbackDelivered = false;
     redraw();
-    const installed = await claimed.client.putSession({
-      latchkey_key: claimed.key,
-      // A new account is signed in to in an empty browser, so that it is not
-      // bound to the session another account left behind.
-      browser_state: request.is_new_account
-        ? null
-        : (claimed.exported?.browser_state ?? null),
-      fingerprint_seed: claimed.fingerprintSeed,
-      timezone: claimed.timezone,
-    });
-    if (isStale()) return;
-    if (!installed.ok && !isSignInUnderWay(installed)) {
-      fail(run, notReached(installed), again);
-      return;
+    let isSessionInstalled = true;
+    if (browser === "SANDBOX") {
+      const installed = await claimed.client.putSession({
+        latchkey_key: claimed.key,
+        // A new account is signed in to in an empty browser, so that it is not
+        // bound to the session another account left behind.
+        browser_state: request.is_new_account
+          ? null
+          : (claimed.exported?.browser_state ?? null),
+        fingerprint_seed: claimed.fingerprintSeed,
+        timezone: claimed.timezone,
+      });
+      if (isStale()) return;
+      if (!installed.ok && !isSignInUnderWay(installed)) {
+        fail(run, notReached(installed), again);
+        return;
+      }
+      isSessionInstalled = installed.ok;
     }
-    if (installed.ok) {
+    if (isSessionInstalled) {
       const asked = await claimed.client.startSignIn({
         service: request.service,
         account: accountNamedToSandbox(request.account),
         is_new_account: request.is_new_account,
         registration: run.registration,
         method: request.method,
+        browser,
       });
       if (isStale()) return;
       if (!asked.ok && !isSignInUnderWay(asked)) {
@@ -621,7 +708,10 @@ export function createWebSignIn(deps: WebSignInDeps): WebSignIn {
 
   function pollLater(run: Run, turn: number): void {
     // A tab nobody sees asks nothing: it asks at once when it is seen again.
-    if (!isVisible()) return;
+    // Once the callback was handed over it asks all the same: the owner is
+    // in the tab they logged in with, and the account is handed to the
+    // machine before they come back.
+    if (!isVisible() && !run.isCallbackDelivered) return;
     run.callOffPoll?.();
     run.callOffPoll = schedule(() => {
       if (run.turn === turn) void poll(run);
@@ -666,7 +756,7 @@ export function createWebSignIn(deps: WebSignInDeps): WebSignIn {
         return;
       }
       run.unansweredPolls = 0;
-      const { state, detail } = status.body;
+      const { state, detail, authorizationUrl } = status.body;
       run.isSignInRunning = state === "RUNNING";
       if (state === "SUCCEEDED") {
         void deliver(run);
@@ -686,10 +776,59 @@ export function createWebSignIn(deps: WebSignInDeps): WebSignIn {
       } else if (isTimeUp) {
         expire(run);
       } else {
+        if (run.browser === "OWN" && run.authorizationUrl === null && authorizationUrl !== null) {
+          const callbackState = callbackStateOf(authorizationUrl);
+          if (callbackState === null) {
+            // Nothing is opened. The login the sandbox waits on is ended, so
+            // that trying again starts another.
+            await claimed.client.cancelSignIn();
+            if (isStale()) return;
+            run.isSignInRunning = false;
+            fail(
+              run,
+              signInFailed("The sign-in page's address is not one a browser can be sent to."),
+              () => void startSession(run),
+            );
+            return;
+          }
+          run.authorizationUrl = authorizationUrl;
+          run.callbackState = callbackState;
+          redraw();
+        }
+        void handOver(run);
         pollLater(run, turn);
       }
     } finally {
       run.isPolling = false;
+    }
+  }
+
+  /** Hand the sandbox the callback the owner's login left for this sign-in,
+   * if it has left one. An entry the sandbox has answered for is removed; one
+   * whose answer did not arrive is left for the next look. */
+  async function handOver(run: Run): Promise<void> {
+    const { claimed, callbackState, turn } = run;
+    if (
+      run.isEnded ||
+      run.phase !== "SIGNING_IN" ||
+      run.isHandingOver ||
+      claimed === null ||
+      callbackState === null ||
+      callbackStorage === null
+    )
+      return;
+    const callback = readSignInCallback(callbackStorage, callbackState);
+    if (callback === null) return;
+    run.isHandingOver = true;
+    try {
+      const delivered = await claimed.client.deliverCallback(callback.parameters);
+      if (!delivered.ok && refusalCodeOf(delivered) !== CALLBACK_NOT_EXPECTED) return;
+      removeSignInCallback(callbackStorage, callbackState);
+      if (run.isEnded || run.turn !== turn) return;
+      run.isCallbackDelivered = true;
+      void poll(run);
+    } finally {
+      run.isHandingOver = false;
     }
   }
 
@@ -724,7 +863,10 @@ export function createWebSignIn(deps: WebSignInDeps): WebSignIn {
       return;
     }
     run.delivered = added.body.snapshot;
-    await remember(run, claimed, request, added.body.snapshot, account);
+    // No browser ran in the sandbox, so the machine's browser and its choice
+    // stay as they were.
+    if (run.browser === "OWN") succeed(run, added.body.snapshot, account);
+    else await remember(run, claimed, request, added.body.snapshot, account);
   }
 
   /** Step 5: have the machine keep the sandbox's browser, or keep none. A
@@ -802,6 +944,7 @@ export function createWebSignIn(deps: WebSignInDeps): WebSignIn {
     // sandbox may still be on its way.
     void listing.then((listed) => {
       if (run.isEnded || !listed.ok) return;
+      run.listed = listed.body;
       run.serviceLabel = listed.body.display_name;
       redraw();
     });
@@ -825,6 +968,12 @@ export function createWebSignIn(deps: WebSignInDeps): WebSignIn {
       finish(run, prepared);
       return;
     }
+    run.browser = signInBrowserFor({
+      offeredBrowsers: prepared.body.signInBrowsers,
+      service: service.body,
+      isNewAccount: request.is_new_account,
+      method: request.method,
+    });
     if (request.method !== null) {
       // A sandbox from before methods takes the request all the same, and
       // runs the service's own sign-in in the method's place.
@@ -852,6 +1001,7 @@ export function createWebSignIn(deps: WebSignInDeps): WebSignIn {
     const next = begin(run.workspaceId, false);
     next.request = request;
     next.serviceLabel = run.serviceLabel;
+    next.listed = run.listed;
     next.resolve = resolve;
     next.rememberChosen = run.rememberChosen;
     current = next;
@@ -877,15 +1027,43 @@ export function createWebSignIn(deps: WebSignInDeps): WebSignIn {
     };
   }
 
+  /** The browser the layer is drawn for: the one the sign-in runs in, and
+   * until that is decided the one it will run in if the sandbox, which may
+   * not have answered yet, offers it. A sandbox made ready for a sign-in
+   * nobody has asked for is drawn for its own browser, which it loads out of
+   * sight. */
+  function shownBrowserOf(run: Run): SignInBrowser {
+    if (run.browser !== null) return run.browser;
+    if (run.request === null || run.listed === null) return "SANDBOX";
+    return signInBrowserFor({
+      offeredBrowsers: run.claimed?.signInBrowsers ?? SIGN_IN_BROWSERS,
+      service: run.listed,
+      isNewAccount: run.request.is_new_account,
+      method: run.request.method,
+    });
+  }
+
   function sessionOf(run: Run): SignInSession {
-    const address = run.claimed?.screenAddress ?? null;
+    const isOwnBrowser = shownBrowserOf(run) === "OWN";
+    const address = isOwnBrowser ? null : (run.claimed?.screenAddress ?? null);
     return {
       service: run.request === null ? null : run.serviceLabel,
       phase: run.phase,
       frameUrl: address,
       tabUrl: address,
       expiresAt: run.expiresAt,
-      remember: rememberOf(run),
+      remember: isOwnBrowser ? null : rememberOf(run),
+      ownBrowser: isOwnBrowser
+        ? {
+            url: run.authorizationUrl,
+            isOpened: run.isLoginPageOpened,
+            markOpened: () => {
+              if (run.isEnded) return;
+              run.isLoginPageOpened = true;
+              redraw();
+            },
+          }
+        : null,
       failure: run.failure,
       retry: () => {
         const step = run.retryStep;
@@ -900,8 +1078,20 @@ export function createWebSignIn(deps: WebSignInDeps): WebSignIn {
   (deps.onVisibilityChange ?? onPageVisibilityChange)(() => {
     const run = current;
     if (run === null || !isVisible()) return;
-    if (run.expiresAt !== null && now() >= run.expiresAt) checkExpiry(run);
-    else void poll(run);
+    if (run.expiresAt !== null && now() >= run.expiresAt) {
+      checkExpiry(run);
+      return;
+    }
+    void handOver(run);
+    void poll(run);
+  });
+
+  // Every tab of the origin hears of every entry: each takes only the one
+  // under the `state` of its own sign-in.
+  (deps.onCallbackStored ?? onBrowserStorageChange)((key) => {
+    const run = current;
+    if (run === null || run.callbackState === null) return;
+    if (key === signInCallbackKey(run.callbackState)) void handOver(run);
   });
 
   return {
@@ -922,11 +1112,11 @@ export function createWebSignIn(deps: WebSignInDeps): WebSignIn {
       const asked = run ?? begin(workspaceId, false);
       current = asked;
       asked.request = request;
-      asked.serviceLabel =
+      asked.listed =
         deps
           .heldCatalog(workspaceId)
-          ?.services.find((service) => service.name === request.service)
-          ?.display_name ?? request.service;
+          ?.services.find((service) => service.name === request.service) ?? null;
+      asked.serviceLabel = asked.listed?.display_name ?? request.service;
       return new Promise((resolve) => {
         asked.resolve = resolve;
         redraw();
