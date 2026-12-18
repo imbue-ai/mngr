@@ -98,7 +98,7 @@ def test_claude_statusline_cost_reaches_mngr_usage_as_api_spend(tmp_path: Path) 
         state_dir = agent_state_dir(ctx.host_dir)
         assert (state_dir / _USER_STATUSLINE_CMD_RELPATH).read_text() == statusline_command, (
             "mngr did not capture the project's statusLine command as the shim's chained user command; "
-            "consumer: mngr_claude_usage.plugin._capture_existing_statusline_command"
+            "consumer: mngr_claude_usage.plugin._find_user_statusline"
         )
 
         send_expecting_success(profile, ctx, agent_name, _TURN_PROMPT)

@@ -1,11 +1,10 @@
 #!/bin/bash
-# Statusline shim provisioned by mngr_claude_usage's on_before_provisioning hookimpl.
+# Statusline shim provisioned by mngr_claude_usage's on_after_provisioning hookimpl.
 #
-# Claude Code calls statusLine.command (defined in <work_dir>/.claude/settings.local.json)
-# on every render. This shim lives at a host-stable path -- <host_dir>/commands/
-# claude_statusline.sh -- so the statusLine.command entry written into the work_dir's
-# settings.local.json stays valid across agent lifecycles, even after every agent that
-# wrote it has been destroyed.
+# Claude Code calls statusLine.command on every render. The entry lives in the agent's
+# highest-precedence Claude settings file. This shim lives at a host-stable path --
+# <host_dir>/commands/claude_statusline.sh -- so that entry stays valid across agent
+# lifecycles, even after every agent that wrote it has been destroyed.
 #
 # Behavior:
 #   1. If MNGR_AGENT_STATE_DIR is unset (e.g. claude is invoked standalone, outside of

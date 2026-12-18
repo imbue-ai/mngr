@@ -690,6 +690,49 @@ def test_claude_agent_assemble_command_injects_mngr_settings_for_isolate_false_f
     assert parsed.create_settings == expected_settings
 
 
+def test_get_settings_file_paths_by_precedence_leads_with_managed_file_in_shared_mode(
+    local_provider: LocalProviderInstance,
+    tmp_path: Path,
+    temp_mngr_ctx: MngrContext,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Shared mode launches with the managed --settings file, so it outranks the project and user settings."""
+    shared_dir = tmp_path / "shared"
+    shared_dir.mkdir()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(shared_dir))
+    agent, _ = make_claude_agent(
+        local_provider,
+        tmp_path,
+        temp_mngr_ctx,
+        agent_config=ClaudeAgentConfig(check_installation=False, isolate_local_config_dir=False),
+    )
+
+    assert agent.get_settings_file_paths_by_precedence() == (
+        agent._get_agent_dir() / "plugin" / "claude" / "mngr_managed_settings.json",
+        agent.work_dir / ".claude" / "settings.local.json",
+        agent.work_dir / ".claude" / "settings.json",
+        shared_dir / "settings.json",
+    )
+
+
+def test_get_settings_file_paths_by_precedence_ends_with_per_agent_settings_in_isolated_mode(
+    local_provider: LocalProviderInstance, tmp_path: Path, temp_mngr_ctx: MngrContext
+) -> None:
+    """Isolated mode has no managed --settings file; its user layer is the per-agent config dir."""
+    agent, _ = make_claude_agent(
+        local_provider,
+        tmp_path,
+        temp_mngr_ctx,
+        agent_config=ClaudeAgentConfig(check_installation=False, isolate_local_config_dir=True),
+    )
+
+    assert agent.get_settings_file_paths_by_precedence() == (
+        agent.work_dir / ".claude" / "settings.local.json",
+        agent.work_dir / ".claude" / "settings.json",
+        agent._get_agent_dir() / "plugin" / "claude" / "anthropic" / "settings.json",
+    )
+
+
 def test_claude_agent_assemble_command_with_command_override(
     local_provider: LocalProviderInstance, tmp_path: Path, temp_mngr_ctx: MngrContext
 ) -> None:

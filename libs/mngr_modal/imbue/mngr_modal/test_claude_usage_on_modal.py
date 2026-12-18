@@ -18,8 +18,10 @@ import pytest
 
 from imbue.mngr.api.testing import created_host
 from imbue.mngr.primitives import HostName
+from imbue.mngr_claude.claude_config import get_agent_claude_config_dir
 from imbue.mngr_claude_usage.plugin import _provision_statusline_shim
 from imbue.mngr_claude_usage.plugin import _stable_shim_path
+from imbue.mngr_claude_usage.testing import isolated_mode_settings_paths
 from imbue.mngr_modal.instance import ModalProviderInstance
 
 
@@ -49,6 +51,8 @@ def test_provision_statusline_shim_on_modal_host(real_modal_provider: ModalProvi
         # expects it at render time.
         state_dir = host.host_dir / "agents" / "agent-modal-test"
         work_dir = host.host_dir / "work"
+        # Remote agents always use an isolated per-agent config dir.
+        settings_paths = isolated_mode_settings_paths(work_dir, get_agent_claude_config_dir(state_dir))
 
         # Plant a pre-existing user statusline in <work_dir>/.claude/settings.json
         # so the provisioner has something to capture into the sidecar.
@@ -59,7 +63,7 @@ def test_provision_statusline_shim_on_modal_host(real_modal_provider: ModalProvi
         )
 
         # Run the provisioner against the remote host.
-        _provision_statusline_shim(host, state_dir, work_dir)
+        _provision_statusline_shim(host, state_dir, settings_paths)
 
         # The shim and writer scripts land under the host-stable commands dir,
         # not the per-agent state_dir.
@@ -83,7 +87,7 @@ def test_provision_statusline_shim_on_modal_host(real_modal_provider: ModalProvi
 
         # Re-provisioning is idempotent: shim path stays, sidecar still has the
         # user's pre-existing command (not our shim).
-        _provision_statusline_shim(host, state_dir, work_dir)
+        _provision_statusline_shim(host, state_dir, settings_paths)
         sidecar_after = host.read_text_file(state_dir / "commands" / "user_statusline_cmd")
         assert sidecar_after == pre_existing_command
         installed_settings_after = json.loads(host.read_text_file(work_dir / ".claude" / "settings.local.json"))

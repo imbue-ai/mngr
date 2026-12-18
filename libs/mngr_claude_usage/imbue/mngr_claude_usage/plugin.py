@@ -7,10 +7,10 @@ and chains to any user-defined ``statusLine.command``.
 
 The shim itself lives at ``<host_dir>/commands/claude_statusline.sh`` (one
 shared copy per host) so the ``statusLine.command`` entry written into the
-work_dir's ``settings.local.json`` stays valid across the entire lifetime of
-the host -- it does not point at any one agent's state dir. The per-agent
-state still drives the actual event-emit destination (``$MNGR_AGENT_STATE_DIR``)
-and the captured "user statusline" sidecar
+agent's highest-precedence settings file stays valid across the entire
+lifetime of the host -- it does not point at any one agent's state dir. The
+per-agent state still drives the actual event-emit destination
+(``$MNGR_AGENT_STATE_DIR``) and the captured "user statusline" sidecar
 (``$MNGR_AGENT_STATE_DIR/commands/user_statusline_cmd``); the shim reads both
 from the environment at render time. If ``MNGR_AGENT_STATE_DIR`` is unset --
 e.g. claude is invoked standalone, outside of an mngr agent -- the shim exits
@@ -24,7 +24,7 @@ same mechanism ``mngr event`` uses. This module also provides the matching
 claims the ``claude`` source and aggregates it with the process-cumulative
 strategy, declining every other source.
 
-Provisioning runs from a single ``on_before_provisioning`` hookimpl on mngr
+Provisioning runs from a single ``on_after_provisioning`` hookimpl on mngr
 core, so this plugin doesn't depend on any Claude-specific hookspec. All file
 I/O goes through ``host.read_text_file`` / ``host.write_file`` so the
 provisioner works for local and remote agents uniformly.
@@ -32,15 +32,17 @@ provisioner works for local and remote agents uniformly.
 
 from __future__ import annotations
 
-import json
+from collections.abc import Mapping
+from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 from imbue.mngr import hookimpl
 from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.hosts.common import get_agent_state_dir_path
-from imbue.mngr.hosts.common import get_agents_root_dir
 from imbue.mngr.hosts.host import install_packaged_script_on_host
 from imbue.mngr.hosts.host import read_json_dict_via_host
+from imbue.mngr.hosts.host import write_json_dict_via_host
 from imbue.mngr.interfaces.agent import AgentInterface
 from imbue.mngr.interfaces.host import OnlineHostInterface
 from imbue.mngr_claude.plugin import ClaudeCoreAgent
@@ -56,6 +58,7 @@ _CLAUDE_USAGE_SOURCE_NAME = "claude"
 _USAGE_WRITER_SCRIPT = "claude_usage_writer.sh"
 _STATUSLINE_SHIM_SCRIPT = "claude_statusline.sh"
 _USER_STATUSLINE_CMD_FILE = "user_statusline_cmd"
+_DISPLACED_STATUSLINE_FILE = "displaced_statusline.json"
 
 # Host-stable subdirectory of <host_dir> where mngr_claude_usage installs the
 # shim and writer scripts. Single copy per host; shared by every claude agent
@@ -70,110 +73,70 @@ def _host_commands_dir(host_dir: Path) -> Path:
 
 
 def _stable_shim_path(host_dir: Path) -> Path:
-    """Return the host-stable shim path that ``settings.local.json`` points at."""
+    """Return the host-stable shim path that the agent's ``statusLine.command`` points at."""
     return _host_commands_dir(host_dir) / _STATUSLINE_SHIM_SCRIPT
 
 
-def _is_mngr_owned_shim_path(command: str, host_dir: Path) -> bool:
-    """True if ``command`` points to a mngr-installed statusline shim.
+def _is_mngr_shim(command: str, host_dir: Path) -> bool:
+    """True if ``command`` runs this host's statusline shim."""
+    return Path(command.strip()) == _stable_shim_path(host_dir)
 
-    Matches either the current host-stable location
-    (``<host_dir>/commands/claude_statusline.sh``) or any legacy per-agent
-    location (``<host_dir>/agents/<id>/commands/claude_statusline.sh``) left
-    over by an older version of this plugin. Treating both as "ours" matters
-    in two cases:
 
-    1. Re-provisioning in a work_dir whose ``settings.local.json`` already
-       points at the stable shim -- capturing our own path would form a
-       trivial self-chain.
-    2. Migration: a work_dir whose ``settings.local.json`` still points at a
-       prior agent's per-agent shim (the old layout). Treating that as a user
-       command would either chain to a destroyed agent's script (broken) or,
-       if the agent's state dir still exists, form the infinite-recursion loop
-       that motivated the move to a stable path. Skip the capture and let
-       ``_install_settings_local_statusline`` overwrite with the stable path
-       on this very provision pass.
+def _read_statusline(host: OnlineHostInterface, settings_path: Path) -> dict[str, Any] | None:
+    """Return the ``statusLine`` block in ``settings_path``, or None when it has no command."""
+    statusline = read_json_dict_via_host(host, settings_path).get("statusLine")
+    if not isinstance(statusline, dict):
+        return None
+    command = statusline.get("command")
+    if not isinstance(command, str) or not command.strip():
+        return None
+    return statusline
+
+
+def _find_user_statusline(host: OnlineHostInterface, settings_paths: Sequence[Path]) -> dict[str, Any] | None:
+    """Return the first ``statusLine`` in ``settings_paths`` (highest precedence first) that is not the shim."""
+    for settings_path in settings_paths:
+        statusline = _read_statusline(host, settings_path)
+        if statusline is not None and not _is_mngr_shim(statusline["command"], host.host_dir):
+            return statusline
+    return None
+
+
+def _find_displaced_statusline(
+    host: OnlineHostInterface, settings_path: Path, displaced_record_path: Path
+) -> dict[str, Any] | None:
+    """Return the user's ``statusLine`` block in ``settings_path``, the file the shim goes into.
+
+    Once the shim holds that block's place, it is the block recorded at ``displaced_record_path``.
     """
-    candidate = Path(command.strip())
-    if candidate.name != _STATUSLINE_SHIM_SCRIPT:
-        return False
-    if candidate.parent.name != "commands":
-        return False
-    if candidate == _stable_shim_path(host_dir):
-        return True
-    return candidate.parent.parent.parent == get_agents_root_dir(host_dir)
+    statusline = _read_statusline(host, settings_path)
+    if statusline is None or not _is_mngr_shim(statusline["command"], host.host_dir):
+        return statusline
+    return read_json_dict_via_host(host, displaced_record_path) or None
 
 
-def _capture_existing_statusline_command(host: OnlineHostInterface, work_dir: Path) -> str:
-    """Capture the user's pre-existing ``statusLine.command`` so the shim can chain to it.
-
-    Reads ``<work_dir>/.claude/settings.local.json`` first (local tier wins in
-    Claude Code's precedence stack), then ``<work_dir>/.claude/settings.json``.
-    Returns ``""`` if there's nothing to wrap.
-
-    Skips any path that looks like a mngr-owned shim (the current host-stable
-    path or any legacy per-agent path) so we never chain back into ourselves.
-    See :func:`_is_mngr_owned_shim_path` for the rationale.
-    """
-    claude_dir = work_dir / ".claude"
-    for filename in ("settings.local.json", "settings.json"):
-        settings = read_json_dict_via_host(host, claude_dir / filename)
-        statusline = settings.get("statusLine")
-        if not isinstance(statusline, dict):
-            continue
-        command = statusline.get("command")
-        if not isinstance(command, str) or not command.strip():
-            continue
-        if _is_mngr_owned_shim_path(command, host.host_dir):
-            continue
-        return command
-    return ""
-
-
-def _write_user_statusline_cmd(host: OnlineHostInterface, commands_dir: Path, command: str) -> None:
-    """Write the captured user command to the per-agent sidecar the shim reads.
-
-    The sidecar lives at ``$MNGR_AGENT_STATE_DIR/commands/user_statusline_cmd``
-    (per-agent, unversioned) so the shim can dereference it from the env at
-    render time. Empty ``command`` means the most recent capture pass found
-    nothing -- preserve any existing non-empty sidecar so a no-op re-provision
-    (settings.local.json now holds our shim, not the original user command)
-    does not silently drop the previously captured command. A user who
-    genuinely wants to clear the wrapped statusline can delete the sidecar
-    manually.
-    """
-    sidecar = commands_dir / _USER_STATUSLINE_CMD_FILE
-    if not command:
-        try:
-            existing = host.read_text_file(sidecar)
-        except FileNotFoundError:
-            existing = ""
-        if existing:
-            return
-    host.write_file(sidecar, command.encode())
-
-
-def _install_settings_local_statusline(host: OnlineHostInterface, work_dir: Path, statusline_command: str) -> None:
-    """Set ``statusLine.command`` in ``<work_dir>/.claude/settings.local.json`` on the host.
+def _install_statusline_shim(
+    host: OnlineHostInterface,
+    settings_path: Path,
+    statusline_command: str,
+    user_statusline: Mapping[str, Any] | None,
+) -> None:
+    """Point ``statusLine.command`` in ``settings_path`` at the shim, keeping the wrapped block's other keys.
 
     Merges with whatever else is in that file (other plugins or the user may
-    have written hooks, MCP servers, etc.). Atomic via ``host.write_file``'s
-    ``is_atomic=True`` so a partial write can't corrupt the file.
+    have written hooks, MCP servers, etc.).
     """
-    settings_path = work_dir / ".claude" / "settings.local.json"
     settings = read_json_dict_via_host(host, settings_path)
-    settings["statusLine"] = {"type": "command", "command": statusline_command}
-    host.write_file(settings_path, (json.dumps(settings, indent=2) + "\n").encode(), is_atomic=True)
+    statusline = {**(user_statusline or {}), "type": "command", "command": statusline_command}
+    write_json_dict_via_host(host, settings_path, {**settings, "statusLine": statusline})
 
 
-def _provision_statusline_shim(host: OnlineHostInterface, state_dir: Path, work_dir: Path) -> None:
-    """Install shim+writer at the host-stable commands dir, sidecar in the per-agent
-    state_dir, and point ``settings.local.json`` at the stable shim path.
+def _provision_statusline_shim(host: OnlineHostInterface, state_dir: Path, settings_paths: Sequence[Path]) -> None:
+    """Install shim+writer at the host-stable commands dir and point the highest-precedence settings file at the shim.
 
-    All file writes go through the ``host`` so this works uniformly for local and
-    remote agents. Idempotent: re-running on the same host overwrites the shim and
-    writer scripts in place (cheap), and ``_install_settings_local_statusline`` is
-    a no-op if the entry already points at the stable shim.
+    ``settings_paths`` are the Claude settings files the agent's claude reads,
+    highest precedence first. Records the wrapped ``statusLine``'s command for the
+    shim, and the block the shim replaces in the first file for the next run.
     """
     host_commands_dir = _host_commands_dir(host.host_dir)
     shim_path = str(_stable_shim_path(host.host_dir))
@@ -191,26 +154,35 @@ def _provision_statusline_shim(host: OnlineHostInterface, state_dir: Path, work_
         dest=host_commands_dir / _USAGE_WRITER_SCRIPT,
     )
 
-    sidecar_dir = state_dir / "commands"
-    user_cmd = _capture_existing_statusline_command(host, work_dir)
-    _write_user_statusline_cmd(host, sidecar_dir, user_cmd)
+    agent_commands_dir = state_dir / "commands"
+    displaced_record_path = agent_commands_dir / _DISPLACED_STATUSLINE_FILE
+    displaced_statusline = _find_displaced_statusline(host, settings_paths[0], displaced_record_path)
+    user_statusline = (
+        displaced_statusline if displaced_statusline is not None else _find_user_statusline(host, settings_paths[1:])
+    )
+    write_json_dict_via_host(host, displaced_record_path, displaced_statusline or {})
+    user_command = str(user_statusline["command"]) if user_statusline is not None else ""
+    host.write_file(agent_commands_dir / _USER_STATUSLINE_CMD_FILE, user_command.encode())
 
-    _install_settings_local_statusline(host, work_dir, shim_path)
+    _install_statusline_shim(host, settings_paths[0], shim_path, user_statusline)
 
 
 @hookimpl
-def on_before_provisioning(agent: AgentInterface, host: OnlineHostInterface, mngr_ctx: MngrContext) -> None:
+def on_after_provisioning(agent: AgentInterface, host: OnlineHostInterface, mngr_ctx: MngrContext) -> None:
     """Provision the usage statusline shim for Claude agents on any host.
+
+    Runs after provisioning because the agent's settings files -- including the
+    managed ``--settings`` file written in shared mode -- must already hold their
+    final ``statusLine`` blocks.
 
     Steps:
     1. Install the shim and the writer into ``<host_dir>/commands/`` (host-stable;
        a single copy shared by every claude agent on this host).
-    2. Capture the user's pre-existing ``statusLine.command`` (if any) into
-       ``<state_dir>/commands/user_statusline_cmd`` (per-agent sidecar that
+    2. Record the ``statusLine.command`` Claude would otherwise render (if any)
+       in ``<state_dir>/commands/user_statusline_cmd`` (per-agent sidecar that
        the shim reads at render time via ``$MNGR_AGENT_STATE_DIR``).
-    3. Set ``<work_dir>/.claude/settings.local.json``'s ``statusLine.command``
-       to point at the stable shim (local-tier wins over project-tier in Claude
-       Code's precedence stack).
+    3. Point the agent's highest-precedence settings file's ``statusLine.command``
+       at the stable shim.
 
     All writes go through ``host.write_file`` so the provisioner works for local
     and remote agents the same way. Skips non-Claude agents only; the
@@ -224,7 +196,7 @@ def on_before_provisioning(agent: AgentInterface, host: OnlineHostInterface, mng
     _provision_statusline_shim(
         host,
         get_agent_state_dir_path(host.host_dir, agent.id),
-        agent.work_dir,
+        agent.get_settings_file_paths_by_precedence(),
     )
 
 

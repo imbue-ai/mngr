@@ -4,6 +4,29 @@ Claude data provider for `mngr usage`. It installs a tiny statusline shim into
 each Claude agent so every render records usage. The `mngr usage` CLI reads and
 aggregates that data (see `imbue-mngr-usage`).
 
+## Your own status line keeps working
+
+The shim takes the place of the `statusLine` Claude would otherwise run for the
+agent -- whether it comes from `settings_overrides`, the project's
+`.claude/settings.local.json` or `.claude/settings.json`, or your own Claude
+settings -- and runs that command with the same JSON on stdin, so its output is
+what the status line shows. Other keys of that `statusLine` block, such as
+`padding` and `refreshInterval`, carry over.
+
+The shim goes into the agent's highest-precedence settings file: the
+mngr-managed `--settings` file in shared mode (`isolate_local_config_dir =
+false`), so it also outranks a `statusLine` set through `settings_overrides`,
+and the project's `.claude/settings.local.json` otherwise. Shared mode leaves
+`.claude/settings.local.json` untouched. In a local git worktree, Claude Code
+reads the main checkout's `.claude/settings.local.json` over the worktree's, so
+in isolated mode a `statusLine` there takes the shim's place.
+
+Each provision (`mngr create`, including `--reuse --update`) works the wrapped
+`statusLine` out afresh, so a `statusLine` you change or remove takes effect
+then. When the shim takes the place of your own `statusLine` in
+`.claude/settings.local.json`, mngr keeps that block in the agent's state dir
+and wraps it again on the next provision.
+
 ## What gets captured under each auth mode
 
 What the Claude Code statusline reports depends on how the user is authenticated:

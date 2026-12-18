@@ -1824,6 +1824,21 @@ class ClaudeCoreAgent(
             return get_agent_claude_config_dir(self._get_agent_dir())
         return resolve_shared_claude_config_dir()
 
+    def get_settings_file_paths_by_precedence(self) -> tuple[Path, ...]:
+        """Return the Claude settings files this agent's claude reads, highest precedence first.
+
+        Shared mode leads with the managed ``--settings`` file mngr passes at launch.
+        """
+        project_claude_dir = self.work_dir / ".claude"
+        project_and_user_settings_paths = (
+            project_claude_dir / "settings.local.json",
+            project_claude_dir / "settings.json",
+            self.get_claude_config_dir() / "settings.json",
+        )
+        if self._is_isolated_config_dir():
+            return project_and_user_settings_paths
+        return (get_managed_settings_path(self._get_agent_dir()), *project_and_user_settings_paths)
+
     def _is_isolated_config_dir(self) -> bool:
         """Whether this agent uses a per-agent (isolated) Claude config dir.
 
