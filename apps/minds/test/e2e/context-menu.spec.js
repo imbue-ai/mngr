@@ -1,12 +1,14 @@
-// End-to-end test of the MIND-205 right-click menu, driving a real Electron
-// process (Playwright's `_electron`) that runs context-menu-app.js and wires the
+// End-to-end test of the right-click menu, driving a real Electron process
+// (Playwright's `_electron`) that runs context-menu-app.js and wires the
 // shipped registerContextMenuFor. `_electron` is used for its MAIN-process
 // access -- the only way to observe a native menu, which Playwright can neither
 // screenshot nor click. The hook on `Menu.buildFromTemplate` records the template
 // each right-click builds and no-ops the popup, whose native run loop would
 // otherwise block. A real right-click plus a Copy->Paste round trip covers both
-// the items offered and that the clipboard roles move text. Run under xvfb via
-// `just minds-test-electron-menu`.
+// the items offered and that the clipboard roles move text; right-clicks in a
+// cross-origin frame cover the split a workspace page relies on: one the page
+// leaves alone reaches the native menu, and one it handles itself does not.
+// Run under xvfb via `just minds-test-electron-menu`.
 
 const path = require('path');
 const os = require('os');
@@ -18,6 +20,7 @@ const REPO_ROOT = path.resolve(__dirname, '../../../..');
 const ELECTRON_BIN = path.join(REPO_ROOT, 'apps/minds/node_modules/.bin/electron');
 const APP_JS = path.join(__dirname, 'context-menu-app.js');
 const COPY_TEXT = 'MIND205-copy-me';
+const LINK_URL = 'https://example.com/ctxmenu-e2e-7f3a';
 
 // Record every menu registerContextMenuFor builds and suppress the native popup
 // (whose run loop would block the main process). orig() still runs, so a bad
@@ -25,11 +28,17 @@ const COPY_TEXT = 'MIND205-copy-me';
 async function installMenuHook(electronApp) {
   await electronApp.evaluate(({ Menu }) => {
     globalThis.__ctxMenus = [];
+    globalThis.__ctxTemplates = [];
     globalThis.__popupCount = 0;
     const orig = Menu.buildFromTemplate.bind(Menu);
     Menu.buildFromTemplate = (template) => {
+      globalThis.__ctxTemplates.push(template);
       globalThis.__ctxMenus.push(
-        template.map((item) => (item.type === 'separator' ? '---' : `${item.role}:${item.enabled ? 'enabled' : 'disabled'}`)),
+        template.map((item) => {
+          if (item.type === 'separator') return '---';
+          if (item.role) return `${item.role}:${item.enabled === false ? 'disabled' : 'enabled'}`;
+          return `label:${item.label}`;
+        }),
       );
       const menu = orig(template);
       menu.popup = () => {
@@ -66,22 +75,36 @@ async function webContentsEdit(electronApp, method) {
 }
 
 async function rightClick(page, selector) {
-  const box = await page.locator(selector).boundingBox();
-  if (box === null) throw new Error(`No bounding box for ${selector}`);
+  await rightClickLocator(page, page.locator(selector));
+}
+
+async function rightClickLocator(page, locator) {
+  const box = await locator.boundingBox();
+  if (box === null) throw new Error('No bounding box for the right-click target');
   await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { button: 'right' });
 }
 
-test('right-click menu offers Copy then Paste, and drives a Copy->Paste round trip', async () => {
+// Launch the fixture app on a fresh user-data dir with the menu hook installed,
+// run `body` against it, and always close it and remove the dir.
+async function withMenuApp(body) {
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'minds-ctxmenu-'));
   const electronApp = await _electron.launch({
     executablePath: ELECTRON_BIN,
     args: [APP_JS, '--no-sandbox', `--user-data-dir=${userDataDir}`],
-    env: { ...process.env, CTXMENU_COPY_TEXT: COPY_TEXT },
+    env: { ...process.env, CTXMENU_COPY_TEXT: COPY_TEXT, CTXMENU_LINK_URL: LINK_URL },
     timeout: 60_000,
   });
   try {
     await installMenuHook(electronApp);
-    const page = await electronApp.firstWindow();
+    await body({ electronApp, page: await electronApp.firstWindow() });
+  } finally {
+    await electronApp.close().catch(() => {});
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+  }
+}
+
+test('right-click menu offers Copy then Paste, and drives a Copy->Paste round trip', async () => {
+  await withMenuApp(async ({ electronApp, page }) => {
     await page.waitForSelector('#src');
     await page.waitForSelector('#dst');
 
@@ -106,8 +129,33 @@ test('right-click menu offers Copy then Paste, and drives a Copy->Paste round tr
 
     await expect(page.locator('#dst')).toHaveValue(COPY_TEXT, { timeout: 5_000 });
     expect(await popupCount(electronApp)).toBeGreaterThanOrEqual(2);
-  } finally {
-    await electronApp.close().catch(() => {});
-    fs.rmSync(userDataDir, { recursive: true, force: true });
-  }
+  });
+});
+
+test('a cross-origin frame gets the native menu for the right-clicks its page leaves alone, and none for one the page handles', async () => {
+  await withMenuApp(async ({ electronApp, page }) => {
+    const frame = page.frameLocator('#page');
+    await frame.locator('#frame-field').waitFor();
+
+    await rightClickLocator(page, frame.locator('#frame-field'));
+    const fieldMenu = await waitForMenu(electronApp, 1);
+    expect(fieldMenu).toContain('selectAll:enabled');
+    expect(fieldMenu.some((line) => line.startsWith('paste:'))).toBe(true);
+
+    await rightClickLocator(page, frame.locator('#frame-link'));
+    const linkMenu = await waitForMenu(electronApp, 2);
+    expect(linkMenu[0]).toBe('label:Copy Link');
+    await electronApp.evaluate(() => {
+      const template = globalThis.__ctxTemplates[globalThis.__ctxTemplates.length - 1];
+      template.find((item) => item.label === 'Copy Link').click();
+    });
+    expect(await electronApp.evaluate(({ clipboard }) => clipboard.readText())).toBe(LINK_URL);
+
+    await rightClickLocator(page, frame.locator('#own-menu'));
+    await expect(frame.locator('#own-menu')).toHaveText('own menu opened', { timeout: 5_000 });
+    // The same right-click on the field again proves main was still listening when the handled one built nothing.
+    await rightClickLocator(page, frame.locator('#frame-field'));
+    await waitForMenu(electronApp, 3);
+    expect(await electronApp.evaluate(() => globalThis.__ctxMenus.length)).toBe(3);
+  });
 });

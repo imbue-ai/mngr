@@ -125,6 +125,12 @@ A workspace Screen window (the streamed Linux desktop the template specifies) ca
 
 A popout window (`kind: 'popout'`) enters immersive mode the same way for its own OS window. Design: `specs/screen-studio-integration/spec.md`, section 5.
 
+### Right-click menu
+
+Every right-click a page leaves alone, in any frame of a window, the Imbue Studio page's and the workspace's alike, gets one native menu (`electron/context-menu.js`, wired per window in `createBundle`), built from what Chromium says of the right-click and holding the system's items alone. A right-click whose page calls `preventDefault` on it never reaches main, so that page's own menu shows instead. In order the native menu offers spelling suggestions with Add to Dictionary, Look Up, Cut / Copy / Paste / Select All (greyed per Chromium's edit flags), Copy Link, Copy Image and Copy Image Address, Share, Speech and Services, and, in a dev build only, Inspect Element. Look Up, Share, Speech, and Services are macOS-only. A link outside an editable field gets the link items alone (macOS selects a link's text on a right-click, which would otherwise add the selection's items). Copy Image is offered for an image of the window's own page only: Electron copies an image out of the main frame alone, so an image in a frame, a workspace's included, gets Copy Image Address without it. A right-click with nothing to offer opens no menu.
+
+A workspace page running the template's element menu draws its own menu, with the app's rows and the reference rows (Copy reference, Explain..., Modify...), for most right-clicks. Told by the embed contract's `drawsContextMenus` capability that a native menu shows, it leaves the app the right-clicks a native menu answers better: text being edited, the selection under the pointer, a link the page has no rows of its own for, on macOS a character of text the page has no rows of its own for (macOS selects the word under a right-click, so the menu offers Look Up, Copy and Share for it; elsewhere it would be empty), and any right-click with Shift held. Web Studio sends the same capability, since the browser draws its own menu for a right-click a page leaves alone. So each menu has one owner: the native one never carries a page's rows, and the page's never carries the system's.
+
 ### Keyboard shortcuts
 
 - **Open DevTools**: `Ctrl+Shift+C` (Windows/Linux) or `Cmd+Option+I` (macOS)

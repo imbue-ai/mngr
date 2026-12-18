@@ -352,6 +352,7 @@ describe("buildEmbedHandlers", () => {
         declinesProviderRelay: false,
         locatesChromeAnchors: true,
         grantsMicrophoneOnRequest: false,
+        drawsContextMenus: true,
       },
     ]);
     const desktop = makeHandlers({ canPopOut: true, opensExternalLinks: true });
@@ -370,6 +371,7 @@ describe("buildEmbedHandlers", () => {
         declinesProviderRelay: false,
         locatesChromeAnchors: true,
         grantsMicrophoneOnRequest: false,
+        drawsContextMenus: true,
       },
     ]);
     const frameless = makeHandlers({ canImmerse: false });
@@ -388,10 +390,12 @@ describe("buildEmbedHandlers", () => {
         declinesProviderRelay: false,
         locatesChromeAnchors: true,
         grantsMicrophoneOnRequest: false,
+        drawsContextMenus: true,
       },
     ]);
     // Someone else's workspace is neither pulled out nor given local files,
-    // settings or coach marks, whatever the desktop could do for an owned one.
+    // settings or coach marks, whatever the desktop could do for an owned one;
+    // its right-clicks still get the native menu.
     const shared = makeHandlers({ canPopOut: true, opensExternalLinks: true, isShared: true });
     shared.handlers[shared.contract.WORKSPACE_READY]({});
     expect(shared.ackPayloads).toEqual([
@@ -408,6 +412,7 @@ describe("buildEmbedHandlers", () => {
         declinesProviderRelay: false,
         locatesChromeAnchors: true,
         grantsMicrophoneOnRequest: false,
+        drawsContextMenus: true,
       },
     ]);
   });

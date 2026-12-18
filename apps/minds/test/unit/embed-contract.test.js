@@ -652,8 +652,8 @@ test('embedder endpoint takes an open-help error details string up to its bound,
   assert.deepStrictEqual(seen, ["Docs couldn't save.\n\nHTTP 500", longest, '', undefined]);
 });
 
-test('the contract is at version 25', () => {
-  assert.strictEqual(contract.CONTRACT_VERSION, '25');
+test('the contract is at version 26', () => {
+  assert.strictEqual(contract.CONTRACT_VERSION, '26');
 });
 
 test('embedder endpoint takes a titlebar-wanted report only with a boolean isWanted', () => {
@@ -746,6 +746,24 @@ test('workspace endpoint reads the immersive capability only as a boolean or abs
   deliver({ immersive: false });
   deliver({ immersive: 'yes' });
   deliver({ immersive: 1 });
+  assert.deepStrictEqual(seen, [undefined, true, false]);
+});
+
+test('workspace endpoint reads the context-menu capability only as a boolean or absent', () => {
+  const seen = [];
+  contract.createWorkspaceEndpoint({
+    handlers: { [contract.EMBEDDER_CAPABILITIES]: (msg) => seen.push(msg.drawsContextMenus) },
+  });
+  const deliver = (payload) =>
+    win.deliver({
+      source: parentWin,
+      origin: 'http://chrome',
+      data: { type: contract.EMBEDDER_CAPABILITIES, canPopOut: true, ...payload },
+    });
+  deliver({});
+  deliver({ drawsContextMenus: true });
+  deliver({ drawsContextMenus: false });
+  deliver({ drawsContextMenus: 'yes' });
   assert.deepStrictEqual(seen, [undefined, true, false]);
 });
 

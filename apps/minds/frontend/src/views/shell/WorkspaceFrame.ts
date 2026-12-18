@@ -336,6 +336,10 @@ export function buildEmbedHandlers(
       declinesProviderRelay: !capabilities.hasComputer,
       locatesChromeAnchors: true,
       grantsMicrophoneOnRequest: deps.microphone.isHeldBack(),
+      // A right-click a workspace page leaves alone gets a native menu under
+      // either chrome: main draws one (electron/context-menu.js), and a
+      // browser draws its own.
+      drawsContextMenus: true,
     });
     // The page may have loaded while the color was changing; a snapshot
     // catches it up (contract v23).

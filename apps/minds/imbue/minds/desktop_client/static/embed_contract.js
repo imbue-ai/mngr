@@ -31,7 +31,7 @@
 // types, or by adding optional fields to an existing type. CONTRACT_VERSION
 // below tracks doc revisions only.
 
-export const CONTRACT_VERSION = "25";
+export const CONTRACT_VERSION = "26";
 
 // workspace -> embedder: open the shell's permission-request modal focused on
 // one request. Payload: { requestId }.
@@ -231,7 +231,8 @@ export const PROVIDER_SIGN_IN_ACK = "minds:provider-sign-in-ack";
 // WORKSPACE_READY. Payload: { canPopOut, opensExternalLinks?,
 // opensCustomSchemeLinks?, opensLocalFiles?, immersive?, washesFirstRunExit?,
 // opensWorkspaceSettings?, showsCoachMarks?, declinesProviderRelay?,
-// locatesChromeAnchors?, opensHelp?, grantsMicrophoneOnRequest? }:
+// locatesChromeAnchors?, opensHelp?, grantsMicrophoneOnRequest?,
+// drawsContextMenus? }:
 // `opensExternalLinks: true` says it takes OPEN_EXTERNAL,
 // `opensCustomSchemeLinks: true` that it takes
 // custom-scheme links there too, `opensLocalFiles: true` that it takes
@@ -245,14 +246,21 @@ export const PROVIDER_SIGN_IN_ACK = "minds:provider-sign-in-ack";
 // callback), so the workspace sends it no PROVIDER_SIGN_IN and opens the
 // sign-in's page itself, `locatesChromeAnchors: true` that it answers
 // LOCATE_CHROME_ANCHOR, `opensHelp: true` that it opens its bug report for
-// OPEN_HELP, and `grantsMicrophoneOnRequest: true` that it held the microphone
-// back from this frame and takes REQUEST_MICROPHONE. A workspace that never
-// receives it (an older chrome, a plain browser) keeps its pull-out gesture
-// off, opens external links itself, offers no way to reach the Local files
-// settings or the workspace settings, never asks for immersive mode, offers no
-// suggestion that needs the chrome to draw, asks for a relay of each sign-in as
-// before, guesses where the chrome's controls are, offers no button that sends
-// OPEN_HELP, and never asks for the microphone.
+// OPEN_HELP, `grantsMicrophoneOnRequest: true` that it held the microphone
+// back from this frame and takes REQUEST_MICROPHONE, and
+// `drawsContextMenus: true` that a native menu shows for a right-click a page
+// leaves alone (the desktop app draws one, and a browser around the web chrome
+// its own), so a page leaves it those on text being edited, a selection, a
+// plain link and, on macOS, text (docs/embed-contract.md). A workspace that
+// never receives it (an older chrome, a plain browser) keeps its pull-out
+// gesture off, opens external links itself, offers no way to reach the Local
+// files settings or the workspace settings, never asks for immersive mode,
+// offers no suggestion that needs the chrome to draw, asks for a relay of each
+// sign-in as before, guesses where the chrome's controls are, offers no button
+// that sends OPEN_HELP, never asks for the microphone, and, under an older
+// chrome, draws every right-click menu itself; at the top of a plain browser's
+// tab a page leaves the browser's own menu the right-clicks
+// `drawsContextMenus: true` would.
 export const EMBEDDER_CAPABILITIES = "minds:embedder-capabilities";
 // embedder -> workspace: return a pulled-out window to the desktop, shown and
 // raised. Payload: { windowId, frame? }; `frame` ({ x, y, width, height } in
@@ -576,7 +584,8 @@ const EMBEDDER_TO_WORKSPACE_VALIDATORS = {
       isOptionalBoolean(data.declinesProviderRelay) &&
       isOptionalBoolean(data.locatesChromeAnchors) &&
       isOptionalBoolean(data.opensHelp) &&
-      isOptionalBoolean(data.grantsMicrophoneOnRequest)
+      isOptionalBoolean(data.grantsMicrophoneOnRequest) &&
+      isOptionalBoolean(data.drawsContextMenus)
     );
   },
   [REATTACH_WINDOW]: function (data) {
