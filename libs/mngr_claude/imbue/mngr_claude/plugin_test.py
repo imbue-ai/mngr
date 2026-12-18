@@ -420,7 +420,7 @@ class _ParsedAssembleCommand:
         <bg> <exports> && rm -rf .../session_started .../claude_main_pid
             && { <gate> && <base> --resume "$SID" <args> ; }
             || { [ "$SID" != <uuid> ] && <gate> && export ... && <base> --resume <uuid> <args> ; }
-            || { export ... && <base> --session-id <uuid> <args> ; }
+            || { <create gate> && export ... && <base> --session-id <uuid> <args> ; }
 
     In use_env_config_dir mode, mngr injects its own ``--settings <path>``
     immediately after ``<base>`` in every branch.
@@ -754,6 +754,11 @@ def test_claude_agent_assemble_command_sets_is_sandbox_for_remote_host(
         f'( test -s "${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}/projects/{encoded}/{uuid}.jsonl"'
         f' || find {projects} -name "{uuid}.jsonl" -size +0c 2>/dev/null | grep -q . )'
     )
+    create_guard = (
+        f'test ! -e "$MNGR_AGENT_STATE_DIR/session_started" && ! find {projects}'
+        rf' \( -name "{uuid}.jsonl"'
+        r' -o -name "$MAIN_CLAUDE_SESSION_ID.jsonl" -size +0c \) 2>/dev/null | grep -q .'
+    )
     # Remote hosts SHOULD have IS_SANDBOX set
     assert command == CommandString(
         f"{background_cmd} export IS_SANDBOX=1 && {sid_export}"
@@ -761,7 +766,7 @@ def test_claude_agent_assemble_command_sets_is_sandbox_for_remote_host(
         f' && {{ {{ {marker_gate} && claude --resume "$MAIN_CLAUDE_SESSION_ID" ; }}'
         f' || {{ [ "$MAIN_CLAUDE_SESSION_ID" != "{uuid}" ] && {uuid_gate}'
         f" && export MAIN_CLAUDE_SESSION_ID={uuid} && claude --resume {uuid} ; }}"
-        f" || {{ export MAIN_CLAUDE_SESSION_ID={uuid} && claude --session-id {uuid} ; }} ; }}"
+        f" || {{ {create_guard} && export MAIN_CLAUDE_SESSION_ID={uuid} && claude --session-id {uuid} ; }} ; }}"
         f' 2> >(tee -i "$MNGR_AGENT_STATE_DIR/stderr.log" >&2)'
     )
 
@@ -998,6 +1003,41 @@ def test_claude_agent_assemble_command_skips_blank_marker_session_without_launch
     assert invocations == [f"--resume {agent_uuid} "], (
         f"Expected the blank marker session to be skipped without a launch, got {invocations!r}"
     )
+
+
+def test_a_failed_claude_resume_does_not_create_a_replacement_session(
+    local_provider: LocalProviderInstance, tmp_path: Path, temp_mngr_ctx: MngrContext
+) -> None:
+    agent, host = make_claude_agent(local_provider, tmp_path, temp_mngr_ctx)
+    agent_uuid = str(agent.id.get_uuid())
+    stub_body = """printf '%s %s\n' "$1" "$2" >> "$MNGR_CLAUDE_STUB_LOG"
+echo 'Resume failed during startup' >&2
+exit 17"""
+    config_dir, _, invocation_log, env = _set_up_assemble_command_pipeline(tmp_path, stub_body)
+    encoded = encode_claude_project_dir_name(Path(os.path.realpath(agent.work_dir)))
+    project_dir = config_dir / "projects" / encoded
+    project_dir.mkdir()
+    (project_dir / f"{agent_uuid}.jsonl").write_text('{"type":"message"}\n')
+
+    command = agent.assemble_command(host=host, agent_args=(), command_override=None)
+    result = subprocess.run(["bash", "-c", str(command)], env=env, capture_output=True, text=True, timeout=30)
+
+    assert result.returncode != 0
+    assert "Resume failed during startup" in result.stderr, (result.stdout, result.stderr)
+    assert invocation_log.read_text().splitlines() == [f"--resume {agent_uuid}"]
+
+
+def test_upgrade_stored_claude_command_guards_session_creation(
+    local_provider: LocalProviderInstance, tmp_path: Path, temp_mngr_ctx: MngrContext
+) -> None:
+    agent, host = make_claude_agent(local_provider, tmp_path, temp_mngr_ctx)
+    current = agent.assemble_command(host=host, agent_args=("--model", "opus"), command_override=None)
+    before_create, create_branch = str(current).rsplit(" || { ", 1)
+    _, unguarded_create = create_branch.split(" && export MAIN_CLAUDE_SESSION_ID=", 1)
+    stored = CommandString(f"{before_create} || {{ export MAIN_CLAUDE_SESSION_ID={unguarded_create}")
+
+    assert agent.upgrade_stored_command(stored) == current
+    assert agent.upgrade_stored_command(current) == current
 
 
 def test_claude_agent_assemble_command_clears_stale_main_pid_claim(
