@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-17
+
+Fixed: codex sessions price prompt-cache writes at the model's cache-write rate instead of as plain input. The writer reads the rollout's `cache_write_input_tokens`, emits it as `cache_creation` and takes it out of `input`, so a model that bills cache writes above its input rate is no longer under-priced: a captured GPT-6.1 Sol session went from $0.0296 to $0.0366. A rollout without that count is read as before.
+
 ## 2026-12-15
 
 `mngr upgrade` updates the usage writer (`codex_usage.sh` and `codex_usage_emit.py`) of a codex agent that has it, so an agent picks up a newer writer without being recreated. An agent without the writer still gets it only from `mngr create --reuse --update`.

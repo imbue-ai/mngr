@@ -13,6 +13,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 ### Fixed
 
 - Fixed: Destroying a codex agent on an online host runs the rollout streamer and usage writer once before preserving usage, so the last unpolled reading is kept.
+- Fixed: Codex sessions price prompt-cache writes (`cache_write_input_tokens`) at the model's cache-write rate instead of as plain input.
 
 ## [v0.3.0] - 2026-12-14
 

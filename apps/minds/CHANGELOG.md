@@ -6,10 +6,16 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+### Added
+
+- Added: Studio on the web shows "Download the app" in the top bar on every page, opening the desktop app's download page (icon only under 768px wide).
+- Added: The home page ends with "Join our:" links to the community Slack and Discord.
+
 ### Changed
 
 - Changed: On a phone, Report a bug in the More menu opens the bug report form instead of a note pointing at Slack and support email.
 - Changed: The desktop app's Python bundle pins `modal` 1.6.4 (was 1.6.1).
+- Changed: Share now sits before the bell, Report a bug and Settings in the top bar, so those three keep their places between Home and a workspace.
 
 ## [minds-v0.12.0] - 2026-12-16
 

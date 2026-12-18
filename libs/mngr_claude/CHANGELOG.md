@@ -6,6 +6,10 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+### Added
+
+- Added: `ClaudeCoreAgent.get_settings_file_paths_by_precedence()`, listing the Claude settings files an agent reads, highest precedence first.
+
 ### Changed
 
 - Changed: A claude agent's turn ends about 3.5 seconds sooner: the Stop hook no longer sleeps 3 seconds but waits for the final reply and sibling Stop hooks, and the turn-end transcript flush no longer re-reads the whole transcript. `HOOK_GRACE_PERIOD` and `HOOK_POLL_INTERVAL` are replaced by `HOOK_FINAL_MESSAGE_MAX_WAIT`, `HOOK_SIBLING_START_WINDOW` and `HOOK_POLL_SCHEDULE`.

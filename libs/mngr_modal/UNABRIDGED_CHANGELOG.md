@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-17
+
+Updated the Modal acceptance test for the Claude usage statusline shim to pass the settings files a remote agent's claude reads, matching the provisioner's new signature.
+
 ## 2026-12-16
 
 `imbue-mngr-modal` pins the Modal SDK at 1.6.4 (previously 1.6.1), the same version `modal-proxy` pins. Modal 1.6.1 raises `RuntimeError: This version of Modal does not support Python 3.15+` on import, so on Python 3.15 any installed plugin that imports Modal at startup (such as `imbue-mngr-schedule`) made every `mngr` command, `mngr --help` included, exit with that error. 1.6.4 supports Python 3.15.

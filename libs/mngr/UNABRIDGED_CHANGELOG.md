@@ -4,6 +4,12 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-17
+
+A `mngr create` that fails partway now removes a work dir only when it created that worktree itself. Before, a failed in-place create (`--transfer=none`, including `mngr clone <agent> --transfer=none`) run inside an existing git worktree force-removed that worktree, discarding its gitignored and uncommitted files; a failed `--reuse --update` of a worktree agent did the same to the agent's worktree and also deleted its branch.
+
+The `mngr usage` command reference says `--stale-after` warns only when a shown rate-limit window comes from an older snapshot (see the mngr_usage changelog).
+
 ## 2026-12-16
 
 The Modal tutorial release test `test_create_provider_modal` is marked flaky: it failed once on 2026-12-16 when Modal reported a successful deploy of the snapshot function that `mngr create` then could not look up, and passed on a re-run of the same commit.

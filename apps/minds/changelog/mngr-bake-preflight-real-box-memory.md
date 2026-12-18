@@ -1,1 +1,0 @@
-The pool runbook (`docs/deploy/ops/pool-hosts.md`) says that a bake dry run's `free_machines` counts each slice on the box at its recorded size, and that `server-audit`'s count of slices can read higher on a box holding a resized workspace.

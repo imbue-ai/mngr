@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-17
+
+Added `ClaudeCoreAgent.get_settings_file_paths_by_precedence()`, which lists the Claude settings files an agent's claude reads, highest precedence first: the managed `--settings` file (shared mode only), the project's `.claude/settings.local.json` and `.claude/settings.json`, then the user settings in the agent's Claude config dir. `mngr_claude_usage` uses it to install its usage shim where it outranks every `statusLine`.
+
 ## 2026-12-14
 
 The code-guardian, fixme-fairy and skill-provisioned agents drop the `ty: ignore` on their `agent_config` narrowing: ty 1.0 models a per-field `Field(frozen=True)` as read-only, so it no longer reports it. The stream-JSON stop-reason suppression names `invalid-explicit-return`, ty 1.0's name for `invalid-return-type`. Type-checker-only; behavior is unchanged.

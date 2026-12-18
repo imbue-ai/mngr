@@ -4,6 +4,12 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-17
+
+Fixed: a prompt-cache write on a model with no cache-write rate is priced at the model's input rate, as litellm bills it, rather than as free. Every OpenAI row but the GPT-6 ones, and every xAI row, leaves `cache_creation_input_token_cost` out of `model_prices.toml` instead of stating 0, and a stated 0 is rejected when the table loads.
+
+`mngr usage`'s human output leaves out a rate-limit window whose reset time has passed, since its percentage describes a window that has ended, and prints no section for a source left with no window and no cost line (such as a destroyed agent's weeks-old preserved reading). The "a window already reset" warning is gone, and the "snapshot last updated X ago" warning fires only for a section that shows a window. When no section is left to print, the hint says there is no current usage and points to `--format json` for the last recorded windows, rather than suggesting a missing writer plugin. JSON, JSONL, format-template output and `mngr usage wait` still carry windows that have reset.
+
 ## 2026-12-15
 
 xAI's Grok models are priced: `xai/grok-4.7` and `xai/grok-4.6` at $2 input, $6 output and $0.50 cache read per million tokens, and `xai/grok-4.5` at $2/$6 with $0.30 cache reads; xAI bills no cache write. These are the rates xAI publishes, and litellm's map states the same. Before, a usage source reporting tokens on one of these models recorded the session as unpriced.

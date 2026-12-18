@@ -4,6 +4,18 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-17
+
+The pool runbook (`docs/deploy/ops/pool-hosts.md`) says that a bake dry run's `free_machines` counts each slice on the box at its recorded size, and that `server-audit`'s count of slices can read higher on a box holding a resized workspace.
+
+Recorded the minds 0.12.0 release in `docs/deploy/history/minds-v0.12.0.md` (the fast-path cut, the staging rehearsal, the production deploy, the 982 rows baked at the tag, the smoke runs, and the two promotions that put every channel on 0.12.0) and reset `docs/deploy/next_deploy.md` after its rollout: the state lines name 0.12.0, the items about baking more rows before beta or stable moved and about holding their workspace update pins are discharged, and one item is new, for the checks on the web that no run of the release made. The release runbook says that a release-tier run's failed jobs cannot be re-run once the run has destroyed its CI environment, and how to start the app beside a smoke run without rebuilding under it; the pool runbook says how many boxes one machine can bake at a time.
+
+- Studio on the web has "Download the app" in the top bar, on Home, in a workspace and on every other page; it opens the desktop app's download page in a new tab. A window narrower than 768px shows its icon alone. The desktop app's bar and the phone layout's do not have it.
+
+- Share now sits before the bell, Report a bug and Settings in the top bar, on the desktop and on the web, so those three keep their places between Home and a workspace.
+
+- The home page ends with "Join our:" and links to the community Slack and Discord, on the desktop and on the web: at the window's bottom right under a short page, after the content of a long one. Both links go through `tryimbue.link` so their clicks are counted, as does the Discord link in the cloud providers' alpha notice.
+
 ## 2026-12-16
 
 The desktop app's Python bundle moves `modal` from 1.6.1 to 1.6.4, following the `imbue-mngr-modal` and `modal-proxy` pins; `electron/pyproject/uv.lock` is regenerated to match.

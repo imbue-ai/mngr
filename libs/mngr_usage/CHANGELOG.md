@@ -11,6 +11,14 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Added: Pricing for `xai/grok-4.7` and `xai/grok-4.6` ($2 input, $6 output, $0.50 cache read per million tokens) and `xai/grok-4.5` ($0.30 cache read); prompts over 200k tokens are priced at the base rate.
 - Added: `usage_final_pass_scripts` hook: destroying an agent on an online host runs each named script once with `--single-pass` before preserving its usage, so a stopped or idle agent's final reading is kept.
 
+### Changed
+
+- Changed: `mngr usage`'s human output omits rate-limit windows whose reset time has passed and sections left with nothing to show; `--stale-after` warns only for a shown window. JSON, JSONL, template output and `mngr usage wait` still include reset windows.
+
+### Fixed
+
+- Fixed: Prompt-cache writes on a model with no cache-write rate are priced at its input rate, as litellm bills them, instead of as free; `model_prices.toml` omits such rates and rejects a stated 0.
+
 ## [v0.3.0] - 2026-12-14
 
 ### Added

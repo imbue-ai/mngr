@@ -6,6 +6,10 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+### Added
+
+- Added: `SliceVmClientInterface.read_budget_usage()` returns what a box's slices consume of its memory and disk budgets (`BoxBudgetUsage`), summed as the reserve guard sums them.
+
 ### Changed
 
 - Changed: The app sign-in result page shows the redrawn Studio wordmark in the brand colours (brown on `#FAF8F2`; `#E9ECD9` on brown in dark mode).

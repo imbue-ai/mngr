@@ -1,1 +1,0 @@
-`SliceVmClientInterface` gains `read_budget_usage()`, which reads in one round trip what the slices on a box consume of its memory and disk budgets (`BoxBudgetUsage`), summed from their env files exactly as the reserve's guard sums them: the loop is now shared by the guard and by the new `build_read_gen2_budget_usage_command`, with `parse_gen2_budget_usage_output` for its answer.

@@ -4,6 +4,14 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-17
+
+Fixed `mngr usage` recording nothing for Claude agents whose `statusLine` comes from `settings_overrides` in shared mode (`isolate_local_config_dir = false`).
+
+In shared mode the overrides land in the agent's mngr-managed `--settings` file, which outranks the project's `.claude/settings.local.json` where the usage shim was installed, so the shim never ran. The shim now goes into the agent's highest-precedence settings file -- the managed file in shared mode, `.claude/settings.local.json` otherwise -- and shared mode no longer writes the project's `.claude/settings.local.json`.
+
+The shim also wraps a `statusLine` from your own Claude settings (`~/.claude/settings.json`, or `settings_overrides` in isolated mode) instead of replacing it with an empty status line, and keeps the wrapped block's other keys such as `padding` and `refreshInterval`. Each provision works the wrapped `statusLine` out afresh, so one you change or remove is no longer run after `mngr create <name> --reuse --update`. Provisioning moved from `on_before_provisioning` to `on_after_provisioning`, since the managed file only exists once the agent is provisioned. Existing agents pick this up on `mngr create <name> --reuse --update`.
+
 ## 2026-11-12
 
 The statusline-cost release test is leaner: it drops the human-output check, which pins mngr's own formatting rather than a claude internal, and the session-count check, which its `mngr usage` API-spend check already implies, and validates the statusline's `cost` as a `CostSnapshot` only when it is an object, as mngr's reader does.
