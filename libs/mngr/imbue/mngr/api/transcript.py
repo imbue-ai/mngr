@@ -16,6 +16,7 @@ from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.errors import MngrError
 from imbue.mngr.primitives import AgentAddress
 from imbue.mngr.primitives import AgentOrHostAddress
+from imbue.mngr.primitives import DiscoveredAgent
 from imbue.mngr.utils.jsonl_warn import MalformedJsonLineWarner
 
 # Display-time truncation caps for human rendering; `is_full` disables them.
@@ -88,6 +89,11 @@ def assert_agent_type_is_resolvable(address: AgentOrHostAddress, mngr_ctx: MngrC
     if not isinstance(address, AgentAddress):
         return
     _host_ref, agent_ref = find_one_agent(address, mngr_ctx)
+    assert_discovered_agent_type_is_resolvable(agent_ref, mngr_ctx)
+
+
+def assert_discovered_agent_type_is_resolvable(agent_ref: DiscoveredAgent, mngr_ctx: MngrContext) -> None:
+    """``assert_agent_type_is_resolvable`` for an agent the caller has already discovered."""
     agent_type = agent_ref.agent_type
     if agent_type is None:
         # Agent's data.json lacks 'type'; defer to downstream error rather than blocking.
