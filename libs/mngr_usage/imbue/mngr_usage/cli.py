@@ -60,6 +60,11 @@ _NO_DATA_HINT = (
     "pass --no-preserved to limit the view to live agents."
 )
 
+_NO_CURRENT_DATA_HINT = (
+    "No current usage: no cost in the --since window and no rate-limit window still open. "
+    "`mngr usage --format json` shows the last recorded windows."
+)
+
 
 class UsageCliOptions(CommonCliOptions, AgentFilterCliOptions):
     """Options for the `mngr usage` command.
@@ -98,11 +103,6 @@ def _parse_optional_duration(value: str | None) -> int | None:
     return int(parse_duration_to_seconds(value))
 
 
-# =============================================================================
-# Rendering
-# =============================================================================
-
-
 @pure
 def _format_duration(seconds: int) -> str:
     """Render seconds as a compact human duration: '1h 12m', '4d 3h', '45s'."""
@@ -118,17 +118,6 @@ def _format_duration(seconds: int) -> str:
     if minutes:
         return f"{minutes}m {secs}s" if secs else f"{minutes}m"
     return f"{secs}s"
-
-
-@pure
-def _format_reset_phrase(resets_at: int, now: int) -> str:
-    """Render the reset timestamp in past or future tense."""
-    delta = resets_at - now
-    if delta > 0:
-        return f"resets in {_format_duration(delta)}"
-    if delta < 0:
-        return f"reset {_format_duration(-delta)} ago"
-    return "just reset"
 
 
 @pure
@@ -157,7 +146,7 @@ def _format_human_line(window_label: str, window: WindowSnapshot, now: int) -> s
         return f"{window_label}: no data"
     parts = [f"{window_label}: {window.used_percentage:.0f}% used,"]
     if window.resets_at is not None:
-        parts.append(_format_reset_phrase(window.resets_at, now))
+        parts.append(f"resets in {_format_duration(window.resets_at - now)}")
     else:
         parts.append("reset time unknown")
     return " ".join(parts)
@@ -182,7 +171,7 @@ def _format_cost_line(
     ``_UsageRenderModel`` enforces this pairing by construction (its
     per-mode ``latest_*_event_at`` property is ``int | None`` and is
     ``None`` iff the mode has zero sessions); callers in
-    ``_write_source_section`` gate on the timestamp being present.
+    ``_format_source_section`` gate on the timestamp being present.
 
     ``mode_label`` is the human-display tag for this mode's cost (e.g.
     ``"subscription cost"`` or ``"api cost"``); ``mode_suffix`` is
@@ -306,10 +295,6 @@ class _UsageRenderModel(FrozenModel):
     Per-mode aggregation (``subscription_cost`` / ``api_cost`` /
     ``*_session_count`` / ``sessions``) is delegated to the snapshot --
     duplicating it here would risk drift with the canonical implementation.
-
-    Two separate staleness flags so the warning emitter can pick the right
-    text for each cause (avoiding "snapshot last updated now ago" when the
-    snapshot itself just updated but a window already reset).
     """
 
     snapshot: UsageSnapshot
@@ -328,6 +313,15 @@ class _UsageRenderModel(FrozenModel):
     @property
     def windows(self) -> dict[str, WindowSnapshot]:
         return self.snapshot.windows
+
+    @property
+    def current_windows(self) -> dict[str, WindowSnapshot]:
+        """Populated windows that have not reset (or have no reset time): the ones human output prints."""
+        return {
+            key: snap
+            for key, snap in self.windows.items()
+            if window_has_data(snap) and (snap.resets_at is None or snap.resets_at > self.now)
+        }
 
     @property
     def sessions(self) -> tuple[SessionCostRecord, ...]:
@@ -394,7 +388,7 @@ class _UsageRenderModel(FrozenModel):
 def _build_render_model(snapshot: UsageSnapshot, stale_after: int, now: int) -> _UsageRenderModel:
     """Assemble the renderable view for a snapshot.
 
-    Two staleness causes, tracked separately so the warning text matches:
+    Two staleness causes, combined in the JSON / format-template ``is_stale``:
     - ``is_age_stale``: snapshot updated_at is older than stale_after (no fresh
       event in a while).
     - ``has_past_reset``: any populated window's resets_at is in the past
@@ -487,7 +481,8 @@ def _flatten_primary_for_template(model: _UsageRenderModel, now: int) -> dict[st
     return flat
 
 
-def _write_source_section(model: _UsageRenderModel, now: int, header: str, detail: bool) -> bool:
+@pure
+def _format_source_section(model: _UsageRenderModel, now: int, header: str, detail: bool) -> tuple[str, ...]:
     """Render one source's section: header, per-mode cost lines, optional per-session breakdown, window lines.
 
     Default layout (subscription + api both contribute -- rare; usually one mode)::
@@ -497,7 +492,7 @@ def _write_source_section(model: _UsageRenderModel, now: int, header: str, detai
       subscription cost (imputed): $5.43 across N sessions in last <since>
       api cost: $0.42 (2m ago)
       api cost: $1.23 across N sessions in last <since>
-      <window-label>: <pct>% used, <reset-phrase>       one per populated window
+      <window-label>: <pct>% used, resets in <duration>       one per current window
 
     A cost line is emitted per [[cost-mode]] only if that mode contributed
     cost in the window. So an API-key-only user sees a single ``api cost``
@@ -515,12 +510,9 @@ def _write_source_section(model: _UsageRenderModel, now: int, header: str, detai
     Per-session lines are skipped individually when that session has no
     usable cost.
 
-    Returns True if anything renderable was emitted -- this gates the
-    catch-all "no usage data" hint and the per-source staleness warnings
-    downstream. An API-key session that has cost but never gets
-    rate_limits should count as data.
+    Returns ``()`` when there is no cost line and no current window.
     """
-    write_human_line(header)
+    lines = [header]
     any_renderable = False
     # Subscription line first (imputed cost is informational; rendering it
     # before real spend keeps the eye-line "more important info further down").
@@ -541,7 +533,7 @@ def _write_source_section(model: _UsageRenderModel, now: int, header: str, detai
             now=now,
         )
         if subscription_line is not None:
-            write_human_line(subscription_line)
+            lines.append(subscription_line)
             any_renderable = True
     api_latest = model.latest_api_event_at
     if api_latest is not None:
@@ -556,19 +548,17 @@ def _write_source_section(model: _UsageRenderModel, now: int, header: str, detai
             now=now,
         )
         if api_line is not None:
-            write_human_line(api_line)
+            lines.append(api_line)
             any_renderable = True
     if detail and model.session_count > 1:
         for session in model.sessions:
             session_line = _format_session_detail_line(session, now)
             if session_line is not None:
-                write_human_line(session_line)
-    for key, snap in model.windows.items():
-        if snap.used_percentage is None and snap.resets_at is None:
-            continue
-        write_human_line(_format_human_line(snap.label or key, snap, now))
+                lines.append(session_line)
+    for key, snap in model.current_windows.items():
+        lines.append(_format_human_line(snap.label or key, snap, now))
         any_renderable = True
-    return any_renderable
+    return tuple(lines) if any_renderable else ()
 
 
 def _emit_output(
@@ -581,20 +571,11 @@ def _emit_output(
 ) -> None:
     """Write output for zero or more sources, freshest-first.
 
-    The no-data hint is emitted as a logger.warning rather than a stdout line,
-    so it (a) lands on stderr and doesn't pollute machine-readable output,
-    (b) matches the existing stale-cache warning's channel, and (c) carries
-    actionable info regardless of which output format the caller chose.
-
-    The hint fires for two distinct no-data conditions:
-    - Zero sources (no events files anywhere): fires under HUMAN and JSON/JSONL
-      only. Format-template returns before the hint and produces no stdout
-      output at all (and no stderr noise), letting a `--format '...'` consumer
-      detect the no-data case by an empty stdout.
-    - At least one source exists but no source produced any renderable section
-      (no cost line, no populated window line): fires only under HUMAN, since
-      the JSON/JSONL surfaces still emit a structured "empty enough" payload
-      that downstream consumers can detect themselves.
+    Hints go to stderr through ``logger.warning``:
+    - ``_NO_DATA_HINT``: no sources at all, under HUMAN, JSON and JSONL; a
+      format template prints nothing, so an empty stdout means no data.
+    - ``_NO_CURRENT_DATA_HINT``: sources exist but every human section is
+      skipped, under HUMAN only.
     """
     if format_template is not None:
         # Format templates always reference the primary (freshest) source's
@@ -624,36 +605,25 @@ def _emit_output(
             if not snapshots_with_models:
                 return
             any_renderable_anywhere = False
-            # Two distinct stale reasons, tracked separately so the warning text matches the cause:
-            #   age_stale_sources: snapshot file hasn't been refreshed in a while.
-            #   reset_stale_sources: at least one window's resets_at is in the past, so the
-            #     cached used_percentage is from the now-elapsed window. The snapshot may
-            #     itself be brand-new (age 0); the staleness is in the data, not the file.
             age_stale_sources: list[tuple[str, int]] = []
-            reset_stale_sources: list[str] = []
-            for index, (_, model) in enumerate(snapshots_with_models):
-                if index > 0:
-                    write_human_line("")
-                section_had_renderable = _write_source_section(model, now, f"[{model.source_name}]", detail)
-                any_renderable_anywhere = any_renderable_anywhere or section_had_renderable
-                if not section_had_renderable:
+            for _, model in snapshots_with_models:
+                section_lines = _format_source_section(model, now, f"[{model.source_name}]", detail)
+                if not section_lines:
                     continue
-                if model.is_age_stale:
+                if any_renderable_anywhere:
+                    write_human_line("")
+                for line in section_lines:
+                    write_human_line(line)
+                any_renderable_anywhere = True
+                if model.is_age_stale and model.current_windows:
                     age_stale_sources.append((model.source_name, max(0, now - model.snapshot_updated_at)))
-                if model.has_past_reset:
-                    reset_stale_sources.append(model.source_name)
             if not any_renderable_anywhere:
-                logger.warning(_NO_DATA_HINT)
+                logger.warning(_NO_CURRENT_DATA_HINT)
             for source_name, age_seconds in age_stale_sources:
                 logger.warning(
                     "[{}] snapshot last updated {} ago",
                     source_name,
                     _format_duration(age_seconds),
-                )
-            for source_name in reset_stale_sources:
-                logger.warning(
-                    "[{}] a window already reset; the cached percentage is from the previous window",
-                    source_name,
                 )
         case _ as unreachable:
             assert_never(unreachable)
@@ -710,9 +680,9 @@ def _reject_group_options_when_subcommand_invoked(ctx: click.Context) -> None:
 @optgroup.option(
     "--stale-after",
     default=None,
-    help="Warn when the snapshot file is older than this (e.g. '300', '5m', '2h'). Display warning "
-    "only -- it does not change which events are aggregated (use --since for that). Default: from "
-    "plugin config.",
+    help="Warn when a shown rate-limit window comes from a snapshot older than this (e.g. '300', '5m', "
+    "'2h'). Display warning only -- it does not change which events are aggregated (use --since for "
+    "that). Default: from plugin config.",
 )
 @optgroup.option(
     "--detail",
@@ -756,7 +726,7 @@ def usage(ctx: click.Context, **kwargs: Any) -> None:
     lines (``subscription cost (imputed)`` and/or ``api cost``, depending
     on which auth contexts the events came from), plus per-session
     breakdown when ``--detail`` is passed, followed by one line per
-    populated rate-limit window.
+    rate-limit window that has not reset yet.
 
     When invoked without a subcommand, prints the current snapshot. Use
     ``mngr usage wait`` to block until a CEL predicate matches.
@@ -862,11 +832,6 @@ Per-source aggregation:
 ).register()
 
 add_pager_help_option(usage)
-
-
-# =============================================================================
-# `mngr usage wait` subcommand
-# =============================================================================
 
 
 class UsageWaitCliOptions(CommonCliOptions, AgentFilterCliOptions):

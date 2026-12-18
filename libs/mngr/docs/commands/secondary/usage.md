@@ -56,7 +56,7 @@ mngr usage [OPTIONS] [COMMAND] [ARGS]...
 
 | Name | Type | Description | Default |
 | ---- | ---- | ----------- | ------- |
-| `--stale-after` | text | Warn when the snapshot file is older than this (e.g. '300', '5m', '2h'). Display warning only -- it does not change which events are aggregated (use --since for that). Default: from plugin config. | None |
+| `--stale-after` | text | Warn when a shown rate-limit window comes from a snapshot older than this (e.g. '300', '5m', '2h'). Display warning only -- it does not change which events are aggregated (use --since for that). Default: from plugin config. | None |
 | `--detail` | boolean | Expand summary view: show per-session breakdown lines under each source's cost lines (human, tagged with `[sub]` or `[api]`), and include the `sessions[]` array under each source (JSON, each session carrying `cost_mode`). Default omits the per-session breakdown for terseness; the per-mode cost lines and window lines are unchanged. | `False` |
 
 ## Filtering

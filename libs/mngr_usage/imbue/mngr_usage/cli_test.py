@@ -24,19 +24,21 @@ from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import AgentName
 from imbue.mngr.primitives import AgentTypeName
 from imbue.mngr.primitives import CommandString
+from imbue.mngr.primitives import OutputFormat
 from imbue.mngr_usage.api import aggregate_process_cumulative
 from imbue.mngr_usage.api import parse_events_from_content
 from imbue.mngr_usage.api import parse_usage_events
+from imbue.mngr_usage.cli import _NO_CURRENT_DATA_HINT
 from imbue.mngr_usage.cli import _build_render_model
+from imbue.mngr_usage.cli import _emit_output
 from imbue.mngr_usage.cli import _flatten_primary_for_template
 from imbue.mngr_usage.cli import _format_cost_line
 from imbue.mngr_usage.cli import _format_duration
 from imbue.mngr_usage.cli import _format_human_line
-from imbue.mngr_usage.cli import _format_reset_phrase
 from imbue.mngr_usage.cli import _format_session_detail_line
+from imbue.mngr_usage.cli import _format_source_section
 from imbue.mngr_usage.cli import _parse_optional_duration
 from imbue.mngr_usage.cli import _session_mode_tag
-from imbue.mngr_usage.cli import _write_source_section
 from imbue.mngr_usage.cli import usage
 from imbue.mngr_usage.data_types import CostMode
 from imbue.mngr_usage.data_types import CostProvenance
@@ -100,11 +102,6 @@ def _make_event(
     }
 
 
-# =============================================================================
-# Pure helpers
-# =============================================================================
-
-
 def test_parse_optional_duration_accepts_units() -> None:
     assert _parse_optional_duration("300") == 300
     assert _parse_optional_duration("60s") == 60
@@ -132,16 +129,9 @@ def test_format_duration_hits_each_branch() -> None:
     assert _format_duration(360000) == "4d 4h"
 
 
-def test_format_reset_phrase_handles_past_present_future() -> None:
-    assert _format_reset_phrase(resets_at=1500, now=1000) == "resets in 8m 20s"
-    assert _format_reset_phrase(resets_at=1000, now=1000) == "just reset"
-    assert _format_reset_phrase(resets_at=970, now=1000) == "reset 30s ago"
-    assert _format_reset_phrase(resets_at=400, now=1000) == "reset 10m ago"
-
-
-def test_format_human_line_uses_past_tense_after_reset() -> None:
-    snap = WindowSnapshot(used_percentage=11.0, resets_at=970)
-    assert _format_human_line("5h", snap, now=1000) == "5h: 11% used, reset 30s ago"
+def test_format_human_line_renders_time_until_reset() -> None:
+    snap = WindowSnapshot(used_percentage=11.0, resets_at=1500)
+    assert _format_human_line("5h", snap, now=1000) == "5h: 11% used, resets in 8m 20s"
 
 
 def test_format_human_line_no_data_drops_reset_suffix() -> None:
@@ -153,7 +143,7 @@ def test_format_cost_line_returns_none_when_aggregate_has_no_cost() -> None:
     """Sessions exist but writer never emitted a USD cost field -> caller drops the line.
 
     Real call sites guarantee ``session_count >= 1`` and a real
-    ``latest_event_at`` (gated in ``_write_source_section``); this test
+    ``latest_event_at`` (gated in ``_format_source_section``); this test
     pins the ``total_cost_usd is None`` early-return that fires when the
     writer left out cost data despite having sessions of the mode.
     """
@@ -235,23 +225,22 @@ def _estimated_subscription_snapshot(provenance: CostProvenance) -> UsageSnapsho
     )
 
 
-def test_subscription_cost_line_flags_estimated_dollars(capsys: pytest.CaptureFixture[str]) -> None:
+def test_subscription_cost_line_flags_estimated_dollars() -> None:
     """A token-derived (ESTIMATED) subscription cost renders ``(imputed, estimated)``;
     a harness-REPORTED one keeps plain ``(imputed)``. Mirrors the api line's
     ``(estimated)`` flag and the JSON/CEL ``is_estimated`` surface."""
     estimated_model = _build_render_model(
         _estimated_subscription_snapshot(CostProvenance.ESTIMATED), stale_after=300, now=1000
     )
-    _write_source_section(estimated_model, now=1000, header="[codex]", detail=False)
-    assert "subscription cost (imputed, estimated): $0.30" in capsys.readouterr().out
+    estimated_lines = _format_source_section(estimated_model, now=1000, header="[codex]", detail=False)
+    assert "subscription cost (imputed, estimated): $0.30 (just now)" in estimated_lines
 
     reported_model = _build_render_model(
         _estimated_subscription_snapshot(CostProvenance.REPORTED), stale_after=300, now=1000
     )
-    _write_source_section(reported_model, now=1000, header="[codex]", detail=False)
-    reported_out = capsys.readouterr().out
-    assert "subscription cost (imputed): $0.30" in reported_out
-    assert "estimated" not in reported_out
+    reported_lines = _format_source_section(reported_model, now=1000, header="[codex]", detail=False)
+    assert "subscription cost (imputed): $0.30 (just now)" in reported_lines
+    assert not any("estimated" in line for line in reported_lines)
 
 
 def test_session_mode_tag_maps_each_variant() -> None:
@@ -297,11 +286,6 @@ def test_format_session_detail_line_renders_tag_truncated_id_and_age() -> None:
     assert line == "  [sub] deadbeef: $0.42 (2m ago)"
 
 
-# =============================================================================
-# Event reading + snapshot building
-# =============================================================================
-
-
 def test_parse_events_from_content_returns_all_valid_lines() -> None:
     """Every well-formed JSON line is parsed into a typed ``UsageEvent``. A
     truncated trailing line is skipped with a warning rather than failing the
@@ -325,11 +309,6 @@ def test_parse_events_from_content_returns_empty_for_empty_or_garbage() -> None:
     assert parse_events_from_content("", "test") == []
     assert parse_events_from_content("\n\n", "test") == []
     assert parse_events_from_content("garbage\nstill garbage\n", "test") == []
-
-
-# =============================================================================
-# Aggregation pipeline
-# =============================================================================
 
 
 def _cost_event(
@@ -692,11 +671,6 @@ def test_aggregate_returns_no_snapshot_when_only_sessions_outside_window_and_no_
     assert snapshots == []
 
 
-# =============================================================================
-# Snapshot picking + render model
-# =============================================================================
-
-
 def test_render_model_marks_past_reset_as_stale() -> None:
     snapshot = UsageSnapshot(
         source_name="claude",
@@ -854,9 +828,123 @@ def test_flatten_for_template_emits_only_present_windows() -> None:
     assert "seven_day.used_percentage" not in flat
 
 
-# =============================================================================
-# CLI integration: plant events.jsonl files under the test's host_dir
-# =============================================================================
+_RESET_TEST_NOW = 2_000_000_000
+
+
+def _reset_codex_snapshot() -> UsageSnapshot:
+    """A codex snapshot from 27 days ago whose windows have both reset, with no cost in the recency window."""
+    return UsageSnapshot(
+        source_name="codex",
+        updated_at=_RESET_TEST_NOW - 27 * 86400,
+        windows={
+            "five_hour": WindowSnapshot(used_percentage=7.0, resets_at=_RESET_TEST_NOW - 26 * 86400, label="5h"),
+            "seven_day": WindowSnapshot(used_percentage=11.0, resets_at=_RESET_TEST_NOW - 20 * 86400, label="7d"),
+        },
+        since_seconds=86400,
+    )
+
+
+def _current_claude_snapshot() -> UsageSnapshot:
+    return UsageSnapshot(
+        source_name="claude",
+        updated_at=_RESET_TEST_NOW - 60,
+        windows={"five_hour": WindowSnapshot(used_percentage=34.0, resets_at=_RESET_TEST_NOW + 7200, label="5h")},
+    )
+
+
+def _emit_and_capture(
+    snapshots: list[UsageSnapshot],
+    output_format: OutputFormat,
+    format_template: str | None,
+    capsys: pytest.CaptureFixture[str],
+) -> str:
+    """Run ``_emit_output`` at ``_RESET_TEST_NOW`` and return its stdout."""
+    models = [(s, _build_render_model(s, stale_after=300, now=_RESET_TEST_NOW)) for s in snapshots]
+    _emit_output(models, output_format, format_template, _RESET_TEST_NOW, 86400, False)
+    return capsys.readouterr().out
+
+
+def test_human_output_omits_source_whose_windows_all_reset_and_has_no_cost(
+    capsys: pytest.CaptureFixture[str],
+    log_warnings: list[str],
+) -> None:
+    out = _emit_and_capture([_reset_codex_snapshot(), _current_claude_snapshot()], OutputFormat.HUMAN, None, capsys)
+    assert out == "[claude]\n5h: 34% used, resets in 2h\n"
+    assert log_warnings == []
+
+
+def test_human_output_logs_no_current_data_hint_when_every_source_is_omitted(
+    capsys: pytest.CaptureFixture[str],
+    log_warnings: list[str],
+) -> None:
+    out = _emit_and_capture([_reset_codex_snapshot()], OutputFormat.HUMAN, None, capsys)
+    assert out == ""
+    assert log_warnings == [_NO_CURRENT_DATA_HINT]
+
+
+def test_human_output_hides_window_resetting_now_and_warns_on_stale_snapshot(
+    capsys: pytest.CaptureFixture[str],
+    log_warnings: list[str],
+) -> None:
+    """A window whose reset time is exactly now is hidden; the section still shows its other
+    window, so the snapshot-age warning fires for it."""
+    snapshot = UsageSnapshot(
+        source_name="claude",
+        updated_at=_RESET_TEST_NOW - 3600,
+        windows={
+            "five_hour": WindowSnapshot(used_percentage=90.0, resets_at=_RESET_TEST_NOW, label="5h"),
+            "seven_day": WindowSnapshot(used_percentage=51.0, resets_at=_RESET_TEST_NOW + 86400, label="7d"),
+        },
+    )
+    out = _emit_and_capture([snapshot], OutputFormat.HUMAN, None, capsys)
+    assert out == "[claude]\n7d: 51% used, resets in 1d\n"
+    assert log_warnings == ["[claude] snapshot last updated 1h ago"]
+
+
+def test_human_output_cost_only_section_has_no_snapshot_age_warning(
+    capsys: pytest.CaptureFixture[str],
+    log_warnings: list[str],
+) -> None:
+    """A stale snapshot whose windows all reset still prints its cost line, without the age warning."""
+    snapshot = UsageSnapshot(
+        source_name="codex",
+        updated_at=_RESET_TEST_NOW - 3600,
+        windows=_reset_codex_snapshot().windows,
+        sessions=(
+            SessionCostRecord(
+                session_id="cost-only-session",
+                cost=CostSnapshot(total_cost_usd=1.23),
+                cost_mode=CostMode.API_KEY,
+                first_event_at=_RESET_TEST_NOW - 7200,
+                last_event_at=_RESET_TEST_NOW - 3600,
+            ),
+        ),
+        since_seconds=86400,
+    )
+    out = _emit_and_capture([snapshot], OutputFormat.HUMAN, None, capsys)
+    assert out == "[codex]\napi cost: $1.23 (1h ago)\n"
+    assert log_warnings == []
+
+
+def test_json_output_keeps_windows_that_already_reset(capsys: pytest.CaptureFixture[str]) -> None:
+    out = _emit_and_capture([_reset_codex_snapshot()], OutputFormat.JSON, None, capsys)
+    (source,) = json.loads(out)["sources"]
+    assert source["source"] == "codex"
+    assert source["is_stale"] is True
+    assert source["five_hour"]["used_percentage"] == 7.0
+    assert source["five_hour"]["resets_at"] == _RESET_TEST_NOW - 26 * 86400
+    assert source["five_hour"]["seconds_until_reset"] == 0
+    assert source["seven_day"]["used_percentage"] == 11.0
+
+
+def test_format_template_output_keeps_windows_that_already_reset(capsys: pytest.CaptureFixture[str]) -> None:
+    out = _emit_and_capture(
+        [_reset_codex_snapshot()],
+        OutputFormat.HUMAN,
+        "{five_hour.used_percentage}/{five_hour.seconds_until_reset}/{is_stale}",
+        capsys,
+    )
+    assert out == "7.00/0/true\n"
 
 
 @pytest.fixture
@@ -1222,40 +1310,38 @@ def test_usage_command_picks_freshest_across_agents(
     assert payload["sources"][0]["five_hour"]["used_percentage"] == 99.0
 
 
-@pytest.mark.tmux
-def test_usage_command_uses_reset_specific_warning_when_window_just_reset(
+def test_usage_command_human_output_shows_only_windows_that_have_not_reset(
     cli_runner: CliRunner,
     plugin_manager: pluggy.PluginManager,
     local_host: Host,
-    cli_test_agent: AgentInterface,
     cli_profile_dir: Path,
 ) -> None:
-    """Regression: when a snapshot is fresh but a window already reset, the
-    warning should call out the reset specifically (not say "snapshot last
-    updated now ago"). The age-based warning fires only when the snapshot
-    itself is stale by age."""
+    """A fresh snapshot whose 5h window already reset prints only its 7d window, with no warning."""
     now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000000000Z")
-    _plant_event_for_agent(
+    _plant_preserved_usage_agent(
         local_host,
-        cli_test_agent,
+        AgentId.generate(),
+        "reset-window-agent",
         {
             "source": "claude/usage",
             "type": "cost_snapshot",
             "event_id": "evt-fresh",
             "timestamp": now_iso,
-            "session_id": "reset-warning-session",
+            "session_id": "reset-window-session",
             "rate_limits": {
                 "five_hour": {"used_percentage": 37.0, "resets_at": 1000, "label": "5h"},
+                "seven_day": {"used_percentage": 64.0, "resets_at": 9_999_999_999_999, "label": "7d"},
             },
         },
     )
     result = cli_runner.invoke(usage, ["--stale-after", "300"], obj=plugin_manager, catch_exceptions=False)
     assert result.exit_code == 0, result.output
-    # Age warning is gone (snapshot was just written).
+    assert "[claude]" in result.output
+    assert "7d: 64% used, resets in" in result.output
+    assert "5h:" not in result.output
+    assert "37%" not in result.output
     assert "snapshot last updated" not in result.output
-    assert "now ago" not in result.output
-    # Reset-specific warning fires instead.
-    assert "a window already reset" in result.output
+    assert "already reset" not in result.output
 
 
 @pytest.mark.tmux
@@ -1540,8 +1626,8 @@ def test_usage_command_renders_api_cost_line_for_api_key_user(
     assert "api cost: $1.23" in result.output
     # No subscription line should appear -- the user is on a direct API key.
     assert "subscription cost" not in result.output
-    # The "No usage data yet" hint must not fire -- cost IS data.
-    assert "No usage data yet" not in result.output
+    # The "No current usage" hint must not fire -- cost IS data.
+    assert "No current usage" not in result.output
 
 
 @pytest.mark.tmux

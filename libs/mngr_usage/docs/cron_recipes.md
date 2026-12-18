@@ -12,6 +12,10 @@ Across the usage-driven recipes below:
 - The 5h / 7d windows are account-level: the snapshot reflects the freshest
   reading across all your agents *and* your own interactive Claude Code
   sessions, so you don't need a dedicated agent alive just to keep it current.
+- The JSON keeps a window whose reset time has passed (`resets_at` before
+  `now`, `seconds_until_reset` 0), although the human `mngr usage` output
+  leaves it out; the use-extra and warm-window recipes below read it to spot a
+  window that has reset.
 
 ## A spare-capacity check
 

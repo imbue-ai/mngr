@@ -36,11 +36,12 @@ option on the `usage` plugin config.
 freshest reading across all agents.
 
 `--stale-after` is not an age filter: it only controls whether the human output
-prints a "snapshot last updated X ago" warning.
+prints a "snapshot last updated X ago" warning for a source whose rate-limit
+windows it shows.
 
 ## Output formats
 
-- `mngr usage` (human summary: per-mode cost line(s) + window lines)
+- `mngr usage` (human summary: per-mode cost line(s) + a line per window that has not reset yet)
 - `mngr usage --detail` (human + per-session breakdown lines)
 - `mngr usage --format json` (summary JSON: per-mode aggregates `subscription_cost` and `api_cost`, `session_count` plus per-mode counts, windows)
 - `mngr usage --format json --detail` (JSON with `sessions[]` per source; each session carries a `cost_mode` tag)
@@ -49,6 +50,12 @@ prints a "snapshot last updated X ago" warning.
 
 `--detail` is independent of `--verbose` (which controls log level); it toggles
 only the per-session breakdown surfaces.
+
+The human output leaves out a window whose reset time has passed, and prints no
+section for a source left with no window and no cost in the `--since` window.
+The JSON, JSONL and format-template output and `mngr usage wait` keep those
+windows (`seconds_until_reset` is 0), so scripts can tell that a window has
+reset.
 
 ## Waiting on a predicate
 
