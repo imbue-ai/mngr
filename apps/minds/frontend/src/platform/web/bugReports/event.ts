@@ -57,29 +57,47 @@ export const BUG_REPORT_ATTACHMENT_NAMES: ReadonlySet<string> = new Set([
  * attached file, and the one here is only the one that is quick to read. */
 export const INLINE_TEXT_MAX_CHARS = 10_000;
 
-const TITLE_MAX_CHARS = 120;
-const LINE_BREAK = /\r\n|\r|\n/;
+/** How much of a text the message holds. Sentry keeps 8,192 characters of a
+ * message and cuts the rest without a word, so the cut is made here, short
+ * enough for the mark before the text and the line that names the file. */
+export const MESSAGE_TEXT_MAX_CHARS = 8_000;
+
 const MANUALLY_SUBMITTED_TAG = "manually_submitted";
 const FINGERPRINT_PREFIX = "manual-bug-report";
 const DOCUMENT_KEY = "bug_report";
 const NO_ARCHIVE_NOTE =
   "a report filed from the web client carries no workspace archive";
 
-export function bugReportTitle(
+// The range of the first of the two code units that some characters, an
+// emoji among them, are written as.
+const FIRST_LEADING_UNIT = 0xd800;
+const LAST_LEADING_UNIT = 0xdbff;
+
+/** A character written as two code units is kept whole or left out: Sentry
+ * drops an event whose text ends in the first of the two. */
+function inlineCopy(text: string, file: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  const lastKept = text.charCodeAt(maxChars - 1);
+  const isCutInCharacter =
+    lastKept >= FIRST_LEADING_UNIT && lastKept <= LAST_LEADING_UNIT;
+  const kept = text.slice(0, isCutInCharacter ? maxChars - 1 : maxChars);
+  return `${kept}\n[cut here: ${file}, attached to this report, holds all of it]`;
+}
+
+/** Sentry draws the issue's title from the message's first line and shows
+ * the rest with the event, and its scrubber leaves a message as written. */
+export function bugReportMessage(
   description: string,
   errorDetails: string,
 ): string {
-  const said = description.trim() || errorDetails.trim();
-  const title = said.split(LINE_BREAK)[0].slice(0, TITLE_MAX_CHARS).trim();
-  return title === ""
+  const written = description.trim();
+  const [said, file] =
+    written === ""
+      ? [errorDetails.trim(), ERROR_DETAILS_FILE]
+      : [written, DESCRIPTION_FILE];
+  return said === ""
     ? "[bug report] (no description)"
-    : `[bug report] ${title}`;
-}
-
-function inlineCopy(text: string, file: string): string {
-  return text.length <= INLINE_TEXT_MAX_CHARS
-    ? text
-    : `${text.slice(0, INLINE_TEXT_MAX_CHARS)}\n[cut here: ${file}, attached to this report, holds all of it]`;
+    : `[bug report] ${inlineCopy(said, file, MESSAGE_TEXT_MAX_CHARS)}`;
 }
 
 export interface BuildBugReportDeps {
@@ -96,7 +114,7 @@ export function buildBugReportEvent(
   const { workspace } = report;
   return {
     level: "info",
-    message: bugReportTitle(report.description, report.errorDetails),
+    message: bugReportMessage(report.description, report.errorDetails),
     // Each report is an issue of its own. Sentry would otherwise group every
     // report into one, and two reports of one fault are still two people to
     // answer.
@@ -110,13 +128,18 @@ export function buildBugReportEvent(
     request: { headers: { "User-Agent": deps.userAgent } },
     extra: {
       [DOCUMENT_KEY]: {
-        description: inlineCopy(report.description, DESCRIPTION_FILE),
+        description: inlineCopy(
+          report.description,
+          DESCRIPTION_FILE,
+          INLINE_TEXT_MAX_CHARS,
+        ),
         ...(report.errorDetails === ""
           ? {}
           : {
               error_details: inlineCopy(
                 report.errorDetails,
                 ERROR_DETAILS_FILE,
+                INLINE_TEXT_MAX_CHARS,
               ),
             }),
         basics: {
@@ -163,9 +186,9 @@ export function bugReportAttachments(
 }
 
 /** The event that leaves the page for a bug report: a new one that holds the
- * parts of `prepared` a bug report may hold, and nothing else. The title and
- * the document are the person's own words and what they were shown before
- * they sent it, so both leave as written. */
+ * parts of `prepared` a bug report may hold, and nothing else. The message
+ * and the document are the person's own words and what they were shown
+ * before they sent it, so both leave as written. */
 export function sendableBugReport(prepared: SentryEvent): SentryEvent {
   return {
     ...sendableCommonParts(prepared),

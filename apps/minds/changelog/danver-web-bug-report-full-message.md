@@ -1,0 +1,1 @@
+A bug report filed from Imbue Studio on the web carries everything the person wrote as its Sentry message, not just the first line cut at 120 characters: the first line titles the issue, and the rest reads with the event, unscrubbed. A text over 8,000 characters is cut with a line naming the attached file, and a cut that fell inside an emoji no longer loses the report.

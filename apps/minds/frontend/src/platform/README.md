@@ -1412,6 +1412,9 @@ The model answers that from `hasComputer` (`isAgentHelpOffered`, `isDiagnosticsC
   A browser that keeps no id has one made for the report.
 - The event is found the way a desktop's is: the tag `manually_submitted`, a title that begins `[bug report]`, a fingerprint of its own, and one document under `extra.bug_report` whose members are named as the backend names them (`report_collector.py`).
   The document names the signed-in account's address (`app_diagnostics.signed_in_account_emails`) and, for a report about a workspace, what the account's record says of it.
+- The event's message is `[bug report]` and what the person wrote, every line of it, or what the error held for a report sent on that alone (`bugReportMessage`).
+  Sentry draws the issue's title from the message's first line, shows the rest with the event, and scrubs none of it.
+  It keeps 8,192 characters of a message and cuts the rest without a word, so a longer text is cut here, with a line that names its file.
 - Sentry's scrubber replaces a whole text of that document with `[Filtered]` when it finds a word such as "auth" or "token" anywhere in it.
   So what the person wrote and what the error held also travel as two attached files, `description.txt` and `error-details.txt`, which are the copies to rely on.
 - Nothing is read from the connector for a report: the account is the session as last read, and the workspace's record is the one last listed.
@@ -1425,6 +1428,8 @@ The model answers that from `hasComputer` (`isAgentHelpOffered`, `isDiagnosticsC
 - A bug report holds the parts `sendableBugReport` in `web/bugReports/event.ts` copies, and no other, beside the two files `BUG_REPORT_ATTACHMENT_NAMES` lists.
   The gate in `web/bugReports/sender.ts` cuts every event to them as the last thing before the network, as the gate of a failure's report does, and `sender.test.ts` reads the request the real SDK makes and fails on a part that is not listed.
 - A part is added there, in section 13 of the spec and in the documents that tell users what a report holds, together.
+- A text of a report is cut by `inlineCopy` in `web/bugReports/event.ts` and nowhere else, which leaves no half of a character.
+  Sentry drops an event whose text ends in the first of the two code units an emoji is written as, and still answers the request as a success, so the form would show the id of a report that was never stored.
 - What the person wrote, and what they were shown before they sent it, leave as written: no address in them is cut.
   What the page itself adds (a tag, the user agent) is cut as it is for a failure's report.
 - The SDK is told how deep the document goes (`normalizeDepth`): left to itself it replaces everything below a depth of its own with a placeholder, the account's address among it.

@@ -2,8 +2,9 @@ import { describe, expect, it } from "vitest";
 import type { ReportDestination } from "../../errorReports/platform";
 import {
   INLINE_TEXT_MAX_CHARS,
+  MESSAGE_TEXT_MAX_CHARS,
   bugReportAttachments,
-  bugReportTitle,
+  bugReportMessage,
   buildBugReportEvent,
   sendableBugReport,
 } from "./event";
@@ -11,6 +12,7 @@ import type { FiledBugReport } from "./event";
 
 const USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) Test/1.0";
 const EVENT_ID = "ab".repeat(16);
+const SENTRY_MESSAGE_MAX_CHARS = 8192;
 const DESTINATION: ReportDestination = {
   dsn: "https://publickey@ingest.example/42",
   environment: "development",
@@ -44,27 +46,48 @@ function documentOf(event: ReturnType<typeof built>): Record<string, unknown> {
   return (event.extra as { bug_report: Record<string, unknown> }).bug_report;
 }
 
-describe("bugReportTitle", () => {
-  it("is the first line of what the person wrote, marked as a bug report", () => {
+describe("bugReportMessage", () => {
+  it("is what the person wrote, every line of it, marked as a bug report", () => {
     expect(
-      bugReportTitle("  The rename did nothing.\nI pressed it twice.", ""),
-    ).toBe("[bug report] The rename did nothing.");
+      bugReportMessage("  The rename did nothing.\nI pressed it twice.  ", ""),
+    ).toBe("[bug report] The rename did nothing.\nI pressed it twice.");
   });
 
-  it("is the first line of the error's details for a report sent on those alone", () => {
+  it("is the error's details for a report sent on those alone", () => {
     expect(
-      bugReportTitle("  ", "Couldn't rename this workspace.\n\nHTTP 500"),
-    ).toBe("[bug report] Couldn't rename this workspace.");
+      bugReportMessage("  ", "Couldn't rename this workspace.\n\nHTTP 500"),
+    ).toBe("[bug report] Couldn't rename this workspace.\n\nHTTP 500");
   });
 
-  it("is cut at 120 characters", () => {
-    expect(bugReportTitle("x".repeat(300), "")).toBe(
-      `[bug report] ${"x".repeat(120)}`,
+  it("holds a first line longer than a title, whole", () => {
+    expect(bugReportMessage("x".repeat(300), "")).toBe(
+      `[bug report] ${"x".repeat(300)}`,
     );
   });
 
   it("says that a report holds no description", () => {
-    expect(bugReportTitle("", "")).toBe("[bug report] (no description)");
+    expect(bugReportMessage("", "")).toBe("[bug report] (no description)");
+  });
+
+  it("is cut before Sentry would cut it, and says where the whole text is", () => {
+    const long = "word ".repeat(5000).trim();
+
+    for (const [message, file] of [
+      [bugReportMessage(long, ""), "description.txt"],
+      [bugReportMessage("", long), "error-details.txt"],
+    ] as const) {
+      expect(
+        message.startsWith(
+          `[bug report] ${long.slice(0, MESSAGE_TEXT_MAX_CHARS)}\n`,
+        ),
+      ).toBe(true);
+      expect(message.length).toBeLessThanOrEqual(SENTRY_MESSAGE_MAX_CHARS);
+      expect(
+        message.endsWith(
+          `[cut here: ${file}, attached to this report, holds all of it]`,
+        ),
+      ).toBe(true);
+    }
   });
 });
 
@@ -74,7 +97,7 @@ describe("buildBugReportEvent", () => {
 
     expect(event).toMatchObject({
       level: "info",
-      message: "[bug report] The rename did nothing.",
+      message: "[bug report] The rename did nothing.\nI pressed it twice.",
       fingerprint: ["manual-bug-report", EVENT_ID],
       tags: { manually_submitted: "true", client: "web" },
       user: { id: DESTINATION.userId },
@@ -151,6 +174,23 @@ describe("buildBugReportEvent", () => {
     const { platform } = documentOf(event).basics as { platform: string };
     expect(platform).toContain("https://example.com/bot");
     expect(platform).not.toContain("id=abc");
+  });
+
+  it("cuts no character in two, in the message or in the document", () => {
+    // An emoji is written as two code units, and each limit falls between them.
+    const cutAt = (limit: number) => ({
+      text: `${"x".repeat(limit - 1)}😀 and more`,
+      kept: `${"x".repeat(limit - 1)}\n[cut here: description.txt, attached to this report, holds all of it]`,
+    });
+    const inMessage = cutAt(MESSAGE_TEXT_MAX_CHARS);
+    const inDocument = cutAt(INLINE_TEXT_MAX_CHARS);
+
+    expect(built({ description: inMessage.text }).message).toBe(
+      `[bug report] ${inMessage.kept}`,
+    );
+    expect(
+      documentOf(built({ description: inDocument.text })).description,
+    ).toBe(inDocument.kept);
   });
 
   it("cuts a long text in the document, and says where the whole of it is", () => {

@@ -4,6 +4,7 @@
 import { describe, expect, it } from "vitest";
 import type { ReportDestination } from "../../errorReports/platform";
 import type { Schedule } from "../../lifecycle/operation";
+import { MESSAGE_TEXT_MAX_CHARS } from "./event";
 import type { FiledBugReport } from "./event";
 import {
   BUG_REPORT_SEND_TIMEOUT_MS,
@@ -120,7 +121,7 @@ describe("createBugReportSender", () => {
       level: "info",
       platform: "javascript",
       release: "minds-web@deploy-9",
-      message: "[bug report] The rename did nothing.",
+      message: "[bug report] The rename did nothing.\nI pressed it twice.",
       fingerprint: ["manual-bug-report", event.event_id],
       tags: { client: "web", manually_submitted: "true" },
     });
@@ -172,6 +173,18 @@ describe("createBugReportSender", () => {
         content_type: "text/plain",
       },
     ]);
+  });
+
+  it("sends what the person wrote as the report's message, whole and past its first line", async () => {
+    const { envelopes, fetch } = fakeSentry();
+    // As long as a message holds: a length the SDK came to shorten a text at
+    // would show here.
+    const opening = `${"The rename did nothing, however often I pressed it. ".repeat(6)}\n\nI authored the workspace with a token.\n`;
+    const description = opening.padEnd(MESSAGE_TEXT_MAX_CHARS, "x");
+
+    await senderOver(fetch)(report({ description }), DESTINATION);
+
+    expect(eventOf(envelopes[0]).message).toBe(`[bug report] ${description}`);
   });
 
   it("attaches what the person wrote and what the error held, whole and as written", async () => {
