@@ -22,6 +22,7 @@ from tenacity import stop_after_attempt
 from tenacity import wait_fixed
 
 from imbue.imbue_common.logging import log_span
+from imbue.imbue_common.model_update import to_update
 from imbue.imbue_common.pure import pure
 from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.errors import CorruptedAgentDataError
@@ -301,7 +302,7 @@ class BaseAgent(AgentInterface[AgentConfigT]):
     def probe_lifecycle(self) -> LifecycleProbeResult:
         """Get the lifecycle state and the agent's main process PID in one probe.
 
-        Reads the host's tmux panes and process table, then delegates to
+        Reads the host's lifecycle snapshot, then delegates to
         ``probe_lifecycle_from_snapshot``, the method subclasses override (a listing
         calls it directly with a snapshot shared across the host's agents). The PID
         is that of the running agent process (e.g. ``claude``) when the agent is
@@ -320,7 +321,7 @@ class BaseAgent(AgentInterface[AgentConfigT]):
         try:
             readable_snapshot = self._read_snapshot_after_migrating_unnamed_primary_window(lifecycle_snapshot)
             if readable_snapshot is None:
-                logger.trace("Determined agent {} lifecycle state: UNKNOWN (tmux panes unreadable)", self.name)
+                logger.trace("Determined agent {} lifecycle state: UNKNOWN (host snapshot unreadable)", self.name)
                 return LifecycleProbeResult(state=AgentLifecycleState.UNKNOWN)
 
             work_state = self.host.execute_idempotent_command(
@@ -336,6 +337,13 @@ class BaseAgent(AgentInterface[AgentConfigT]):
                 )
                 return LifecycleProbeResult(state=AgentLifecycleState.UNKNOWN)
             reading = parse_lifecycle_probe_reading(work_state.stdout)
+            reading = reading.model_copy_update(
+                to_update(
+                    reading.field_ref().create_lock_generation,
+                    readable_snapshot.create_lock_generation_by_agent_id.get(str(self.id)),
+                ),
+                to_update(reading.field_ref().held_lock_generation, readable_snapshot.held_lock_generation),
+            )
 
             expected_process_name = self.get_expected_process_name()
             is_type_known = check_agent_type_known(str(self.agent_type), self.mngr_ctx.config)

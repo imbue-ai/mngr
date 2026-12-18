@@ -3,6 +3,7 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Final
+from typing import overload
 
 # The wall-clock deadline (time.monotonic() seconds) bounding host reads on the current
 # execution context, or None when reads are unbounded. A ContextVar (not thread-local) so it
@@ -29,6 +30,14 @@ def reads_bounded_for(timeout_seconds: float) -> Generator[None, None, None]:
         yield
     finally:
         _read_deadline_monotonic.reset(token)
+
+
+@overload
+def remaining_read_timeout(explicit_timeout_seconds: float) -> float: ...
+
+
+@overload
+def remaining_read_timeout(explicit_timeout_seconds: None) -> float | None: ...
 
 
 def remaining_read_timeout(explicit_timeout_seconds: float | None) -> float | None:

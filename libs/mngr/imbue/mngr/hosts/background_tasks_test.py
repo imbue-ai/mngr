@@ -8,12 +8,16 @@ import pytest
 
 from imbue.mngr.hosts.background_tasks import BACKGROUND_TASK_DIR_NAME
 from imbue.mngr.hosts.background_tasks import BACKGROUND_TASK_NATIVE_TYPE_MAX_LENGTH
+from imbue.mngr.hosts.background_tasks import CREATE_LOCK_GENERATION_FILE_NAME
 from imbue.mngr.hosts.background_tasks import TURN_END_FILE_NAME
+from imbue.mngr.hosts.background_tasks import build_create_records_read_command
 from imbue.mngr.hosts.background_tasks import build_lifecycle_probe_read_command
 from imbue.mngr.hosts.background_tasks import determine_agent_probe_result
 from imbue.mngr.hosts.background_tasks import parse_background_tasks
+from imbue.mngr.hosts.background_tasks import parse_create_records_reading
 from imbue.mngr.hosts.background_tasks import parse_lifecycle_probe_reading
 from imbue.mngr.hosts.background_tasks import parse_turn_end
+from imbue.mngr.hosts.host import HOST_LOCK_GENERATION_FILENAME
 from imbue.mngr.primitives import AgentLifecycleState
 from imbue.mngr.primitives import BackgroundTask
 from imbue.mngr.primitives import BackgroundTaskKind
@@ -24,6 +28,9 @@ from imbue.mngr.primitives import TurnEndKind
 from imbue.mngr.utils.testing import FAILED_TURN_END
 from imbue.mngr.utils.testing import FAILED_TURN_END_LINE
 from imbue.mngr.utils.testing import RAW_LINE_SEPARATOR_BY_NAME
+
+# The generation of the host lock held in these tests.
+_HELD_LOCK_GENERATION: Final[int] = 731642
 
 # More empty records than the scan is given file descriptors.
 _EMPTY_RECORD_COUNT: Final[int] = 60
@@ -560,3 +567,91 @@ def test_a_probe_publishes_the_turn_end_exactly_while_no_turn_is_open(
 
 def test_a_probe_without_a_turn_end_file_publishes_none() -> None:
     assert _probe(LifecycleProbeReading(is_active=False)).turn_end is None
+
+
+@pytest.mark.parametrize(
+    ("tmux_info", "ps_output", "expected_state"),
+    [
+        pytest.param(None, "", AgentLifecycleState.STARTING, id="no_session_yet"),
+        pytest.param("0|bash|4242", "4242 1 bash\n", AgentLifecycleState.STARTING, id="launcher_shell_in_front"),
+        pytest.param(
+            "0|python3|4242", "4242 1 python3\n", AgentLifecycleState.STARTING, id="launcher_program_in_front"
+        ),
+        pytest.param("0|claude|123", "", AgentLifecycleState.WAITING, id="harness_up"),
+        pytest.param("0|python3|4242", None, AgentLifecycleState.UNKNOWN, id="process_table_unreadable"),
+    ],
+)
+def test_an_agent_created_under_the_held_lock_reads_starting_until_its_harness_runs(
+    tmux_info: str | None, ps_output: str | None, expected_state: AgentLifecycleState
+) -> None:
+    reading = LifecycleProbeReading(
+        create_lock_generation=_HELD_LOCK_GENERATION, held_lock_generation=_HELD_LOCK_GENERATION
+    )
+
+    assert _probe(reading, tmux_info=tmux_info, ps_output=ps_output).state == expected_state
+
+
+@pytest.mark.parametrize(
+    ("create_lock_generation", "held_lock_generation"),
+    [
+        pytest.param(_HELD_LOCK_GENERATION, None, id="lock_free"),
+        pytest.param(_HELD_LOCK_GENERATION - 1, _HELD_LOCK_GENERATION, id="created_under_an_earlier_hold"),
+        pytest.param(None, _HELD_LOCK_GENERATION, id="no_create_record"),
+    ],
+)
+def test_an_agent_not_created_under_the_held_lock_keeps_the_state_its_session_shows(
+    create_lock_generation: int | None, held_lock_generation: int | None
+) -> None:
+    reading = LifecycleProbeReading(
+        create_lock_generation=create_lock_generation, held_lock_generation=held_lock_generation
+    )
+
+    states = (
+        _probe(reading, tmux_info=None).state,
+        _probe(reading, tmux_info="0|bash|4242", ps_output="4242 1 bash\n").state,
+    )
+
+    assert states == (AgentLifecycleState.STOPPED, AgentLifecycleState.DONE)
+
+
+def test_a_starting_agent_keeps_the_turn_end_its_last_run_recorded() -> None:
+    reading = LifecycleProbeReading(
+        raw_turn_end=FAILED_TURN_END_LINE,
+        create_lock_generation=_HELD_LOCK_GENERATION,
+        held_lock_generation=_HELD_LOCK_GENERATION,
+    )
+
+    probe = _probe(reading, tmux_info=None)
+
+    assert (probe.state, probe.turn_end) == (AgentLifecycleState.STARTING, FAILED_TURN_END)
+
+
+def test_the_create_records_read_reads_every_agents_create_record_and_then_the_lock_counter(tmp_path: Path) -> None:
+    agents_dir = tmp_path / "host dir" / "agents"
+    for agent_id, record_content in (
+        ("agent-created", b"731642\n"),
+        ("agent-recorded-while-no-lock-was-ever-held", b""),
+        ("agent-never-recorded", None),
+    ):
+        (agents_dir / agent_id).mkdir(parents=True)
+        if record_content is not None:
+            (agents_dir / agent_id / CREATE_LOCK_GENERATION_FILE_NAME).write_bytes(record_content)
+    lock_generation_path = tmp_path / "host dir" / HOST_LOCK_GENERATION_FILENAME
+    lock_generation_path.write_text("731643\n")
+    command = build_create_records_read_command(str(agents_dir), str(lock_generation_path))
+
+    result = subprocess.run(["sh", "-c", command], capture_output=True, text=True, timeout=30)
+
+    assert result.returncode == 0, result.stderr
+    assert parse_create_records_reading(result.stdout) == ({"agent-created": 731642}, 731643)
+
+
+def test_the_create_records_read_of_a_host_without_agents_reads_no_record_and_no_counter(tmp_path: Path) -> None:
+    command = build_create_records_read_command(
+        str(tmp_path / "agents"), str(tmp_path / HOST_LOCK_GENERATION_FILENAME)
+    )
+
+    result = subprocess.run(["sh", "-c", command], capture_output=True, text=True, timeout=30)
+
+    assert result.returncode == 0, result.stderr
+    assert parse_create_records_reading(result.stdout) == ({}, None)

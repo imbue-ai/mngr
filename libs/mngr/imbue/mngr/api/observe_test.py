@@ -72,6 +72,7 @@ from imbue.mngr.primitives import BackgroundTaskKind
 from imbue.mngr.primitives import DiscoveredAgent
 from imbue.mngr.primitives import DiscoveredHost
 from imbue.mngr.primitives import HostId
+from imbue.mngr.primitives import HostName
 from imbue.mngr.primitives import HostState
 from imbue.mngr.primitives import ProviderBackendName
 from imbue.mngr.primitives import ProviderInstanceName
@@ -1477,6 +1478,50 @@ def test_an_agent_listed_after_its_removal_is_emitted(temp_mngr_ctx: MngrContext
             observer._emit_listed_agent_states([_listed_details_of(agent)], listing_start)
 
     assert _agents_stream_events_naming(observer, agent.agent_id) == ["AGENT_REMOVED", "AGENT_STATE"]
+
+
+def test_the_activity_worker_re_reads_the_host_of_an_agent_listed_starting_at_most_once_per_poll(
+    temp_mngr_ctx: MngrContext, noop_binary: str
+) -> None:
+    observer = _make_observer(temp_mngr_ctx, noop_binary)
+    starting_agent = make_test_agent_details(state=AgentLifecycleState.STARTING)
+    host_ids_by_pass: list[set[str]] = []
+
+    for _ in range(2):
+        observer._emit_agent_state(starting_agent)
+        host_ids_by_pass.append(observer._take_starting_host_ids_due_for_reread())
+
+    assert host_ids_by_pass == [{str(starting_agent.host.id)}, set()]
+
+
+def test_the_activity_worker_stops_re_reading_a_host_once_a_listing_of_it_reads_no_starting_agent(
+    temp_mngr_ctx: MngrContext, noop_binary: str
+) -> None:
+    observer = _make_observer(temp_mngr_ctx, noop_binary)
+    starting_agent = make_test_agent_details(state=AgentLifecycleState.STARTING)
+    host_ids_by_pass: list[set[str]] = []
+
+    with observer._concurrency_group:
+        _feed_provider_snapshot(
+            observer,
+            ProviderInstanceName("local"),
+            hosts=[
+                DiscoveredHost(
+                    host_id=starting_agent.host.id,
+                    host_name=HostName(starting_agent.host.name),
+                    provider_name=ProviderInstanceName("local"),
+                )
+            ],
+        )
+        observer._emit_agent_state(starting_agent)
+        for _ in range(2):
+            observer._last_starting_reread_monotonic = float("-inf")
+            host_ids = observer._take_starting_host_ids_due_for_reread()
+            host_ids_by_pass.append(host_ids)
+            for host_id_str in host_ids:
+                observer._fetch_and_emit_agent_state_for_host(host_id_str)
+
+    assert host_ids_by_pass == [{str(starting_agent.host.id)}, set()]
 
 
 def _drain_activity_queue(observer: AgentObserver) -> set[str]:

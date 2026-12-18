@@ -408,9 +408,9 @@ def create(
                     # those we stage the message on disk first (the agent's command
                     # cats the file at startup) and then just start the process.
                     #
-                    # Both paths record that the agent started once it is up: a running
-                    # observe may have read the agent while its process was still starting
-                    # and taken it for stopped, and not every agent type's hooks prompt a re-read.
+                    # Both paths record that the agent started once it is up, which removes its
+                    # create record and makes a running observe re-read it: not every agent
+                    # type's hooks prompt a re-read.
                     # The interactive path records it before the initial message, so the
                     # corrected state is published as early as possible, send failure or not.
                     initial_message = agent.get_initial_message()

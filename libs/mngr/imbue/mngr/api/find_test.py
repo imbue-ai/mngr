@@ -1,5 +1,6 @@
 from collections.abc import Callable
 from pathlib import Path
+from typing import Final
 
 import pytest
 from inline_snapshot import snapshot
@@ -24,6 +25,7 @@ from imbue.mngr.api.find import get_unique_host_from_list_by_name
 from imbue.mngr.api.find import group_agents_by_host
 from imbue.mngr.api.find import order_agent_matches_as_named
 from imbue.mngr.api.find import revive_done_agent
+from imbue.mngr.api.find import start_agent_for_delivery
 from imbue.mngr.api.find import start_agents_locked
 from imbue.mngr.api.find import start_agents_locked_for_readiness_wait
 from imbue.mngr.api.testing import LockRecordingHost
@@ -39,7 +41,9 @@ from imbue.mngr.errors import EXIT_CODE_TARGET_NOT_FOUND
 from imbue.mngr.errors import LockNotHeldError
 from imbue.mngr.errors import MngrError
 from imbue.mngr.errors import UserInputError
+from imbue.mngr.hosts.background_tasks import CREATE_LOCK_GENERATION_FILE_NAME
 from imbue.mngr.hosts.common import get_agent_state_dir_path
+from imbue.mngr.hosts.host import HOST_LOCK_GENERATION_FILENAME
 from imbue.mngr.hosts.host import Host
 from imbue.mngr.hosts.host import _START_AGENT_LAUNCH_TIMEOUT_SECONDS
 from imbue.mngr.hosts.outer_host import SSH_TRANSIENT_RETRY_BACKOFFS_SECONDS
@@ -1364,6 +1368,106 @@ def test_ensure_agent_started_starts_an_agent_whose_state_is_unreadable_only_whe
     ensure_agent_started(agent, host, is_start_desired=is_start_desired)
 
     assert host.is_lock_held_at_start == expected_is_lock_held_at_start
+
+
+# The host lock generation a create of the test's agent holds.
+_CREATE_LOCK_GENERATION: Final[int] = 52817
+
+
+class _LockHeldByCreateHost(LockRecordingHost):
+    """Local host whose lock a create holds at ``_CREATE_LOCK_GENERATION`` until the test's own caller takes it."""
+
+    def read_held_lock_generation(self) -> int | None:
+        return _CREATE_LOCK_GENERATION + 1 if self.is_currently_locked else _CREATE_LOCK_GENERATION
+
+
+def _move_agent_into_a_create(
+    agent: BaseAgent[AgentTypeConfig], local_provider: LocalProviderInstance
+) -> tuple[_LockHeldByCreateHost, BaseAgent[AgentTypeConfig]]:
+    """``agent`` on a host whose lock its create holds, with the create record that create wrote."""
+    host = make_local_host_of_class(local_provider, _LockHeldByCreateHost)
+    (get_agent_state_dir_path(host.host_dir, agent.id) / CREATE_LOCK_GENERATION_FILE_NAME).write_text(
+        f"{_CREATE_LOCK_GENERATION}\n"
+    )
+    (host.host_dir / HOST_LOCK_GENERATION_FILENAME).write_text(f"{_CREATE_LOCK_GENERATION}\n")
+    return host, agent.model_copy_update(to_update(agent.field_ref().host, host))
+
+
+@pytest.mark.tmux
+def test_ensure_agent_started_refuses_a_starting_agent_naming_its_state_when_no_start_is_wanted(
+    local_provider: LocalProviderInstance,
+    temp_work_dir: Path,
+) -> None:
+    host, agent = _move_agent_into_a_create(
+        create_test_agent(
+            local_provider,
+            temp_work_dir,
+            agent_config=None,
+            agent_type=None,
+            extra_data=None,
+            agent_class=_StartThroughAgent,
+        ),
+        local_provider,
+    )
+    assert agent.get_lifecycle_state() == AgentLifecycleState.STARTING
+
+    with pytest.raises(UserInputError, match="is starting and automatic starting is disabled"):
+        ensure_agent_started(agent, host, is_start_desired=False)
+
+    assert host.lock_timeouts == []
+
+
+@pytest.mark.tmux
+def test_a_delivery_start_of_a_starting_agent_starts_the_stopped_agent_it_reads_under_the_host_lock(
+    local_provider: LocalProviderInstance,
+    temp_work_dir: Path,
+) -> None:
+    """A create that ended leaving its agent stopped: the send waits on the lock, then starts the agent, stopping nothing."""
+    host, agent = _move_agent_into_a_create(
+        create_test_agent(
+            local_provider,
+            temp_work_dir,
+            agent_config=None,
+            agent_type=None,
+            extra_data=None,
+            agent_class=_StartThroughAgent,
+        ),
+        local_provider,
+    )
+    assert agent.get_lifecycle_state() == AgentLifecycleState.STARTING
+
+    start_agent_for_delivery(agent, host, AgentLifecycleState.STARTING)
+
+    assert (host.lock_timeouts, host.is_lock_held_at_stop, host.is_lock_held_at_start) == (
+        [START_HOST_LOCK_TIMEOUT_SECONDS],
+        [],
+        [True],
+    )
+
+
+@pytest.mark.tmux
+def test_a_delivery_start_of_a_starting_agent_restarts_the_done_agent_it_reads_under_the_host_lock(
+    local_provider: LocalProviderInstance,
+    temp_work_dir: Path,
+) -> None:
+    """A create whose agent exited by the time the send holds the lock: the agent is torn down and relaunched under it."""
+    done_agent = create_test_agent(
+        local_provider,
+        temp_work_dir,
+        agent_config=AgentTypeConfig(command=CommandString("sleep 529163")),
+        agent_type=None,
+        extra_data=None,
+        agent_class=_StartThroughAgent,
+    )
+    _start_agent_then_leave_it_done(done_agent, done_agent.host, local_provider.mngr_ctx)
+    host, agent = _move_agent_into_a_create(done_agent, local_provider)
+    state_before_delivery = agent.get_lifecycle_state()
+
+    start_agent_for_delivery(agent, host, AgentLifecycleState.STARTING)
+
+    done_agent.host.destroy_agent(done_agent)
+    assert state_before_delivery == AgentLifecycleState.STARTING
+    assert (host.is_lock_held_at_stop, host.is_lock_held_at_start) == ([True], [True])
 
 
 def _start_agent_then_leave_it_done(agent: AgentInterface, host: OnlineHostInterface, mngr_ctx: MngrContext) -> None:

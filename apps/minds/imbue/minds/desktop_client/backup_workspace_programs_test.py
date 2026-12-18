@@ -801,6 +801,21 @@ def test_the_gate_names_only_the_running_chats_when_another_state_is_unreadable(
     assert verdict == (BackupProgramStatus.BLOCKED, {"running_chats": ["chat-1"]}, "chat agents are running")
 
 
+def test_the_gate_is_blocked_by_a_chat_being_created_without_stopping_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stop cannot end a create, so a chat being created holds the gate shut but is never stopped."""
+    repo = _make_workspace_repo(tmp_path)
+    stub_bin = _make_stub_bin(tmp_path)
+    stop_log = tmp_path / "stopped.txt"
+    _write_stateful_mngr_uv_stub(stub_bin, [_chat_agent(repo, "STARTING")], stop_log, ("STOPPED",))
+
+    verdict = _resolve_chat_gate_in_process(repo, stub_bin, monkeypatch, is_stop_chats=True)
+
+    assert verdict == (BackupProgramStatus.BLOCKED, {"running_chats": ["chat-1"]}, "chat agents are running")
+    assert not stop_log.exists()
+
+
 def test_gate_probe_detects_in_flight_backup_tick(tmp_path: Path) -> None:
     repo = _make_workspace_repo(tmp_path)
     host_dir = tmp_path / "host"

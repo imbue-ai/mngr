@@ -193,7 +193,7 @@ class CronRunnerError(Exception):
 # may still be running, we just can't currently see it. Treating it as terminal
 # would let a transient provider hiccup fail an otherwise-successful schedule.
 RUNNING_STATES: frozenset[str] = frozenset(
-    {"RUNNING", "RUNNING_BACKGROUND", "WAITING", "REPLACED", "RUNNING_UNKNOWN_AGENT_TYPE", "UNKNOWN"}
+    {"RUNNING", "RUNNING_BACKGROUND", "WAITING", "REPLACED", "RUNNING_UNKNOWN_AGENT_TYPE", "STARTING", "UNKNOWN"}
 )
 
 # Accepted values for the `verify_mode` parameter of `run_scheduled_trigger`.

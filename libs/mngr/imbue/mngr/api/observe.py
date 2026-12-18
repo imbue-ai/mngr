@@ -3,6 +3,7 @@ import json
 import os
 import queue
 import threading
+import time
 from collections.abc import Callable
 from collections.abc import Generator
 from collections.abc import Sequence
@@ -73,9 +74,8 @@ OBSERVE_LOCK_FILENAME: Final[str] = "observe_lock"
 FULL_STATE_INTERVAL_SECONDS: Final[float] = 300.0
 _OBSERVE_EVENTS_ROTATION_BYTES: Final[int] = 50 * 1024 * 1024
 _OBSERVE_EVENTS_MAX_ROTATED_COUNT: Final[int] = 1
-# Timeout for the activity worker's queue get. Activity items are handled the
-# moment they arrive (the get returns immediately), so this bounds only how
-# often the worker re-checks that its child processes are still alive.
+# How long the activity worker waits for activity before it re-checks its child processes and
+# re-reads the hosts whose last listing read an agent STARTING; also the least time between those re-reads.
 _ACTIVITY_QUEUE_POLL_SECONDS: Final[float] = 5.0
 # Cheap byte-level pre-filter so scanning a large event file does not run every
 # line through ``json.loads``. Only lines containing the literal type token are
@@ -1067,6 +1067,10 @@ class AgentObserver(MutableModel):
     # The removal count each open listing began at.
     _open_listing_starts: list[int] = PrivateAttr(default_factory=list)
     _activity_queue: queue.Queue[str] = PrivateAttr(default_factory=queue.Queue)
+    # The hosts whose last listing read an agent STARTING, which the activity worker takes and re-reads.
+    _starting_host_ids: set[str] = PrivateAttr(default_factory=set)
+    # The time.monotonic() of the activity worker's last re-read of the hosts in ``_starting_host_ids``.
+    _last_starting_reread_monotonic: float = PrivateAttr(default=float("-inf"))
     # UNKNOWN-state tracking, keyed by agent instance. Populated only during
     # this process's lifetime (not from history) so that restart cannot
     # synthesize UNKNOWN for agents that may have been deliberately destroyed
@@ -1342,17 +1346,18 @@ class AgentObserver(MutableModel):
 
             # see if there are any activity events
             try:
-                host_id_str = self._activity_queue.get(timeout=_ACTIVITY_QUEUE_POLL_SECONDS)
+                hosts_to_fetch: set[str] = {self._activity_queue.get(timeout=_ACTIVITY_QUEUE_POLL_SECONDS)}
             except queue.Empty:
-                continue
+                hosts_to_fetch = set()
 
             # Drain additional entries to debounce rapid activity
-            hosts_to_fetch: set[str] = {host_id_str}
             for _ in range(self._activity_queue.qsize()):
                 try:
                     hosts_to_fetch.add(self._activity_queue.get_nowait())
                 except queue.Empty:
                     break
+            # A create that dies sends no activity event, so a STARTING agent's host is re-read without one.
+            hosts_to_fetch.update(self._take_starting_host_ids_due_for_reread())
             for hid in hosts_to_fetch:
                 if self._stop_event.is_set():
                     break
@@ -1360,6 +1365,16 @@ class AgentObserver(MutableModel):
                     self._fetch_and_emit_agent_state_for_host(hid)
                 except (MngrError, OSError) as e:
                     logger.warning("Failed to fetch agent state for host {}: {}", hid, e)
+
+    def _take_starting_host_ids_due_for_reread(self) -> set[str]:
+        """Take the hosts in ``_starting_host_ids``, at most once per ``_ACTIVITY_QUEUE_POLL_SECONDS``."""
+        now = time.monotonic()
+        if now - self._last_starting_reread_monotonic < _ACTIVITY_QUEUE_POLL_SECONDS:
+            return set()
+        self._last_starting_reread_monotonic = now
+        with self._lock:
+            host_ids, self._starting_host_ids = self._starting_host_ids, set()
+        return host_ids
 
     def _fetch_and_emit_agent_state_for_host(self, host_id_str: str) -> None:
         """Fetch current agent state for a host and emit events for all agents."""
@@ -1501,6 +1516,8 @@ class AgentObserver(MutableModel):
                 tracked = self._last_tracked_state_by_instance.get(instance_key_str)
                 old_agent_state = tracked.agent_state if tracked else None
                 old_host_state = tracked.host_state if tracked else None
+                if agent.state == AgentLifecycleState.STARTING:
+                    self._starting_host_ids.add(str(agent.host.id))
                 if old_agent_state != new_agent_state or old_host_state != new_host_state:
                     state_changes.append((agent, old_agent_state, old_host_state))
                     self._last_tracked_state_by_instance[instance_key_str] = _TrackedState(
@@ -1640,6 +1657,8 @@ class AgentObserver(MutableModel):
                 agent_state=new_agent_state,
                 host_state=new_host_state,
             )
+            if agent.state == AgentLifecycleState.STARTING:
+                self._starting_host_ids.add(str(agent.host.id))
 
         if old_agent_state != new_agent_state or old_host_state != new_host_state:
             self._emit_state_change(agent, old_agent_state, old_host_state)

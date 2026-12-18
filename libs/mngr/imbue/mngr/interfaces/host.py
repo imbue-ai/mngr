@@ -683,10 +683,10 @@ class OnlineHostInterface(HostInterface, OuterHostInterface, ABC):
 
     @abstractmethod
     def read_lifecycle_snapshot(self) -> HostLifecycleSnapshot | None:
-        """Read every tmux pane and then the process table.
+        """Read every create record and the host lock, then every tmux pane and then the process table.
 
-        None when the panes cannot be read (a failure or a timeout); a process table that cannot be
-        read leaves the snapshot's ``ps_output`` None.
+        None when the panes or the lock cannot be read (a failure or a timeout); a process table that
+        cannot be read leaves the snapshot's ``ps_output`` None.
         """
         ...
 

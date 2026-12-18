@@ -1,0 +1,1 @@
+The workspace update dispatcher counts a lead or worker agent in mngr's new `STARTING` state (being created) as busy, and the backup check is blocked by a chat in that state but never stops it, since a stop cannot end a create.

@@ -64,6 +64,7 @@ from imbue.mngr.hosts.common import get_agent_state_dir_path
 from imbue.mngr.hosts.file_upload import upload_file_specs
 from imbue.mngr.hosts.host import DEFAULT_HOST_LOCK_TIMEOUT_SECONDS
 from imbue.mngr.hosts.host import Host
+from imbue.mngr.hosts.host import build_create_lock_generation_record_command
 from imbue.mngr.interfaces.agent import AgentInterface
 from imbue.mngr.interfaces.data_types import CommandResult
 from imbue.mngr.interfaces.host import CreateAgentOptions
@@ -473,6 +474,9 @@ class ImbueCloudHost(Host):
             patched["checked_out_branch_name"] = checked_out_branch_name
 
         self.write_text_file(self._pre_baked_data_path(self.pre_baked_agent_id), _json.dumps(patched, indent=2))
+        self.execute_idempotent_command(
+            build_create_lock_generation_record_command(self.host_dir, self.pre_baked_agent_id)
+        )
         return agent
 
     def provision_agent(

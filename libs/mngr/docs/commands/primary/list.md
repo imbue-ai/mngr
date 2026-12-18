@@ -133,7 +133,7 @@ Fields marked `(cel only)` cannot be used in `--fields`/`--format` template stri
 - `initial_branch` - Git branch mngr placed this agent's work_dir on at creation, whether it created the branch or checked out one that already existed. Read back from the work_dir after checkout, so it is None when the work_dir ended up on no branch at all (--branch accepts any checkout target, and a commit or tag detaches). Recorded at create time and not re-read, so an agent that checks out a different branch itself is not reflected here; None for transfer modes that involve no git (none, rsync).
 - `create_time` - Creation timestamp
 - `start_on_boot` - Whether agent starts on host boot
-- `state` - Agent lifecycle state (STOPPED/RUNNING/RUNNING_BACKGROUND/WAITING/REPLACED/RUNNING_UNKNOWN_AGENT_TYPE/DONE/UNKNOWN)
+- `state` - Agent lifecycle state (STOPPED/RUNNING/RUNNING_BACKGROUND/WAITING/REPLACED/RUNNING_UNKNOWN_AGENT_TYPE/DONE/STARTING/UNKNOWN)
 - `pid` - PID of the agent's main process (e.g. claude) in its host's PID namespace, populated when the agent is running; None for stopped agents. Only watchable in-process (e.g. via psutil) when the host is the local machine (its provider is 'local').
 - `background_tasks` - The background tasks the agent left running after its turn, each with its name, kind, native_type, started_at and last_seen_at. Non-empty exactly where the state is RUNNING_BACKGROUND
 - `turn_end` - How and when the agent's last turn ended: its kind (COMPLETED, FAILED or INTERRUPTED), native_type (the harness's own word, e.g. an API error name) and ended_at. None while a turn is open, when the agent's harness records no turn end, for an agent created before mngr recorded it, and for an agent whose host is offline

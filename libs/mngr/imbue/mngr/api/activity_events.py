@@ -22,6 +22,8 @@ from imbue.imbue_common.logging import format_nanosecond_iso_timestamp
 from imbue.imbue_common.logging import generate_log_event_id
 from imbue.imbue_common.pure import pure
 from imbue.mngr.errors import HostConnectionError
+from imbue.mngr.hosts.background_tasks import CREATE_LOCK_GENERATION_FILE_NAME
+from imbue.mngr.hosts.common import get_agent_state_dir_path
 from imbue.mngr.interfaces.host import OnlineHostInterface
 from imbue.mngr.primitives import AgentId
 
@@ -43,12 +45,12 @@ def get_activity_events_path(host_dir: Path) -> Path:
 
 
 def record_agent_started(host: OnlineHostInterface, agent_id: AgentId) -> None:
-    """Append an activity event saying ``agent_id`` was just started, so a running observer re-reads the host now.
+    """Remove the agent's create record and append an activity event saying ``agent_id`` was just started, so a running observer re-reads the host now.
 
     Observe reads a new agent when it first discovers it, which can be before the agent's process is up, so
-    that read says the agent is stopped. It watches a local agent's process only from a read of its host, so
-    after a restart of an agent it already knows it would miss the agent exiting again. Without this event,
-    both readings stand until some other activity on the host or the periodic full read. Call it once the
+    that read says the agent is STARTING until observe's next re-read of the host. It watches a local agent's
+    process only from a read of its host, so after a restart of an agent it already knows it would miss the
+    agent exiting again until some other activity on the host or the periodic full read. Call it once the
     agent's process is up. Failures are logged and swallowed: the start itself has succeeded.
     """
     event = AgentStartedActivityEvent(
@@ -60,7 +62,9 @@ def record_agent_started(host: OnlineHostInterface, agent_id: AgentId) -> None:
     )
     events_path = get_activity_events_path(host.host_dir)
     line = json.dumps(event.model_dump(mode="json"), separators=(",", ":"))
+    create_record_path = get_agent_state_dir_path(host.host_dir, agent_id) / CREATE_LOCK_GENERATION_FILE_NAME
     append_command = (
+        f"rm -f {shlex.quote(str(create_record_path))}; "
         f"mkdir -p {shlex.quote(str(events_path.parent))} && "
         f"printf '%s\\n' {shlex.quote(line)} >> {shlex.quote(str(events_path))}"
     )

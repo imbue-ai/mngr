@@ -36,14 +36,19 @@ from loguru import logger
 from imbue.imbue_common.pure import pure
 from imbue.mngr.hosts.background_tasks import BACKGROUND_TASK_DIR_NAME
 from imbue.mngr.hosts.background_tasks import BACKGROUND_TASK_PREFIX
+from imbue.mngr.hosts.background_tasks import CREATE_LOCK_GENERATION_FILE_NAME
+from imbue.mngr.hosts.background_tasks import CREATE_LOCK_GENERATION_PREFIX
+from imbue.mngr.hosts.background_tasks import LOCK_GENERATION_PREFIX
 from imbue.mngr.hosts.background_tasks import TURN_END_FILE_NAME
 from imbue.mngr.hosts.background_tasks import TURN_END_PREFIX
 from imbue.mngr.hosts.background_tasks import build_background_task_scan
-from imbue.mngr.hosts.background_tasks import build_turn_end_read
+from imbue.mngr.hosts.background_tasks import build_first_line_read
+from imbue.mngr.hosts.background_tasks import parse_lock_generation
 from imbue.mngr.hosts.common import TMUX_PANE_LISTING_FORMAT
 from imbue.mngr.hosts.common import find_agent_session_name
 from imbue.mngr.hosts.common import find_first_pane_info
 from imbue.mngr.hosts.common import parse_tmux_pane_listings
+from imbue.mngr.hosts.host import HOST_LOCK_GENERATION_FILENAME
 from imbue.mngr.interfaces.data_types import TmuxPaneListing
 from imbue.mngr.primitives import LifecycleProbeReading
 
@@ -183,10 +188,15 @@ echo "UPTIME=$(cat /proc/uptime 2>/dev/null | awk '{{print $1}}')"
 # Boot time
 echo "BTIME=$(grep '^btime ' /proc/stat 2>/dev/null | awk '{{print $2}}')"
 
-# Host lock: held-state (a real flock, probed non-blockingly) and mtime (for
-# display). The lock file persists after release, so existence != held; guard on
-# existence so the probe never creates it.
+# Each create record precedes the lock probe, and both precede the panes and
+# processes, so a create that ends in between shows its pane up.
+{_build_agents_section_script(is_host_running=True)}
+
+# Host lock: held-state (a real flock, probed non-blockingly), generation and
+# mtime (for display). The lock file persists after release, so existence !=
+# held; guard on existence so the probe never creates it.
 echo "LOCK_HELD=$([ -e "$HOST_DIR/host_lock" ] && ! flock -n "$HOST_DIR/host_lock" -c true 2>/dev/null && echo true || echo false)"
+{build_first_line_read(f'"$HOST_DIR/{HOST_LOCK_GENERATION_FILENAME}"', LOCK_GENERATION_PREFIX)}
 echo "LOCK_MTIME=$(stat -c %Y "$HOST_DIR/host_lock" 2>/dev/null)"
 
 # SSH activity mtime
@@ -209,7 +219,6 @@ if [ -d "$HOST_DIR/agents" ]; then
     tmux list-panes -a -F {shlex.quote(TMUX_PANE_LISTING_FORMAT)} 2>/dev/null
 fi
 echo '{SEP_TMUX_PANES_END}'
-{_build_agents_section_script(is_host_running=True)}
 """
 
 
@@ -267,7 +276,8 @@ if [ -d "$HOST_DIR/agents" ]; then
         echo ''
         echo '{SEP_AGENT_DATA_END}'
         {active_check}
-        {build_turn_end_read(f'"${{agent_dir}}{TURN_END_FILE_NAME}"')}
+        {build_first_line_read(f'"${{agent_dir}}{TURN_END_FILE_NAME}"', TURN_END_PREFIX)}
+        {build_first_line_read(f'"${{agent_dir}}{CREATE_LOCK_GENERATION_FILE_NAME}"', CREATE_LOCK_GENERATION_PREFIX)}
         if [ -f "${{agent_dir}}status/url" ]; then
             echo "URL=$(tr -d '\\n' < "${{agent_dir}}status/url")"
         else
@@ -496,6 +506,8 @@ def _parse_agent_section(lines: list[str], idx: int) -> tuple[dict[str, Any], in
             agent_raw["is_active"] = aline[len("ACTIVE=") :].strip() == "true"
         elif aline.startswith(TURN_END_PREFIX):
             agent_raw["raw_turn_end"] = aline[len(TURN_END_PREFIX) :]
+        elif aline.startswith(CREATE_LOCK_GENERATION_PREFIX):
+            agent_raw["create_lock_generation"] = parse_lock_generation(aline[len(CREATE_LOCK_GENERATION_PREFIX) :])
         elif aline.startswith("URL="):
             val = aline[len("URL=") :].strip()
             agent_raw["url"] = val if val else None
@@ -508,7 +520,7 @@ def _parse_agent_section(lines: list[str], idx: int) -> tuple[dict[str, Any], in
 
 @pure
 def build_lifecycle_probe_reading(agent_raw: Mapping[str, Any]) -> LifecycleProbeReading:
-    """The turn marker, background task records and turn end of one batched listing row, as the reducer takes them.
+    """The turn marker, background task records, turn end, create record and held lock generation of one batched listing row, as the reducer takes them.
 
     Named here rather than in the protocol module because the key names are this listing's
     own, and a provider should hand the reducer a reading rather than assemble one.
@@ -517,6 +529,8 @@ def build_lifecycle_probe_reading(agent_raw: Mapping[str, Any]) -> LifecycleProb
         is_active=bool(agent_raw.get("is_active", False)),
         raw_background_tasks=str(agent_raw.get("raw_background_tasks", "")),
         raw_turn_end=str(agent_raw.get("raw_turn_end", "")),
+        create_lock_generation=agent_raw.get("create_lock_generation"),
+        held_lock_generation=agent_raw.get("held_lock_generation"),
     )
 
 
@@ -556,12 +570,13 @@ def _join_batched_agent_fields(
     tmux_panes: Sequence[TmuxPaneListing],
     tmux_session_prefix: str | None,
     tmux_window_name: str | None,
+    held_lock_generation: int | None,
 ) -> dict[str, Any]:
     """The agent dict with the fields the script collected for all agents at once filled in.
 
     The agent's session is the one carrying its id (the dir name), else the one named after it: the
-    script lists panes before it reads each data.json, so a rename in between leaves the name read
-    newer than the listing, which still holds the session under its old name.
+    script reads each data.json before it lists panes, so a rename in between leaves the name read
+    older than the listing, which holds the session under its new name.
     """
     activity_mtimes = {
         key: mtime_by_agent_activity.get((agent_dir_name, file_name))
@@ -582,6 +597,7 @@ def _join_batched_agent_fields(
         **activity_mtimes,
         "tmux_info": tmux_info,
         "raw_background_tasks": raw_background_tasks_by_agent.get(agent_dir_name, ""),
+        "held_lock_generation": held_lock_generation,
     }
 
 
@@ -617,6 +633,8 @@ def parse_listing_collection_output(stdout: str) -> dict[str, Any]:
             result["btime"] = parse_optional_int(line[len("BTIME=") :])
         elif line.startswith("LOCK_HELD=") and "is_lock_held" not in result:
             result["is_lock_held"] = line[len("LOCK_HELD=") :].strip() == "true"
+        elif line.startswith(LOCK_GENERATION_PREFIX) and "lock_generation" not in result:
+            result["lock_generation"] = parse_lock_generation(line[len(LOCK_GENERATION_PREFIX) :])
         elif line.startswith("LOCK_MTIME=") and "lock_mtime" not in result:
             result["lock_mtime"] = parse_optional_int(line[len("LOCK_MTIME=") :])
         elif line.startswith("SSH_ACTIVITY_MTIME=") and "ssh_activity_mtime" not in result:
@@ -679,6 +697,7 @@ def parse_listing_collection_output(stdout: str) -> dict[str, Any]:
             tmux_panes,
             tmux_session_prefix,
             tmux_window_name,
+            result.get("lock_generation") if result.get("is_lock_held") else None,
         )
         for agent_dir_name, agent_raw in agent_raw_by_dir_name.items()
     ]

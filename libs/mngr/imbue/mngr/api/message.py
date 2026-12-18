@@ -363,8 +363,8 @@ def _send_message_to_agent(
     # (Re)start the agent unless it is live enough to receive a message. STOPPED
     # has no tmux session at all; DONE has a lingering session whose agent process
     # already exited (a ctrl-c, a crash, or an OOM shed leaves tmux holding the
-    # pane open on a bare shell). In both cases there is no agent to deliver to, so
-    # a raw send would just type the message into a dead shell and silently lose it.
+    # pane open on a bare shell); STARTING is still being created. In each case there is
+    # no agent to deliver to, so a raw send would type the message into a shell.
     try:
         lifecycle_state = agent.get_lifecycle_state()
     except MngrError as e:
@@ -385,7 +385,7 @@ def _send_message_to_agent(
             raise unknown_error
         return
 
-    if lifecycle_state in (AgentLifecycleState.STOPPED, AgentLifecycleState.DONE):
+    if lifecycle_state in (AgentLifecycleState.STOPPED, AgentLifecycleState.DONE, AgentLifecycleState.STARTING):
         if is_start_desired:
             try:
                 start_agent_for_delivery(agent, host, lifecycle_state)

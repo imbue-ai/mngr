@@ -212,8 +212,16 @@ class TmuxPaneListing(FrozenModel):
 
 
 class HostLifecycleSnapshot(FrozenModel):
-    """One read of a host's tmux panes and process table, from which every agent's lifecycle on it is determined."""
+    """One read of a host's create records and lock, then its tmux panes and process table, from which every agent's lifecycle on it is determined."""
 
+    create_lock_generation_by_agent_id: dict[str, int] = Field(
+        default_factory=dict,
+        description="The generation of the host lock each agent's create holds, by agent id, for the agents with a create record",
+    )
+    held_lock_generation: int | None = Field(
+        default=None,
+        description="The host lock's generation, read after a probe found the lock held; None when it was free or not probed",
+    )
     panes: tuple[TmuxPaneListing, ...] = Field(description="Every pane on the host's tmux server")
     ps_output: str | None = Field(
         description="Output of 'ps -e -o pid=,ppid=,comm=' on the host, or None when it could not be read"
@@ -683,7 +691,7 @@ class AgentDetails(FrozenModel):
     start_on_boot: bool = Field(description="Whether agent starts on host boot")
 
     state: AgentLifecycleState = Field(
-        description="Agent lifecycle state (STOPPED/RUNNING/RUNNING_BACKGROUND/WAITING/REPLACED/RUNNING_UNKNOWN_AGENT_TYPE/DONE/UNKNOWN)"
+        description="Agent lifecycle state (STOPPED/RUNNING/RUNNING_BACKGROUND/WAITING/REPLACED/RUNNING_UNKNOWN_AGENT_TYPE/DONE/STARTING/UNKNOWN)"
     )
     pid: int | None = Field(
         default=None,

@@ -14,6 +14,7 @@ from imbue.mngr.interfaces.host import AgentProvisioningOptions
 from imbue.mngr.interfaces.host import CreateAgentOptions
 from imbue.mngr.interfaces.host import UploadFileSpec
 from imbue.mngr.primitives import AgentId
+from imbue.mngr.primitives import AgentLifecycleState
 from imbue.mngr.primitives import AgentName
 from imbue.mngr.primitives import AgentTypeName
 from imbue.mngr.primitives import CommandString
@@ -142,6 +143,32 @@ def test_provision_agent_skips_the_full_provisioning_when_the_baked_state_was_ad
 
     assert agent.id == lease_agent_id
     assert not _agent_shared_lib_path(local_provider, lease_agent_id).exists()
+
+
+# this tests: IF a create adopts the baked agent while it holds the host lock
+# THEN: the adopted agent reads STARTING until that hold ends, as a freshly created agent does
+@pytest.mark.tmux
+def test_adopting_the_baked_agent_records_the_create_so_the_agent_reads_starting_during_it(
+    local_provider: LocalProviderInstance, temp_work_dir: Path
+) -> None:
+    lease_agent_id = AgentId.generate()
+    host = make_local_host_of_class(
+        local_provider,
+        ImbueCloudHost,
+        pre_baked_agent_id=lease_agent_id,
+        published_endpoint_source=MockLeasePublishedEndpoints(),
+    )
+    _write_baked_agent_data(local_provider, lease_agent_id, _baked_agent_data(lease_agent_id, temp_work_dir))
+
+    with host.lock_cooperatively(timeout_seconds=30.0):
+        agent = host.create_agent_state(temp_work_dir, _create_options(agent_id=None))
+        state_during_the_create = agent.get_lifecycle_state()
+    state_once_released = agent.get_lifecycle_state()
+
+    assert (state_during_the_create, state_once_released) == (
+        AgentLifecycleState.STARTING,
+        AgentLifecycleState.STOPPED,
+    )
 
 
 class _StartRecordingImbueCloudHost(ImbueCloudHost):

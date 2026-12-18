@@ -130,7 +130,6 @@ def _check_agent_state_match(
             if SHARED_STATE_STOPPED in target_states:
                 return SHARED_STATE_STOPPED
         elif agent_state_str in target_states:
-            # A state no host state shares the name of matches on the agent alone
             return agent_state_str
         else:
             # Agent state not in target states
@@ -147,7 +146,6 @@ def _check_agent_state_match(
             if SHARED_STATE_STOPPED in target_states:
                 return SHARED_STATE_STOPPED
         elif host_state_str in target_states:
-            # Host-only states (BUILDING, STARTING, STOPPING, PAUSED, CRASHED, etc.)
             return host_state_str
         else:
             # Host state not in target states

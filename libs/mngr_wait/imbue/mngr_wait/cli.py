@@ -286,7 +286,7 @@ If TARGET is omitted, it is read from stdin (one line, must be an ID like agent-
 
 States can be provided as positional arguments after TARGET, via the repeatable --state option, or both.
 Valid states include all agent lifecycle states (STOPPED, RUNNING, RUNNING_BACKGROUND, WAITING, REPLACED,
-RUNNING_UNKNOWN_AGENT_TYPE, DONE, UNKNOWN) and all host states (BUILDING, STARTING, RUNNING,
+RUNNING_UNKNOWN_AGENT_TYPE, DONE, STARTING, UNKNOWN) and all host states (BUILDING, STARTING, RUNNING,
 STOPPING, STOPPED, PAUSED, CRASHED, FAILED, DESTROYED, UNAUTHENTICATED, UNKNOWN).
 
 If no states are specified, waits for any terminal state. RUNNING_BACKGROUND is not one, so an
@@ -297,6 +297,7 @@ tasks never reads RUNNING_BACKGROUND.
 When watching an agent, both agent and host states are tracked:
 - STOPPED counts if either the agent or host is stopped
 - RUNNING only counts if the agent itself is running (not the host)
+- STARTING counts if the agent is being created or the host is starting
 - Host-specific states (CRASHED, PAUSED, etc.) are matched against the host
 
 Exit codes:

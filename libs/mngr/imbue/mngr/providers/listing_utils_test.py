@@ -1,8 +1,10 @@
 """Tests for the shared listing data collection utilities."""
 
+import fcntl
 import json
 import os
 import shlex
+import shutil
 import subprocess
 from collections.abc import Mapping
 from datetime import datetime
@@ -13,11 +15,13 @@ from typing import Final
 
 import pytest
 
+from imbue.mngr.hosts.background_tasks import CREATE_LOCK_GENERATION_FILE_NAME
 from imbue.mngr.hosts.background_tasks import TURN_END_FILE_NAME
 from imbue.mngr.hosts.background_tasks import build_lifecycle_probe_read_command
 from imbue.mngr.hosts.background_tasks import determine_agent_probe_result
 from imbue.mngr.hosts.background_tasks import parse_background_tasks
 from imbue.mngr.hosts.background_tasks import parse_lifecycle_probe_reading
+from imbue.mngr.hosts.host import HOST_LOCK_GENERATION_FILENAME
 from imbue.mngr.hosts.tmux import AGENT_ID_OPTION
 from imbue.mngr.primitives import AgentLifecycleState
 from imbue.mngr.primitives import BackgroundTask
@@ -863,3 +867,114 @@ def test_listing_script_reports_the_turn_end_of_each_agent(is_host_running: bool
         "agent-completed": "ended:1767355260 kind:COMPLETED",
         "agent-never-ended": "",
     }
+
+
+@pytest.mark.parametrize("is_host_running", [True, False], ids=["running_host", "stopped_container"])
+def test_listing_script_reports_the_create_record_of_each_agent(is_host_running: bool, tmp_path: Path) -> None:
+    host_dir = tmp_path / "mngr"
+    (_write_agent(host_dir, "agent-created") / CREATE_LOCK_GENERATION_FILE_NAME).write_text("88213\n")
+    _write_agent(host_dir, "agent-never-recorded")
+
+    agents = {
+        agent["data"]["id"]: agent
+        for agent in _run_agents_section_script(host_dir, is_host_running=is_host_running)["agents"]
+    }
+
+    assert {
+        agent_id: build_lifecycle_probe_reading(agent).create_lock_generation for agent_id, agent in agents.items()
+    } == {"agent-created": 88213, "agent-never-recorded": None}
+
+
+# The host lock generation a create holds in the listing tests below.
+_LISTED_LOCK_GENERATION: Final[int] = 46219
+
+
+@pytest.mark.tmux
+@pytest.mark.skipif(shutil.which("flock") is None, reason="the listing probes the host lock with flock(1)")
+@pytest.mark.parametrize(
+    ("create_lock_generation", "expected_state"),
+    [
+        pytest.param(_LISTED_LOCK_GENERATION, AgentLifecycleState.STARTING, id="created_under_the_held_lock"),
+        pytest.param(_LISTED_LOCK_GENERATION - 1, AgentLifecycleState.STOPPED, id="created_under_an_earlier_hold"),
+    ],
+)
+def test_listing_script_reads_an_agent_whose_create_holds_the_host_lock_as_starting(
+    create_lock_generation: int, expected_state: AgentLifecycleState, tmp_path: Path
+) -> None:
+    host_dir = tmp_path / "mngr"
+    created_agent_dir = _write_agent(host_dir, "agent-created")
+    (created_agent_dir / CREATE_LOCK_GENERATION_FILE_NAME).write_text(f"{create_lock_generation}\n")
+    (host_dir / HOST_LOCK_GENERATION_FILENAME).write_text(f"{_LISTED_LOCK_GENERATION}\n")
+
+    with open(host_dir / "host_lock", "a") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        listing = _run_listing_script(build_listing_collection_script(str(host_dir), "mngr-", "agent"))
+    (agent,) = listing["agents"]
+    probe = determine_agent_probe_result(
+        tmux_info=agent["tmux_info"],
+        is_blocked_on_dialog=False,
+        expected_process_name="claude",
+        ps_output=listing["ps_output"],
+        reading=build_lifecycle_probe_reading(agent),
+    )
+
+    assert (listing["is_lock_held"], probe.state) == (True, expected_state)
+
+
+@pytest.mark.parametrize("is_create_ending", [True, False], ids=["create_ending", "create_starting"])
+def test_listing_script_reads_the_create_records_then_the_lock_then_the_panes(
+    is_create_ending: bool, tmp_path: Path
+) -> None:
+    """A create ends right after the panes are listed, or starts right as the lock is probed.
+
+    The fakes act those out: ``flock`` finds the lock held, a create that ends removes its record and the
+    next acquirer bumps the counter, and a create that starts writes its record, data.json and counter.
+    """
+    host_dir = tmp_path / "mngr"
+    (host_dir / "agents").mkdir(parents=True)
+    (host_dir / "host_lock").touch()
+    counter_path = shlex.quote(str(host_dir / HOST_LOCK_GENERATION_FILENAME))
+    ending_agent_dir = host_dir / "agents" / "agent-ending"
+    starting_agent_dir = host_dir / "agents" / "agent-starting"
+    if is_create_ending:
+        (_write_agent(host_dir, "agent-ending") / CREATE_LOCK_GENERATION_FILE_NAME).write_text(
+            f"{_LISTED_LOCK_GENERATION}\n"
+        )
+        (host_dir / HOST_LOCK_GENERATION_FILENAME).write_text(f"{_LISTED_LOCK_GENERATION}\n")
+    ending_create = (
+        f"rm -f {shlex.quote(str(ending_agent_dir / CREATE_LOCK_GENERATION_FILE_NAME))}; "
+        f"echo {_LISTED_LOCK_GENERATION + 1} > {counter_path}"
+    )
+    starting_create = (
+        f"mkdir -p {shlex.quote(str(starting_agent_dir))}; "
+        f"echo {_LISTED_LOCK_GENERATION} > {counter_path}; "
+        f"echo {_LISTED_LOCK_GENERATION} > {shlex.quote(str(starting_agent_dir / CREATE_LOCK_GENERATION_FILE_NAME))}; "
+        f"""echo '{{"id": "agent-starting", "name": "agent-starting"}}' > {shlex.quote(str(starting_agent_dir / "data.json"))}"""
+    )
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    write_executable_script(bin_dir / "flock", f"#!/bin/sh\n{'' if is_create_ending else starting_create}\nexit 1\n")
+    write_executable_script(bin_dir / "tmux", f"#!/bin/sh\n{ending_create if is_create_ending else ''}\n")
+
+    finished = subprocess.run(
+        ["sh", "-c", build_listing_collection_script(str(host_dir), "mngr-", "agent")],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"},
+    )
+    assert finished.returncode == 0, finished.stderr
+    listing = parse_listing_collection_output(finished.stdout)
+    state_by_agent_id = {
+        agent["data"]["id"]: determine_agent_probe_result(
+            tmux_info=agent["tmux_info"],
+            is_blocked_on_dialog=False,
+            expected_process_name="claude",
+            ps_output=listing["ps_output"],
+            reading=build_lifecycle_probe_reading(agent),
+        ).state
+        for agent in listing["agents"]
+    }
+
+    assert listing["is_lock_held"]
+    assert state_by_agent_id == ({"agent-ending": AgentLifecycleState.STARTING} if is_create_ending else {})

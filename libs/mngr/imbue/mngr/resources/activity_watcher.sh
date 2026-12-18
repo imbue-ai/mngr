@@ -53,7 +53,7 @@ HOST_LOCK_PATH="$HOST_DATA_DIR/host_lock"
 # host lock to mutate the host increments it under the flock (the remote SSH holder
 # in mngr, and this watcher when it takes the host down). A remote holder that
 # reconnects after a dropped connection reads it to detect that idle-shutdown claimed
-# the host in the gap. Kept in sync with _HOST_LOCK_GENERATION_FILENAME in host.py.
+# the host in the gap. Kept in sync with HOST_LOCK_GENERATION_FILENAME in host.py.
 GENERATION_PATH="$HOST_DATA_DIR/host_lock.generation"
 BOOT_ACTIVITY_PATH="$HOST_DATA_DIR/activity/boot"
 SHUTDOWN_SCRIPT="$HOST_DATA_DIR/commands/shutdown.sh"

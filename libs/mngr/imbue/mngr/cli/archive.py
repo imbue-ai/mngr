@@ -169,13 +169,14 @@ def _partition_running_agents(
             case OnlineHostInterface() as online_host:
                 targeted_agent_ids = {agent_match.agent_id for agent_match in agent_list}
                 lifecycle_snapshot = online_host.read_lifecycle_snapshot()
-                # An agent whose state could not be read may be running, so it counts as running here.
+                # An agent whose state could not be read may be running, and one being created soon is,
+                # so both count as running here.
                 running_agent_ids = {
                     agent.id
                     for agent in online_host.get_agents()
                     if agent.id in targeted_agent_ids
                     and agent.probe_lifecycle_from_snapshot(lifecycle_snapshot).state
-                    in RUNNING_AGENT_LIFECYCLE_STATES | {AgentLifecycleState.UNKNOWN}
+                    in RUNNING_AGENT_LIFECYCLE_STATES | {AgentLifecycleState.UNKNOWN, AgentLifecycleState.STARTING}
                 }
                 for agent_match in agent_list:
                     if agent_match.agent_id in running_agent_ids:
@@ -228,8 +229,8 @@ CommandHelpMetadata(
     arguments_description="- `AGENTS`: Agent name(s) or ID(s) to archive.",
     description="""Sets an 'archived_at' label with the current UTC timestamp on each
 targeted agent. By default, only non-running agents are archived; running
-agents are skipped with a warning. An agent whose state could not be read
-(e.g. on a host too loaded to answer in time) counts as running.
+agents are skipped with a warning. An agent being created, or whose state
+could not be read (e.g. on a host too loaded to answer in time), counts as running.
 
 Use --force to stop running agents before archiving them.
 

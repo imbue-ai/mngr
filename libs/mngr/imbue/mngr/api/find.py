@@ -402,7 +402,7 @@ def ensure_agent_started(agent: AgentInterface, host: OnlineHostInterface, is_st
     """Ensure an agent is started, starting it if needed and desired.
 
     If the agent is stopped and is_start_desired is True, starts the agent.
-    If the agent is stopped and is_start_desired is False, raises UserInputError.
+    If the agent is not running and is_start_desired is False, raises UserInputError naming its state.
     If the agent's state could not be read, it is started when is_start_desired is True (a no-op
     for one that is running, below) and otherwise left as it is.
 
@@ -429,7 +429,7 @@ def ensure_agent_started(agent: AgentInterface, host: OnlineHostInterface, is_st
             if lifecycle_state == AgentLifecycleState.UNKNOWN:
                 logger.info("Could not read whether agent {} is running; starting it if it is not", agent.name)
             else:
-                logger.info("Agent {} is stopped, starting it", agent.name)
+                logger.info("Agent {} is {}, starting it", agent.name, lifecycle_state.value.lower())
             agent.wait_for_ready_signal(
                 is_readiness_awaited=False,
                 start_action=lambda: start_agents_locked(host, [agent.id], is_restart=False),
@@ -437,7 +437,7 @@ def ensure_agent_started(agent: AgentInterface, host: OnlineHostInterface, is_st
             )
         else:
             raise UserInputError(
-                f"Agent '{agent.name}' is stopped and automatic starting is disabled. "
+                f"Agent '{agent.name}' is {lifecycle_state.value.lower()} and automatic starting is disabled. "
                 "Enable automatic agent starting to proceed."
             )
 
@@ -528,7 +528,7 @@ def build_ready_signal_removal_command(marker_paths_by_session_name: Mapping[str
 
 
 def restart_done_agent_locked(host: OnlineHostInterface, agent: AgentInterface) -> None:
-    """Stop-then-start ``agent`` under the host's lock if it still reads DONE once the lock is held.
+    """Stop-then-start ``agent`` under the host's lock if it reads DONE once the lock is held, else start it additively.
 
     Two callers that each read DONE (two sends to an agent the memory guard shed) would otherwise both
     restart it, the second killing the agent the first had just brought back. Reading the state again
@@ -540,7 +540,7 @@ def restart_done_agent_locked(host: OnlineHostInterface, agent: AgentInterface) 
             with log_span("Stopping agent {} for restart", agent.name):
                 host.stop_agents([agent.id])
         else:
-            logger.info("Agent {} is no longer DONE; leaving it running instead of restarting it", agent.name)
+            logger.info("Agent {} is not DONE under the host lock; starting it if it is not running", agent.name)
         with log_span("Starting agent {}", agent.name):
             host.start_agents([agent.id])
 
@@ -565,7 +565,7 @@ def _start_lock(host: OnlineHostInterface, agent_ids: Sequence[AgentId]) -> Gene
 
 
 def revive_done_agent(agent: AgentInterface, host: OnlineHostInterface) -> None:
-    """Tear down a DONE agent's lingering tmux session and relaunch it, waiting for readiness.
+    """Relaunch ``agent`` under the host lock, first tearing down its tmux session if it reads DONE there.
 
     A DONE agent's main process has exited but tmux still holds the session open
     (e.g. after a ctrl-c, a crash, or an OOM shed). ``start_agents``
@@ -577,7 +577,6 @@ def revive_done_agent(agent: AgentInterface, host: OnlineHostInterface) -> None:
     husk's pane content (e.g. ``capture``) must use ``ensure_agent_started``
     instead, which leaves an existing session untouched.
     """
-    logger.info("Agent {} is DONE with a lingering tmux session; restarting it", agent.name)
     agent.wait_for_ready_signal(
         is_readiness_awaited=False,
         start_action=lambda: restart_done_agent_locked(host, agent),
@@ -592,13 +591,29 @@ def start_agent_for_delivery(
 
     A DONE agent is relaunched with its lingering session torn down (``revive_done_agent``),
     since a plain start leaves that session as it is and so would leave nothing to deliver to.
-    Every other state gets the additive ``ensure_agent_started``: a start for a STOPPED or
-    unreadable agent, a no-op for a running one.
+    A STARTING agent takes the same path, which waits for its create on the host lock and then
+    acts on the state it reads under that lock. Every other state gets the additive
+    ``ensure_agent_started``: a start for a STOPPED or unreadable agent, a no-op for a running one.
     """
-    if lifecycle_state == AgentLifecycleState.DONE:
-        revive_done_agent(agent, host)
-    else:
-        ensure_agent_started(agent, host, is_start_desired=True)
+    match lifecycle_state:
+        case AgentLifecycleState.DONE:
+            logger.info("Agent {} is DONE with a lingering tmux session; restarting it", agent.name)
+            revive_done_agent(agent, host)
+        case AgentLifecycleState.STARTING:
+            logger.info("Agent {} is STARTING; waiting for its create to release the host lock", agent.name)
+            revive_done_agent(agent, host)
+        case (
+            AgentLifecycleState.STOPPED
+            | AgentLifecycleState.UNKNOWN
+            | AgentLifecycleState.RUNNING
+            | AgentLifecycleState.RUNNING_BACKGROUND
+            | AgentLifecycleState.WAITING
+            | AgentLifecycleState.REPLACED
+            | AgentLifecycleState.RUNNING_UNKNOWN_AGENT_TYPE
+        ):
+            ensure_agent_started(agent, host, is_start_desired=True)
+        case _ as unreachable:
+            assert_never(unreachable)
 
 
 class AgentMatch(FrozenModel):

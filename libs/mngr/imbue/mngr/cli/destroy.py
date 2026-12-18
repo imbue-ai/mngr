@@ -708,6 +708,9 @@ def _destroy_single_online_agent(
                     output_opts,
                 )
                 return
+            if lifecycle_state == AgentLifecycleState.STARTING:
+                _output(f"Agent {agent_display} is being created. Use --force to destroy it anyway.", output_opts)
+                return
             if lifecycle_state in RUNNING_AGENT_LIFECYCLE_STATES:
                 _output(
                     f"Agent {agent_display} is running. Use --force to destroy running agents.",
@@ -1137,9 +1140,9 @@ by an abandoned create). The local host can never be destroyed.
 
 Use with caution! This operation is irreversible.
 
-By default, running agents cannot be destroyed, nor can agents whose state
-could not be read (e.g. on a host too loaded to answer in time). Use --force to
-stop and destroy such agents. The command will prompt for confirmation before destroying
+By default, running agents cannot be destroyed, nor can agents being created
+or whose state could not be read (e.g. on a host too loaded to answer in time).
+Use --force to stop and destroy such agents. The command will prompt for confirmation before destroying
 agents or hosts unless --force is specified. With --force, a host address that
 matches nothing is skipped instead of failing, so cleanup scripts stay
 idempotent.

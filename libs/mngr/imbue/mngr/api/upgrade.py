@@ -348,7 +348,9 @@ def plan_agent_upgrade(
             return UpgradePlan.RESTART_INTERRUPTING if is_forced else SKIP_REPLACED
         case AgentLifecycleState.DONE:
             return UpgradePlan.RESTART_INTERRUPTING if is_forced else SKIP_EXITED
-        case AgentLifecycleState.UNKNOWN | AgentLifecycleState.RUNNING_UNKNOWN_AGENT_TYPE:
+        case (
+            AgentLifecycleState.UNKNOWN | AgentLifecycleState.RUNNING_UNKNOWN_AGENT_TYPE | AgentLifecycleState.STARTING
+        ):
             return SKIP_STATE_UNREADABLE
         case _ as unreachable:
             assert_never(unreachable)

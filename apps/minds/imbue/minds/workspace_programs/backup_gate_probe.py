@@ -1,8 +1,8 @@
 """Report what would hold a mutating backup program back: busy chats and an in-flight backup tick.
 
 The ``running_chats`` and ``unreadable_chats`` are the chats
-``backup_support.list_running_chats`` reads as running and as unreadable; the mutating
-program reads the unreadable ones again before deciding. Reads ``--agent-id`` (the
+``backup_support.list_running_chats`` reads as running or being created, and as unreadable; the
+mutating program reads the unreadable ones again before deciding. Reads ``--agent-id`` (the
 services agent, whose state dir holds the backup events log); answers on one
 ``GATE_RESULT_MARKER`` line.
 """
@@ -26,7 +26,7 @@ def main(argv: Sequence[str]) -> None:
         result["running_chats"] = []
         result["unreadable_chats"] = []
     else:
-        result["running_chats"] = gate["running_chats"]
+        result["running_chats"] = gate["running_chats"] + gate["starting_chats"]
         result["unreadable_chats"] = gate["unreadable_chats"]
     result["backup_tick_in_flight"] = is_backup_tick_in_flight(agent_id)
     emit_marker_json(GATE_RESULT_MARKER, result)

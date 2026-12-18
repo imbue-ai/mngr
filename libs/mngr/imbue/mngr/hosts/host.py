@@ -60,6 +60,10 @@ from imbue.mngr.errors import MngrError
 from imbue.mngr.errors import NoCommandDefinedError
 from imbue.mngr.errors import UnknownAgentTypeError
 from imbue.mngr.errors import UserInputError
+from imbue.mngr.hosts.background_tasks import CREATE_LOCK_GENERATION_FILE_NAME
+from imbue.mngr.hosts.background_tasks import build_create_records_read_command
+from imbue.mngr.hosts.background_tasks import parse_create_records_reading
+from imbue.mngr.hosts.background_tasks import parse_lock_generation
 from imbue.mngr.hosts.common import PROCESS_TABLE_SNAPSHOT_COMMAND
 from imbue.mngr.hosts.common import TMUX_PANES_SNAPSHOT_COMMAND
 from imbue.mngr.hosts.common import build_agent_id_carrier_pids_command
@@ -127,6 +131,7 @@ from imbue.mngr.utils.name_generator import GENERIC_AGENT_NAME_HINT
 from imbue.mngr.utils.polling import wait_for
 from imbue.mngr.utils.progress import command_step_id
 from imbue.mngr.utils.progress import summarize_command_for_label
+from imbue.mngr.utils.read_deadline import reads_bounded_for
 from imbue.mngr.utils.read_deadline import remaining_read_timeout
 from imbue.mngr.utils.ssh_transport import SSH_CONNECT_HANDSHAKE_RETRY_BACKOFF_SECONDS
 from imbue.mngr.utils.ssh_transport import SSH_CONNECT_HANDSHAKE_RETRY_DEADLINE_SECONDS
@@ -230,7 +235,7 @@ _HOST_LOCK_FILENAME: Final[str] = "host_lock"
 # acquired the lock in the gap. It must be a *separate* file from the lock file
 # because the lock file is opened with ``exec 9>lockfile``, which truncates it on
 # every acquire and so cannot hold durable state.
-_HOST_LOCK_GENERATION_FILENAME: Final[str] = "host_lock.generation"
+HOST_LOCK_GENERATION_FILENAME: Final[str] = "host_lock.generation"
 
 # Default timeout for callers that want a bounded wait (e.g. gc). ``create`` passes
 # ``None`` to block indefinitely until the lock is acquired; ``start`` uses its own,
@@ -273,6 +278,14 @@ def _build_generation_increment_fragment(quoted_generation_file_path: str) -> st
 
 
 @pure
+def build_create_lock_generation_record_command(host_dir: Path, agent_id: AgentId) -> str:
+    """Build the command recording the generation of the host lock the agent's create holds."""
+    quoted_generation_path = shlex.quote(str(host_dir / HOST_LOCK_GENERATION_FILENAME))
+    record_path = get_agent_state_dir_path(host_dir, agent_id) / CREATE_LOCK_GENERATION_FILE_NAME
+    return f"{{ cat {quoted_generation_path} 2>/dev/null || :; }} > {shlex.quote(str(record_path))}"
+
+
+@pure
 def _build_remote_lock_command(lock_file_path: Path, timeout_seconds: float | None) -> str:
     """Build the remote shell command that holds a flock(2) until stdin closes.
 
@@ -288,7 +301,7 @@ def _build_remote_lock_command(lock_file_path: Path, timeout_seconds: float | No
     """
     quoted_path = shlex.quote(str(lock_file_path))
     quoted_dir = shlex.quote(str(lock_file_path.parent))
-    quoted_generation_path = shlex.quote(str(lock_file_path.parent / _HOST_LOCK_GENERATION_FILENAME))
+    quoted_generation_path = shlex.quote(str(lock_file_path.parent / HOST_LOCK_GENERATION_FILENAME))
     acquired = shlex.quote(_LOCK_ACQUIRED_MARKER)
     timed_out = shlex.quote(_LOCK_TIMED_OUT_MARKER)
     waiting = shlex.quote(_LOCK_WAITING_MARKER)
@@ -1096,7 +1109,7 @@ class Host(OuterHost, BaseHost, OnlineHostInterface):
             # Record this acquisition in the shared counter while the flock is held, so a
             # remote holder (which contends on the same host_lock file when mngr also runs
             # locally on the host) can detect an in-host acquisition across a reconnect.
-            _increment_local_generation_counter(lock_file_path.parent / _HOST_LOCK_GENERATION_FILENAME)
+            _increment_local_generation_counter(lock_file_path.parent / HOST_LOCK_GENERATION_FILENAME)
             yield
         finally:
             try:
@@ -1122,7 +1135,7 @@ class Host(OuterHost, BaseHost, OnlineHostInterface):
         hosts at once (e.g. the mapreduce orchestrator launching one agent per task):
         the failure is a structured ``MngrError`` it can catch and isolate per host.
         """
-        generation_file_path = lock_file_path.parent / _HOST_LOCK_GENERATION_FILENAME
+        generation_file_path = lock_file_path.parent / HOST_LOCK_GENERATION_FILENAME
         with (
             self._notify_on_connection_error(),
             self._translate_ssh_errors(
@@ -1348,11 +1361,15 @@ class Host(OuterHost, BaseHost, OnlineHostInterface):
         quoted_path = shlex.quote(str(lock_file_path))
         quoted_dir = shlex.quote(str(lock_file_path.parent))
         launched_marker = shlex.quote(_LOCK_HOLDER_LAUNCHED_MARKER)
+        increment = _build_generation_increment_fragment(
+            shlex.quote(str(lock_file_path.parent / HOST_LOCK_GENERATION_FILENAME))
+        )
+        holder_script = f"exec 9>{quoted_path}; flock 9 && {increment}; exec sleep infinity"
         # setsid detaches into a new session so the holder survives the channel
         # close; redirecting all stdio lets the parent shell exit immediately.
         command = (
             f"mkdir -p {quoted_dir} && "
-            f"setsid sh -c 'exec 9>{quoted_path}; flock 9; exec sleep infinity' "
+            f"setsid sh -c {shlex.quote(holder_script)} "
             f"</dev/null >/dev/null 2>&1 & "
             f"printf '%s\\n' {launched_marker}"
         )
@@ -1419,6 +1436,16 @@ class Host(OuterHost, BaseHost, OnlineHostInterface):
         )
         result = self.execute_idempotent_command(command)
         return result.success and "HELD" in result.stdout and "NOT_HELD" not in result.stdout
+
+    def read_held_lock_generation(self) -> int | None:
+        """The host lock's acquisition counter, read after a probe finds the lock held; None while the lock is free."""
+        # The probe and the counter read share one lifecycle read's time limit, within any outer read budget.
+        with reads_bounded_for(remaining_read_timeout(_LIFECYCLE_SNAPSHOT_TIMEOUT_SECONDS)):
+            if not self.is_lock_held():
+                return None
+            quoted_generation_path = shlex.quote(str(self.host_dir / HOST_LOCK_GENERATION_FILENAME))
+            result = self.execute_idempotent_command(f"cat {quoted_generation_path} 2>/dev/null")
+        return parse_lock_generation(result.stdout) if result.success else None
 
     # Certified Data
 
@@ -1689,11 +1716,32 @@ class Host(OuterHost, BaseHost, OnlineHostInterface):
         return agents
 
     def read_lifecycle_snapshot(self) -> HostLifecycleSnapshot | None:
-        # Two reads, each with its own timeout, so a slow or failing ps leaves the panes readable.
-        panes_stdout = self._read_lifecycle_snapshot_part(TMUX_PANES_SNAPSHOT_COMMAND, "tmux panes")
-        if panes_stdout is None:
+        # Every create record and the lock counter are read before the panes, in the same command.
+        create_records_read = build_create_records_read_command(
+            str(get_agents_root_dir(self.host_dir)), str(self.host_dir / HOST_LOCK_GENERATION_FILENAME)
+        )
+        records_and_panes_stdout = self._read_lifecycle_snapshot_part(
+            f"{create_records_read}; {TMUX_PANES_SNAPSHOT_COMMAND}", "tmux panes"
+        )
+        if records_and_panes_stdout is None:
             return None
+        create_lock_generation_by_agent_id, lock_generation = parse_create_records_reading(records_and_panes_stdout)
+        panes_stdout: str | None = records_and_panes_stdout
+        held_lock_generation: int | None = None
+        if lock_generation is not None and lock_generation in create_lock_generation_by_agent_id.values():
+            try:
+                held_lock_generation = self.read_held_lock_generation()
+            except HostConnectionError as e:
+                logger.debug("Failed to probe the host lock on host {}: {}", self.id, e)
+                return None
+            # The panes are read again after the probe, so a create that ends in between shows its pane up.
+            panes_stdout = self._read_lifecycle_snapshot_part(TMUX_PANES_SNAPSHOT_COMMAND, "tmux panes")
+            if panes_stdout is None:
+                return None
+        # The process table is its own read, with its own timeout, so a slow or failing ps leaves the panes readable.
         return HostLifecycleSnapshot(
+            create_lock_generation_by_agent_id=create_lock_generation_by_agent_id,
+            held_lock_generation=held_lock_generation,
             panes=parse_tmux_pane_listings(panes_stdout),
             ps_output=self._read_lifecycle_snapshot_part(PROCESS_TABLE_SNAPSHOT_COMMAND, "process table"),
         )
@@ -2888,9 +2936,13 @@ class Host(OuterHost, BaseHost, OnlineHostInterface):
             # Pre-create empty events.jsonl files so that `mngr event --follow`
             # finds the sources immediately on startup, rather than waiting for a
             # 10-second rescan after the agent's services start writing events.
+            # The create record precedes data.json, so the agent reads STARTING from its first listing.
             services_events_file = services_events_dir / "events.jsonl"
             requests_events_file = requests_events_dir / "events.jsonl"
-            self.execute_idempotent_command(f"touch '{services_events_file}' '{requests_events_file}'")
+            self.execute_idempotent_command(
+                f"touch '{services_events_file}' '{requests_events_file}' && "
+                f"{build_create_lock_generation_record_command(self.host_dir, agent_id)}"
+            )
 
             # In update mode, preserve the original create_time from existing data.json
             if options.is_update:

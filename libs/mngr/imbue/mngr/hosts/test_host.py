@@ -59,6 +59,7 @@ from imbue.mngr.interfaces.host import NamedCommand
 from imbue.mngr.interfaces.host import UploadFileSpec
 from imbue.mngr.primitives import ActivitySource
 from imbue.mngr.primitives import AgentId
+from imbue.mngr.primitives import AgentLifecycleState
 from imbue.mngr.primitives import AgentName
 from imbue.mngr.primitives import AgentTypeName
 from imbue.mngr.primitives import CommandString
@@ -606,6 +607,48 @@ def test_remote_lock_cooperatively_retains_lock_on_error_when_env_var_set(
 
     # Nothing holds the lock any more, so no holder is left running.
     assert host.is_lock_held() is False
+
+
+@pytest.mark.acceptance
+def test_an_agent_left_by_a_failed_create_reads_stopped_while_the_retained_lock_holder_lives(
+    ssh_host_factory: Callable[[str], Host],
+    temp_work_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MNGR_DEBUG_RETAIN_LOCK_FOR_FAILED_HOSTS_DURING_CREATE", "1")
+    host = ssh_host_factory("lock-err-left-agent")
+    left_agents: list[AgentInterface] = []
+
+    with _detached_lock_holders_killed_on_exit(host.host_dir / "host_lock"):
+        with pytest.raises(RuntimeError):
+            with host.lock_cooperatively(timeout_seconds=5.0):
+                left_agents.append(
+                    host.create_agent_state(
+                        work_dir_path=temp_work_dir,
+                        options=CreateAgentOptions(
+                            name=AgentName("left-by-failed-create"),
+                            agent_type=AgentTypeName("generic"),
+                            command=CommandString("sleep 461903"),
+                        ),
+                    )
+                )
+                raise RuntimeError("simulated failed create")
+        (left_agent,) = left_agents
+        wait_for(
+            host.is_lock_held,
+            timeout=10.0,
+            poll_interval=0.2,
+            error_message="detached debug holder never re-acquired the lock",
+        )
+        wait_for(
+            lambda: left_agent.get_lifecycle_state() == AgentLifecycleState.STOPPED,
+            timeout=10.0,
+            poll_interval=0.2,
+            error_message="the agent left by the failed create kept reading STARTING under the retained holder",
+        )
+        is_lock_held_once_read_stopped = host.is_lock_held()
+
+    assert is_lock_held_once_read_stopped
 
 
 @pytest.mark.acceptance

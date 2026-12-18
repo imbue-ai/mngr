@@ -138,9 +138,10 @@ _SHED_LEDGER_PATH: Final[str] = f"{WORKSPACE_CONTAINER_ROOT}/data/.state/oom_pri
 _SUPERVISORD_LOG_PATH: Final[str] = "/var/log/supervisor/supervisord.log"
 
 # mngr lifecycle states that are no evidence the agent's tmux window is alive: its window is
-# gone (STOPPED), it ran to the end (DONE), or mngr could not read it at all (UNKNOWN).
+# gone (STOPPED), it ran to the end (DONE), it is still being created (STARTING), or mngr could
+# not read it at all (UNKNOWN).
 _NOT_ALIVE_AGENT_STATES: Final[frozenset[AgentLifecycleState]] = frozenset(
-    {AgentLifecycleState.STOPPED, AgentLifecycleState.DONE, AgentLifecycleState.UNKNOWN}
+    {AgentLifecycleState.STOPPED, AgentLifecycleState.DONE, AgentLifecycleState.STARTING, AgentLifecycleState.UNKNOWN}
 )
 # Every other state means the window is held by a live program, so a state mngr adds later reads
 # as alive rather than failing a resume that worked. The system-services agent is a plain

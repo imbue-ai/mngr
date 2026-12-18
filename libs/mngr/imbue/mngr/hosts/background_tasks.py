@@ -38,6 +38,14 @@ TURN_END_FILE_NAME: Final[str] = "turn_end"
 TURN_END_ENDED_KEY: Final[str] = "ended"
 _TURN_END_KIND_VALUES: Final[frozenset[str]] = frozenset(kind.value for kind in TurnEndKind)
 
+# The file under an agent's state dir holding the generation of the host lock its create holds, e.g. `7`.
+CREATE_LOCK_GENERATION_FILE_NAME: Final[str] = "create_lock_generation"
+
+# The states a harness process that has not come up yet reads as, which STARTING refines.
+_NOT_YET_UP_STATES: Final[frozenset[AgentLifecycleState]] = frozenset(
+    {AgentLifecycleState.STOPPED, AgentLifecycleState.DONE, AgentLifecycleState.REPLACED}
+)
+
 # The longest native type a record publishes, in characters.
 BACKGROUND_TASK_NATIVE_TYPE_MAX_LENGTH: Final[int] = 200
 _UNPRINTABLE_REPLACEMENT: Final[str] = "\ufffd"
@@ -53,6 +61,8 @@ DEFAULT_BACKGROUND_TASK_KEEPALIVE_SECONDS: Final[int] = 86400
 _ACTIVE_PREFIX: Final[str] = "ACTIVE="
 TURN_END_PREFIX: Final[str] = "TURN_END="
 BACKGROUND_TASK_PREFIX: Final[str] = "BACKGROUND_TASK="
+CREATE_LOCK_GENERATION_PREFIX: Final[str] = "CREATE_LOCK_GENERATION="
+LOCK_GENERATION_PREFIX: Final[str] = "LOCK_GENERATION="
 
 
 @pure
@@ -81,11 +91,11 @@ def build_background_task_scan(record_glob: str, record_key_expression: str) -> 
 
 
 @pure
-def build_turn_end_read(turn_end_path: str) -> str:
-    """Build the shell builtins printing `TURN_END=<first line>` of the file at the shell word ``turn_end_path``."""
+def build_first_line_read(path: str, prefix: str) -> str:
+    """Build the shell builtins printing `<prefix><first line>` of the file at the shell word ``path``, if it exists."""
     return (
-        f"if [ -f {turn_end_path} ]; then mngr_turn_end=; IFS= read -r mngr_turn_end 2>/dev/null < {turn_end_path}; "
-        f"""printf '{TURN_END_PREFIX}%s\\n' "$mngr_turn_end"; fi"""
+        f"if [ -f {path} ]; then mngr_first_line=; IFS= read -r mngr_first_line 2>/dev/null < {path}; "
+        f"""printf '{prefix}%s\\n' "$mngr_first_line"; fi"""
     )
 
 
@@ -99,8 +109,46 @@ def build_lifecycle_probe_read_command(agent_dir: str) -> str:
         f'if [ -f {quoted_agent_dir}/active ]; then echo "{_ACTIVE_PREFIX}true"; '
         f'else echo "{_ACTIVE_PREFIX}"; fi; '
         f"if [ -d {quoted_record_dir} ]; then {record_scan} 2>/dev/null; fi; "
-        f"{build_turn_end_read(shlex.quote(f'{agent_dir}/{TURN_END_FILE_NAME}'))}; :"
+        f"{build_first_line_read(shlex.quote(f'{agent_dir}/{TURN_END_FILE_NAME}'), TURN_END_PREFIX)}; :"
     )
+
+
+@pure
+def build_create_records_read_command(agents_dir: str, lock_generation_path: str) -> str:
+    """Build the command printing `CREATE_LOCK_GENERATION=<agent id>\\t<first line>` per create record, then the lock counter."""
+    record_glob = f"{shlex.quote(agents_dir)}/*/{CREATE_LOCK_GENERATION_FILE_NAME}"
+    return (
+        f'for mngr_create_record in {record_glob}; do if [ -f "$mngr_create_record" ]; then '
+        f'mngr_agent_dir="${{mngr_create_record%/*}}"; mngr_first_line=; '
+        f'IFS= read -r mngr_first_line 2>/dev/null < "$mngr_create_record"; '
+        f"""printf '{CREATE_LOCK_GENERATION_PREFIX}%s\\t%s\\n' "${{mngr_agent_dir##*/}}" "$mngr_first_line"; fi; done; """
+        f"{build_first_line_read(shlex.quote(lock_generation_path), LOCK_GENERATION_PREFIX)}; :"
+    )
+
+
+@pure
+def parse_lock_generation(raw_lock_generation: str) -> int | None:
+    """The host lock generation a file holds, e.g. `7`, or None when it holds none."""
+    stripped = raw_lock_generation.strip()
+    return int(stripped) if stripped.isascii() and stripped.isdecimal() else None
+
+
+@pure
+def parse_create_records_reading(stdout: str) -> tuple[dict[str, int], int | None]:
+    """Each agent's create record by agent id, and the lock counter, from the output of the create records read."""
+    create_lock_generation_by_agent_id: dict[str, int] = {}
+    lock_generation: int | None = None
+    for line in stdout.split("\n"):
+        if line.startswith(CREATE_LOCK_GENERATION_PREFIX):
+            agent_id, _, raw_create_lock_generation = line[len(CREATE_LOCK_GENERATION_PREFIX) :].partition("\t")
+            create_lock_generation = parse_lock_generation(raw_create_lock_generation)
+            if agent_id and create_lock_generation is not None:
+                create_lock_generation_by_agent_id[agent_id] = create_lock_generation
+        elif line.startswith(LOCK_GENERATION_PREFIX):
+            lock_generation = parse_lock_generation(line[len(LOCK_GENERATION_PREFIX) :])
+        else:
+            pass
+    return create_lock_generation_by_agent_id, lock_generation
 
 
 @pure
@@ -224,7 +272,7 @@ def determine_agent_probe_result(
     is_agent_type_known: bool = True,
     alternate_process_name_prefixes: Sequence[str] = (),
 ) -> LifecycleProbeResult:
-    """One probe's state and turn end: RUNNING_BACKGROUND where a WAITING agent that no dialog holds has a record."""
+    """One probe's state and turn end: STARTING where the held lock is the create's, RUNNING_BACKGROUND where a WAITING agent that no dialog holds has a record."""
     probe = determine_lifecycle_probe_result(
         tmux_info=tmux_info,
         is_active=reading.is_active,
@@ -236,6 +284,12 @@ def determine_agent_probe_result(
     )
     if not reading.is_active:
         probe = probe.model_copy_update(to_update(probe.field_ref().turn_end, parse_turn_end(reading.raw_turn_end)))
+    if (
+        probe.state in _NOT_YET_UP_STATES
+        and reading.create_lock_generation is not None
+        and reading.create_lock_generation == reading.held_lock_generation
+    ):
+        return probe.model_copy_update(to_update(probe.field_ref().state, AgentLifecycleState.STARTING))
     # An agent a dialog holds reads WAITING whatever it has recorded.
     if probe.state is not AgentLifecycleState.WAITING or is_blocked_on_dialog:
         return probe

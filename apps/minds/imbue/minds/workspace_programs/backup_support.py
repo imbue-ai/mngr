@@ -74,10 +74,11 @@ UNREADABLE_CHAT_REREAD_INTERVAL_SECONDS: Final[float] = 5.0
 
 
 class RunningChatsGate(TypedDict):
-    """What holds a mutating program back: the chats that run, the chats whose state could not be read,
-    and the background runners that would wake each running chat again once stopped."""
+    """What holds a mutating program back: the chats that run, the chats being created, the chats whose
+    state could not be read, and the background runners that would wake each running chat again once stopped."""
 
     running_chats: list[str]
+    starting_chats: list[str]
     unreadable_chats: list[str]
     runner_pids_by_chat: dict[str, list[int]]
 
@@ -289,6 +290,7 @@ def list_running_chats() -> tuple[RunningChatsGate | None, str]:
     those RUNNING, RUNNING_BACKGROUND (their turn ended with work they declared still
     outstanding), RUNNING_UNKNOWN_AGENT_TYPE (their process runs under a type mngr's config
     does not name), or WAITING with their chat busy (they will resume on their own); the
+    ``starting_chats`` are those STARTING (being created), which a stop cannot end; the
     ``unreadable_chats`` are those whose state mngr could not read in time (UNKNOWN), which
     says nothing about whether they run. ``runner_pids_by_chat`` holds each running chat's
     runners, the background commands that would wake it again after a stop.
@@ -302,6 +304,7 @@ def list_running_chats() -> tuple[RunningChatsGate | None, str]:
     background_chats = _read_background_chats()
     cwd = os.path.realpath(os.getcwd())
     running_chats: list[str] = []
+    starting_chats: list[str] = []
     unreadable_chats: list[str] = []
     runner_pids_by_chat: dict[str, list[int]] = {}
     for agent in as_json_object_list(payload.get("agents")):
@@ -315,6 +318,9 @@ def list_running_chats() -> tuple[RunningChatsGate | None, str]:
         if state == "UNKNOWN":
             unreadable_chats.append(chat_name)
             continue
+        if state == "STARTING":
+            starting_chats.append(chat_name)
+            continue
         own_background_chats = _background_chats_of(agent, background_chats)
         is_busy = any(chat.get("is_busy") is True for chat in own_background_chats)
         if state not in ("RUNNING", "RUNNING_BACKGROUND", "RUNNING_UNKNOWN_AGENT_TYPE") and not (
@@ -325,6 +331,7 @@ def list_running_chats() -> tuple[RunningChatsGate | None, str]:
         runner_pids_by_chat[chat_name] = _runner_pids(own_background_chats)
     return {
         "running_chats": running_chats,
+        "starting_chats": starting_chats,
         "unreadable_chats": unreadable_chats,
         "runner_pids_by_chat": runner_pids_by_chat,
     }, ""
@@ -432,14 +439,14 @@ def _failed_gate(
 
 
 def _chat_gate_answer_for(gate: RunningChatsGate) -> tuple[BackupProgramStatus, dict[str, object], str]:
-    """The answer for the chats as read: blocked by the running ones, failed on the unreadable ones, else ok.
+    """The answer for the chats as read: blocked by the running and starting ones, failed on the unreadable ones, else ok.
 
     A chat whose state could not be read may be mid-turn, so it holds the gate shut -- as a read
-    that failed, not as a running chat: ``blocked`` names chats the user can stop, and stopping
-    a chat cannot make its state readable.
+    that failed, not as a running chat: stopping a chat cannot make its state readable.
     """
-    if gate["running_chats"]:
-        return BackupProgramStatus.BLOCKED, {"running_chats": gate["running_chats"]}, "chat agents are running"
+    blocking_chats = gate["running_chats"] + gate["starting_chats"]
+    if blocking_chats:
+        return BackupProgramStatus.BLOCKED, {"running_chats": blocking_chats}, "chat agents are running"
     if gate["unreadable_chats"]:
         return (
             BackupProgramStatus.FAILED,

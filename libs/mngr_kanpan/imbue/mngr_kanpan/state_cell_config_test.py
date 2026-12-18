@@ -168,7 +168,7 @@ def test_a_color_may_be_anything_urwid_draws(color: str) -> None:
             {},
             "plugins.kanpan.state_colors has key 'RUNNNING', which is not a waiting_reason, turn_end kind or state; "
             "use one of PERMISSIONS, END_OF_TURN, COMPLETED, FAILED, INTERRUPTED, STOPPED, RUNNING, "
-            "RUNNING_BACKGROUND, WAITING, REPLACED, RUNNING_UNKNOWN_AGENT_TYPE, DONE, UNKNOWN",
+            "RUNNING_BACKGROUND, WAITING, REPLACED, RUNNING_UNKNOWN_AGENT_TYPE, DONE, STARTING, UNKNOWN",
             id="unknown-key",
         ),
         pytest.param(

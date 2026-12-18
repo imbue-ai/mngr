@@ -414,6 +414,8 @@ class AgentLifecycleState(UpperCaseStrEnum):
     # without the config, it can be hard to tell whether the agent is still running or not, because we don't know the process name to expect
     RUNNING_UNKNOWN_AGENT_TYPE = auto()
     DONE = auto()
+    # A `mngr create` of the agent holds the host lock and has not started the agent's harness process yet.
+    STARTING = auto()
     # The agent's actual state could not be observed: e.g. the host's tmux panes and processes could
     # not be read in time (a host too loaded to answer), or AgentObserver's provider failed discovery
     # for a previously-tracked agent (which stays UNKNOWN until it reappears in a snapshot or is
@@ -435,7 +437,7 @@ RUNNING_AGENT_LIFECYCLE_STATES: Final[frozenset[AgentLifecycleState]] = frozense
 
 
 class LifecycleProbeReading(FrozenModel):
-    """What one read of an agent's state directory saw: its turn marker, background task records and turn_end line."""
+    """What one read of an agent's state saw: its turn marker, background task records, turn_end line, create record and host lock generation."""
 
     is_active: bool = Field(
         default=False,
@@ -448,6 +450,14 @@ class LifecycleProbeReading(FrozenModel):
     raw_turn_end: str = Field(
         default="",
         description="The first line of the agent's turn_end file, still to be parsed; empty when it has none",
+    )
+    create_lock_generation: int | None = Field(
+        default=None,
+        description="The generation of the host lock the agent's create holds; None when no create record exists",
+    )
+    held_lock_generation: int | None = Field(
+        default=None,
+        description="The host lock's generation, read after a probe found the lock held; None when it was free or not probed",
     )
 
 

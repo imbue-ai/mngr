@@ -1,0 +1,1 @@
+`mngr wait` accepts mngr's new agent state `STARTING`, which matches an agent being created as well as a host in its own `STARTING` state. It is not a terminal state, so a wait for any terminal state keeps waiting through it.
