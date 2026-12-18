@@ -14,11 +14,13 @@ from imbue.mngr_claude.dialogs import ALL_KNOWN_DIALOGS
 from imbue.mngr_claude.dialogs import Answerable
 from imbue.mngr_claude.dialogs import BypassPermissionsWarning
 from imbue.mngr_claude.dialogs import CLAUDE_CODE_VERSION
+from imbue.mngr_claude.dialogs import ClaudeInputBlocker
 from imbue.mngr_claude.dialogs import DIALOGS
 from imbue.mngr_claude.dialogs import DialogBlocked
 from imbue.mngr_claude.dialogs import EffortSwitchWarning
 from imbue.mngr_claude.dialogs import EmptyShellMode
 from imbue.mngr_claude.dialogs import GenericBenign
+from imbue.mngr_claude.dialogs import INPUT_PROMPT_GLYPH
 from imbue.mngr_claude.dialogs import LspPluginInstall
 from imbue.mngr_claude.dialogs import MatchesPattern
 from imbue.mngr_claude.dialogs import ModelSwitchWarning
@@ -28,6 +30,7 @@ from imbue.mngr_claude.dialogs import SELECTABLE_NICKNAMES
 from imbue.mngr_claude.dialogs import SHELL_MODE_FOOTER_TEXT
 from imbue.mngr_claude.dialogs import SelfClearing
 from imbue.mngr_claude.dialogs import StatusWindow
+from imbue.mngr_claude.dialogs import SubagentConversationInView
 from imbue.mngr_claude.dialogs import Unrecognized
 from imbue.mngr_claude.dialogs import classify
 from imbue.mngr_claude.dialogs import cycle_to_option
@@ -41,9 +44,11 @@ from imbue.mngr_claude.dialogs import is_pending_shell_command
 from imbue.mngr_claude.dialogs import is_restored_compact_command
 from imbue.mngr_claude.dialogs import is_stranded_in_empty_shell_mode
 from imbue.mngr_claude.testing import BYPASS_PERMISSIONS_WARNING_PANE
+from imbue.mngr_claude.testing import CapturedPanePlatform
 from imbue.mngr_claude.testing import STYLED_EMPTY_SHELL_ROW_WITH_TRY_HINT
 from imbue.mngr_claude.testing import STYLED_TYPED_SHELL_ROW_READING_LIKE_THE_HINT
 from imbue.mngr_claude.testing import build_styled_shell_mode_pane
+from imbue.mngr_claude.testing import read_agent_list_capture
 
 _IDLE_PANE = "some assistant output\n\n❯ \n  ? for shortcuts\n"
 
@@ -252,6 +257,76 @@ def test_deal_with_dialogs_returns_the_screen_left_once_the_dialog_is_gone() -> 
     pane = FakePane([_THEME_PANE, _IDLE_PANE])
     assert deal_with_dialogs(pane) == _IDLE_PANE
     assert pane.keys == ["Escape"]
+
+
+# A subagent's conversation on screen
+
+
+_SUBAGENT_VIEW_SCREEN_NAMES = ("subagent_view", "subagent_view_cursor_on_subagent", "subagent_view_cursor_on_main")
+_MAIN_VIEW_SCREEN_NAMES = ("main_view", "main_view_cursor_on_main", "main_view_cursor_on_subagent")
+
+
+@pytest.mark.parametrize(
+    ("screen_name", "platform"),
+    [
+        *((screen_name, platform) for screen_name in _SUBAGENT_VIEW_SCREEN_NAMES for platform in CapturedPanePlatform),
+        ("subagent_view_main_busy", CapturedPanePlatform.MACOS),
+    ],
+)
+def test_a_subagent_conversation_on_screen_refuses_the_send_without_pressing_a_key(
+    screen_name: str, platform: CapturedPanePlatform
+) -> None:
+    """Even with every dialog opted into, a key pressed there would act on the subagent."""
+    pane = FakePane(
+        [read_agent_list_capture(screen_name, platform)], accepts=frozenset({ALL_KNOWN_AND_UNKNOWN_DIALOGS})
+    )
+
+    with pytest.raises(DialogBlocked) as exc_info:
+        deal_with_dialogs(pane)
+
+    assert exc_info.value.nickname == SubagentConversationInView().get_nickname()
+    assert exc_info.value.blocker == ClaudeInputBlocker.SUBAGENT_CONVERSATION_IN_VIEW
+    assert pane.keys == []
+
+
+@pytest.mark.parametrize("platform", list(CapturedPanePlatform))
+def test_a_subagent_conversation_is_recognised_through_the_styled_capture_a_send_reads(
+    platform: CapturedPanePlatform,
+) -> None:
+    pane_content = get_pane_text_without_input_row_hints(
+        read_agent_list_capture("subagent_view", platform, suffix=".ansi")
+    )
+
+    assert isinstance(classify(pane_content), SubagentConversationInView)
+
+
+@pytest.mark.parametrize("platform", list(CapturedPanePlatform))
+@pytest.mark.parametrize("screen_name", _MAIN_VIEW_SCREEN_NAMES)
+def test_the_main_conversation_on_screen_takes_a_send_at_its_input_row(
+    screen_name: str, platform: CapturedPanePlatform
+) -> None:
+    """The agent list's cursor row starts with the prompt glyph too, and must not be read as the input row."""
+    pane_content = read_agent_list_capture(screen_name, platform)
+
+    assert classify(pane_content) is None
+    input_row = get_input_row(pane_content)
+    assert input_row is not None and input_row.strip() == INPUT_PROMPT_GLYPH
+
+
+def test_the_agent_list_cursor_row_alone_is_not_an_input_box() -> None:
+    lines = read_agent_list_capture("main_view_cursor_on_main", CapturedPanePlatform.MACOS).split("\n")
+    pane_content = "\n".join(line for line in lines if line != f"{INPUT_PROMPT_GLYPH}\xa0")
+
+    assert isinstance(classify(pane_content), Unrecognized)
+
+
+def test_agent_list_rows_quoted_in_the_transcript_are_not_read_as_the_agent_list() -> None:
+    pane_content = (
+        "The panel looked like this:\n  ◯ main\n  ⏺ general-purpose  Waiter\n"
+        "────────\n❯\xa0\n────────\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n"
+    )
+
+    assert classify(pane_content) is None
 
 
 _UNKNOWN_SELECTOR_PANE = " Choose a theme\n\n ❯ 1. Dark mode\n   2. Light mode\n"

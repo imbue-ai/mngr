@@ -164,8 +164,12 @@ from imbue.mngr_claude.compaction import CLAUDE_DEFAULT_CACHE_TTL_MINUTES
 from imbue.mngr_claude.compaction import get_agent_context_tokens
 from imbue.mngr_claude.compaction import get_agent_idle_since
 from imbue.mngr_claude.compaction import record_agent_compacted
+from imbue.mngr_claude.dialogs import AGENT_LIST_MAIN_ROW_LABEL
+from imbue.mngr_claude.dialogs import AGENT_LIST_UNVIEWED_ROW_GLYPH
+from imbue.mngr_claude.dialogs import AGENT_LIST_VIEWED_ROW_GLYPHS
 from imbue.mngr_claude.dialogs import CLAUDE_CODE_VERSION
 from imbue.mngr_claude.dialogs import COMPACT_COMMAND
+from imbue.mngr_claude.dialogs import ClaudeInputBlocker
 from imbue.mngr_claude.dialogs import DialogBlocked
 from imbue.mngr_claude.dialogs import INPUT_PROMPT_GLYPH
 from imbue.mngr_claude.dialogs import INPUT_REGION_LINES
@@ -175,9 +179,10 @@ from imbue.mngr_claude.dialogs import count_message_turns_above_input_row
 from imbue.mngr_claude.dialogs import deal_with_dialogs
 from imbue.mngr_claude.dialogs import describe_unrecognized_pane
 from imbue.mngr_claude.dialogs import format_unrecognized_pane_shape
-from imbue.mngr_claude.dialogs import get_input_region
+from imbue.mngr_claude.dialogs import get_input_row
 from imbue.mngr_claude.dialogs import get_pane_text_without_input_row_hints
 from imbue.mngr_claude.dialogs import has_input_prompt_line
+from imbue.mngr_claude.dialogs import is_another_conversation_in_view
 from imbue.mngr_claude.dialogs import is_input_text_of_message
 from imbue.mngr_claude.dialogs import is_nonbenign_answer_allowed
 from imbue.mngr_claude.dialogs import is_restored_compact_command
@@ -208,18 +213,43 @@ _SCREEN_PROBE_MESSAGE_CHARS: Final[int] = 1000
 
 # Reads Claude's screen (C locale, byte-wise) for a just-submitted message: prints how many past user
 # turns above the input row show it, then 1 when the input row still holds it (its words, or a paste
-# placeholder), else 0. Prints nothing when no input row is on screen (a dialog occupies it). The
-# input row is the lowest prompt-glyph line among the last ``region`` non-blank lines, as ``dialogs`` finds it.
+# placeholder), else 0. Prints nothing when no input row is on screen (a dialog occupies it) or when the
+# agent list under it shows a subagent's conversation on screen, where the turns shown are the
+# subagent's. The input row is the lowest prompt-glyph line among the last ``region`` non-blank lines
+# that is not the agent list's cursor row, as ``dialogs`` finds it.
 _SCREEN_SUBMISSION_AWK: Final[str] = r"""
 function norm(s) { s = tolower(s); gsub(/[^a-z0-9]/, "", s); return s }
 function is_placeholder(s,   at) { at = index(s, ph); return at > 0 && at <= 6 }
+function strip_lead(s) { sub(/^[ \t]+/, "", s); return s }
+function agent_row_dot_length(s,   dot_count, idx, dots) {
+  dot_count = split(viewed_dots " " unviewed_dot, dots, " ")
+  for (idx = 1; idx <= dot_count; idx++) if (index(s, dots[idx]) == 1) return length(dots[idx])
+  return 0
+}
+function is_focused_agent_row(s,   dot_length) {
+  if (index(s, glyph) != 1) return 0
+  s = substr(s, length(glyph) + 1)
+  if (s !~ /^[ \t]/) return 0
+  s = strip_lead(s)
+  dot_length = agent_row_dot_length(s)
+  return dot_length > 0 && substr(s, dot_length + 1) ~ /^[ \t]/
+}
+function is_unviewed_main_row(s) {
+  if (index(s, glyph) == 1) s = substr(s, length(glyph) + 1)
+  if (s !~ /^[ \t]/) return 0
+  s = strip_lead(s); sub(/[ \t]+$/, "", s)
+  if (index(s, unviewed_dot) != 1) return 0
+  s = substr(s, length(unviewed_dot) + 1)
+  return s ~ /^[ \t]/ && strip_lead(s) == main_label
+}
 { line[NR] = $0 }
 END {
   input = 0; seen = 0
   for (i = NR; i >= 1 && seen < region; i--) {
-    if (line[i] ~ /[^ \t]/) { seen++; if (index(line[i], glyph) == 1) { input = i; break } }
+    if (line[i] ~ /[^ \t]/) { seen++; if (index(line[i], glyph) == 1 && !is_focused_agent_row(line[i])) { input = i; break } }
   }
   if (input == 0) exit
+  for (i = input + 1; i <= NR; i++) if (is_unviewed_main_row(line[i])) exit
   count = 0
   for (i = 1; i < input; i++) {
     if (index(line[i], glyph) != 1) continue
@@ -1734,7 +1764,8 @@ class DialogDetectedError(SendMessageError):
     ``dialog_description`` names it in a few words; ``recovery`` is the surface's own advice on
     what resolves it, which a dialog states better than this class can. They are kept separate
     because the description is interpolated into a sentence here -- passing a whole sentence as
-    the description reads as one message wedged inside another.
+    the description reads as one message wedged inside another. ``blocker`` is its
+    ``ClaudeInputBlocker`` name, reported as the failure's ``blocked_by``.
 
     The reason is the dialog's own advice VERBATIM, with nothing wrapped around it. Every layer
     below already names the failure -- ``SendMessageError`` prefixes "Failed to send message to
@@ -1745,7 +1776,13 @@ class DialogDetectedError(SendMessageError):
     and a line naming one of those is wrong wherever the other is true.
     """
 
-    def __init__(self, agent_name: str, dialog_description: str, recovery: str | None = None) -> None:
+    def __init__(
+        self,
+        agent_name: str,
+        dialog_description: str,
+        recovery: str | None = None,
+        blocker: ClaudeInputBlocker | None = None,
+    ) -> None:
         self.dialog_description = dialog_description
         super().__init__(
             agent_name,
@@ -1753,6 +1790,7 @@ class DialogDetectedError(SendMessageError):
             # Something is holding the input, which a person can clear in the terminal -- so a
             # client may offer to try again, unlike a failure where there is nothing to talk to.
             SendFailureKind.INPUT_BLOCKED,
+            blocker,
         )
 
 
@@ -2692,7 +2730,8 @@ class ClaudeAgent(
         read_screen = (
             f"tmux capture-pane -p -t ${PANE_TARGET_SHELL_VARIABLE} 2>/dev/null | LC_ALL=C awk "
             f"-v glyph={shlex.quote(INPUT_PROMPT_GLYPH)} -v ph={shlex.quote(self.PASTE_PLACEHOLDER_PREFIXES[0])} "
-            f"-v region={INPUT_REGION_LINES} "
+            f"-v region={INPUT_REGION_LINES} -v viewed_dots={shlex.quote(' '.join(AGENT_LIST_VIEWED_ROW_GLYPHS))} "
+            f"-v unviewed_dot={shlex.quote(AGENT_LIST_UNVIEWED_ROW_GLYPH)} -v main_label={shlex.quote(AGENT_LIST_MAIN_ROW_LABEL)} "
             f"-v msg={shlex.quote(message_words[:_SCREEN_PROBE_MESSAGE_CHARS])} {shlex.quote(_SCREEN_SUBMISSION_AWK)}"
         )
         return SubmissionEvidenceProbe(
@@ -2789,19 +2828,17 @@ class ClaudeAgent(
     def _detect_preexisting_input_text(self, pane_content: str) -> str | None:
         """Detect leftover text on Claude Code's input row (the column-0 ``❯`` prompt line).
 
-        Scans from the bottom of the input region for the last line that BEGINS with the
-        input prompt glyph and reports any text after it -- typically a previously stranded,
-        never-submitted message that the new paste would append to. Matching the raw
-        (un-stripped) line is deliberate: it anchors to the column-0 input row, so an open
-        selector's indented option line (``  ❯ 1. ...``) is not misread as leftover input.
+        Reads the input row as ``dialogs.get_input_row`` finds it and reports any text after the
+        glyph -- typically a previously stranded, never-submitted message that the new paste would
+        append to. That row starts at column 0, so an open selector's indented option line
+        (``  ❯ 1. ...``) is not misread as leftover input, and neither is the agent list's cursor row.
         The pane comes from ``_capture_input_box_pane_content``, so the placeholder Claude draws
         in an empty box is already gone.
         """
-        for line in reversed(get_input_region(pane_content).splitlines()):
-            if line.startswith(INPUT_PROMPT_GLYPH):
-                leftover_text = line[len(INPUT_PROMPT_GLYPH) :].strip()
-                return leftover_text or None
-        return None
+        input_row = get_input_row(pane_content)
+        if input_row is None or not input_row.startswith(INPUT_PROMPT_GLYPH):
+            return None
+        return input_row[len(INPUT_PROMPT_GLYPH) :].strip() or None
 
     def _clear_preexisting_input_text_if_restored_command(
         self, tmux_target: TmuxWindowTarget | str, leftover_text: str
@@ -2849,11 +2886,12 @@ class ClaudeAgent(
         which waits for its SessionStart hooks: an empty box with one more turn shown reading as the
         message than before the send is a message Claude holds. The message still in the box was never
         taken; it is cleared from there so that sending it again delivers it once. Anything else (a
-        dialog, someone's draft, no input box in a capture from before the send to tell a draft by, a
-        box that would not clear, no turn this send added) is left as it is.
+        dialog, a subagent's conversation on screen, someone's draft, no input box in a capture from
+        before the send to tell a draft by, a box that would not clear, no turn this send added) is
+        left as it is.
         """
         content = self._capture_input_box_pane_content(tmux_target)
-        if content is None or not has_input_prompt_line(content):
+        if content is None or not has_input_prompt_line(content) or is_another_conversation_in_view(content):
             return UnconfirmedSubmissionReading.UNKNOWN
         leftover_text = self._detect_preexisting_input_text(content)
         if leftover_text is None:
@@ -2938,6 +2976,7 @@ class ClaudeAgent(
                 str(self.name),
                 "permission dialog",
                 "Claude is waiting for you to answer a permission request. Answer it in the agent's terminal.",
+                ClaudeInputBlocker.PERMISSION_REQUEST,
             )
         return self._deal_with_blocking_input(tmux_target)
 
@@ -2963,7 +3002,7 @@ class ClaudeAgent(
                 return None
             if is_unrecognized:
                 self._log_unrecognized_dialog_shape(tmux_target)
-            raise DialogDetectedError(str(self.name), e.nickname, e.message) from e
+            raise DialogDetectedError(str(self.name), e.nickname, e.message, e.blocker) from e
 
     def _log_unrecognized_dialog_shape(self, tmux_target: TmuxWindowTarget | str) -> None:
         """Log what an unnamed dialog that refused a send looks like, without any of its text.
@@ -3163,6 +3202,7 @@ class ClaudeAgent(
                 startup_dialog.get_nickname(),
                 startup_dialog.get_startup_message()
                 or f"Claude stopped on a dialog ({startup_dialog.get_nickname()}) while starting.",
+                startup_dialog.get_input_blocker(),
             )
 
         # No dialog explains the silence; give the session a short grace to signal anyway.

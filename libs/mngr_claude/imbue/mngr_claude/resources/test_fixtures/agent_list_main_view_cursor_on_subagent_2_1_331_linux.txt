@@ -1,0 +1,44 @@
+❯ Use the Agent tool to launch one general-purpose subagent in the background, with the description "Waiter" and this prompt: "Run this command in the foreground with a 600000 ms timeout: until [ -f
+  /var/tmp/subagent-probe/stop ]; do sleep 1; done . Then reply DONE." Do nothing else, and do not wait for it.
+
+● Agent(Waiter)
+  ⎿  Backgrounded agent (↓ to manage · ctrl+o to expand)
+
+● I've started the Waiter helper in the background. It runs until a file named stop appears in /var/tmp/subagent-probe/, then replies DONE. I'm not waiting on it.
+
+  The workspace rules ask for a visible plan before any work starts. I skipped that because you asked me to do nothing besides starting the helper.
+
+✻ Waiting for 1 background agent to finish
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  enter to view · x to stop
+
+  ● main
+❯ ◯ general-purpose  Waiting for stop file                                                                                                                                     2m 49s · ↓ 25.6k tokens

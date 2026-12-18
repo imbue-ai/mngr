@@ -340,10 +340,19 @@ class SendFailureKind(StrEnum):
 class SendMessageError(AgentError):
     """Failed to send a message to an agent."""
 
-    def __init__(self, agent_name: str, reason: str, kind: SendFailureKind = SendFailureKind.UNKNOWN) -> None:
+    def __init__(
+        self,
+        agent_name: str,
+        reason: str,
+        kind: SendFailureKind = SendFailureKind.UNKNOWN,
+        blocked_by: str | None = None,
+    ) -> None:
         self.agent_name = agent_name
         self.reason = reason
         self.kind = kind
+        # The harness's own stable name for what is holding the input, when it can name it: a
+        # client words its own notice by it, since ``reason`` is written for this CLI.
+        self.blocked_by = blocked_by
         super().__init__(f"Failed to send message to agent {agent_name}: {reason}")
 
 

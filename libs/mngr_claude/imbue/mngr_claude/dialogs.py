@@ -34,6 +34,7 @@ import re
 from abc import ABC
 from abc import abstractmethod
 from collections.abc import Sequence
+from enum import auto
 from typing import Final
 from typing import Protocol
 
@@ -42,6 +43,7 @@ from rich.ansi import AnsiDecoder
 from rich.style import Style
 from rich.text import Text
 
+from imbue.imbue_common.enums import UpperCaseStrEnum
 from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.pure import pure
 
@@ -56,11 +58,24 @@ CLAUDE_CODE_VERSION: Final[str] = "2.1.331"
 # BEGINS with it (column 0, no leading whitespace) is the input box; the same glyph
 # indented (`  ❯ 1. ...`) marks the highlighted option of a multiple-choice selector.
 INPUT_PROMPT_GLYPH: Final[str] = "❯"
-# A line that begins with the input-prompt glyph at column 0 (the input box, not a selector).
-INPUT_PROMPT_LINE_RE: Final[re.Pattern[str]] = re.compile(rf"^{INPUT_PROMPT_GLYPH}", re.MULTILINE)
 # The highlighted option of a selector: indented, arrow, number, dot -- e.g. "  ❯ 1.".
 # The required leading whitespace is what distinguishes it from the column-0 input prompt.
 SELECTOR_HIGHLIGHTED_OPTION_RE: Final[re.Pattern[str]] = re.compile(r"^[ \t]+❯[ \t]*\d+\.", re.MULTILINE)
+
+# The agent list Claude draws under its input box while it has background agents: one row per
+# conversation, the main one labelled "main", each starting with a dot that is filled for the
+# conversation on screen and hollow for the others. Rows are indented, except the one the list's
+# keyboard cursor is on, which Claude draws behind the input-prompt glyph at column 0. The filled
+# dot is the one Claude draws ahead of its own replies: "⏺" on macOS, "●" everywhere else.
+AGENT_LIST_VIEWED_ROW_GLYPHS: Final[tuple[str, ...]] = ("⏺", "●")
+AGENT_LIST_UNVIEWED_ROW_GLYPH: Final[str] = "◯"
+AGENT_LIST_MAIN_ROW_LABEL: Final[str] = "main"
+_FOCUSED_AGENT_LIST_ROW_RE: Final[re.Pattern[str]] = re.compile(
+    rf"^{INPUT_PROMPT_GLYPH}[ \t]+[{''.join(AGENT_LIST_VIEWED_ROW_GLYPHS)}{AGENT_LIST_UNVIEWED_ROW_GLYPH}][ \t]"
+)
+_UNVIEWED_MAIN_AGENT_LIST_ROW_RE: Final[re.Pattern[str]] = re.compile(
+    rf"^(?:{INPUT_PROMPT_GLYPH})?[ \t]+{AGENT_LIST_UNVIEWED_ROW_GLYPH}[ \t]+{AGENT_LIST_MAIN_ROW_LABEL}[ \t]*$"
+)
 
 # Claude Code's shell (bash) mode: typing `!` at an empty prompt swaps the column-0 `❯`
 # input glyph for `!` and shows the shell-mode footer, and submitting an empty shell line
@@ -177,9 +192,14 @@ def get_input_row(pane_content: str) -> str | None:
 
 @pure
 def _find_input_row_idx(lines: Sequence[str]) -> int | None:
-    """The index of the input row :func:`get_input_row` describes, or None."""
+    """The index of the input row :func:`get_input_row` describes, or None.
+
+    The agent list's row under its keyboard cursor also starts with the prompt glyph, and sits below the input row.
+    """
     non_blank_idxs = [idx for idx, line in enumerate(lines) if line.strip()]
     for idx in reversed(non_blank_idxs[-INPUT_REGION_LINES:]):
+        if _FOCUSED_AGENT_LIST_ROW_RE.match(lines[idx]):
+            continue
         if lines[idx].startswith(INPUT_PROMPT_GLYPH) or lines[idx].startswith(SHELL_MODE_INPUT_GLYPH):
             return idx
     return None
@@ -248,9 +268,28 @@ def has_input_prompt_line(pane_content: str) -> bool:
     Asked of :func:`get_input_region`, not the whole pane. The glyph alone does not identify
     the input box: Claude renders each past user turn the same way, so a whole-pane search
     reports "the box is here" for any conversation with history, however the pane is actually
-    occupied. Position is what distinguishes the live box from its echoes.
+    occupied. Position is what distinguishes the live box from its echoes. The agent list's
+    cursor row starts with the glyph too, and is not the box.
     """
-    return INPUT_PROMPT_LINE_RE.search(get_input_region(pane_content)) is not None
+    return any(
+        line.startswith(INPUT_PROMPT_GLYPH) and not _FOCUSED_AGENT_LIST_ROW_RE.match(line)
+        for line in get_input_region(pane_content).splitlines()
+    )
+
+
+@pure
+def is_another_conversation_in_view(pane_content: str) -> bool:
+    """Whether Claude's agent list shows its main conversation as not the one on screen.
+
+    A subagent's conversation is open in its place, and Claude sends what is typed to the
+    conversation on screen. Only rows under the input row count, since the transcript above
+    it can hold the same words.
+    """
+    lines = pane_content.splitlines()
+    input_row_idx = _find_input_row_idx(lines)
+    if input_row_idx is None:
+        return False
+    return any(_UNVIEWED_MAIN_AGENT_LIST_ROW_RE.match(line) for line in lines[input_row_idx + 1 :])
 
 
 @pure
@@ -447,18 +486,38 @@ def cycle_to_option(pane: DialogPane, option_label: str, max_steps: int = _MAX_O
 # Dialog kinds
 
 
+class ClaudeInputBlocker(UpperCaseStrEnum):
+    """What can hold Claude's input and refuse a send, by a name a client can word its own notice by.
+
+    Reported as a refused send's ``blocked_by``. A client matches on these members, so one renamed or dropped on a
+    version bump changes the client in the same pin move.
+    """
+
+    PERMISSION_REQUEST = auto()
+    MODEL_SWITCH_WARNING = auto()
+    EFFORT_SWITCH_WARNING = auto()
+    USAGE_LIMIT_REACHED = auto()
+    LSP_PLUGIN_INSTALL = auto()
+    PLUGIN_INSTALL = auto()
+    BYPASS_PERMISSIONS_WARNING = auto()
+    SUBAGENT_CONVERSATION_IN_VIEW = auto()
+    PENDING_SHELL_COMMAND = auto()
+    UNRECOGNIZED = auto()
+
+
 class DialogBlocked(Exception):
-    """A dialog stopped a send. Carries the words the client shows the user.
+    """A dialog stopped a send. Carries mngr's account of it, the refused send's reason, and its name (``blocker``).
 
     ``mngr_claude.plugin`` maps this onto its own ``SendMessageError`` subclasses, which
     differ by whether the message had already been delivered -- a distinction this module
     has no opinion about.
     """
 
-    def __init__(self, nickname: str, message: str) -> None:
-        self.nickname = nickname
-        self.message = message
-        super().__init__(f"{nickname}: {message}")
+    def __init__(self, dialog: Dialog) -> None:
+        self.nickname = dialog.get_nickname()
+        self.message = dialog.get_message()
+        self.blocker = dialog.get_input_blocker()
+        super().__init__(f"{self.nickname}: {self.message}")
 
 
 class Dialog(FrozenModel, ABC):
@@ -479,12 +538,16 @@ class Dialog(FrozenModel, ABC):
 
     @abstractmethod
     def get_message(self) -> str:
-        """What the user is told when this stops a send.
+        """mngr's account of this when it stops a send: the refused send's reason, shown as is by the CLI.
 
-        Describes the situation and the action. Never names a config field (the modal is
-        for the user, not the operator) and never quotes the pane (unbounded, and it can
-        contain the user's own code or a diff).
+        A client words its own notice by :meth:`get_input_blocker` instead. Describes the situation and the
+        action. Never names a config field (the modal is for the user, not the operator) and never quotes the pane
+        (unbounded, and it can contain the user's own code or a diff).
         """
+
+    @abstractmethod
+    def get_input_blocker(self) -> ClaudeInputBlocker | None:
+        """The name a send this refuses reports, or None for one mngr clears and refuses only when stuck."""
 
     def get_startup_message(self) -> str:
         """What the user is told when this stops an agent from starting, or empty when there is no specific remedy.
@@ -530,6 +593,9 @@ class SelfClearing(Dialog, ABC):
         # Never raises, so there is nothing to say.
         return ""
 
+    def get_input_blocker(self) -> ClaudeInputBlocker | None:
+        return None
+
     def deal_with(self, pane: DialogPane) -> None:
         pane.press_key(self.get_dismiss_key())
 
@@ -553,9 +619,9 @@ class Answerable(Dialog, ABC):
 
     def deal_with(self, pane: DialogPane) -> None:
         if not pane.accepts(self.get_nickname()):
-            raise DialogBlocked(self.get_nickname(), self.get_message())
+            raise DialogBlocked(self)
         if not cycle_to_option(pane, self.get_option_label()):
-            raise DialogBlocked(self.get_nickname(), self.get_message())
+            raise DialogBlocked(self)
         pane.press_enter()
 
 
@@ -563,7 +629,7 @@ class Blocking(Dialog, ABC):
     """Needs a human. mngr will not answer it."""
 
     def deal_with(self, pane: DialogPane) -> None:
-        raise DialogBlocked(self.get_nickname(), self.get_message())
+        raise DialogBlocked(self)
 
 
 # ACCEPT -- selectable in `sensibly_deal_with_dialogs`
@@ -579,6 +645,9 @@ class ModelSwitchWarning(MatchesPattern, Answerable):
 
     def get_nickname(self) -> str:
         return "Model switch warning"
+
+    def get_input_blocker(self) -> ClaudeInputBlocker | None:
+        return ClaudeInputBlocker.MODEL_SWITCH_WARNING
 
     def get_pattern(self) -> re.Pattern[str]:
         # The sentence is assembled at runtime and spans ~110 chars, so capture-pane's
@@ -600,6 +669,9 @@ class EffortSwitchWarning(MatchesPattern, Answerable):
     def get_nickname(self) -> str:
         return "Effort switch warning"
 
+    def get_input_blocker(self) -> ClaudeInputBlocker | None:
+        return ClaudeInputBlocker.EFFORT_SWITCH_WARNING
+
     def get_pattern(self) -> re.Pattern[str]:
         return re.compile(r"This\s+conversation\s+is\s+cached\s+for\s+the\s+current\s+effort\s+level")
 
@@ -615,6 +687,9 @@ class UsageLimitReached(MatchesPattern, Answerable):
 
     def get_nickname(self) -> str:
         return "Usage limit reached"
+
+    def get_input_blocker(self) -> ClaudeInputBlocker | None:
+        return ClaudeInputBlocker.USAGE_LIMIT_REACHED
 
     def get_pattern(self) -> re.Pattern[str]:
         return re.compile(r"Stop and wait for limit to reset")
@@ -633,6 +708,9 @@ class LspPluginInstall(MatchesPattern, Answerable):
     def get_nickname(self) -> str:
         return "LSP plugin install"
 
+    def get_input_blocker(self) -> ClaudeInputBlocker | None:
+        return ClaudeInputBlocker.LSP_PLUGIN_INSTALL
+
     def get_pattern(self) -> re.Pattern[str]:
         return re.compile(r"Install this LSP plugin\?")
 
@@ -650,6 +728,9 @@ class PluginInstall(MatchesPattern, Answerable):
 
     def get_nickname(self) -> str:
         return "Plugin install"
+
+    def get_input_blocker(self) -> ClaudeInputBlocker | None:
+        return ClaudeInputBlocker.PLUGIN_INSTALL
 
     def get_pattern(self) -> re.Pattern[str]:
         # Its third option, not its question: "Would you like to install it?" is a sentence an
@@ -677,6 +758,9 @@ class BypassPermissionsWarning(MatchesPattern, Blocking):
     def get_nickname(self) -> str:
         return "Bypass permissions warning"
 
+    def get_input_blocker(self) -> ClaudeInputBlocker | None:
+        return ClaudeInputBlocker.BYPASS_PERMISSIONS_WARNING
+
     def get_pattern(self) -> re.Pattern[str]:
         # Its confirm option, which no other claude surface uses.
         return re.compile(r"Yes, I accept")
@@ -699,6 +783,30 @@ class BypassPermissionsWarning(MatchesPattern, Blocking):
             "Claude asks you to accept Bypass Permissions mode before it starts. Run "
             "`claude --dangerously-skip-permissions` once, choose 'Yes, I accept', then try again."
         )
+
+
+class SubagentConversationInView(Blocking):
+    """A subagent's conversation is open where the main one should be, so a send would reach the subagent.
+
+    Never switched back by mngr: the view is the user's choice, and keys pressed into it act on
+    the subagent.
+    """
+
+    def get_nickname(self) -> str:
+        return "Subagent conversation in view"
+
+    def get_input_blocker(self) -> ClaudeInputBlocker | None:
+        return ClaudeInputBlocker.SUBAGENT_CONVERSATION_IN_VIEW
+
+    def get_message(self) -> str:
+        return (
+            "Claude is showing a subagent's conversation, so a message sent now would go to that subagent. "
+            'Switch back to the main conversation in the agent\'s terminal: select the "main" row under the '
+            "input box with the arrow keys and press Enter."
+        )
+
+    def matches(self, pane_content: str) -> bool:
+        return is_another_conversation_in_view(pane_content)
 
 
 # BENIGN -- always handled, never selectable
@@ -825,6 +933,9 @@ class PendingShellCommand(Blocking):
     def get_nickname(self) -> str:
         return "Pending shell command"
 
+    def get_input_blocker(self) -> ClaudeInputBlocker | None:
+        return ClaudeInputBlocker.PENDING_SHELL_COMMAND
+
     def get_message(self) -> str:
         return (
             "The agent is in shell mode with an unsubmitted command. Press Enter in its terminal "
@@ -863,6 +974,9 @@ class Unrecognized(Dialog):
     def get_nickname(self) -> str:
         return _UNRECOGNIZED_NICKNAME
 
+    def get_input_blocker(self) -> ClaudeInputBlocker | None:
+        return ClaudeInputBlocker.UNRECOGNIZED
+
     def get_message(self) -> str:
         return (
             "Claude is waiting on something in its terminal that mngr does not recognise. Open the terminal to see it."
@@ -874,10 +988,10 @@ class Unrecognized(Dialog):
 
     def deal_with(self, pane: DialogPane) -> None:
         if not pane.accepts(self.get_nickname()):
-            raise DialogBlocked(self.get_nickname(), self.get_message())
+            raise DialogBlocked(self)
         if SELECTOR_HIGHLIGHTED_OPTION_RE.search(pane.capture()) is None:
             # Nothing a digit can answer. Refuse rather than type into it.
-            raise DialogBlocked(self.get_nickname(), self.get_message())
+            raise DialogBlocked(self)
         pane.press_key(UNKNOWN_DIALOG_ANSWER_KEY)
 
 
@@ -890,9 +1004,12 @@ class Unrecognized(Dialog):
 #   3. GenericBenign, the footer catch-all
 # Unrecognized is not listed: it is reached structurally, by the missing input prompt.
 DIALOGS: Final[tuple[Dialog, ...]] = (
-    # Shell mode first. It is not a dialog, but it holds the input the same way and is dealt
-    # with the same way: one self-clears with Backspace, the other needs a human. It leads
-    # because PR #397's flow checked it ahead of any dialog handling, and because its evidence
+    # A subagent's conversation on screen before anything else, so that nothing below presses a
+    # key into it: there, a key acts on the subagent.
+    SubagentConversationInView(),
+    # Shell mode next. It is not a dialog, but it holds the input the same way and is dealt
+    # with the same way: one self-clears with Backspace, the other needs a human. It precedes
+    # the dialogs because PR #397's flow checked it ahead of any dialog handling, and because its evidence
     # is the strongest here -- the shell footer text appears on no ordinary pane (verified
     # against a live agent, both idle and with /config open), whereas the captions below are
     # matched wherever they occur.
@@ -1011,10 +1128,10 @@ def deal_with_dialogs(pane: DialogPane, max_passes: int = _MAX_DIALOG_PASSES) ->
         # revealing the effort picker beneath it) would look identical to being stuck. An
         # unchanged pane after dealing with it is the honest signal that nothing moved.
         if pane_content == previous_pane:
-            raise DialogBlocked(blocking.get_nickname(), blocking.get_message())
+            raise DialogBlocked(blocking)
         blocking.deal_with(pane)
         previous_pane = pane_content
     # Report the dialog actually left on screen, not Unrecognized: something WAS recognised on
     # every pass, and the caller reads that nickname to decide whether the pane simply had not
     # painted yet -- a question a cycle between two known dialogs has already answered.
-    raise DialogBlocked(blocking.get_nickname(), blocking.get_message())
+    raise DialogBlocked(blocking)

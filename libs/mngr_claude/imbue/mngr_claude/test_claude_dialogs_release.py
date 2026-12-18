@@ -11,12 +11,18 @@ import pytest
 from imbue.mngr.agents.agent_release_testing import AgentReleaseContext
 from imbue.mngr.agents.agent_release_testing import send_expecting_success
 from imbue.mngr.utils.polling import poll_for_value
+from imbue.mngr.utils.polling import poll_until
 from imbue.mngr.utils.testing import get_short_random_string
+from imbue.mngr_claude.dialogs import AGENT_LIST_MAIN_ROW_LABEL
+from imbue.mngr_claude.dialogs import AGENT_LIST_UNVIEWED_ROW_GLYPH
+from imbue.mngr_claude.dialogs import AGENT_LIST_VIEWED_ROW_GLYPHS
 from imbue.mngr_claude.dialogs import BENIGN_FOOTER_REGION_LINES
 from imbue.mngr_claude.dialogs import GenericBenign
+from imbue.mngr_claude.dialogs import INPUT_PROMPT_GLYPH
 from imbue.mngr_claude.dialogs import ModelSwitchWarning
 from imbue.mngr_claude.dialogs import SELECTOR_HIGHLIGHTED_OPTION_RE
 from imbue.mngr_claude.dialogs import get_input_row
+from imbue.mngr_claude.dialogs import is_another_conversation_in_view
 from imbue.mngr_claude.dialogs import is_option_highlighted
 from imbue.mngr_claude.testing import AGENT_DESTROY_TIMEOUT_SECONDS
 from imbue.mngr_claude.testing import ClaudeReleaseProfile
@@ -204,3 +210,137 @@ def test_claude_open_model_picker_is_escaped_by_the_next_send(tmp_path: Path) ->
             f"dialogs.GenericBenign via deal_with_dialogs:\n{escaping_send.stdout}\n{escaping_send.stderr}"
         )
         wait_for_turn_to_end(profile, ctx, _FIRST_PROMPT, drift)
+
+
+_SUBAGENT_TYPE: Final[str] = "general-purpose"
+# Digit-free, so a digit cannot answer anything the pane shows.
+_MAIN_CONVERSATION_MESSAGE: Final[str] = "Reply with just the word MAINROUTED."
+_REFUSED_SEND_TIMEOUT_SECONDS: Final[float] = 120.0
+
+
+def _shows_viewed_main_row(pane: str, *, is_under_cursor: bool) -> bool:
+    cursor = f"{INPUT_PROMPT_GLYPH} " if is_under_cursor else ""
+    return any(f"{cursor}{glyph} {AGENT_LIST_MAIN_ROW_LABEL}" in pane for glyph in AGENT_LIST_VIEWED_ROW_GLYPHS)
+
+
+def _subagent_transcript_texts(session_file: Path) -> list[str]:
+    return [
+        path.read_text(errors="replace") for path in session_file.parent.glob(f"{session_file.stem}/subagents/*.jsonl")
+    ]
+
+
+@pytest.mark.witnesses("message-delivery.subagent-view-blocks")
+@pytest.mark.release
+@pytest.mark.harness_internals(harness="claude")
+@pytest.mark.tmux
+@pytest.mark.rsync
+@pytest.mark.timeout(1500)
+def test_claude_send_is_refused_while_a_subagent_conversation_is_on_screen(tmp_path: Path) -> None:
+    """A send with a subagent's conversation open is refused, typing nothing, even with every dialog opted into.
+
+    Claude sends what is typed to the conversation on screen. Pins the agent list's rows -- the
+    main row's label, the filled and hollow dots, the cursor row drawn behind the prompt glyph --
+    and that picking the main row brings the main conversation back for the next send.
+    """
+    profile = ClaudeReleaseProfile()
+    reason = profile.unavailable_reason()
+    if reason is not None:
+        pytest.skip(reason)
+
+    ctx = setup_ctx_that_answers_dialogs(profile, tmp_path)
+    agent_name = f"claude-subagentview-{get_short_random_string()}"
+    drift = drift_note(ctx, "the agent list under the input box")
+    stop_file = tmp_path / "subagent-stop"
+    launch_prompt = (
+        f"Use the Agent tool to launch one {_SUBAGENT_TYPE} subagent in the background, with the description "
+        f'"Waiter" and this prompt: "Run this command in the foreground with a 600000 ms timeout: '
+        f'until [ -f {stop_file} ]; do sleep 1; done . Then reply DONE." Do nothing else.'
+    )
+    with created_agent(profile, ctx, agent_name, destroy_timeout=AGENT_DESTROY_TIMEOUT_SECONDS):
+        send_expecting_success(profile, ctx, agent_name, launch_prompt)
+        wait_for_turn_to_end(profile, ctx, launch_prompt, drift)
+        session_file = wait_for_native_session_file(ctx)
+        _wait_for_pane(
+            ctx,
+            agent_name,
+            lambda pane: _shows_viewed_main_row(pane, is_under_cursor=False) and _SUBAGENT_TYPE in pane,
+            failure=f"no agent list with a filled {AGENT_LIST_MAIN_ROW_LABEL!r} row and a {_SUBAGENT_TYPE} row appeared under the input box "
+            f"{drift}; consumer: dialogs.is_another_conversation_in_view",
+        )
+
+        # Down puts the list's cursor on its first row, the main one, and Down again on the subagent's.
+        send_keys_to_agent_pane(ctx, agent_name, "Down", is_literal=False)
+        _wait_for_pane(
+            ctx,
+            agent_name,
+            lambda pane: _shows_viewed_main_row(pane, is_under_cursor=True),
+            failure=f"Down did not put the agent list's cursor on its main row {drift}; "
+            "consumer: dialogs._FOCUSED_AGENT_LIST_ROW_RE",
+        )
+        send_keys_to_agent_pane(ctx, agent_name, "Down", is_literal=False)
+        _wait_for_pane(
+            ctx,
+            agent_name,
+            lambda pane: f"{INPUT_PROMPT_GLYPH} {AGENT_LIST_UNVIEWED_ROW_GLYPH} {_SUBAGENT_TYPE}" in pane,
+            failure=f"Down did not move the agent list's cursor onto the {_SUBAGENT_TYPE} row {drift}; "
+            "consumer: dialogs._FOCUSED_AGENT_LIST_ROW_RE",
+        )
+        send_keys_to_agent_pane(ctx, agent_name, "Enter", is_literal=False)
+        _wait_for_pane(
+            ctx,
+            agent_name,
+            is_another_conversation_in_view,
+            failure=f"opening the subagent's conversation did not draw the main row hollow "
+            f"({AGENT_LIST_UNVIEWED_ROW_GLYPH} {AGENT_LIST_MAIN_ROW_LABEL}) {drift}; "
+            "consumer: dialogs.is_another_conversation_in_view",
+        )
+
+        refused_send = profile.run_mngr(
+            ctx, "message", agent_name, "--message", _MAIN_CONVERSATION_MESSAGE, timeout=_REFUSED_SEND_TIMEOUT_SECONDS
+        )
+        assert refused_send.returncode != 0 and "showing a subagent's conversation" in (
+            refused_send.stdout + refused_send.stderr
+        ), (
+            f"a send with the subagent's conversation on screen was not refused as such {drift}; consumer: "
+            f"dialogs.SubagentConversationInView:\n{refused_send.stdout}\n{refused_send.stderr}"
+        )
+        subagent_transcript_texts = _subagent_transcript_texts(session_file)
+        assert len(subagent_transcript_texts) > 0, f"no subagent transcript beside {session_file} {drift}"
+        assert all(_MAIN_CONVERSATION_MESSAGE not in text for text in subagent_transcript_texts), (
+            "the refused send reached the subagent anyway"
+        )
+        assert _MAIN_CONVERSATION_MESSAGE not in capture_agent_pane_without_input_row_hints(ctx, agent_name), (
+            "the refused send was typed into the pane"
+        )
+
+        # The cursor is still on the subagent's row; Up puts it on the main row, and Enter opens it.
+        send_keys_to_agent_pane(ctx, agent_name, "Up", is_literal=False)
+        _wait_for_pane(
+            ctx,
+            agent_name,
+            lambda pane: f"{INPUT_PROMPT_GLYPH} {AGENT_LIST_UNVIEWED_ROW_GLYPH} {AGENT_LIST_MAIN_ROW_LABEL}" in pane,
+            failure=f"Up did not put the agent list's cursor on the hollow main row {drift}; "
+            "consumer: dialogs._UNVIEWED_MAIN_AGENT_LIST_ROW_RE",
+        )
+        send_keys_to_agent_pane(ctx, agent_name, "Enter", is_literal=False)
+        _wait_for_pane(
+            ctx,
+            agent_name,
+            lambda pane: _shows_viewed_main_row(pane, is_under_cursor=False)
+            and not is_another_conversation_in_view(pane),
+            failure=f"picking the main row did not bring the main conversation back {drift}",
+        )
+
+        send_expecting_success(profile, ctx, agent_name, _MAIN_CONVERSATION_MESSAGE)
+        assert poll_until(
+            lambda: any(
+                record.get("type") == "user" and _MAIN_CONVERSATION_MESSAGE in session_message_text(record)
+                for record in read_session_records(session_file)
+            ),
+            timeout=TURN_PROGRESS_TIMEOUT_SECONDS,
+            poll_interval=2.0,
+        ), f"the send after switching back never reached the main conversation's transcript {drift}"
+        assert all(_MAIN_CONVERSATION_MESSAGE not in text for text in _subagent_transcript_texts(session_file)), (
+            "the send after switching back reached the subagent"
+        )
+        stop_file.touch()

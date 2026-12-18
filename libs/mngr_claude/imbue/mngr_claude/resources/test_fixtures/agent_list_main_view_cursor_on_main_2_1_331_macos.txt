@@ -1,0 +1,33 @@
+❯ Launch one background general-purpose subagent with the Agent tool,
+  description "Waiter", prompt: "Run in the foreground with a 600000 ms
+  timeout: until [ -f /tmp/svwork3/stop ]; do sleep 1; done . Then reply DONE."
+  Do nothing else.
+
+⏺ Agent(Waiter)
+  ⎿  Backgrounded agent (↓ to manage · ctrl+o to expand)
+
+⏺ I launched the "Waiter" general-purpose subagent with the prompt you gave.
+  It's running in the background and will report back when it finishes. I
+  haven't done anything else.
+
+✻ Waiting for 1 background agent to finish
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────
+  $0.00 | In: 36.6k Out: 54
+  ↑/↓ to select
+
+❯ ⏺ main
+  ◯ general-purpose  Waiter                               18s · ↓ 22.4k tokens

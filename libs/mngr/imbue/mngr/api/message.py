@@ -54,6 +54,9 @@ class AgentSendFailure(FrozenModel):
     agent_name: str
     reason: str
     kind: SendFailureKind
+    blocked_by: str | None = Field(
+        default=None, description="The harness's stable name for what holds the input, when it named one"
+    )
 
 
 class MessageResult(MutableModel):
@@ -213,6 +216,7 @@ def _record_agent_failure(
     error_msg: str,
     on_error: Callable[[str, str], None] | None,
     kind: SendFailureKind = SendFailureKind.UNKNOWN,
+    blocked_by: str | None = None,
 ) -> None:
     """Record one agent as not having received the message.
 
@@ -221,7 +225,9 @@ def _record_agent_failure(
     is the reason alone -- see :class:`AgentSendFailure` for why it carries no framing.
     """
     with result_lock:
-        result.failures.append(AgentSendFailure(agent_name=agent_name, reason=error_msg, kind=kind))
+        result.failures.append(
+            AgentSendFailure(agent_name=agent_name, reason=error_msg, kind=kind, blocked_by=blocked_by)
+        )
     if on_error:
         on_error(agent_name, error_msg)
 
@@ -436,7 +442,8 @@ def _send_message_to_agent(
         # Anything else is unclassified prose, which the client treats exactly as it does today.
         reason = e.reason if isinstance(e, SendMessageError) else error_msg
         kind = e.kind if isinstance(e, SendMessageError) else SendFailureKind.UNKNOWN
-        _record_agent_failure(result, result_lock, agent_name, reason, on_error, kind)
+        blocked_by = e.blocked_by if isinstance(e, SendMessageError) else None
+        _record_agent_failure(result, result_lock, agent_name, reason, on_error, kind, blocked_by)
         if error_behavior == ErrorBehavior.ABORT:
             raise MngrError(error_msg) from e
 
@@ -477,4 +484,4 @@ def send_message_with_resend_guidance(agent: AgentInterface, message: str, situa
                 )
             case _ as unreachable:
                 assert_never(unreachable)
-        raise SendMessageError(e.agent_name, f"{e.reason}\n\n{guidance}", e.kind) from e
+        raise SendMessageError(e.agent_name, f"{e.reason}\n\n{guidance}", e.kind, e.blocked_by) from e

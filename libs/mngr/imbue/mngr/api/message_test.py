@@ -566,18 +566,29 @@ class _RunningAgent(BaseAgent[AgentTypeConfig]):
 _UNCONFIRMED_REASON: Final[str] = "Timeout waiting for message submission evidence: no evidence within 90s"
 
 
-def _deliver_unconfirmed(agent: AgentInterface, payload: str) -> None:
-    raise SendMessageError(str(agent.name), _UNCONFIRMED_REASON, SendFailureKind.SUBMISSION_UNCONFIRMED)
-
-
-def test_unconfirmed_submission_is_recorded_with_its_kind(
+@pytest.mark.parametrize(
+    ("reason", "kind", "blocked_by"),
+    [
+        (_UNCONFIRMED_REASON, SendFailureKind.SUBMISSION_UNCONFIRMED, None),
+        (
+            "Claude is waiting for you to confirm a model switch. Answer it in the agent's terminal.",
+            SendFailureKind.INPUT_BLOCKED,
+            "MODEL_SWITCH_WARNING",
+        ),
+    ],
+    ids=["unconfirmed", "input-blocked"],
+)
+def test_a_classified_send_failure_is_recorded_as_the_harness_classified_it(
     temp_work_dir: Path,
     local_provider: LocalProviderInstance,
+    reason: str,
+    kind: SendFailureKind,
+    blocked_by: str | None,
 ) -> None:
-    """A delivery that typed the message but could not confirm it keeps that kind in the result.
+    """A harness's kind, and its name for what holds the input, reach the result beside the reason.
 
-    The kind is what tells a client the text may already be in the agent's input, so it must
-    not send it again the way it would after a failure that typed nothing.
+    The kind is what tells a client the text may already be in the agent's input, so it must not send it again
+    the way it would after a failure that typed nothing; the name is what a client words its own notice by.
     """
     agent = create_test_agent(
         local_provider,
@@ -588,12 +599,15 @@ def test_unconfirmed_submission_is_recorded_with_its_kind(
         agent_class=_RunningAgent,
     )
 
+    def _deliver_refused(refused_agent: AgentInterface, payload: str) -> None:
+        raise SendMessageError(str(refused_agent.name), reason, kind, blocked_by)
+
     result = MessageResult()
     _send_message_to_agent(
         agent=agent,
         host=agent.host,
         message_content="hello",
-        deliver=_deliver_unconfirmed,
+        deliver=_deliver_refused,
         result=result,
         result_lock=Lock(),
         error_behavior=ErrorBehavior.CONTINUE,
@@ -604,9 +618,7 @@ def test_unconfirmed_submission_is_recorded_with_its_kind(
 
     assert result.successful_agents == []
     assert result.failures == [
-        AgentSendFailure(
-            agent_name=str(agent.name), reason=_UNCONFIRMED_REASON, kind=SendFailureKind.SUBMISSION_UNCONFIRMED
-        )
+        AgentSendFailure(agent_name=str(agent.name), reason=reason, kind=kind, blocked_by=blocked_by)
     ]
 
 
@@ -624,13 +636,28 @@ class _NotReadySendAgent(SendKeysAgent[AgentTypeConfig]):
         raise SendMessageError(str(self.name), "the agent is still starting", SendFailureKind.NOT_READY)
 
 
+class _InputBlockedSendAgent(SendKeysAgent[AgentTypeConfig]):
+    """Test agent whose sends are refused by a dialog the harness names."""
+
+    def send_message(self, message: str) -> None:
+        raise SendMessageError(
+            str(self.name), "a model switch is waiting", SendFailureKind.INPUT_BLOCKED, "MODEL_SWITCH_WARNING"
+        )
+
+
 @pytest.mark.parametrize(
-    ("agent_class", "expected_kind", "expected_guidance"),
+    ("agent_class", "expected_kind", "expected_guidance", "expected_blocked_by"),
     [
-        (_UnconfirmedSendAgent, SendFailureKind.SUBMISSION_UNCONFIRMED, "Check before resending: mngr connect"),
-        (_NotReadySendAgent, SendFailureKind.NOT_READY, "NOT delivered. Resend it with: mngr message"),
+        (_UnconfirmedSendAgent, SendFailureKind.SUBMISSION_UNCONFIRMED, "Check before resending: mngr connect", None),
+        (_NotReadySendAgent, SendFailureKind.NOT_READY, "NOT delivered. Resend it with: mngr message", None),
+        (
+            _InputBlockedSendAgent,
+            SendFailureKind.INPUT_BLOCKED,
+            "NOT delivered. Resend it with: mngr message",
+            "MODEL_SWITCH_WARNING",
+        ),
     ],
-    ids=["unconfirmed", "not-delivered"],
+    ids=["unconfirmed", "not-delivered", "input-blocked"],
 )
 def test_resend_guidance_keeps_the_kind_and_withholds_a_resend_that_could_duplicate(
     temp_work_dir: Path,
@@ -638,8 +665,12 @@ def test_resend_guidance_keeps_the_kind_and_withholds_a_resend_that_could_duplic
     agent_class: type[BaseAgent[AgentTypeConfig]],
     expected_kind: SendFailureKind,
     expected_guidance: str,
+    expected_blocked_by: str | None,
 ) -> None:
-    """An initial or resume message that may already be in the agent's input is not called undelivered."""
+    """An initial or resume message that may already be in the agent's input is not called undelivered.
+
+    The kind and the harness's name for what holds the input survive the reframing.
+    """
     agent = create_test_agent(
         local_provider,
         temp_work_dir,
@@ -653,6 +684,7 @@ def test_resend_guidance_keeps_the_kind_and_withholds_a_resend_that_could_duplic
         send_message_with_resend_guidance(agent, "hello", "created and started")
 
     assert exc_info.value.kind == expected_kind
+    assert exc_info.value.blocked_by == expected_blocked_by
     assert f"{expected_guidance} {agent.name}" in exc_info.value.reason
 
 

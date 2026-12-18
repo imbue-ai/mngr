@@ -1,0 +1,1 @@
+A send refused because something holds the agent's input can now say what holds it. `SendMessageError` and each `MessageResult` failure carry an optional `blocked_by`: the harness's stable name for the dialog or state in the way. A client such as the chat app can then word its own notice for that case instead of a generic one. `mngr message`'s output is unchanged.
