@@ -2837,7 +2837,6 @@ class Host(OuterHost, BaseHost, OnlineHostInterface):
                 path=work_dir_path,
                 created_branch_name=created_branch,
                 checked_out_branch_name=_read_checked_out_branch_name(self, work_dir_path),
-                is_created_worktree=True,
             )
 
     def create_agent_state(

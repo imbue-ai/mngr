@@ -18,10 +18,6 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Changed: The hook shell libraries (`mngr_log.sh`, `mngr_background_task_lib.sh`, transcript poll wait) start far fewer processes under bash 5, speeding turn ends on gVisor hosts; adds `_json_escape_into`.
 - Changed: `mngr plugin install-wizard` offers `imbue-mngr-grok-usage` once `imbue-mngr-grok` and `imbue-mngr-usage` are installed or selected.
 
-### Fixed
-
-- Fixed: A failed `mngr create` removes a work dir only when it created that worktree; a failed in-place create (`--transfer=none`) no longer force-removes the existing worktree, and a failed `--reuse --update` no longer removes the agent's worktree and branch.
-
 ## [v0.4.0] - 2026-12-14
 
 ### Added
