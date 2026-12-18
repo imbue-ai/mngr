@@ -1,6 +1,8 @@
 import contextlib
+import logging
 from io import StringIO
 from typing import Any
+from typing import Final
 from typing import Generator
 from typing import Sequence
 
@@ -15,6 +17,45 @@ from imbue.mngr.utils.logging import register_build_level
 
 # Ensure BUILD level is registered (in case this module is imported before logging.py)
 register_build_level()
+
+
+# The stdlib loggers the Modal SDK attaches its own stderr handlers to when it is imported.
+_MODAL_SDK_LOGGER_NAMES: Final[tuple[str, ...]] = ("modal-client", "modal-utils")
+
+
+class _ModalToLoguruHandler(logging.Handler):
+    """Forward the Modal SDK's log records to loguru.
+
+    Modal's own handler writes to stderr whenever the SDK logs, which lands the line in the
+    terminal of a command that does not print there, such as a TUI holding the screen.
+    Forwarding through loguru puts the record under mngr's console and file sinks, and under
+    `logger.disable("imbue")`, like every other log line. Records at WARNING and above are
+    forwarded as warnings; anything below goes to debug. A record's traceback goes with it.
+    """
+
+    def emit(self, record: logging.LogRecord) -> None:
+        msg = record.getMessage()
+        forwarder = logger.opt(exception=record.exc_info)
+        if record.levelno >= logging.WARNING:
+            forwarder.warning("[{}] {}", record.name, msg)
+        else:
+            forwarder.debug("[{}] {}", record.name, msg)
+
+
+def route_modal_sdk_logging_to_loguru() -> None:
+    """Replace the Modal SDK's stderr log handlers with one that forwards to loguru.
+
+    Must run after `modal` is imported: the SDK attaches its handlers when it is, so running
+    this earlier would leave them in place.
+    """
+    for name in _MODAL_SDK_LOGGER_NAMES:
+        sdk_logger = logging.getLogger(name)
+        sdk_logger.handlers.clear()
+        sdk_logger.addHandler(_ModalToLoguruHandler())
+        sdk_logger.propagate = False
+
+
+route_modal_sdk_logging_to_loguru()
 
 
 def _write_to_multiple_files(

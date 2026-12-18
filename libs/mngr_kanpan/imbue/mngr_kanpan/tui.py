@@ -3055,11 +3055,9 @@ def _finish_refresh(loop: MainLoop, state: _KanpanState) -> None:
         failed = True
         logger.debug("Refresh failed: {}", e)
         if state.snapshot is not None:
+            # The block describes the last refresh only, so a retried failure stays one row.
             state.snapshot = state.snapshot.model_copy_update(
-                to_update(
-                    state.snapshot.field_ref().errors,
-                    (*state.snapshot.errors, f"Refresh failed: {e}"),
-                ),
+                to_update(state.snapshot.field_ref().errors, (f"Refresh failed: {e}",)),
             )
         else:
             # No board yet to carry an error row and no stamp to age, so the footer is the

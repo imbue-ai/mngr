@@ -1,0 +1,1 @@
+- Changed: importing `imbue.modal_proxy.log_utils` now replaces the stderr log handlers the Modal SDK attaches to its `modal-client` and `modal-utils` loggers with one that forwards each record, traceback included, to loguru (`route_modal_sdk_logging_to_loguru`). SDK warnings go through the application's loguru sinks instead of straight to the terminal.

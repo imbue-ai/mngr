@@ -1,6 +1,8 @@
 import asyncio
+import logging
 from io import StringIO
 
+import pytest
 from loguru import logger
 from modal._output.manager import OutputManager
 from modal_proto import api_pb2
@@ -160,3 +162,43 @@ def test_enable_modal_output_capture_routes_fetched_build_logs_to_buffer() -> No
         captured = buffer.getvalue()
 
     assert captured == "".join(chunks), captured
+
+
+@pytest.mark.parametrize("logger_name", ["modal-client", "modal-utils"])
+def test_modal_sdk_log_records_go_to_loguru_once_log_utils_is_imported(logger_name: str) -> None:
+    # Nothing here calls the routing function: importing the module (done at the top of this
+    # file) is what must have replaced the SDK's handler, since that is all a caller ever does.
+    sdk_logger = logging.getLogger(logger_name)
+    # The SDK attaches a plain StreamHandler; pytest's own capture handlers are subclasses.
+    assert not any(type(h) is logging.StreamHandler for h in sdk_logger.handlers)
+    assert sdk_logger.propagate is False
+    forwarded: list[tuple[str, str]] = []
+    sink_id = logger.add(
+        lambda msg: forwarded.append((msg.record["level"].name, msg.record["message"])),
+        level="DEBUG",
+        format="{message}",
+    )
+    try:
+        sdk_logger.warning("Auth token refresh failed; falling back to cached token: %s", "lost")
+    finally:
+        logger.remove(sink_id)
+    assert forwarded == [("WARNING", f"[{logger_name}] Auth token refresh failed; falling back to cached token: lost")]
+
+
+def test_modal_sdk_log_records_keep_their_traceback() -> None:
+    exceptions: list[BaseException | None] = []
+    sink_id = logger.add(
+        lambda msg: exceptions.append(msg.record["exception"].value if msg.record["exception"] else None),
+        level="DEBUG",
+        format="{message}",
+    )
+    try:
+        try:
+            raise ValueError("token endpoint refused")
+        except ValueError:
+            logging.getLogger("modal-client").error("Refresh blew up", exc_info=True)
+    finally:
+        logger.remove(sink_id)
+    assert len(exceptions) == 1
+    assert isinstance(exceptions[0], ValueError)
+    assert str(exceptions[0]) == "token endpoint refused"

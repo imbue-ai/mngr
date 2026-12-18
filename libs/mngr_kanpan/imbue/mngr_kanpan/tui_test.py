@@ -5073,6 +5073,20 @@ def test_a_first_fetch_that_never_landed_says_so_in_the_footer() -> None:
     assert state.executor is None
 
 
+def test_a_failed_refresh_shows_its_one_failure_in_place_of_the_errors_before_it() -> None:
+    # A failure retries after a cooldown, so a block that grew per failure would grow per retry.
+    state = _tall_board_state()
+    assert state.snapshot is not None
+    state.snapshot = state.snapshot.model_copy_update(
+        to_update(state.snapshot.field_ref().errors, ("Data source 'github' failed: rate limited",))
+    )
+    for _ in range(2):
+        state.refresh_future = _failed_refresh()
+        state.refresh_is_local_only = False
+        _finish_refresh(state.loop, state)
+    assert state.snapshot.errors == ("Refresh failed: discovery is down",)
+
+
 def test_a_failed_refresh_holds_its_retry_for_the_cooldown() -> None:
     # The retry cadence comes from when the attempt was made rather than from the stamp, which
     # a failure no longer moves -- reading the stamp instead would refetch on every completion.

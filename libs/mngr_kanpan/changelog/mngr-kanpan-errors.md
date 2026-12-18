@@ -1,0 +1,3 @@
+- Fixed: the `Errors:` block at the bottom of the board no longer grows by a `Refresh failed: ...` row on every failed retry. It now describes the last refresh only (the periodic local ticks aside, which never touched it): a failure replaces it with that one failure, and a refresh that lands replaces it with the errors it ran into.
+
+- Fixed: the Modal SDK's own log lines (such as `[modal-client] ... Auth token refresh failed; falling back to cached token`) no longer print over the board. The SDK's stderr log handlers are replaced with one that forwards to loguru, which kanpan keeps disabled while it holds the terminal.
