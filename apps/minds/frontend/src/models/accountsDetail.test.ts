@@ -5,6 +5,7 @@ import {
   connectorPassthroughUrl,
   forwardedResponse,
   jsonResponse,
+  memoryStorage,
   planReadResponse,
   planReadUrls,
   platformOverFetch,
@@ -21,11 +22,15 @@ import {
   type AccountPlanView,
   type AccountReadFailure,
 } from "./accountsDetail";
+import { HelpModel, forgetHelpDrafts, setPendingHelpLaunch } from "./help";
 
 const ACCOUNT = accountEntry();
 
 /** Where each of the account's connector calls is sent. */
-const PLAN_SWITCH_URL = connectorPassthroughUrl(ACCOUNT.user_id, "/account/plan");
+const PLAN_SWITCH_URL = connectorPassthroughUrl(
+  ACCOUNT.user_id,
+  "/account/plan",
+);
 const PREFERENCES_URL = connectorPassthroughUrl(
   ACCOUNT.user_id,
   "/accounts/me/notification-preferences",
@@ -79,18 +84,15 @@ describe("AccountsDetailModel", () => {
     // Browsers reject the global fetch when it is invoked with any other
     // receiver (as `this.fetchImpl(...)` would if the default were the bare
     // global), so the default must wrap it in a plain call.
-    await withReceiverGuardedGlobalFetch(
-      ACCOUNT_INFO,
-      async () => {
-        const model = new AccountsDetailModel(
-          undefined,
-          () => {},
-          (callback) => callback(),
-        );
-        await model.loadPlan(ACCOUNT.user_id);
-        expect(model.planStateFor(ACCOUNT.user_id).planView).toEqual(PLAN_VIEW);
-      },
-    );
+    await withReceiverGuardedGlobalFetch(ACCOUNT_INFO, async () => {
+      const model = new AccountsDetailModel(
+        undefined,
+        () => {},
+        (callback) => callback(),
+      );
+      await model.loadPlan(ACCOUNT.user_id);
+      expect(model.planStateFor(ACCOUNT.user_id).planView).toEqual(PLAN_VIEW);
+    });
   });
 
   it("loads each listed account's plan section once, and a newly listed account's too", async () => {
@@ -117,9 +119,15 @@ describe("AccountsDetailModel", () => {
     // The notification preferences ride along with each plan load.
     expect(urls).toEqual([
       ...planReadUrls("user-1"),
-      connectorPassthroughUrl("user-1", "/accounts/me/notification-preferences"),
+      connectorPassthroughUrl(
+        "user-1",
+        "/accounts/me/notification-preferences",
+      ),
       ...planReadUrls("user-2"),
-      connectorPassthroughUrl("user-2", "/accounts/me/notification-preferences"),
+      connectorPassthroughUrl(
+        "user-2",
+        "/accounts/me/notification-preferences",
+      ),
     ]);
     expect(model.planStateFor("user-1").isUnavailable).toBe(true);
     expect(model.planStateFor("user-1").privacyPolicyUrl).toBe(
@@ -146,10 +154,9 @@ describe("AccountsDetailModel", () => {
     model.syncAccounts([ACCOUNT]);
     await settle();
 
-    expect(urls.filter((url) => !url.endsWith("/notification-preferences"))).toEqual([
-      ...planReadUrls("user-1"),
-      ...planReadUrls("user-1"),
-    ]);
+    expect(
+      urls.filter((url) => !url.endsWith("/notification-preferences")),
+    ).toEqual([...planReadUrls("user-1"), ...planReadUrls("user-1")]);
   });
 
   it("re-polls the plan section while a trim is running", async () => {
@@ -237,7 +244,9 @@ describe("AccountsDetailModel", () => {
     const refusal = model.actionError;
     await model.logOut("user-1", "person@example.com");
 
-    expect(refusal?.message).toBe("Imbue Studio can't do that on this computer.");
+    expect(refusal?.message).toBe(
+      "Imbue Studio can't do that on this computer.",
+    );
     expect(refusal?.details).toBe("HTTP 503");
     expect(model.actionError?.message).toBe(
       "Couldn't log out person@example.com. Try again. If this persists, report a bug.",
@@ -250,7 +259,11 @@ describe("AccountsDetailModel", () => {
     const model = new AccountsDetailModel(
       platformOverFetch(async (input, init) => {
         const url = String(input);
-        sent.push({ url, method: init?.method ?? "GET", body: jsonBodyOf(init) });
+        sent.push({
+          url,
+          method: init?.method ?? "GET",
+          body: jsonBodyOf(init),
+        });
         if (url === PLAN_SWITCH_URL) return planSwitched("explorer");
         return planReadOr(url, { account: ACCOUNT_INFO });
       }),
@@ -258,11 +271,20 @@ describe("AccountsDetailModel", () => {
       (callback) => callback(),
     );
 
-    await model.switchPlan("user-1", "person@example.com", "explorer", "Pioneer");
+    await model.switchPlan(
+      "user-1",
+      "person@example.com",
+      "explorer",
+      "Pioneer",
+    );
 
     expect(sent).toEqual([
       { url: PLAN_SWITCH_URL, method: "POST", body: { plan: "explorer" } },
-      ...planReadUrls("user-1").map((url) => ({ url, method: "GET", body: null })),
+      ...planReadUrls("user-1").map((url) => ({
+        url,
+        method: "GET",
+        body: null,
+      })),
     ]);
     expect(model.actionError).toBeNull();
     expect(model.planStateFor("user-1").planView).toEqual(PLAN_VIEW);
@@ -473,7 +495,8 @@ describe("a refused plan switch", () => {
           {
             detail: {
               code: "waitlisted",
-              message: "You're on the waitlist. We'll email you when a spot opens.",
+              message:
+                "You're on the waitlist. We'll email you when a spot opens.",
             },
           },
           403,
@@ -583,7 +606,9 @@ describe("a refused plan switch", () => {
   );
 
   it("asks nobody to switch the plan of the device's own account, which Imbue Cloud does not know", async () => {
-    const { model, urls } = makeModelWithPlanResponse(() => planSwitched("ally"));
+    const { model, urls } = makeModelWithPlanResponse(() =>
+      planSwitched("ally"),
+    );
 
     await model.switchPlan("local", "this device", "ally", "Ally");
 
@@ -644,10 +669,20 @@ describe("plan-switch busy state", () => {
       (callback) => callback(),
     );
 
-    const switchDone = model.switchPlan("user-1", "alice@example.com", "explorer", "Pioneer");
+    const switchDone = model.switchPlan(
+      "user-1",
+      "alice@example.com",
+      "explorer",
+      "Pioneer",
+    );
     expect(model.isSwitchingPlan("user-1")).toBe(true);
     // A second click while busy is swallowed (no extra POST).
-    await model.switchPlan("user-1", "alice@example.com", "explorer", "Pioneer");
+    await model.switchPlan(
+      "user-1",
+      "alice@example.com",
+      "explorer",
+      "Pioneer",
+    );
     await vi.waitFor(() => expect(switchPostCount).toBe(1));
 
     releaseSwitch(planSwitched("explorer"));
@@ -914,7 +949,10 @@ describe("AccountsDetailModel notification preferences", () => {
           { error: "Not authenticated", code: "NOT_AUTHENTICATED" },
           401,
         ),
-      readFailure: { kind: "WINDOW_LOGIN_LAPSED", details: "Not authenticated" },
+      readFailure: {
+        kind: "WINDOW_LOGIN_LAPSED",
+        details: "Not authenticated",
+      },
     },
     {
       name: "a read that got no answer",
@@ -973,7 +1011,9 @@ describe("AccountsDetailModel notification preferences", () => {
 
   it("reads a section answered with text instead of JSON as failed, the text behind See details", async () => {
     const model = new AccountsDetailModel(
-      platformOverFetch(async () => new Response("<html>Bad gateway</html>", { status: 200 })),
+      platformOverFetch(
+        async () => new Response("<html>Bad gateway</html>", { status: 200 }),
+      ),
       () => {},
       (callback) => callback(),
     );
@@ -992,7 +1032,8 @@ describe("AccountsDetailModel notification preferences", () => {
       platformOverFetch(async (input) =>
         String(input).endsWith("/plan-context")
           ? jsonResponse({ error: "Not authenticated" }, 401)
-          : forwardedResponse({ detail: "boom" }, 500)),
+          : forwardedResponse({ detail: "boom" }, 500),
+      ),
       () => {},
       (callback) => callback(),
     );
@@ -1079,7 +1120,10 @@ describe("AccountsDetailModel notification preferences", () => {
 
     model.actionErrorRetry?.();
     await vi.waitFor(() =>
-      expect(model.notificationPreferencesFor(ACCOUNT.user_id).channels?.email_enabled).toBe(false),
+      expect(
+        model.notificationPreferencesFor(ACCOUNT.user_id).channels
+          ?.email_enabled,
+      ).toBe(false),
     );
 
     expect(written).toEqual([
@@ -1107,7 +1151,10 @@ describe("AccountsDetailModel notification preferences", () => {
           { error: "Not authenticated", code: "NOT_AUTHENTICATED" },
           401,
         ),
-      readFailure: { kind: "WINDOW_LOGIN_LAPSED", details: "Not authenticated" },
+      readFailure: {
+        kind: "WINDOW_LOGIN_LAPSED",
+        details: "Not authenticated",
+      },
     },
   ])(
     "shows the section's read notice, not a failed save, for a write refused for $name",
@@ -1126,4 +1173,34 @@ describe("AccountsDetailModel notification preferences", () => {
       expect(model.actionError).toBeNull();
     },
   );
+});
+
+describe("AccountsDetailModel.logOut and bug report drafts", () => {
+  afterEach(() => {
+    forgetHelpDrafts();
+    vi.unstubAllGlobals();
+  });
+
+  it("forgets the drafts the signing-out account left, even when the sign-out fails", async () => {
+    vi.stubGlobal("localStorage", memoryStorage());
+    setPendingHelpLaunch({
+      workspaceAgentId: "agent-1",
+      description: "diagnosis",
+      isAgentReport: true,
+    });
+    new HelpModel({ accountId: "user-1" }).retainDraft();
+    const model = new AccountsDetailModel(
+      platformOverFetch(
+        async () => new Response("Not authenticated", { status: 403 }),
+      ),
+      () => {},
+      (callback) => callback(),
+    );
+
+    await model.logOut("user-1", "person@example.com");
+    forgetHelpDrafts();
+
+    setPendingHelpLaunch({ workspaceAgentId: "agent-1" });
+    expect(new HelpModel({ accountId: "user-1" }).description).toBe("");
+  });
 });

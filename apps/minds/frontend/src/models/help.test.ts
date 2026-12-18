@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BugReport } from "../platform/bugReports/platform";
 import {
   jsonResponse,
@@ -9,6 +9,8 @@ import {
 } from "../testing";
 import {
   HelpModel,
+  forgetHelpDrafts,
+  forgetHelpDraftsOf,
   setPendingHelpLaunch,
   stageHelpLaunchFromRoute,
   takePendingHelpLaunch,
@@ -67,7 +69,10 @@ describe("HelpModel", () => {
       ok: true,
       event_id: "abc123",
     });
-    const model = new HelpModel({ storage: memoryStorage(), platform: platformOverFetch(fetcher) });
+    const model = new HelpModel({
+      storage: memoryStorage(),
+      platform: platformOverFetch(fetcher),
+    });
     // The user asked to report, so the agent mode is not the default even
     // where it is offered.
     expect(model.mode).toBe("report");
@@ -93,7 +98,10 @@ describe("HelpModel", () => {
       ok: true,
       event_id: "abc123",
     });
-    const model = new HelpModel({ storage: memoryStorage(), platform: platformOverFetch(fetcher) });
+    const model = new HelpModel({
+      storage: memoryStorage(),
+      platform: platformOverFetch(fetcher),
+    });
     model.description = "it broke";
 
     await model.submit();
@@ -108,7 +116,10 @@ describe("HelpModel", () => {
       errorDetails: "HTTP 500\nrename failed",
     });
     const { calls, fetcher } = recordingFetcher({ ok: true });
-    const model = new HelpModel({ storage: memoryStorage(), platform: platformOverFetch(fetcher) });
+    const model = new HelpModel({
+      storage: memoryStorage(),
+      platform: platformOverFetch(fetcher),
+    });
     model.mode = "agent";
     model.description = "fix the rename";
 
@@ -130,7 +141,10 @@ describe("HelpModel", () => {
       ok: true,
       event_id: "abc123",
     });
-    const model = new HelpModel({ storage: memoryStorage(), platform: platformOverFetch(fetcher) });
+    const model = new HelpModel({
+      storage: memoryStorage(),
+      platform: platformOverFetch(fetcher),
+    });
 
     await model.submit();
 
@@ -149,7 +163,10 @@ describe("HelpModel", () => {
       errorDetails: "HTTP 500\nrename failed",
     });
     const { calls, fetcher } = recordingFetcher({ ok: true });
-    const model = new HelpModel({ storage: memoryStorage(), platform: platformOverFetch(fetcher) });
+    const model = new HelpModel({
+      storage: memoryStorage(),
+      platform: platformOverFetch(fetcher),
+    });
     model.mode = "agent";
 
     await model.submit();
@@ -170,7 +187,10 @@ describe("HelpModel", () => {
       ok: true,
       event_id: "abc123",
     });
-    const model = new HelpModel({ storage: memoryStorage(), platform: platformOverFetch(fetcher) });
+    const model = new HelpModel({
+      storage: memoryStorage(),
+      platform: platformOverFetch(fetcher),
+    });
 
     await model.submit();
 
@@ -188,7 +208,8 @@ describe("HelpModel", () => {
     const model = new HelpModel({
       storage: memoryStorage(),
       platform: platformOverFetch(() =>
-        Promise.resolve(jsonResponse({ error: "upstream down" }, 502))),
+        Promise.resolve(jsonResponse({ error: "upstream down" }, 502)),
+      ),
     });
 
     await model.submit();
@@ -208,7 +229,10 @@ describe("HelpModel", () => {
       ok: true,
       event_id: "abc123",
     });
-    const model = new HelpModel({ storage: memoryStorage(), platform: platformOverFetch(fetcher) });
+    const model = new HelpModel({
+      storage: memoryStorage(),
+      platform: platformOverFetch(fetcher),
+    });
     model.description = "it broke";
     model.setRemoteAccessAllowed(true);
 
@@ -302,16 +326,28 @@ describe("HelpModel", () => {
     const unanswered = (body: unknown) =>
       new HelpModel({
         storage: memoryStorage(),
-        platform: withBugReports(platformOverFetch(() => Promise.reject(new Error("unused"))), {
-          file: () =>
-            Promise.resolve({ ok: false, status: 0, body, answeredBy: "nobody" } as never),
-        }),
+        platform: withBugReports(
+          platformOverFetch(() => Promise.reject(new Error("unused"))),
+          {
+            file: () =>
+              Promise.resolve({
+                ok: false,
+                status: 0,
+                body,
+                answeredBy: "nobody",
+              } as never),
+          },
+        ),
       });
 
-    const explained = unanswered({ error: "A content blocker stopped the report." });
+    const explained = unanswered({
+      error: "A content blocker stopped the report.",
+    });
     explained.description = "it broke";
     await explained.submit();
-    expect(explained.statusMessage).toBe("A content blocker stopped the report.");
+    expect(explained.statusMessage).toBe(
+      "A content blocker stopped the report.",
+    );
     expect(explained.isStatusError).toBe(true);
     expect(explained.phase).toBe("form");
 
@@ -405,7 +441,9 @@ describe("HelpModel", () => {
     });
     const model = new HelpModel({
       storage: memoryStorage(),
-      platform: platformOverFetch(() => (answers.shift() as () => Promise<Response>)()),
+      platform: platformOverFetch(() =>
+        (answers.shift() as () => Promise<Response>)(),
+      ),
     });
     model.description = "help me";
 
@@ -432,7 +470,9 @@ describe("HelpModel", () => {
       () => jsonResponse({ detail: "workspace_agent_id is malformed" }, 400),
       () =>
         jsonResponse(
-          { error: "Describe what the agent should help with, then try again." },
+          {
+            error: "Describe what the agent should help with, then try again.",
+          },
           400,
         ),
     ];
@@ -442,7 +482,9 @@ describe("HelpModel", () => {
     });
     const model = new HelpModel({
       storage: memoryStorage(),
-      platform: platformOverFetch(() => Promise.resolve((answers.shift() as () => Response)())),
+      platform: platformOverFetch(() =>
+        Promise.resolve((answers.shift() as () => Response)()),
+      ),
     });
     model.description = "help me";
     const fallback =
@@ -508,7 +550,9 @@ describe("HelpModel", () => {
     let closed = false;
     const model = new HelpModel({
       storage: memoryStorage(),
-      platform: platformOverFetch(() => Promise.resolve(jsonResponse({ ok: true }))),
+      platform: platformOverFetch(() =>
+        Promise.resolve(jsonResponse({ ok: true })),
+      ),
       onClose: () => {
         closed = true;
       },
@@ -597,7 +641,8 @@ describe("HelpModel", () => {
     });
     const model = new HelpModel({
       storage: memoryStorage(),
-      isWorkspaceOwned: (workspaceAgentId) => workspaceAgentId !== "agent-shared",
+      isWorkspaceOwned: (workspaceAgentId) =>
+        workspaceAgentId !== "agent-shared",
       platform: platformOverFetch((url, init) => {
         calls.push({ url, body: JSON.parse(String(init?.body)) });
         return Promise.resolve(jsonResponse({ ok: true, event_id: "abc123" }));
@@ -619,7 +664,10 @@ describe("HelpModel", () => {
       ok: true,
       event_id: "abc123",
     });
-    const model = new HelpModel({ storage: memoryStorage(), platform: platformOverFetch(fetcher) });
+    const model = new HelpModel({
+      storage: memoryStorage(),
+      platform: platformOverFetch(fetcher),
+    });
     model.description = "it broke";
     model.setTranscriptIncluded(false);
 
@@ -777,5 +825,452 @@ describe("stageHelpLaunchFromRoute", () => {
     stageHelpLaunchFromRoute({});
 
     expect(takePendingHelpLaunch()).toBeNull();
+  });
+});
+
+describe("HelpModel drafts", () => {
+  function sentFetcher(): (
+    url: string,
+    init?: RequestInit,
+  ) => Promise<Response> {
+    return () => Promise.resolve(jsonResponse({ event_id: "evt-1" }));
+  }
+
+  it("reopens an agent's diagnosis, as the user edited it, after the form closed unsent", () => {
+    forgetHelpDrafts();
+    setPendingHelpLaunch({
+      workspaceAgentId: "agent-1",
+      description: "diagnosis",
+      isAgentReport: true,
+      workspaceName: "alpha",
+    });
+    const first = new HelpModel({ storage: memoryStorage() });
+    first.description = "diagnosis\n\nand it froze";
+    first.retainDraft();
+
+    setPendingHelpLaunch({
+      workspaceAgentId: "agent-1",
+      isAssistAvailable: true,
+    });
+    const reopened = new HelpModel({ storage: memoryStorage() });
+
+    expect(reopened.description).toBe("diagnosis\n\nand it froze");
+    expect(reopened.launch.isAgentReport).toBe(true);
+    expect(reopened.launch.workspaceName).toBe("alpha");
+    expect(reopened.mode).toBe("report");
+  });
+
+  it("reopens what the user typed and an error's attached details", () => {
+    forgetHelpDrafts();
+    setPendingHelpLaunch({
+      workspaceAgentId: "",
+      errorDetails: "HTTP 502\nboom",
+    });
+    const first = new HelpModel({ storage: memoryStorage() });
+    first.description = "it broke";
+    first.retainDraft();
+
+    const reopened = new HelpModel({ storage: memoryStorage() });
+
+    expect(reopened.description).toBe("it broke");
+    expect(reopened.launch.errorDetails).toBe("HTTP 502\nboom");
+  });
+
+  it("reopens an agent-help draft as a report once the workspace no longer offers an agent", () => {
+    forgetHelpDrafts();
+    setPendingHelpLaunch({
+      workspaceAgentId: "agent-1",
+      isAssistAvailable: true,
+    });
+    const first = new HelpModel({ storage: memoryStorage() });
+    expect(first.mode).toBe("agent");
+    first.description = "the sidebar froze";
+    first.retainDraft();
+
+    setPendingHelpLaunch({
+      workspaceAgentId: "agent-1",
+      isAssistAvailable: false,
+    });
+    const reopened = new HelpModel({ storage: memoryStorage() });
+
+    expect(reopened.description).toBe("the sidebar froze");
+    expect(reopened.launch.isAssistAvailable).toBe(false);
+    expect(reopened.mode).toBe("report");
+  });
+
+  it("keeps a draft to its own machine", () => {
+    forgetHelpDrafts();
+    setPendingHelpLaunch({
+      workspaceAgentId: "agent-1",
+      description: "diagnosis",
+      isAgentReport: true,
+    });
+    new HelpModel({ storage: memoryStorage() }).retainDraft();
+
+    setPendingHelpLaunch({ workspaceAgentId: "agent-2" });
+    expect(new HelpModel({ storage: memoryStorage() }).description).toBe("");
+    setPendingHelpLaunch({ workspaceAgentId: "agent-1" });
+    expect(new HelpModel({ storage: memoryStorage() }).description).toBe(
+      "diagnosis",
+    );
+  });
+
+  it("shows a new report's own content over an older draft", () => {
+    forgetHelpDrafts();
+    setPendingHelpLaunch({
+      workspaceAgentId: "agent-1",
+      description: "old",
+      isAgentReport: true,
+    });
+    new HelpModel({ storage: memoryStorage() }).retainDraft();
+
+    setPendingHelpLaunch({
+      workspaceAgentId: "agent-1",
+      description: "new",
+      isAgentReport: true,
+    });
+    expect(new HelpModel({ storage: memoryStorage() }).description).toBe("new");
+  });
+
+  it("drops the draft once the report is sent", async () => {
+    forgetHelpDrafts();
+    setPendingHelpLaunch({
+      workspaceAgentId: "agent-1",
+      description: "diagnosis",
+      isAgentReport: true,
+    });
+    const model = new HelpModel({
+      storage: memoryStorage(),
+      platform: platformOverFetch(sentFetcher()),
+    });
+    model.retainDraft();
+    await model.submit();
+    expect(model.phase).toBe("sent");
+    model.retainDraft();
+
+    setPendingHelpLaunch({ workspaceAgentId: "agent-1" });
+    expect(new HelpModel({ storage: memoryStorage() }).description).toBe("");
+  });
+
+  it("drops a draft kept while the report was on its way once it is sent", async () => {
+    forgetHelpDrafts();
+    setPendingHelpLaunch({
+      workspaceAgentId: "agent-1",
+      description: "diagnosis",
+      isAgentReport: true,
+    });
+    let answer: (response: Response) => void = () => {};
+    const model = new HelpModel({
+      storage: memoryStorage(),
+      platform: platformOverFetch(
+        () =>
+          new Promise<Response>((resolve) => {
+            answer = resolve;
+          }),
+      ),
+    });
+    const sending = model.submit();
+    model.retainDraft();
+    answer(jsonResponse({ event_id: "evt-1" }));
+    await sending;
+    expect(model.phase).toBe("sent");
+
+    setPendingHelpLaunch({ workspaceAgentId: "agent-1" });
+    expect(new HelpModel({ storage: memoryStorage() }).description).toBe("");
+  });
+
+  it("drops the draft once the user cleared what it held", () => {
+    forgetHelpDrafts();
+    setPendingHelpLaunch({ workspaceAgentId: "agent-1" });
+    const first = new HelpModel({ storage: memoryStorage() });
+    first.description = "typed";
+    first.retainDraft();
+    setPendingHelpLaunch({ workspaceAgentId: "agent-1" });
+    const second = new HelpModel({ storage: memoryStorage() });
+    expect(second.description).toBe("typed");
+    second.description = "  ";
+    second.retainDraft();
+
+    setPendingHelpLaunch({ workspaceAgentId: "agent-1" });
+    expect(new HelpModel({ storage: memoryStorage() }).description).toBe("");
+  });
+
+  it("starts over from this open once the user discards a reopened agent's report", () => {
+    forgetHelpDrafts();
+    setPendingHelpLaunch({
+      workspaceAgentId: "agent-1",
+      description: "diagnosis",
+      isAgentReport: true,
+    });
+    const first = new HelpModel({ storage: memoryStorage() });
+    expect(first.isDraftRestored).toBe(false);
+    first.retainDraft();
+    setPendingHelpLaunch({
+      workspaceAgentId: "agent-1",
+      isAssistAvailable: true,
+    });
+    const reopened = new HelpModel({ storage: memoryStorage() });
+    expect(reopened.isDraftRestored).toBe(true);
+
+    reopened.discardDraft();
+
+    expect(reopened.isDraftRestored).toBe(false);
+    expect(reopened.description).toBe("");
+    expect(reopened.launch.isAgentReport).toBe(false);
+    expect(reopened.mode).toBe("agent");
+    reopened.retainDraft();
+    setPendingHelpLaunch({ workspaceAgentId: "agent-1" });
+    expect(new HelpModel({ storage: memoryStorage() }).isDraftRestored).toBe(
+      false,
+    );
+  });
+});
+
+describe("HelpModel drafts kept across a reload", () => {
+  const STORED_KEY = "minds.help.drafts";
+  type DraftStorage = Pick<Storage, "getItem" | "setItem">;
+
+  /** A form for agent-1's agent report, closed unsent with `storage`. */
+  function closeAgentReport(storage: DraftStorage): void {
+    setPendingHelpLaunch({
+      workspaceAgentId: "agent-1",
+      description: "diagnosis",
+      isAgentReport: true,
+      workspaceName: "alpha",
+    });
+    new HelpModel({ storage }).retainDraft();
+  }
+
+  /** Open a plain form over agent-1 after a reload: nothing in memory. */
+  function reopenAfterReload(storage: DraftStorage): HelpModel {
+    forgetHelpDrafts();
+    setPendingHelpLaunch({ workspaceAgentId: "agent-1" });
+    return new HelpModel({ storage });
+  }
+
+  function storedSet(storage: DraftStorage): {
+    version: number;
+    drafts: Record<string, Record<string, unknown>>;
+  } {
+    return JSON.parse(storage.getItem(STORED_KEY) ?? "null");
+  }
+
+  /** The stored draft kept for the form over `workspaceAgentId`. */
+  function storedDraftOver(
+    set: ReturnType<typeof storedSet>,
+    workspaceAgentId: string,
+  ): Record<string, unknown> {
+    const draft = Object.values(set.drafts).find(
+      (candidate) =>
+        (candidate.launch as Record<string, unknown>).workspaceAgentId ===
+        workspaceAgentId,
+    );
+    if (draft === undefined)
+      throw new Error(`no draft over ${workspaceAgentId}`);
+    return draft;
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+    forgetHelpDrafts();
+  });
+
+  it("reopens an agent's report from storage", () => {
+    const storage = memoryStorage();
+    closeAgentReport(storage);
+
+    const reopened = reopenAfterReload(storage);
+
+    expect(reopened.description).toBe("diagnosis");
+    expect(reopened.launch.isAgentReport).toBe(true);
+    expect(reopened.launch.workspaceName).toBe("alpha");
+  });
+
+  it("drops the stored draft once the report is sent", async () => {
+    const storage = memoryStorage();
+    closeAgentReport(storage);
+    forgetHelpDrafts();
+    setPendingHelpLaunch({ workspaceAgentId: "agent-1" });
+    const model = new HelpModel({
+      storage,
+      platform: platformOverFetch(() =>
+        Promise.resolve(jsonResponse({ event_id: "evt-1" })),
+      ),
+    });
+    await model.submit();
+    model.retainDraft();
+
+    expect(reopenAfterReload(storage).description).toBe("");
+  });
+
+  it.each([
+    ["not JSON", () => "{not json"],
+    ["not an object", () => JSON.stringify([1, 2])],
+    [
+      "another version",
+      (raw: string) => raw.replace('"version":2', '"version":1'),
+    ],
+  ])("reads a stored set that is %s as empty", (_name, corrupt) => {
+    const storage = memoryStorage();
+    closeAgentReport(storage);
+    storage.setItem(STORED_KEY, corrupt(storage.getItem(STORED_KEY) ?? ""));
+
+    expect(reopenAfterReload(storage).description).toBe("");
+  });
+
+  it.each([
+    [
+      "a launch field missing",
+      (d: Record<string, unknown>) => {
+        delete (d.launch as Record<string, unknown>).errorDetails;
+      },
+    ],
+    [
+      "a launch field of another type",
+      (d: Record<string, unknown>) => {
+        (d.launch as Record<string, unknown>).isAgentReport = "yes";
+      },
+    ],
+    [
+      "an unknown mode",
+      (d: Record<string, unknown>) => {
+        d.mode = "chat";
+      },
+    ],
+    [
+      "no description",
+      (d: Record<string, unknown>) => {
+        delete d.description;
+      },
+    ],
+    [
+      "a save time in the future",
+      (d: Record<string, unknown>) => {
+        d.savedAt = Date.now() + 60_000;
+      },
+    ],
+  ])("skips a stored draft with %s, keeping the others", (_name, corrupt) => {
+    const storage = memoryStorage();
+    closeAgentReport(storage);
+    forgetHelpDrafts();
+    setPendingHelpLaunch({ workspaceAgentId: "agent-2", errorDetails: "boom" });
+    new HelpModel({ storage }).retainDraft();
+    const set = storedSet(storage);
+    corrupt(storedDraftOver(set, "agent-1"));
+    storage.setItem(STORED_KEY, JSON.stringify(set));
+
+    expect(reopenAfterReload(storage).description).toBe("");
+    setPendingHelpLaunch({ workspaceAgentId: "agent-2" });
+    expect(new HelpModel({ storage }).launch.errorDetails).toBe("boom");
+  });
+
+  it("does not reopen a draft older than a week", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-01T00:00:00Z"));
+    const storage = memoryStorage();
+    closeAgentReport(storage);
+    vi.setSystemTime(new Date("2026-12-07T23:00:00Z"));
+    expect(reopenAfterReload(storage).description).toBe("diagnosis");
+    vi.setSystemTime(new Date("2026-12-08T01:00:00Z"));
+    expect(reopenAfterReload(storage).description).toBe("");
+  });
+
+  it("does not reopen a draft older than a week when the page was never reloaded", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-01T00:00:00Z"));
+    const storage = memoryStorage();
+    closeAgentReport(storage);
+    vi.setSystemTime(new Date("2026-12-08T01:00:00Z"));
+
+    setPendingHelpLaunch({ workspaceAgentId: "agent-1" });
+    expect(new HelpModel({ storage }).description).toBe("");
+  });
+
+  it("keeps the draft in memory when the storage refuses every read and write", () => {
+    const refusing = {
+      getItem: () => {
+        throw new Error("denied");
+      },
+      setItem: () => {
+        throw new Error("quota");
+      },
+    } satisfies DraftStorage;
+    closeAgentReport(refusing);
+    setPendingHelpLaunch({ workspaceAgentId: "agent-1" });
+    expect(new HelpModel({ storage: refusing }).description).toBe("diagnosis");
+  });
+});
+
+describe("HelpModel drafts per account", () => {
+  /** Close agent-1's agent report unsent in `accountId`'s window. */
+  function closeAgentReportAs(
+    storage: Storage | ReturnType<typeof memoryStorage>,
+    accountId: string,
+  ): void {
+    setPendingHelpLaunch({
+      workspaceAgentId: "agent-1",
+      description: `${accountId}'s diagnosis`,
+      isAgentReport: true,
+    });
+    new HelpModel({ storage, accountId }).retainDraft();
+  }
+
+  function reopenAs(
+    storage: Storage | ReturnType<typeof memoryStorage>,
+    accountId: string,
+  ): HelpModel {
+    setPendingHelpLaunch({ workspaceAgentId: "agent-1" });
+    return new HelpModel({ storage, accountId });
+  }
+
+  afterEach(() => {
+    forgetHelpDrafts();
+  });
+
+  it("reopens a draft only for the account that left it, before and after a reload", () => {
+    const storage = memoryStorage();
+    closeAgentReportAs(storage, "user-a");
+
+    expect(reopenAs(storage, "user-b").description).toBe("");
+    expect(reopenAs(storage, "user-a").description).toBe("user-a's diagnosis");
+    forgetHelpDrafts();
+    expect(reopenAs(storage, "user-b").description).toBe("");
+    expect(reopenAs(storage, "user-a").description).toBe("user-a's diagnosis");
+  });
+
+  it("keeps each account's draft over the same machine apart", () => {
+    const storage = memoryStorage();
+    closeAgentReportAs(storage, "user-a");
+    closeAgentReportAs(storage, "user-b");
+    forgetHelpDrafts();
+
+    expect(reopenAs(storage, "user-a").description).toBe("user-a's diagnosis");
+    expect(reopenAs(storage, "user-b").description).toBe("user-b's diagnosis");
+  });
+
+  it("does not reopen a stored draft that names another account than the one it is kept under", () => {
+    const storage = memoryStorage();
+    closeAgentReportAs(storage, "user-a");
+    const raw = storage.getItem("minds.help.drafts") ?? "";
+    storage.setItem(
+      "minds.help.drafts",
+      raw.replace('"accountId":"user-a"', '"accountId":"user-b"'),
+    );
+    forgetHelpDrafts();
+
+    expect(reopenAs(storage, "user-a").description).toBe("");
+  });
+
+  it("forgets the drafts of an account that signs out, in memory and in storage, and keeps the others'", () => {
+    const storage = memoryStorage();
+    closeAgentReportAs(storage, "user-a");
+    closeAgentReportAs(storage, "user-b");
+
+    forgetHelpDraftsOf("user-a", storage);
+
+    expect(reopenAs(storage, "user-a").description).toBe("");
+    forgetHelpDrafts();
+    expect(reopenAs(storage, "user-a").description).toBe("");
+    expect(reopenAs(storage, "user-b").description).toBe("user-b's diagnosis");
   });
 });

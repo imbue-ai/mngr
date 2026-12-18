@@ -24,6 +24,7 @@ import { ErrorNotice } from "../components/ErrorDisplay";
 import { ErrorTitle } from "../components/errorDesign";
 import { Icon16 } from "../components/Icon";
 import { machineVerdict } from "../components/MachineVerdict";
+import { Notice } from "../components/Notice";
 import { Spinner } from "../components/Spinner";
 
 function agentHelpNote(model: HelpModel): string {
@@ -217,8 +218,66 @@ function descriptionPlaceholder(model: HelpModel): string {
     : "Add anything else you noticed, or just send the report.";
 }
 
+function restoredReportMessage(model: HelpModel): string {
+  if (model.launch.isAgentReport)
+    return "We reopened the agent’s unsent report.";
+  if (model.launch.errorDetails)
+    return "We reopened your unsent report with its error details.";
+  return "We reopened your unsent report.";
+}
+
+function RestoredReportNotice(): m.Component<{ model: HelpModel }> {
+  // Mithril can reuse the page when another report arrives. Confirmation
+  // belongs only to the report the user saw when they chose to start over.
+  let confirmingFor: HelpModel | null = null;
+  return {
+    view({ attrs: { model } }) {
+      const confirming = confirmingFor === model;
+      return m(Notice, { variant: confirming ? "warn" : "info" }, [
+        m("div", { class: "flex items-center gap-2" }, [
+          m(Icon16, { name: "info", extra: "shrink-0" }),
+          m(
+            "span",
+            { class: "flex-1 type-helper", role: "status" },
+            confirming
+              ? "Discard this report? This can’t be undone."
+              : restoredReportMessage(model),
+          ),
+          m(
+            Button,
+            {
+              variant: "ghost",
+              size: "xs",
+              disabled: model.isSubmitBusy,
+              onclick: () => {
+                confirmingFor = confirming ? null : model;
+              },
+            },
+            confirming ? "Keep report" : "Start over",
+          ),
+        ]),
+        confirming
+          ? m(
+              Button,
+              {
+                id: "help-discard-draft",
+                variant: "danger-soft",
+                size: "xs",
+                extra: "mt-2",
+                disabled: model.isSubmitBusy,
+                onclick: () => model.discardDraft(),
+              },
+              "Discard report",
+            )
+          : null,
+      ]);
+    },
+  };
+}
+
 export function formPhase(model: HelpModel): m.Children {
   return m("div", [
+    model.isDraftRestored ? m(RestoredReportNotice, { model }) : null,
     model.launch.isAgentReport
       ? m("p", { class: "type-body text-primary mb-4" }, [
           model.launch.workspaceName
@@ -443,6 +502,8 @@ function HelpPageComponent(): m.Component {
   let model: HelpModel | null = null;
 
   const openFromRoute = (): void => {
+    // A newly arrived report replaces the form on screen: what it held is kept.
+    model?.retainDraft();
     // A report an agent wrote reaches the page through the user's computer.
     // Where there is none, a route that carries one was written by whoever
     // wrote the link, and would be drawn as the agent's and filed under the
@@ -464,6 +525,7 @@ function HelpPageComponent(): m.Component {
         if (!openArrivedReport()) getAppContext().shell.closeAppOverlay();
       },
       redraw: () => m.redraw(),
+      accountId: getAppContext().shell.accountId,
       isWorkspaceOwned: (workspaceAgentId) => {
         const entry =
           getAppContext().shell.stores.workspaces.entryByAnyId(
@@ -493,6 +555,7 @@ function HelpPageComponent(): m.Component {
       if (model?.isAwaitingInput) openArrivedReport();
     },
     onremove() {
+      model?.retainDraft();
       model = null;
       // Left with a report still waiting (navigated away from its Thanks
       // screen, say): open Help again for it rather than leave it staged.

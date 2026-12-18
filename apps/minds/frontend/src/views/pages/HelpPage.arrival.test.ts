@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearAppContextForTests, registerAppContext } from "../../app-context";
 import { createEmptyStores } from "../../models/boot";
 import {
+  forgetHelpDrafts,
   setPendingHelpLaunch,
   stagedHelpLaunchWorkspace,
   takePendingHelpLaunch,
@@ -54,6 +55,9 @@ afterEach(async () => {
     root.remove();
     root = null;
   }
+  // After the unmount, which keeps what the page's form held.
+  forgetHelpDrafts();
+  localStorage.clear();
   clearAppContextForTests();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -385,5 +389,131 @@ describe("a link that carries a report of its own", () => {
     expect(formDescription()).toBe("");
     expect(pageText()).not.toContain("wants to submit this report");
     expect(pageText()).not.toContain("Prod");
+  });
+});
+
+describe("HelpPage closed and opened again", () => {
+  it("keeps an agent’s report until discard is confirmed and leaves it gone on reopen", async () => {
+    shellWithTwoMachines();
+    openAlphaReport();
+    expect(pageText()).not.toContain("Start over");
+
+    async function reopen(): Promise<void> {
+      m.route.set(`/workspace/${ALPHA}`);
+      await landRoute();
+      m.route.set("/help", { workspace: ALPHA });
+      await landRoute();
+    }
+
+    await reopen();
+    expect(pageText()).toContain("We reopened the agent’s unsent report.");
+    clickButton("Start over");
+    m.redraw.sync();
+    expect(pageText()).toContain("Discard this report? This can’t be undone.");
+    expect(formDescription()).toBe("alpha's diagnosis");
+    clickButton("Keep report");
+    m.redraw.sync();
+    expect(pageText()).not.toContain("Discard report");
+    expect(formDescription()).toBe("alpha's diagnosis");
+
+    clickButton("Start over");
+    m.redraw.sync();
+    clickButton("Discard report");
+    m.redraw.sync();
+    expect(formDescription()).toBe("");
+    expect(pageText()).not.toContain("An agent in workspace");
+    expect(pageText()).not.toContain("Start over");
+    await reopen();
+    expect(formDescription()).toBe("");
+  });
+
+  it.each([
+    ["", "We reopened your unsent report."],
+    [
+      "Connection failed",
+      "We reopened your unsent report with its error details.",
+    ],
+  ])(
+    "explains restored content and protects it during send (error: %s)",
+    async (errorDetails, message) => {
+      shellWithTwoMachines();
+      openOnMachine(ALPHA);
+      await landRoute();
+      setPendingHelpLaunch({ workspaceAgentId: ALPHA, errorDetails });
+      m.route.set("/help", { workspace: ALPHA });
+      await landRoute();
+      if (!errorDetails) {
+        const textarea = document.getElementById(
+          "help-description",
+        ) as HTMLTextAreaElement;
+        textarea.value = "The sidebar froze";
+        textarea.dispatchEvent(new Event("input"));
+      }
+      m.route.set(`/workspace/${ALPHA}`);
+      await landRoute();
+      m.route.set("/help", { workspace: ALPHA });
+      await landRoute();
+
+      expect(pageText()).toContain(message);
+      clickButton("Start over");
+      m.redraw.sync();
+      stubReportPost(async () => jsonResponse({ event_id: "evt-alpha" }));
+      clickButton("Send report");
+      m.redraw.sync();
+      expect(
+        document.querySelector("#help-discard-draft:disabled"),
+      ).not.toBeNull();
+      await settle();
+      m.redraw.sync();
+      expect(pageText()).toContain("Thanks!");
+    },
+  );
+
+  it("brings back an agent's report, with the user's edits, when Help reopens over its machine", async () => {
+    shellWithTwoMachines();
+    openAlphaReport();
+    const textarea = document.getElementById(
+      "help-description",
+    ) as HTMLTextAreaElement;
+    textarea.value = "alpha's diagnosis\n\nalso the sidebar froze";
+    textarea.dispatchEvent(new Event("input"));
+
+    m.route.set(`/workspace/${ALPHA}`);
+    await landRoute();
+    expect(formDescription()).toBeNull();
+    m.route.set("/help", { workspace: ALPHA });
+    await landRoute();
+
+    expect(formDescription()).toBe(
+      "alpha's diagnosis\n\nalso the sidebar froze",
+    );
+    expect(pageText()).toContain("An agent in workspace alpha wants to submit");
+  });
+
+  it("opens an empty form once the report was sent", async () => {
+    shellWithTwoMachines();
+    openAlphaReport();
+    await sendAlphaReportThrough();
+
+    m.route.set(`/workspace/${ALPHA}`);
+    await landRoute();
+    m.route.set("/help", { workspace: ALPHA });
+    await landRoute();
+
+    expect(formDescription()).toBe("");
+  });
+
+  it("brings back an agent's report after the app reloads", async () => {
+    shellWithTwoMachines();
+    openAlphaReport();
+    m.route.set(`/workspace/${ALPHA}`);
+    await landRoute();
+    forgetHelpDrafts();
+
+    m.route.set("/help", { workspace: ALPHA });
+    await landRoute();
+
+    expect(formDescription()).toBe("alpha's diagnosis");
+    expect(pageText()).toContain("An agent in workspace alpha wants to submit");
   });
 });

@@ -56,6 +56,200 @@ export function takePendingHelpLaunch(): HelpLaunchContext | null {
   return taken;
 }
 
+/** What a form closed unsent held, kept per account and per machine the
+ * launch named ("" for none) so the next plain "Report a bug" there reopens it
+ * rather than an empty form. An agent's diagnosis reaches the form only once, through the staged
+ * launch, so this is the only copy of it once the form is closed. */
+interface HelpDraft {
+  launch: HelpLaunchContext;
+  description: string;
+  mode: HelpMode;
+}
+
+// Drafts live in this page's memory and, best effort, in storage that
+// outlasts a reload. Memory is read first: it is what this page last wrote,
+// even where the storage refused the write.
+const drafts = new Map<string, StoredDraft>();
+
+const STORED_DRAFTS_KEY = "minds.help.drafts";
+/** Bumped whenever what a stored draft means changes without its shape
+ * changing; a stored set of another version is never read. */
+const STORED_DRAFTS_VERSION = 2;
+/** A draft older than this is a report about a past problem: never reopened. */
+const DRAFT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+interface StoredDraft extends HelpDraft {
+  savedAt: number;
+  /** The account whose form held it. A draft is reopened only for that
+   * account, so one left in a shared browser never reaches the next account
+   * signed in there. */
+  accountId: string;
+}
+
+/** Where a draft is kept: one per machine, for each account. */
+function draftKeyOf(accountId: string, workspaceAgentId: string): string {
+  return JSON.stringify([accountId, workspaceAgentId]);
+}
+
+type DraftStorage = Pick<Storage, "getItem" | "setItem">;
+
+/** Drop every draft this page holds in memory, as a reload does; for tests,
+ * which share this module's state. */
+export function forgetHelpDrafts(): void {
+  drafts.clear();
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** A stored launch, only if it has every field the launch has now, each of
+ * the type it has now; checked against `EMPTY_LAUNCH`, so a field added,
+ * retyped or renamed since it was stored makes it unreadable. */
+function parseStoredLaunch(value: unknown): HelpLaunchContext | null {
+  if (!isRecord(value)) return null;
+  const launch: Record<string, unknown> = {};
+  for (const [key, empty] of Object.entries(EMPTY_LAUNCH)) {
+    if (typeof value[key] !== typeof empty) return null;
+    launch[key] = value[key];
+  }
+  return launch as unknown as HelpLaunchContext;
+}
+
+function isDraftFresh(savedAt: number, now: number): boolean {
+  return savedAt <= now && now - savedAt <= DRAFT_MAX_AGE_MS;
+}
+
+function parseStoredDraft(value: unknown, now: number): StoredDraft | null {
+  if (!isRecord(value)) return null;
+  const { savedAt, description, mode, accountId } = value;
+  if (
+    typeof savedAt !== "number" ||
+    !Number.isFinite(savedAt) ||
+    !isDraftFresh(savedAt, now)
+  )
+    return null;
+  if (typeof description !== "string") return null;
+  if (typeof accountId !== "string") return null;
+  if (mode !== "agent" && mode !== "report") return null;
+  const launch = parseStoredLaunch(value.launch);
+  if (launch === null) return null;
+  const draft: StoredDraft = { launch, description, mode, savedAt, accountId };
+  return hasDraftContent(draft) ? draft : null;
+}
+
+/** Every stored draft that is still readable; each one that is not is left
+ * out alone, and a store that cannot be read at all reads as empty. */
+function readStoredDrafts(storage: DraftStorage): Map<string, StoredDraft> {
+  const stored = new Map<string, StoredDraft>();
+  try {
+    const raw = storage.getItem(STORED_DRAFTS_KEY);
+    if (raw === null) return stored;
+    const parsed: unknown = JSON.parse(raw);
+    if (
+      !isRecord(parsed) ||
+      parsed.version !== STORED_DRAFTS_VERSION ||
+      !isRecord(parsed.drafts)
+    )
+      return stored;
+    const now = Date.now();
+    for (const [key, value] of Object.entries(parsed.drafts)) {
+      const draft = parseStoredDraft(value, now);
+      if (draft !== null) stored.set(key, draft);
+    }
+  } catch {
+    // Unreadable storage holds no draft; memory still does.
+  }
+  return stored;
+}
+
+function readDraft(
+  storage: DraftStorage,
+  accountId: string,
+  workspaceAgentId: string,
+): HelpDraft | null {
+  const key = draftKeyOf(accountId, workspaceAgentId);
+  const draft =
+    drafts.get(key) ?? readStoredDrafts(storage).get(key) ?? undefined;
+  if (draft === undefined || draft.accountId !== accountId) return null;
+  return isDraftFresh(draft.savedAt, Date.now()) ? draft : null;
+}
+
+/** Apply `change` to the drafts in memory and, best effort, in storage,
+ * rewriting the stored set without anything no longer readable. */
+function changeDrafts(
+  storage: DraftStorage,
+  change: (kept: Map<string, StoredDraft>) => void,
+): void {
+  change(drafts);
+  try {
+    const stored = readStoredDrafts(storage);
+    change(stored);
+    storage.setItem(
+      STORED_DRAFTS_KEY,
+      JSON.stringify({
+        version: STORED_DRAFTS_VERSION,
+        drafts: Object.fromEntries(stored),
+      }),
+    );
+  } catch {
+    // Kept in memory for this page alone.
+  }
+}
+
+/** Keep `draft` for `accountId` and `workspaceAgentId` (null: drop it). */
+function writeDraft(
+  storage: DraftStorage,
+  accountId: string,
+  workspaceAgentId: string,
+  draft: HelpDraft | null,
+): void {
+  const key = draftKeyOf(accountId, workspaceAgentId);
+  changeDrafts(storage, (kept) => {
+    if (draft === null) kept.delete(key);
+    else kept.set(key, { ...draft, savedAt: Date.now(), accountId });
+  });
+}
+
+/** Drop every draft `accountId` holds, as it signs out. */
+export function forgetHelpDraftsOf(
+  accountId: string,
+  storage: DraftStorage = pageStorage(),
+): void {
+  changeDrafts(storage, (kept) => {
+    for (const [key, draft] of kept)
+      if (draft.accountId === accountId) kept.delete(key);
+  });
+}
+
+/** Storage that holds nothing and refuses every write. */
+const REFUSING_STORAGE: DraftStorage = {
+  getItem: () => null,
+  setItem: () => {
+    throw new Error("storage unavailable");
+  },
+};
+
+/** The page's own storage; a browser that refuses even its name gets one
+ * that refuses each read and write, which the drafts survive. */
+function pageStorage(): DraftStorage {
+  try {
+    return localStorage;
+  } catch {
+    return REFUSING_STORAGE;
+  }
+}
+
+function hasDraftContent(draft: HelpDraft): boolean {
+  return draft.description.trim() !== "" || hasOwnContent(draft.launch);
+}
+
+/** Whether a launch brings content of its own, which a new report about it
+ * must show instead of an older draft. */
+function hasOwnContent(launch: HelpLaunchContext): boolean {
+  return launch.description !== "" || launch.errorDetails !== "";
+}
+
 /** The machine a staged launch is for ("" for none), or null when nothing is
  * staged. Does not consume it. */
 export function stagedHelpLaunchWorkspace(): string | null {
@@ -150,6 +344,9 @@ export interface HelpModelOptions {
   onClose?: () => void;
   redraw?: () => void;
   storage?: Pick<Storage, "getItem" | "setItem">;
+  /** The account whose window the form is in, which its draft is kept for;
+   * "" when left out. */
+  accountId?: string;
   /** Injectable clipboard write, for tests; defaults to navigator.clipboard. */
   clipboardWrite?: (text: string) => Promise<void>;
   /** Whether the launch's workspace is the account's own (every workspace is,
@@ -184,15 +381,52 @@ export class HelpModel {
   private isReportInFlight = false;
   private isSendFailed = false;
 
+  /** Whether the form delivered what it held: a report sent or an agent
+   * started with it. */
+  private isDelivered = false;
+  /** The machine the launch named as it arrived, before ownership cleared
+   * it: the key its draft is kept under. */
+  private readonly draftKey: string;
+  /** The launch this open brought, before any reopened draft replaced it. */
+  private arrivingLaunch: HelpLaunchContext = EMPTY_LAUNCH;
+  /** Whether the form reopened a draft rather than what this open brought. */
+  isDraftRestored = false;
+
   private readonly options: HelpModelOptions;
 
   constructor(options: HelpModelOptions = {}) {
     this.options = options;
     const staged = takePendingHelpLaunch();
-    if (staged !== null) this.launch = staged;
+    if (staged !== null) this.arrivingLaunch = staged;
+    this.draftKey = this.arrivingLaunch.workspaceAgentId;
+    const draft = readDraft(this.draftStorage(), this.accountId, this.draftKey);
+    this.settleLaunch(
+      draft !== null && !hasOwnContent(this.arrivingLaunch) ? draft : null,
+    );
+    const stored = this.readSticky(STICKY_REMOTE_ACCESS_KEY);
+    if (stored !== null) this.isRemoteAccessAllowed = stored === "true";
+    const storedLogs = this.readSticky(STICKY_INCLUDE_LOGS_KEY);
+    if (storedLogs !== null) this.isLogsIncluded = storedLogs === "true";
+    const storedTranscript = this.readSticky(STICKY_INCLUDE_TRANSCRIPT_KEY);
+    if (storedTranscript !== null)
+      this.isTranscriptIncluded = storedTranscript === "true";
+  }
+
+  /** Settle the form from the arriving launch, or from `restored` over it. */
+  private settleLaunch(restored: HelpDraft | null): void {
+    this.isDraftRestored = restored !== null;
+    this.launch = this.arrivingLaunch;
+    // Agent help is offered now only where both the draft's launch and this
+    // one allow it: this one reflects the workspace's health as of this open.
+    if (restored !== null)
+      this.launch = {
+        ...restored.launch,
+        isAssistAvailable:
+          restored.launch.isAssistAvailable && this.launch.isAssistAvailable,
+      };
     if (
       this.launch.workspaceAgentId !== "" &&
-      !(options.isWorkspaceOwned?.(this.launch.workspaceAgentId) ?? true)
+      !(this.options.isWorkspaceOwned?.(this.launch.workspaceAgentId) ?? true)
     ) {
       this.launch = {
         ...this.launch,
@@ -204,6 +438,7 @@ export class HelpModel {
     if (!this.isAgentHelpOffered && this.launch.isAssistAvailable)
       this.launch = { ...this.launch, isAssistAvailable: false };
     this.description = this.launch.description;
+    if (restored !== null) this.description = restored.description;
     // Agent help is the default when available -- except for an /assist
     // agent's escalated diagnosis (pre-filled description), which must land
     // on the report form for a human to review (legacy parity), and for a
@@ -214,13 +449,21 @@ export class HelpModel {
       !this.launch.errorDetails
         ? "agent"
         : "report";
-    const stored = this.readSticky(STICKY_REMOTE_ACCESS_KEY);
-    if (stored !== null) this.isRemoteAccessAllowed = stored === "true";
-    const storedLogs = this.readSticky(STICKY_INCLUDE_LOGS_KEY);
-    if (storedLogs !== null) this.isLogsIncluded = storedLogs === "true";
-    const storedTranscript = this.readSticky(STICKY_INCLUDE_TRANSCRIPT_KEY);
-    if (storedTranscript !== null)
-      this.isTranscriptIncluded = storedTranscript === "true";
+    if (restored !== null)
+      this.mode =
+        restored.mode === "agent" && this.launch.isAssistAvailable
+          ? "agent"
+          : "report";
+  }
+
+  /** Drop the reopened draft and start over from what this open brought. */
+  discardDraft(): void {
+    writeDraft(this.draftStorage(), this.accountId, this.draftKey, null);
+    this.settleLaunch(null);
+    this.statusMessage = null;
+    this.isStatusError = false;
+    this.isSendFailed = false;
+    this.redraw();
   }
 
   private platform(): PlatformAdapter {
@@ -229,6 +472,14 @@ export class HelpModel {
 
   // A browser may refuse a page its storage, on the name itself or on each
   // read and write.
+
+  private get accountId(): string {
+    return this.options.accountId ?? "";
+  }
+
+  private draftStorage(): DraftStorage {
+    return this.options.storage ?? pageStorage();
+  }
 
   private readSticky(key: string): string | null {
     try {
@@ -300,6 +551,29 @@ export class HelpModel {
 
   close(): void {
     this.options.onClose?.();
+  }
+
+  /** Keep what the form holds for the next open on its machine, as the form
+   * goes away: unless it was delivered, or holds nothing worth reopening. */
+  retainDraft(): void {
+    const draft = {
+      launch: this.launch,
+      description: this.description,
+      mode: this.mode,
+    };
+    writeDraft(
+      this.draftStorage(),
+      this.accountId,
+      this.draftKey,
+      this.isDelivered || !hasDraftContent(draft) ? null : draft,
+    );
+  }
+
+  /** The form may have been closed, and its draft kept, while what it held
+   * was on its way: drop that draft too. */
+  private markDelivered(): void {
+    this.isDelivered = true;
+    this.retainDraft();
   }
 
   setRemoteAccessAllowed(value: boolean): void {
@@ -398,6 +672,7 @@ export class HelpModel {
     );
     this.isSubmitBusy = false;
     if (outcome.ok) {
+      this.markDelivered();
       // The chat exists and its tab already auto-opened in the workspace.
       this.close();
     } else {
@@ -433,6 +708,7 @@ export class HelpModel {
         : {}
     ) as { error?: string; event_id?: string | null };
     if (result.ok) {
+      this.markDelivered();
       this.phase = "sent";
       this.sentEventId = data.event_id ?? null;
       this.statusMessage = null;

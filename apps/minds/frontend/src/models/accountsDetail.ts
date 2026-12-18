@@ -36,11 +36,7 @@ import { planSwitchRefusalReasonOf } from "../platform/connector/plan";
 import { getPlatform } from "../platform/current";
 import { outcomeOf } from "../platform/result";
 import type { ClientResult } from "../platform/result";
-import type {
-  RequestOutcome,
-  RequestResult,
-  UserFacingError,
-} from "./errors";
+import type { RequestOutcome, RequestResult, UserFacingError } from "./errors";
 import {
   TextResponseBody,
   WINDOW_LOGIN_LAPSED_SENTENCE,
@@ -49,6 +45,7 @@ import {
   responseDetails,
 } from "./errors";
 import { AccountProfileModel } from "./accountProfile";
+import { forgetHelpDraftsOf } from "./help";
 import { MasterPasswordSectionModel } from "./masterPassword";
 import { isReconnectNeeded } from "./reconnect";
 
@@ -162,7 +159,10 @@ export class AccountsDetailModel {
   >();
   loggingOutUserIds = new Set<string>();
   switchingPlanUserIds = new Set<string>();
-  private masterPasswordByUserId = new Map<string, MasterPasswordSectionModel>();
+  private masterPasswordByUserId = new Map<
+    string,
+    MasterPasswordSectionModel
+  >();
   private profileByUserId = new Map<string, AccountProfileModel>();
 
   private readonly platform: PlatformAdapter;
@@ -196,7 +196,9 @@ export class AccountsDetailModel {
    * at once. */
   syncAccounts(
     accounts: readonly UiAccountEntry[],
-    signedInUserIds: readonly string[] = accounts.map((account) => account.user_id),
+    signedInUserIds: readonly string[] = accounts.map(
+      (account) => account.user_id,
+    ),
   ): void {
     const previous = this.listedUserIds;
     this.listedUserIds = new Set(accounts.map((account) => account.user_id));
@@ -269,10 +271,13 @@ export class AccountsDetailModel {
       state.channels = channels;
     } else if (failure.kind === "FAILED") {
       this.actionError = {
-        message: fallbackErrorSentence("Couldn't save your notification setting"),
+        message: fallbackErrorSentence(
+          "Couldn't save your notification setting",
+        ),
         details: failure.details,
       };
-      this.actionErrorRetry = () => void this.setEmailNotifications(userId, isEnabled);
+      this.actionErrorRetry = () =>
+        void this.setEmailNotifications(userId, isEnabled);
     } else {
       // The write passes the same sign-in checks as the read, so any other
       // cause leaves the section unreadable too, and the card's read notice
@@ -307,7 +312,11 @@ export class AccountsDetailModel {
   masterPasswordFor(userId: string): MasterPasswordSectionModel {
     const existing = this.masterPasswordByUserId.get(userId);
     if (existing !== undefined) return existing;
-    const fresh = new MasterPasswordSectionModel(userId, this.platform, this.redraw);
+    const fresh = new MasterPasswordSectionModel(
+      userId,
+      this.platform,
+      this.redraw,
+    );
     this.masterPasswordByUserId.set(userId, fresh);
     return fresh;
   }
@@ -404,6 +413,8 @@ export class AccountsDetailModel {
     if (this.loggingOutUserIds.has(userId)) return;
     this.loggingOutUserIds.add(userId);
     this.redraw();
+    // Before the request: the web reloads the page as its sign-out lands.
+    forgetHelpDraftsOf(userId);
     try {
       await this.submitAccountAction(
         () => this.platform.account.sessions.signOut(userId),
@@ -473,7 +484,10 @@ export class AccountsDetailModel {
 
   async trimBackups(userId: string): Promise<void> {
     await this.submitAccountAction(
-      () => askComputer(this.platform, "hasComputer", (computer) => computer.backupTrim.start(userId)),
+      () =>
+        askComputer(this.platform, "hasComputer", (computer) =>
+          computer.backupTrim.start(userId),
+        ),
       "Couldn't start freeing up backup space",
     );
     await this.loadPlan(userId);
@@ -575,7 +589,10 @@ function notificationChannelsAnswer(
   const body: Partial<NotificationPreferences> | null = result.body ?? null;
   const isEmailEnabled = body?.email_enabled;
   const isInAppEnabled = body?.in_app_enabled;
-  if (typeof isEmailEnabled !== "boolean" || typeof isInAppEnabled !== "boolean")
+  if (
+    typeof isEmailEnabled !== "boolean" ||
+    typeof isInAppEnabled !== "boolean"
+  )
     return {
       channels: null,
       failure: { kind: "FAILED", details: `HTTP ${result.status}` },
@@ -604,7 +621,8 @@ function failureInBody(body: unknown): AccountReadFailure {
 
 /** What failed, for the sentences below: the plan area, the notification row,
  * or both when they failed for the same reason and share one notice. */
-export type AccountSection = "plan" | "notifications" | "plan-and-notifications";
+export type AccountSection =
+  "plan" | "notifications" | "plan-and-notifications";
 
 const SECTION_NOUN: Record<AccountSection, string> = {
   plan: "your plan and usage",
@@ -653,7 +671,9 @@ export function accountReadError(
     case "NOT_SIGNED_IN":
     case "FAILED":
       return {
-        message: fallbackErrorSentence(`Couldn't load ${SECTION_NOUN[section]}`),
+        message: fallbackErrorSentence(
+          `Couldn't load ${SECTION_NOUN[section]}`,
+        ),
         details,
       };
   }
