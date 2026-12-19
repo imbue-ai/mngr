@@ -1,1 +1,0 @@
-Reverts #4073 until it has been reviewed: a failed in-place `mngr create` (`--transfer=none`) or `--reuse --update` again force-removes the existing worktree, as in the last release. Its line is removed from the Unreleased changelog.

@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-18
+
+- Changed: importing `imbue.modal_proxy.log_utils` now replaces the stderr log handlers the Modal SDK attaches to its `modal-client` and `modal-utils` loggers with one that forwards each record, traceback included, to loguru (`route_modal_sdk_logging_to_loguru`). SDK warnings go through the application's loguru sinks instead of straight to the terminal.
+
 ## 2026-12-16
 
 `modal-proxy` pins the Modal SDK at 1.6.4 (previously 1.6.1), which supports Python 3.15. Under Python 3.15, Modal 1.6.1 raised `RuntimeError` on import, which took down any process that imported `modal-proxy`.

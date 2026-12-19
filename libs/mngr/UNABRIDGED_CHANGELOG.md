@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-18
+
+Reverts #4073 until it has been reviewed: a failed in-place `mngr create` (`--transfer=none`) or `--reuse --update` again force-removes the existing worktree, as in the last release. Its line is removed from the Unreleased changelog.
+
 ## 2026-12-17
 
 A `mngr create` that fails partway now removes a work dir only when it created that worktree itself. Before, a failed in-place create (`--transfer=none`, including `mngr clone <agent> --transfer=none`) run inside an existing git worktree force-removed that worktree, discarding its gitignored and uncommitted files; a failed `--reuse --update` of a worktree agent did the same to the agent's worktree and also deleted its branch.

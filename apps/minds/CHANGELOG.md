@@ -10,12 +10,17 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 - Added: Studio on the web shows "Download the app" in the top bar on every page, opening the desktop app's download page (icon only under 768px wide).
 - Added: The home page ends with "Join our:" links to the community Slack and Discord.
+- Added: In the desktop app, right-clicking editable text, a selection, a plain link, or (on macOS) plain text in a workspace opens the system's native menu (spelling, Look Up, Cut/Copy/Paste, Copy Link) instead of the workspace's own; embed contract v26 adds the optional `drawsContextMenus` capability, which web Studio also sends so the browser's menu appears.
+- Added: The "Ran into a bug?" form keeps its description, attached error details and agent-filled report when closed without sending, across app reloads, with a "Start over" action; the kept report is cleared on sending, starting an agent with it, logging out, or after a week.
+- Added: From the web client, a plain OAuth redirect sign-in (an MCP server's, Fastmail's) can open in a new tab of the owner's own browser via a "Continue to <service>" button, returning through the new `/web/sign-in-callback` page; offered once a tier's connector and sandbox image support it. Google services, Ramp and method-based sign-ins stay in the sandbox's browser.
 
 ### Changed
 
 - Changed: On a phone, Report a bug in the More menu opens the bug report form instead of a note pointing at Slack and support email.
 - Changed: The desktop app's Python bundle pins `modal` 1.6.4 (was 1.6.1).
 - Changed: Share now sits before the bell, Report a bug and Settings in the top bar, so those three keep their places between Home and a workspace.
+- Changed: A web bug report's Sentry message carries everything the person wrote (first line as the title, cut at 8,000 characters) instead of the first line truncated at 120 characters.
+- Changed: A desktop browser sign-in no longer reuses an OAuth client, redirect page or state payload left in the store: Google services always use the app's OAuth client, and an MCP server's sign-in always returns through the app's hosted page and registers a new client with the server.
 
 ## [minds-v0.12.0] - 2026-12-16
 

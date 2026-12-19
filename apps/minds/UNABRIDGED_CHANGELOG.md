@@ -4,6 +4,24 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-18
+
+A bug report filed from Imbue Studio on the web carries everything the person wrote as its Sentry message, not just the first line cut at 120 characters: the first line titles the issue, and the rest reads with the event, unscrubbed. A text over 8,000 characters is cut with a line naming the attached file, and a cut that fell inside an emoji no longer loses the report.
+
+- From the web client, a sign-in that is a plain OAuth redirect (an MCP server's, Fastmail's) can open its login page in a new tab of the browser the owner is in, instead of in the sandbox's streamed browser, so they sign in where they are logged in already and have their password manager and passkeys. The layer then shows no frame: a button, "Continue to <service>", opens the login page, and the page finishes by itself once the owner has logged in. The sandbox still exchanges the code, and nothing of a browser is sent to it or remembered. This is offered once a tier's connector hands its sandboxes a callback payload and its sandbox image is baked from a template that knows the sign-in; until then, and for every other sign-in, nothing changes. Google services, Ramp, another account of a service that has one, and a sign-in by a method stay in the sandbox's browser.
+
+- The web client serves a callback address, `/web/sign-in-callback`, where such a sign-in's redirect ends. It needs no account and asks nothing of the connector: it hands the callback to the tab that waits for it through the origin's `localStorage`, and says the tab can be closed.
+
+- A browser sign-in on a computer no longer reuses the OAuth client, redirect page or state payload a stored account or an earlier sign-in left in the store: a Google service is always signed in to with the OAuth client the app provides, an MCP server's sign-in always returns through the page the app hosts and registers a new client with the server, and any other service signed in to in the user's own browser starts from an empty preparation.
+
+- `docs/latchkey-permissions.md` says how each sign-in on a computer is prepared and which sign-ins from the web open in the owner's browser. The deploy docs gain `setup/sign-in-relay-key.md`: where the key a dev or ci environment's deploy signs its sign-in callback address with is kept, how it is made and replaced, and what the relay page must hold. The next-deploy checklist says the key and the page come before the merge.
+
+The "Ran into a bug?" form keeps what it held when closed without sending, including across an app reload: reopening it over the same workspace brings back the typed description, an error's attached details, and a report an agent filled in for review, with a note saying the report was reopened and a "Start over" action that discards it after a confirmation. A kept report reopens only for the account that left it, logging that account out discards it, and sending the report, starting an agent with it, or a week passing clears it.
+
+Right-clicking text you are editing, text you have selected, a plain link, or on macOS text the page has no menu items of its own for inside a workspace in the desktop app now opens the system's native menu: spelling suggestions and Add to Dictionary, Look Up, Cut / Copy / Paste / Select All, Copy Link, and on macOS Share, Speech and Services. Before, a right-click inside a workspace showed only the workspace's own menu, with none of these. The native menu holds the system's items alone, and appears for any right-click a page leaves alone, in any frame; in dev builds it ends with Inspect Element. Everything else in a workspace keeps the workspace's own menu.
+
+The chrome tells the workspace a native menu shows with the new optional `drawsContextMenus` field on `minds:embedder-capabilities` (embed contract v26). Web Studio sends it too, so in a browser the same right-clicks get the browser's own menu. A workspace page told so leaves the chrome its right-clicks on text being edited, on a selection, on a plain link, on text on macOS, and any with Shift held.
+
 ## 2026-12-17
 
 The pool runbook (`docs/deploy/ops/pool-hosts.md`) says that a bake dry run's `free_machines` counts each slice on the box at its recorded size, and that `server-audit`'s count of slices can read higher on a box holding a resized workspace.

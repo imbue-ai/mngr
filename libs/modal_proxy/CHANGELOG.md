@@ -9,6 +9,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 ### Changed
 
 - Changed: `DirectModalInterface.deploy` raises `ModalProxyDeployFunctionNotFoundError` (carrying the function id) instead of `ModalProxyAppLockedError` for a `Function fu-<id> not found` refusal, and `find_deploy_missing_function_id` replaces `is_deploy_function_vanished_error`.
+- Changed: Importing `imbue.modal_proxy.log_utils` replaces the Modal SDK's `modal-client` and `modal-utils` stderr log handlers with one forwarding records to loguru (`route_modal_sdk_logging_to_loguru`).
 
 ### Fixed
 

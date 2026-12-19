@@ -1,1 +1,0 @@
-- Changed: added tests pinning that the Modal SDK's `modal-client` and `modal-utils` log records are forwarded to loguru and never written to stderr (the forwarding itself lives in `modal_proxy`).

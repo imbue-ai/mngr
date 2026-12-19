@@ -9,6 +9,15 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 ### Added
 
 - Added: A doorway request that finds the owner socket missing or refusing connections fails with `DoorwayNotRunningError` and reports the doorway and updater units' state, restart count and installed versus started package version.
+- Added: `Latchkey.auth_browser_in_own_browser`, a sign-in a web client's owner finishes in their own browser via `latchkey auth browser --system` with a preparation naming the redirect page; refuses Google services and Ramp.
+
+### Changed
+
+- Changed: `Latchkey.auth_browser` hands each browser sign-in its own preparation (`latchkey auth browser --with-preparation`, built by `build_sign_in_preparation`) instead of using the store's: Google services always use Imbue Studio's OAuth client, and MCP servers always use Imbue Studio's hosted redirect page (re-registering an OAuth client on each sign-in).
+
+### Removed
+
+- Removed: `Latchkey.auth_prepare` and `Latchkey.auth_prepare_redirect_uri`; nothing is registered with `latchkey auth prepare` any more.
 
 ## [v0.3.0] - 2026-12-14
 

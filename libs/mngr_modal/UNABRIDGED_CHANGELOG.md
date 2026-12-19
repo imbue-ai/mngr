@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-18
+
+- Changed: added tests pinning that the Modal SDK's `modal-client` and `modal-utils` log records are forwarded to loguru and never written to stderr (the forwarding itself lives in `modal_proxy`).
+
 ## 2026-12-17
 
 Updated the Modal acceptance test for the Claude usage statusline shim to pass the settings files a remote agent's claude reads, matching the provisioner's new signature.

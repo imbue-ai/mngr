@@ -6,6 +6,11 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed: The board's `Errors:` block no longer gains a `Refresh failed: ...` row on every failed retry; it shows only the last refresh's errors.
+- Fixed: The Modal SDK's own log lines (e.g. `[modal-client] ... Auth token refresh failed`) no longer print over the board.
+
 ## [v0.4.0] - 2026-12-14
 
 ### Added
