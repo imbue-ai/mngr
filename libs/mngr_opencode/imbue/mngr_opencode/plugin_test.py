@@ -4,6 +4,8 @@ import json
 import shlex
 import shutil
 import sqlite3
+import subprocess
+import sys
 import threading
 from collections.abc import Mapping
 from datetime import datetime
@@ -975,6 +977,9 @@ def test_lifecycle_reports_waiting_when_blocked_on_permission(
     fake_opencode = tmp_path / "opencode"
     shutil.copy(sleep_bin, fake_opencode)
     fake_opencode.chmod(0o755)
+    # macOS kills a copy of a system binary that still carries Apple's signature.
+    if sys.platform == "darwin":
+        subprocess.run(["codesign", "--force", "--sign", "-", str(fake_opencode)], check=True, timeout=30)
     agent_dir = agent._get_agent_dir()
     agent_dir.mkdir(parents=True, exist_ok=True)
     (agent_dir / ACTIVE_MARKER_FILENAME).write_text("")
