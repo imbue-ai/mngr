@@ -46,16 +46,13 @@ from imbue.minds.desktop_client.skill_chat import launch_skill_chat
 from imbue.minds.errors import InvalidAppSourceError
 from imbue.minds.utils.mngr_caller import MngrCallResult
 from imbue.minds.utils.mngr_caller import MngrCaller
+from imbue.minds.workspace_programs.workspace_command_contract import APP_INSTALL
+from imbue.minds.workspace_programs.workspace_command_contract import APP_INSTALLER_DIRECTORY
+from imbue.minds.workspace_programs.workspace_command_contract import app_install_arguments
+from imbue.minds.workspace_programs.workspace_command_contract import command_argv
 
 # The workspace skill that sets an installed app up with the user, and the slash command that invokes it.
 INSTALL_APP_SKILL_NAME: Final[str] = "install-app"
-
-# The installer's project in the template, relative to the repo root ``mngr exec`` runs from.
-# Its path is the contract: a workspace without it was made from a template that predates apps.
-APP_INSTALLER_DIR: Final[str] = "system/libs/app_install"
-
-# The installer's flag for the install that ends a create: it hands the app to the workspace's first chat.
-HAND_OVER_TO_FIRST_CHAT_FLAG: Final[str] = "--hand-over-to-first-chat"
 
 INSTALLER_PRESENT_SENTINEL: Final[str] = "MNGR_APP_INSTALLER_PRESENT"
 INSTALLER_ABSENT_SENTINEL: Final[str] = "MNGR_APP_INSTALLER_ABSENT"
@@ -218,13 +215,11 @@ def build_app_install_command(app_source: AppSource, is_handed_over_to_first_cha
     Runs in the workspace's repo root, where ``mngr exec`` lands by default. With
     ``is_handed_over_to_first_chat`` the installer leaves the app with the workspace's first chat itself.
     """
-    installer_args = ["uv", "run", "--no-sync", "app-install", "install", app_source.git_url]
-    if app_source.branch:
-        installer_args += ["--branch", app_source.branch]
-    if is_handed_over_to_first_chat:
-        installer_args += [HAND_OVER_TO_FIRST_CHAT_FLAG]
+    installer_args = command_argv(
+        APP_INSTALL, app_install_arguments(app_source.git_url, app_source.branch, is_handed_over_to_first_chat)
+    )
     return (
-        f"if [ -d {shlex.quote(APP_INSTALLER_DIR)} ]; then echo {INSTALLER_PRESENT_SENTINEL}; "
+        f"if [ -d {shlex.quote(APP_INSTALLER_DIRECTORY)} ]; then echo {INSTALLER_PRESENT_SENTINEL}; "
         f"{shlex.join(installer_args)}; else echo {INSTALLER_ABSENT_SENTINEL}; fi"
     )
 
