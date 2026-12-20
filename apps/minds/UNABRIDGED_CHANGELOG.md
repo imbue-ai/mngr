@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-19
+
+The WSL browser installer test (`test_install_linux_wsl_browser.py`) installs `xdg-utils` and `python3` in its container without their recommended packages: 15 packages and 7 MB from Ubuntu's mirrors in place of 159 and 114 MB. That download is what ran the test past its 300-second limit in `test-docker`, where it took between 41 and 261 seconds when it passed; the test's assertions are unchanged.
+
 ## 2026-12-18
 
 A bug report filed from Imbue Studio on the web carries everything the person wrote as its Sentry message, not just the first line cut at 120 characters: the first line titles the issue, and the rest reads with the event, unscrubbed. A text over 8,000 characters is cut with a line naming the attached file, and a cut that fell inside an emoji no longer loses the report.

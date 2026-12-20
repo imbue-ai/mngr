@@ -4,6 +4,10 @@ Full, unedited changelog entries for the `mngr_opencode` project, consolidated n
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-19
+
+The lifecycle test that runs a renamed copy of `sleep` as opencode re-signs that copy on macOS, which otherwise kills it at launch, so the test passes there.
+
 ## 2026-12-15
 
 Docs: the README's Upgrade section says that `mngr upgrade` also rewrites the file an installed mngr plugin that supports upgrade, such as the opencode usage writer, keeps in the config dir's `plugin/`.
