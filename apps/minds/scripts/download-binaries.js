@@ -60,17 +60,16 @@ const UNISON_FSMONITOR_VERSION = '0.3.9';
 // latchkey-curl-shims distribution: the curl router + the Chrome-impersonating
 // curl it fronts (see the `latchkey-curl-shims-<triple>.tar.gz` release asset).
 // The latchkey gateway runs the router as its LATCHKEY_CURL so marked
-// requests get Chrome TLS impersonation. Bundled on macOS and Linux; the
-// release has no Windows build, so there is no impersonation there. The
-// Linux build is the statically linked musl one, so it runs on any glibc
-// version (and on musl distros) rather than requiring one at least as new as
-// the build host's.
+// requests get Chrome TLS impersonation. Bundled on macOS and Linux only, so
+// there is no impersonation on Windows. The Linux build is the statically
+// linked musl one, so it runs on any glibc version (and on musl distros)
+// rather than requiring one at least as new as the build host's.
 //
 // When bumping CURL_SHIMS_VERSION, update the `latchkey-curl-shims-*` hashes
 // in EXPECTED_SHA256 to match (the tarball filename is version-less, so the
 // old hash would otherwise be checked against the new bytes and fail).
 const CURL_SHIMS_REPO = 'imbue-ai/latchkey-curl-shims';
-const CURL_SHIMS_VERSION = 'v0.8.1';
+const CURL_SHIMS_VERSION = 'v0.9.0';
 
 /**
  * SHA256 hashes for each downloaded archive, pinned by filename.
@@ -115,10 +114,10 @@ const EXPECTED_SHA256 = {
   'unison-fsmonitor-macos-amd64.tar.gz':   '79197d15f3a39c25a76f2188e24c8d4163e4e2b1442ffd98b04ff3761bc76dcd',
   // From the `SHA256SUMS` of the latchkey-curl-shims release named by
   // CURL_SHIMS_VERSION.
-  'latchkey-curl-shims-aarch64-apple-darwin.tar.gz':      'bb7b3b916e7d194c9f9e5f7cdbb6d9e0dff05c6eab445234e596b315fff462ab',
-  'latchkey-curl-shims-x86_64-apple-darwin.tar.gz':       '6e86bcc34451be2e1c34dc90fffa31fe915f831a43c70f6b269a28c73afea9d6',
-  'latchkey-curl-shims-x86_64-unknown-linux-musl.tar.gz': 'c487d1b4ad278b4f1487e28ea29d1f9a5624b70910d23f64511ec74ae137fa49',
-  'latchkey-curl-shims-aarch64-unknown-linux-musl.tar.gz': 'fc8a6aead35e6f2d2fa65493adc4593ddd49848b885693ee6ffb45303f3b5cdd',
+  'latchkey-curl-shims-aarch64-apple-darwin.tar.gz':      'c99786847456552fb48e399eefc1e8ff31c5bb1a356b75cded8b78a228b7e510',
+  'latchkey-curl-shims-x86_64-apple-darwin.tar.gz':       'd91bb346fd284b0b70377a22d47240607957b75948b3ab977b48e0cd1856112b',
+  'latchkey-curl-shims-x86_64-unknown-linux-musl.tar.gz': '33e856ef636c7d1928171197703bdc68338a8e74c47c8f3f25006ac51fe6a6e7',
+  'latchkey-curl-shims-aarch64-unknown-linux-musl.tar.gz': '2598e2122af70b2876ff0c5fcfa630a683d06fde5bd57a2f4d5b0bd20012ce6d',
 };
 
 const MAX_REDIRECTS = 5;
@@ -333,7 +332,7 @@ function getLimaDownloadUrl({ platform, arch }) {
 
 /**
  * Map the current platform/arch to the latchkey-curl-shims release tarball, or
- * null on Windows, which the release has no build for. The
+ * null on Windows, where the app does not bundle the shims. The
  * tarball filename is version-less (stable `releases/download/<tag>/<file>`
  * URLs).
  */
@@ -698,8 +697,8 @@ const GIT_MANIFEST_TARGET_BY_PLATFORM_ARCH = {
  * `<resourcesDir>/curl/`. The latchkey gateway runs the router as its
  * LATCHKEY_CURL (wired in electron/backend.js).
  *
- * No-op with a warning -- rather than a hard failure -- on Windows, which the
- * release has no build for; in that case latchkey keeps
+ * No-op with a warning -- rather than a hard failure -- on Windows, where the
+ * app does not bundle the shims; in that case latchkey keeps
  * using the system curl. On a bundled platform this behaves like the
  * other bundled binaries: hard-fail on a download error or SHA mismatch.
  */

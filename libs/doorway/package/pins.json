@@ -14,17 +14,17 @@
   },
   "curl_shims": {
     "repository": "imbue-ai/latchkey-curl-shims",
-    "version": "v0.8.1",
+    "version": "v0.9.0",
     "builds": [
       {
         "uname_pattern": "x86_64",
         "triple": "x86_64-unknown-linux-musl",
-        "sha256": "c487d1b4ad278b4f1487e28ea29d1f9a5624b70910d23f64511ec74ae137fa49"
+        "sha256": "33e856ef636c7d1928171197703bdc68338a8e74c47c8f3f25006ac51fe6a6e7"
       },
       {
         "uname_pattern": "aarch64|arm64",
         "triple": "aarch64-unknown-linux-musl",
-        "sha256": "fc8a6aead35e6f2d2fa65493adc4593ddd49848b885693ee6ffb45303f3b5cdd"
+        "sha256": "2598e2122af70b2876ff0c5fcfa630a683d06fde5bd57a2f4d5b0bd20012ce6d"
       }
     ]
   },
