@@ -21,7 +21,9 @@ from pathlib import Path
 from typing import Any
 from typing import Final
 
+from imbue.mngr.hosts.common import is_macos
 from imbue.mngr.primitives import TurnEndKind
+from imbue.mngr.utils.testing import get_subprocess_test_env
 
 # The turn end kind turn_end_hook.sh records for each Stop terminationReason it maps.
 TURN_END_KIND_BY_TERMINATION_REASON: Final[Mapping[str, TurnEndKind]] = {
@@ -59,6 +61,9 @@ SOURCE_USER_EXPLICIT = 4
 SOURCE_SYSTEM = 5
 
 _DEFAULT_TRANSCRIPT_TIMESTAMP = "2026-05-21T07:00:00Z"
+
+# The real macOS login keychain dir, resolved at import, before the test fixtures redirect $HOME.
+_REAL_MACOS_KEYCHAINS: Final[Path] = Path.home() / "Library" / "Keychains"
 
 
 def _varint(value: int) -> bytes:
@@ -571,6 +576,30 @@ def read_installed_agy_version() -> str:
         timeout=30.0,
     )
     return result.stdout.strip() or "unknown"
+
+
+def build_release_test_env(tmp_path: Path) -> dict[str, str]:
+    """A subprocess env for a release test, with a project config that allows pytest and disables remote providers."""
+    env = get_subprocess_test_env(root_name="mngr-antigravity-release-test")
+    project_config_dir = tmp_path / ".mngr-antigravity-test"
+    project_config_dir.mkdir(parents=True, exist_ok=True)
+    (project_config_dir / "settings.local.toml").write_text(
+        "is_allowed_in_pytest = true\n\n[providers.modal]\nis_enabled = false\n\n[providers.docker]\nis_enabled = false\n"
+    )
+    env["MNGR_PROJECT_CONFIG_DIR"] = str(project_config_dir)
+    return env
+
+
+def seed_macos_keychains(home: Path) -> None:
+    """Symlink the real login keychain dir into a redirected ``home`` on macOS.
+
+    agy's os_crypt looks for a keychain under the agent's home, which the plugin links to ``home``'s; finding none, it
+    blocks on a modal dialog.
+    """
+    if is_macos() and _REAL_MACOS_KEYCHAINS.exists():
+        seeded_keychains = home / "Library" / "Keychains"
+        seeded_keychains.parent.mkdir(parents=True, exist_ok=True)
+        seeded_keychains.symlink_to(_REAL_MACOS_KEYCHAINS)
 
 
 def run_statusline(state_dir: Path, payload: str) -> subprocess.CompletedProcess[str]:

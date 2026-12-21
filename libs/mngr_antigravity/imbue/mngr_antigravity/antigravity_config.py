@@ -106,6 +106,9 @@ _ONBOARDING_CACHE_RELATIVE: tuple[str, ...] = ("cache", "onboarding.json")
 # is the single hooks path -- no ``--add-dir`` symlink workaround needed.
 _HOOKS_CONFIG_RELATIVE: tuple[str, ...] = ("config", "hooks.json")
 
+# The agent's agy ``$HOME``, relative to its state dir.
+AGY_HOME_RELATIVE_PATH: Final[tuple[str, ...]] = ("plugin", "antigravity", "home")
+
 
 def get_antigravity_cli_dir(home: Path) -> Path:
     """Return ``<home>/.gemini/antigravity-cli`` (agy's CLI-mode app-data dir)."""
@@ -396,6 +399,10 @@ _CAPTURE_CONVERSATION_ID_COMMAND: str = f'bash "$MNGR_AGENT_STATE_DIR/commands/{
 TURN_END_HOOK_SCRIPT_NAME: str = "turn_end_hook.sh"
 
 _TURN_END_HOOK_COMMAND: str = f'bash "$MNGR_AGENT_STATE_DIR/commands/{TURN_END_HOOK_SCRIPT_NAME}"'
+
+# Script (provisioned into ``$MNGR_AGENT_STATE_DIR/commands/``) that decodes agy's conversation store into the
+# raw transcript.
+RAW_TRANSCRIPT_SCRIPT_NAME: Final[str] = "stream_transcript.sh"
 
 
 @pure

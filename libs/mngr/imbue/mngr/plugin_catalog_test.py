@@ -123,6 +123,7 @@ def test_agent_usage_providers_require_agent_and_base_usage() -> None:
         "opencode_usage": "imbue-mngr-opencode",
         "pi_coding_usage": "imbue-mngr-pi-coding",
         "grok_usage": "imbue-mngr-grok",
+        "antigravity_usage": "imbue-mngr-antigravity",
     }
     for entry_point, agent_package in expected_agent_package.items():
         entry = get_catalog_entry(entry_point)
@@ -137,6 +138,13 @@ def test_grok_usage_provider_is_recommended_only_when_grok_is() -> None:
     grok_usage_entry = get_catalog_entry("grok_usage")
     assert grok_entry is not None and grok_usage_entry is not None
     assert grok_usage_entry.is_recommended is grok_entry.is_recommended
+
+
+def test_antigravity_usage_provider_is_recommended_only_when_antigravity_is() -> None:
+    antigravity_entry = get_catalog_entry("antigravity")
+    antigravity_usage_entry = get_catalog_entry("antigravity_usage")
+    assert antigravity_entry is not None and antigravity_usage_entry is not None
+    assert antigravity_usage_entry.is_recommended is antigravity_entry.is_recommended
 
 
 # get_catalog_entry

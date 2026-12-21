@@ -177,11 +177,13 @@ from imbue.mngr.utils.git_utils import find_git_source_path
 from imbue.mngr.utils.polling import poll_until
 from imbue.mngr_antigravity import resources as _antigravity_resources
 from imbue.mngr_antigravity.antigravity_config import ACTIVE_MARKER_FILENAME
+from imbue.mngr_antigravity.antigravity_config import AGY_HOME_RELATIVE_PATH
 from imbue.mngr_antigravity.antigravity_config import CAPTURE_CONVERSATION_ID_SCRIPT_NAME
 from imbue.mngr_antigravity.antigravity_config import CONVERSATIONS_DIR_RELATIVE_TO_HOME
 from imbue.mngr_antigravity.antigravity_config import CONVERSATION_IDS_FILENAME
 from imbue.mngr_antigravity.antigravity_config import CONVERSATION_PARENTS_FILENAME
 from imbue.mngr_antigravity.antigravity_config import PERMISSIONS_WAITING_FILENAME
+from imbue.mngr_antigravity.antigravity_config import RAW_TRANSCRIPT_SCRIPT_NAME
 from imbue.mngr_antigravity.antigravity_config import READY_MARKER_FILENAME
 from imbue.mngr_antigravity.antigravity_config import ROOT_CONVERSATION_FILENAME
 from imbue.mngr_antigravity.antigravity_config import STATUSLINE_SCRIPT_NAME
@@ -231,14 +233,11 @@ _COMMON_TRANSCRIPT_SCRIPT_NAME: Final[str] = "common_transcript.sh"
 # The python converter common_transcript.sh invokes (python3
 # <dir>/common_transcript_convert.py); provisioned alongside the .sh.
 _COMMON_TRANSCRIPT_CONVERT_SCRIPT_NAME: Final[str] = "common_transcript_convert.py"
-_RAW_TRANSCRIPT_SCRIPT_NAME: Final[str] = "stream_transcript.sh"
 # The python3 decoder stream_transcript.sh invokes to read agy's SQLite conversation
 # store (agy >= 1.0.4); provisioned alongside the streamer into the commands/ dir.
 _TRANSCRIPT_DECODER_SCRIPT_NAME: Final[str] = "decode_agy_transcript.py"
 
-# Supervisor script provisioned into the agent's commands/ dir; owns the
-# lifecycle of the raw streamer and (when enabled) the common-transcript
-# converter. Mirrors the mngr_claude background-tasks pattern.
+# Supervisor script in the agent's commands/ dir that runs the agent's background tasks.
 _BACKGROUND_TASKS_SCRIPT_NAME: Final[str] = "antigravity_background_tasks.sh"
 
 # How the launch command starts the supervisor, up to its session-name argument.
@@ -277,14 +276,8 @@ _USER_HOME_SHELL_EXPRESSION: Final[str] = f'"${{{_USER_HOME_ENV_VAR}:-$HOME}}"'
 # ``CONVERSATION_IDS_FILENAME``), not this log.
 _AGY_LOG_FILE_RELATIVE_PATH: Final[str] = "logs/agy_cli.log"
 
-# Per-agent $HOME for the agy process, under the agent state dir. agy resolves
-# ``GeminiDir = $HOME/.gemini`` from it (works under this dotted ``~/.mngr/...``
-# path -- agy only rejects dot-prefixed *project folder*/``--add-dir`` paths, not its
-# own config dir). Mirrors mngr_claude's per-agent ``get_claude_config_dir``.
-_AGY_HOME_RELATIVE_PATH: Final[tuple[str, ...]] = ("plugin", "antigravity", "home")
-
-_SETTINGS_RELATIVE_PATH: Final[Path] = get_antigravity_settings_path(Path(*_AGY_HOME_RELATIVE_PATH))
-_HOOKS_CONFIG_RELATIVE_PATH: Final[Path] = get_antigravity_hooks_config_path(Path(*_AGY_HOME_RELATIVE_PATH))
+_SETTINGS_RELATIVE_PATH: Final[Path] = get_antigravity_settings_path(Path(*AGY_HOME_RELATIVE_PATH))
+_HOOKS_CONFIG_RELATIVE_PATH: Final[Path] = get_antigravity_hooks_config_path(Path(*AGY_HOME_RELATIVE_PATH))
 _CONFIG_FILE_MODE: Final[str] = "0644"
 
 # Parent directory for the per-agent symlinks that work around agy's
@@ -458,7 +451,7 @@ def _raw_transcript_user_input_probe(env_command_prefix: str, message: str) -> S
 # with one <conv_id>.db (or legacy <conv_id>.pb) per conversation. Both live local
 # mngr agents and preserved agents mirror this layout, so an adopt argument can
 # resolve a conversation id against either.
-_AGENT_CONVERSATIONS_RELPATH: Final[Path] = Path(*_AGY_HOME_RELATIVE_PATH) / CONVERSATIONS_DIR_RELATIVE_TO_HOME
+_AGENT_CONVERSATIONS_RELPATH: Final[Path] = Path(*AGY_HOME_RELATIVE_PATH) / CONVERSATIONS_DIR_RELATIVE_TO_HOME
 
 
 def _mngr_agent_conversations_dirs(mngr_ctx: MngrContext) -> list[Path]:
@@ -808,7 +801,7 @@ class AntigravityAgent(
         used to tail; see the module docstrings and ``regenerating_protobuf_schema.md``).
         """
         return {
-            _RAW_TRANSCRIPT_SCRIPT_NAME: _load_antigravity_resource_script(_RAW_TRANSCRIPT_SCRIPT_NAME),
+            RAW_TRANSCRIPT_SCRIPT_NAME: _load_antigravity_resource_script(RAW_TRANSCRIPT_SCRIPT_NAME),
             _TRANSCRIPT_DECODER_SCRIPT_NAME: _load_antigravity_resource_script(_TRANSCRIPT_DECODER_SCRIPT_NAME),
         }
 
@@ -837,7 +830,7 @@ class AntigravityAgent(
         its own permissions, model, and isolated transcripts. Mirrors
         ``mngr_claude``'s per-agent ``get_claude_config_dir``.
         """
-        return self._get_agent_dir().joinpath(*_AGY_HOME_RELATIVE_PATH)
+        return self._get_agent_dir().joinpath(*AGY_HOME_RELATIVE_PATH)
 
     def _resolve_host_home_and_os(self, host: OnlineHostInterface) -> tuple[Path, str]:
         """Resolve the host user's real ``$HOME`` and ``uname`` in one round-trip.
@@ -1785,7 +1778,7 @@ def _antigravity_preserved_items() -> list[PreservedItem]:
     readable when preserved on the same machine, and Linux uses a portable
     file-based store).
     """
-    conversations_relpath = (Path(*_AGY_HOME_RELATIVE_PATH) / CONVERSATIONS_DIR_RELATIVE_TO_HOME).as_posix()
+    conversations_relpath = (Path(*AGY_HOME_RELATIVE_PATH) / CONVERSATIONS_DIR_RELATIVE_TO_HOME).as_posix()
     return [
         *build_transcript_preserved_items("antigravity"),
         PreservedItem(rel_path=ROOT_CONVERSATION_FILENAME, kind=FileType.FILE),

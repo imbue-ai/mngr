@@ -27,6 +27,8 @@ mngr create my-agent antigravity -- --help
 
 Each agent gets its own per-agent permissions, model selection, and isolated state (transcripts/conversations), rather than sharing the user's global `~/.gemini`.
 
+For `mngr usage` on antigravity agents, also install `imbue-mngr-antigravity-usage`.
+
 ## Configuration
 
 Define a custom variant in your mngr config (`mngr config edit`):
@@ -71,7 +73,7 @@ mngr create my-agent readonly_agy
 
 ## Upgrade
 
-`mngr upgrade <name>` gives an antigravity agent that an older mngr created this mngr's `commands/` scripts and shared shell libraries, and mngr's entries in its agy `settings.json` (the `statusLine`) and `hooks.json` (the `mngr` hook), restarting it if idle; it resumes its conversation. The common-transcript scripts are rewritten only where the agent has them. Every other key of `settings.json`, every other hook in `hooks.json`, `GEMINI.md` and every other file stay as they are; `mngr create <name> --reuse --update` re-applies the agent's configuration instead.
+`mngr upgrade <name>` gives an antigravity agent that an older mngr created this mngr's `commands/` scripts and shared shell libraries, and mngr's entries in its agy `settings.json` (the `statusLine`) and `hooks.json` (the `mngr` hook), restarting it if idle; it resumes its conversation. The common-transcript scripts, and the usage writer of `imbue-mngr-antigravity-usage`, are rewritten only where the agent has them. Every other key of `settings.json`, every other hook in `hooks.json`, `GEMINI.md` and every other file stay as they are; `mngr create <name> --reuse --update` re-applies the agent's configuration instead.
 
 - An agent whose launch command does not start mngr's background tasks and run agy under the agent's own home is skipped until `mngr create <name> --reuse --update` re-creates it.
 - The upgrade is `ready` once the restarted agy reports a state past initializing and authenticating to mngr's statusLine; otherwise it fails at `ready`, with agy's screen in the log.

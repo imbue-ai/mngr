@@ -13,7 +13,10 @@
 #      $MNGR_AGENT_STATE_DIR/events/antigravity/common_transcript/events.jsonl.
 #      Only launched if the script is present in commands/ (provision()
 #      writes it when emit_common_transcript=True).
-#   3. Activity tracking: every pass, while a turn is open (the `active`
+#   3. Usage writing (optional): antigravity_usage.sh, which
+#      imbue-mngr-antigravity-usage installs, started every pass in which
+#      its script is present and it is not running.
+#   4. Activity tracking: every pass, while a turn is open (the `active`
 #      marker statusline.sh keeps) or a background task record is recent, it
 #      writes $MNGR_AGENT_STATE_DIR/activity/agent, whose mtime the host's
 #      idle watcher and `mngr list` read.
@@ -89,6 +92,20 @@ if [ -x "$COMMON_TRANSCRIPT_SCRIPT" ]; then
     log_info "Started common transcript converter (PID: $_COMMON_TRANSCRIPT_PID)"
 fi
 
+USAGE_SCRIPT="$MNGR_AGENT_STATE_DIR/commands/antigravity_usage.sh"
+_USAGE_PID=""
+
+_start_usage_if_needed() {
+    if [ -n "$_USAGE_PID" ] && kill -0 "$_USAGE_PID" 2>/dev/null; then return; fi
+    if [ -f "$USAGE_SCRIPT" ]; then
+        bash "$USAGE_SCRIPT" &
+        _USAGE_PID=$!
+        log_info "Started usage writer (PID: $_USAGE_PID)"
+    fi
+}
+
+_start_usage_if_needed
+
 _cleanup() {
     if [ -n "$_STREAM_PID" ] && kill -0 "$_STREAM_PID" 2>/dev/null; then
         kill "$_STREAM_PID" 2>/dev/null
@@ -97,6 +114,10 @@ _cleanup() {
     if [ -n "$_COMMON_TRANSCRIPT_PID" ] && kill -0 "$_COMMON_TRANSCRIPT_PID" 2>/dev/null; then
         kill "$_COMMON_TRANSCRIPT_PID" 2>/dev/null
         wait "$_COMMON_TRANSCRIPT_PID" 2>/dev/null || true
+    fi
+    if [ -n "$_USAGE_PID" ] && kill -0 "$_USAGE_PID" 2>/dev/null; then
+        kill "$_USAGE_PID" 2>/dev/null
+        wait "$_USAGE_PID" 2>/dev/null || true
     fi
     rm -f "$_MNGR_ANTIGRAVITY_LOCK"
 }
@@ -129,6 +150,8 @@ while [ -n "$SESSION_ID" ] && tmux has-session -t "$SESSION_ID" 2>/dev/null; do
             log_info "Restarted common transcript converter (PID: $_COMMON_TRANSCRIPT_PID)"
         fi
     fi
+
+    _start_usage_if_needed
 
     sleep 15
 done

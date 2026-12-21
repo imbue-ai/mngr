@@ -22,6 +22,7 @@ members = [
     "imbue-common",
     "imbue-mngr",
     "imbue-mngr-antigravity",
+    "imbue-mngr-antigravity-usage",
     "imbue-mngr-autocompact",
     "imbue-mngr-aws",
     "imbue-mngr-azure",
@@ -2094,6 +2095,23 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [{ name = "imbue-mngr", editable = "libs/mngr" }]
+
+[[package]]
+name = "imbue-mngr-antigravity-usage"
+version = "0.1.0"
+source = { editable = "libs/mngr_antigravity_usage" }
+dependencies = [
+    { name = "imbue-mngr" },
+    { name = "imbue-mngr-antigravity" },
+    { name = "imbue-mngr-usage" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "imbue-mngr", editable = "libs/mngr" },
+    { name = "imbue-mngr-antigravity", editable = "libs/mngr_antigravity" },
+    { name = "imbue-mngr-usage", editable = "libs/mngr_usage" },
+]
 
 [[package]]
 name = "imbue-mngr-autocompact"

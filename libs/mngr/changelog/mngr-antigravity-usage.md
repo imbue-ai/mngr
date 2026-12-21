@@ -1,0 +1,1 @@
+`mngr plugin install-wizard` offers `imbue-mngr-antigravity-usage` (`mngr usage` for antigravity agents) once `imbue-mngr-antigravity` and `imbue-mngr-usage` are installed or selected. The agent capability matrix marks antigravity's usage tracking as supported.

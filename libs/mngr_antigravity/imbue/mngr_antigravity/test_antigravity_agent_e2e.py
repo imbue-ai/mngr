@@ -61,12 +61,10 @@ from imbue.mngr.agents.agent_release_testing import run_question_mark_message_de
 from imbue.mngr.agents.agent_release_testing import send_expecting_success
 from imbue.mngr.agents.agent_release_testing import step_message
 from imbue.mngr.agents.agent_release_testing import wait_for_records
-from imbue.mngr.hosts.common import is_macos
 from imbue.mngr.primitives import AgentLifecycleState
 from imbue.mngr.primitives import BackgroundTaskKind
 from imbue.mngr.utils.polling import poll_until
 from imbue.mngr.utils.testing import get_short_random_string
-from imbue.mngr.utils.testing import get_subprocess_test_env
 from imbue.mngr.utils.testing import init_git_repo
 from imbue.mngr.utils.testing import mngr_agent_cleanup
 from imbue.mngr.utils.testing import run_mngr_subprocess
@@ -74,7 +72,9 @@ from imbue.mngr_antigravity.antigravity_config import PERMISSIONS_WAITING_FILENA
 from imbue.mngr_antigravity.antigravity_config import get_antigravity_hooks_config_path
 from imbue.mngr_antigravity.antigravity_config import get_antigravity_oauth_token_path
 from imbue.mngr_antigravity.antigravity_config import get_antigravity_settings_path
+from imbue.mngr_antigravity.resources.testing import build_release_test_env
 from imbue.mngr_antigravity.resources.testing import read_installed_agy_version
+from imbue.mngr_antigravity.resources.testing import seed_macos_keychains
 
 # Resolved at import time, before the autouse fixture redirects $HOME: the real ~/.gemini
 # auth the plugin reads and shares into each per-agent home. agy signs in from the
@@ -85,15 +85,6 @@ _REAL_GEMINI = Path.home() / ".gemini"
 _REAL_OAUTH_TOKEN = get_antigravity_oauth_token_path(Path.home())
 _REAL_SETTINGS = get_antigravity_settings_path(Path.home())
 _TOP_LEVEL_AUTH_FILES = ("oauth_creds.json", "google_accounts.json")
-
-# Resolved at import time too: the user's real macOS login keychain dir. agy's embedded
-# Chromium os_crypt resolves the keychain at $HOME/Library/Keychains, so under the
-# redirected test HOME it finds none and raises a *blocking* "A keychain cannot be found
-# to store Antigravity Safe Storage" dialog -- hanging the headless run. The plugin's
-# _provision_macos_keychain symlinks the per-agent home's Library/Keychains to *host_home*'s
-# (here the redirected HOME), so we seed that with a symlink to the real dir, exactly as the
-# .gemini auth above is seeded from the real home. macOS-only; Linux has no such keychain.
-_REAL_MACOS_KEYCHAINS = Path.home() / "Library" / "Keychains"
 
 # An agy "models" display name for a Claude model. agy's default Gemini model can hit
 # per-account usage limits; a Claude model is reliable. Seeded into settings.json, so the
@@ -117,30 +108,6 @@ _CREATE_TIMEOUT_SECONDS: Final[float] = 600.0
 _TURN_TIMEOUT_SECONDS: Final[float] = 300.0
 _LIST_TIMEOUT_SECONDS: Final[float] = 120.0
 _UPGRADE_TIMEOUT_SECONDS: Final[float] = 300.0
-
-
-def _build_release_test_env(tmp_path: Path) -> dict[str, str]:
-    """A subprocess env for a release test, with a project config that allows pytest and disables remote providers."""
-    env = get_subprocess_test_env(root_name="mngr-antigravity-release-test")
-    project_config_dir = tmp_path / ".mngr-antigravity-test"
-    project_config_dir.mkdir(parents=True, exist_ok=True)
-    (project_config_dir / "settings.local.toml").write_text(
-        "is_allowed_in_pytest = true\n\n[providers.modal]\nis_enabled = false\n\n[providers.docker]\nis_enabled = false\n"
-    )
-    env["MNGR_PROJECT_CONFIG_DIR"] = str(project_config_dir)
-    return env
-
-
-def _seed_macos_keychains(home: Path) -> None:
-    """Symlink the real login keychain dir into a redirected ``home`` (macOS only; see ``_REAL_MACOS_KEYCHAINS``).
-
-    The plugin's _provision_macos_keychain symlinks the per-agent home's Library/Keychains to
-    ``home``'s, so without this agy's os_crypt finds no keychain and blocks on a modal dialog.
-    """
-    if is_macos() and _REAL_MACOS_KEYCHAINS.exists():
-        seeded_keychains = home / "Library" / "Keychains"
-        seeded_keychains.parent.mkdir(parents=True, exist_ok=True)
-        seeded_keychains.symlink_to(_REAL_MACOS_KEYCHAINS)
 
 
 class _AntigravityReleaseProfile(AgentReleaseProfile):
@@ -181,7 +148,7 @@ class _AntigravityReleaseProfile(AgentReleaseProfile):
         return None
 
     def setup(self, tmp_path: Path) -> AgentReleaseContext:
-        env = _build_release_test_env(tmp_path)
+        env = build_release_test_env(tmp_path)
 
         # Seed the real ~/.gemini auth + a settings.json (pinning a Claude model) into the
         # autouse-redirected $HOME, where the plugin reads them to authenticate and share:
@@ -202,7 +169,7 @@ class _AntigravityReleaseProfile(AgentReleaseProfile):
         settings["model"] = _MODEL
         get_antigravity_settings_path(Path(env["HOME"])).write_text(json.dumps(settings))
 
-        _seed_macos_keychains(Path(env["HOME"]))
+        seed_macos_keychains(Path(env["HOME"]))
 
         work_dir = tmp_path / "work"
         init_git_repo(work_dir, initial_commit=True)
@@ -631,13 +598,13 @@ def test_antigravity_message_confirms_promptly_when_model_refuses_immediately(tm
     if shutil.which("agy") is None:
         pytest.skip("Release test requires the `agy` binary on PATH.")
 
-    env = _build_release_test_env(tmp_path)
+    env = build_release_test_env(tmp_path)
 
     settings_path = get_antigravity_settings_path(Path(env["HOME"]))
     settings_path.parent.mkdir(parents=True, exist_ok=True)
     settings_path.write_text(json.dumps({"modelProvider": "gemini"}))
 
-    _seed_macos_keychains(Path(env["HOME"]))
+    seed_macos_keychains(Path(env["HOME"]))
 
     work_dir = tmp_path / "work"
     init_git_repo(work_dir, initial_commit=True)
