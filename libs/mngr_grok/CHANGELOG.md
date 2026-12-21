@@ -9,6 +9,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 ### Added
 
 - Added: The launch script records grok's credential (`login` or `api_key`) in `plugin/grok/credential`, for usage pricing.
+- Added: Grok agents report `session_title` (the status line's `session_name`: first-prompt text, then grok's generated title or `/rename` name); existing agents need `mngr upgrade`.
 
 ### Changed
 

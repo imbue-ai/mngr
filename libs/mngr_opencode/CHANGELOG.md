@@ -6,6 +6,10 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+### Added
+
+- Added: opencode agents report `session_title` (opencode's generated title or `/rename` name, skipping the `New session - <time>` placeholder), written by the lifecycle plugin; existing agents need `mngr upgrade` and report it from their next title event.
+
 ## [v0.4.0] - 2026-12-14
 
 ### Added

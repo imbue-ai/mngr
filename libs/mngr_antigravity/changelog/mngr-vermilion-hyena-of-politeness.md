@@ -1,1 +1,0 @@
-Antigravity agents report a `session_title` in `mngr list`: the conversation's name as agy shows it (its generated title, or the name set with `/rename`). mngr's statusLine script writes agy's `conversation_title` to the agent's `status/session_title` whenever it changes. Existing agents get the updated script via `mngr upgrade`.

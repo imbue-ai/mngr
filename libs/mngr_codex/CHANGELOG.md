@@ -6,6 +6,10 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+### Added
+
+- Added: Codex agents report `session_title` (the app-server's root thread name: generated title or `/rename`), refreshed at each turn end and every 5 seconds while a turn or background task runs; existing agents need `mngr upgrade`.
+
 ## [v0.3.0] - 2026-12-14
 
 ### Added

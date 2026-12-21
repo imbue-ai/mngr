@@ -6,6 +6,10 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+### Added
+
+- Added: A `SESSION TITLE` column (after `NAME` by default) shows each agent's `session_title`; `/` search matches it, `--format json` includes it, and `[plugins.kanpan.data_sources.session_title] enabled = false` hides it. A custom `column_order` must list `session_title` to show it.
+
 ### Fixed
 
 - Fixed: The board's `Errors:` block no longer gains a `Refresh failed: ...` row on every failed retry; it shows only the last refresh's errors.

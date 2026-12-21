@@ -11,12 +11,14 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Added: A host whose SSH host key differs from the pinned one fails with `HostKeyMismatchError` (a `HostConnectionError`), named in `--format jsonl` error records, for host operations and the Modal sandbox sshd wait.
 - Added: `mngr upgrade` rewrites the files a plugin wrote into an agent through the new experimental `get_files_for_upgrade` hook; a path claimed by two writers fails that agent's upgrade.
 - Added: Public `imbue.mngr.api.preservation.run_final_producer_pass(agent, host, script_name)`; a failed final pass logs `Final producer pass failed`.
+- Added: `AgentDetails.session_title` (in `mngr list`): the session title the agent's harness writes to `status/session_title`, capped at 200 characters; kept while stopped, empty until reported, on an offline host, or for existing agents until `mngr upgrade`.
 
 ### Changed
 
 - Changed: `make_tar_of_repo.sh` ships in the package (`imbue/mngr/resources/`), no longer needs an `origin` remote, packages only a credential-free GitHub origin URL (dropping other origins), and packs only reachable git objects.
 - Changed: The hook shell libraries (`mngr_log.sh`, `mngr_background_task_lib.sh`, transcript poll wait) start far fewer processes under bash 5, speeding turn ends on gVisor hosts; adds `_json_escape_into`.
 - Changed: `mngr plugin install-wizard` offers `imbue-mngr-grok-usage` once `imbue-mngr-grok` and `imbue-mngr-usage` are installed or selected.
+- Changed: `mngr plugin install-wizard` offers `imbue-mngr-antigravity-usage` once `imbue-mngr-antigravity` and `imbue-mngr-usage` are installed or selected.
 
 ## [v0.4.0] - 2026-12-14
 

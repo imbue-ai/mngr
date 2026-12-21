@@ -5,3 +5,7 @@ A concise, human-friendly summary of changes for the `mngr_antigravity_usage` li
 For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDGED_CHANGELOG.md).
 
 ## [Unreleased]
+
+### Added
+
+- Added: New package `imbue-mngr-antigravity-usage`: `mngr usage` for antigravity agents (`[antigravity]` section), pricing each model request from agy's transcript at list price, as API cost when `modelProvider` is `gemini` and imputed subscription cost otherwise; subagent requests count toward the root conversation.

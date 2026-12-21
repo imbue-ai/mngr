@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-20
+
+Agent listings carry the agent's `session_title`, the session title its harness reports.
+
 ## 2026-12-18
 
 - Changed: added tests pinning that the Modal SDK's `modal-client` and `modal-utils` log records are forwarded to loguru and never written to stderr (the forwarding itself lives in `modal_proxy`).

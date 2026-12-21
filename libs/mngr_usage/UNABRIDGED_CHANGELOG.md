@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-20
+
+`mngr usage` prices the Gemini models Antigravity runs, under `gemini/<model>` at litellm's published list price: `gemini-4-neon`, `gemini-4-carbon`, `gemini-4-argon`, `gemini-4-hydrogen` and `gemini-3.8-flash`. A cache write on them bills at the input rate, and a higher rate for a prompt past 200k tokens is not modelled.
+
 ## 2026-12-17
 
 Fixed: a prompt-cache write on a model with no cache-write rate is priced at the model's input rate, as litellm bills it, rather than as free. Every OpenAI row but the GPT-6 ones, and every xAI row, leaves `cache_creation_input_token_cost` out of `model_prices.toml` instead of stating 0, and a stated 0 is rejected when the table loads.

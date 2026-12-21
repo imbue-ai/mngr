@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-20
+
+Agent listings carry the agent's `session_title`, the session title its harness reports.
+
 ## 2026-12-07
 
 Imports `compute_idle_seconds` from its new home, `imbue.mngr.utils.activity_time`.

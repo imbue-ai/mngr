@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-20
+
+Claude agents report a `session_title` in `mngr list`: the name Claude shows for the current session, which is its custom name (set with `/rename`, `claude --name`, a hook's `sessionTitle` or `/branch`) when it has one, else the title Claude generates after the first prompt. The transcript streamer reads the `custom-title` and `ai-title` records it streams and writes `status/session_title` when the name changes. Existing agents pick this up via `mngr upgrade`.
+
 ## 2026-12-17
 
 Added `ClaudeCoreAgent.get_settings_file_paths_by_precedence()`, which lists the Claude settings files an agent's claude reads, highest precedence first: the managed `--settings` file (shared mode only), the project's `.claude/settings.local.json` and `.claude/settings.json`, then the user settings in the agent's Claude config dir. `mngr_claude_usage` uses it to install its usage shim where it outranks every `statusLine`.

@@ -22,6 +22,10 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Changed: A web bug report's Sentry message carries everything the person wrote (first line as the title, cut at 8,000 characters) instead of the first line truncated at 120 characters.
 - Changed: A desktop browser sign-in no longer reuses an OAuth client, redirect page or state payload left in the store: Google services always use the app's OAuth client, and an MCP server's sign-in always returns through the app's hosted page and registers a new client with the server.
 
+### Security
+
+- Security: The desktop app bundles latchkey-curl-shims v0.9.0 (was v0.8.1), carrying curl 8.24.0's fixes for nine published vulnerabilities and a `serde_json` update past three advisories.
+
 ## [minds-v0.12.0] - 2026-12-16
 
 Imbue Studio 0.12.0 is a minor release over 0.11.9. In a workspace's Permissions, "Everything (unrestricted)" now leads a connection's switches, and every other switch reads as on while it is. An app that uses more graphics memory than the browser allows no longer makes the rest of a workspace flicker or go blank in the desktop app. On a phone, the back arrow in a workspace's titlebar is easier to hit.

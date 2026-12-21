@@ -32,3 +32,4 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 ### Security
 
 - Security: The bundled `curl-impersonate` is built from upstream v2.3.3 (curl 8.23.0, brotli 1.2.1), fixing published vulnerabilities in its bundled libraries.
+- Security: Version 0.1.6 bundles latchkey-curl-shims v0.9.0 (was v0.8.1), carrying curl 8.24.0's fixes for nine published vulnerabilities and a `serde_json` update past three advisories.

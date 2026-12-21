@@ -1,1 +1,0 @@
-The codex e2e release tests find the `codex app-server` daemon when pytest runs without a terminal. pytest's readline import exported `COLUMNS=80`, so `ps` cut each line before the daemon's `--listen` argument; the tests now read `ps` at unlimited width.

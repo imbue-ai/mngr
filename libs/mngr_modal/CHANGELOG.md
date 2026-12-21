@@ -9,6 +9,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 ### Added
 
 - Added: `modal_cli.modal_cli_command`, running the Modal CLI with mngr's own interpreter (`python -P -m modal`).
+- Added: Agent listings carry the agent's `session_title`.
 
 ### Fixed
 

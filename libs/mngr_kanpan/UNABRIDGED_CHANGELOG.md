@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-21
+
+The board has a `SESSION TITLE` column, after `NAME` by default, showing each agent's `session_title` from `mngr list`: the session title its harness reports, such as the title Claude generated for the conversation or the name you set with `/rename`. `/` search matches it, `--format json` prints it in each entry's `fields.session_title.value`, and `[plugins.kanpan.data_sources.session_title] enabled = false` hides it. A `column_order` you set lists the columns exactly, so add `session_title` to it to see the column.
+
 ## 2026-12-18
 
 - Fixed: the `Errors:` block at the bottom of the board no longer grows by a `Refresh failed: ...` row on every failed retry. It now describes the last refresh only (the periodic local ticks aside, which never touched it): a failure replaces it with that one failure, and a refresh that lands replaces it with the errors it ran into.

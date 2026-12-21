@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-20
+
+The machine package installs latchkey-curl-shims v0.9.0 (was v0.8.1). Its `curl-impersonate` (still upstream v2.3.3, curl 8.23.0) carries curl 8.24.0's fixes for the nine published vulnerabilities in code it compiles, and its curl router updates `serde_json` past three published advisories. The package's version changes, so a machine takes the new shims on its next provisioning pass.
+
 ## 2026-12-18
 
 - Every browser sign-in that could take its OAuth client, its redirect URI or its state payload from the store is now handed a preparation of its own (`latchkey auth browser --with-preparation`, built by `build_sign_in_preparation`), which stands in for the service's stored preparation and for the credential of an account the sign-in names. `Latchkey.auth_browser` runs one command for such a sign-in: a Google service always signs in with the OAuth client Imbue Studio provides, with no bare sign-in tried first; an MCP server always names the redirect page Imbue Studio hosts, a stored account's sign-in included; any other service signed in to with `--system` is handed the empty preparation, except Ramp, for which latchkey takes none. Nothing is registered with `latchkey auth prepare` any more, and `Latchkey.auth_prepare` and `Latchkey.auth_prepare_redirect_uri` are gone.

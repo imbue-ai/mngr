@@ -9,6 +9,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 ### Added
 
 - Added: `ClaudeCoreAgent.get_settings_file_paths_by_precedence()`, listing the Claude settings files an agent reads, highest precedence first.
+- Added: Claude agents report `session_title` (the custom session name, else Claude's generated title), read by the transcript streamer from `custom-title`/`ai-title` records; existing agents need `mngr upgrade`.
 
 ### Changed
 

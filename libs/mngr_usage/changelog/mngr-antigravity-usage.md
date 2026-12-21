@@ -1,1 +1,0 @@
-`mngr usage` prices the Gemini models Antigravity runs, under `gemini/<model>` at litellm's published list price: `gemini-4-neon`, `gemini-4-carbon`, `gemini-4-argon`, `gemini-4-hydrogen` and `gemini-3.8-flash`. A cache write on them bills at the input rate, and a higher rate for a prompt past 200k tokens is not modelled.

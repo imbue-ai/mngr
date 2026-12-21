@@ -4,6 +4,10 @@ Full, unedited changelog entries for the `mngr_pi_coding` project, consolidated 
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-20
+
+pi agents report a `session_title` in `mngr list`: the session name pi shows in its footer and terminal title, which the lifecycle extension writes to `status/session_title`. Name a session with pi's `/name` command; pi generates no name of its own, so an agent that never named a session has no session title, and the last name stays the session title while the agent is stopped or on an unnamed session. On pi older than 0.80.3 a `/name` reaches the session title when the agent restarts. A name passed at create time (`-- --name ...`) is applied again by pi on every restart, replacing a later `/name`. Existing agents pick this up via `mngr upgrade`.
+
 ## 2026-12-16
 
 pi agents on pi 0.80.4 or later, including the 0.87.1 the workspace template installs, stay `RUNNING` until pi's `agent_settled` rather than `agent_end`. pi fires `agent_end` before it retries a failed model call (a provider's 429, for example), so a retrying agent no longer reads `WAITING` between attempts, and a chat no longer treats the error as the agent's reply. Recording how the turn ended (`turn_end`) still needs pi 1.1.0. Agents created before this version keep the old behaviour until `mngr c <name> --reuse --update`.

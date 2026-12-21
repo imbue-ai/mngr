@@ -19,6 +19,10 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 - Removed: `Latchkey.auth_prepare` and `Latchkey.auth_prepare_redirect_uri`; nothing is registered with `latchkey auth prepare` any more.
 
+### Security
+
+- Security: The machine package installs latchkey-curl-shims v0.9.0 (was v0.8.1), carrying curl 8.24.0's fixes for nine published vulnerabilities and a `serde_json` update past three advisories; machines pick it up on their next provisioning pass.
+
 ## [v0.3.0] - 2026-12-14
 
 ### Added

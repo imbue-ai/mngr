@@ -9,6 +9,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 ### Added
 
 - Added: `SliceVmClientInterface.read_budget_usage()` returns what a box's slices consume of its memory and disk budgets (`BoxBudgetUsage`), summed as the reserve guard sums them.
+- Added: Agent listings carry the agent's `session_title`.
 
 ### Changed
 

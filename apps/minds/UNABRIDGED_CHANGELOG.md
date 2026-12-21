@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-20
+
+The desktop app bundles latchkey-curl-shims v0.9.0 (was v0.8.1), matching the release the machine's gateway installs. Its `curl-impersonate` (still upstream v2.3.3, curl 8.23.0) carries curl 8.24.0's fixes for the nine published vulnerabilities in code it compiles, and its curl router updates `serde_json` past three published advisories.
+
 ## 2026-12-19
 
 The WSL browser installer test (`test_install_linux_wsl_browser.py`) installs `xdg-utils` and `python3` in its container without their recommended packages: 15 packages and 7 MB from Ubuntu's mirrors in place of 159 and 114 MB. That download is what ran the test past its 300-second limit in `test-docker`, where it took between 41 and 261 seconds when it passed; the test's assertions are unchanged.

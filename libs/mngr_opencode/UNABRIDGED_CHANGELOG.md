@@ -4,6 +4,10 @@ Full, unedited changelog entries for the `mngr_opencode` project, consolidated n
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-20
+
+opencode agents report their session's title, which `mngr list` publishes as `session_title`: the title opencode generates after the first message, or the name given with `/rename`. The lifecycle plugin writes the agent's root session title to `status/session_title` whenever opencode publishes a new one, skips opencode's `New session - <time>` placeholder, and keeps the last title once the agent stops. An agent created before this version reports a session title only after `mngr upgrade` or `mngr c <name> --reuse --update`, and then from its session's next title event (its next message or rename).
+
 ## 2026-12-19
 
 The lifecycle test that runs a renamed copy of `sleep` as opencode re-signs that copy on macOS, which otherwise kills it at launch, so the test passes there.

@@ -4,6 +4,16 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-21
+
+The `mngr kanpan` reference says each agent shows the session title its harness reports.
+
+## 2026-12-20
+
+`mngr plugin install-wizard` offers `imbue-mngr-antigravity-usage` (`mngr usage` for antigravity agents) once `imbue-mngr-antigravity` and `imbue-mngr-usage` are installed or selected. The agent capability matrix marks antigravity's usage tracking as supported.
+
+Agent details (`AgentDetails`, so `mngr list` and the listing API) have a new `session_title` field: the title the agent's harness shows for its session, as the harness reported it, cut to its first 200 characters and with control characters replaced (a title the harness generated, or a name the user gave the session inside the harness). Harness plugins report it by writing the agent's `status/session_title` file, and a stopped agent keeps its last session title. It is empty until the harness reports one, for an agent created before this change until `mngr upgrade` updates it, and for an agent whose host is offline.
+
 ## 2026-12-18
 
 Reverts #4073 until it has been reviewed: a failed in-place `mngr create` (`--transfer=none`) or `--reuse --update` again force-removes the existing worktree, as in the last release. Its line is removed from the Unreleased changelog.

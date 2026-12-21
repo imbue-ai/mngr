@@ -4,6 +4,10 @@ Full, unedited changelog entries for the `doorway` project, consolidated nightly
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-20
+
+The doorway's package carries latchkey-curl-shims v0.9.0 (was v0.8.1). Its `curl-impersonate` (still upstream v2.3.3, curl 8.23.0) carries curl 8.24.0's fixes for the nine published vulnerabilities in code it compiles, and its curl router updates `serde_json` past three published advisories. The doorway is version 0.1.6, which carries the change: 0.1.5 is released, and a released version is never replaced.
+
 ## 2026-12-14
 
 - A machine's gateway reads request bodies of up to 64 MiB (was 32 MiB), and still answers a larger one a 413. The unit's memory limit stays at 384 MiB. The doorway is version 0.1.5, which carries the change: 0.1.4 is released, and keeps 32 MiB. Nothing is released by this change.

@@ -4,6 +4,14 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-20
+
+The codex e2e release tests find the `codex app-server` daemon when pytest runs without a terminal. pytest's readline import exported `COLUMNS=80`, so `ps` cut each line before the daemon's `--listen` argument; the tests now read `ps` at unlimited width.
+
+The release test of `mngr upgrade` on a codex agent with older hooks runs again: it gives the running agent the older files and upgrades it, instead of restarting it on them, which failed once every codex launch began trusting its hooks through `record_background_tasks.py`.
+
+Codex agents report a `session_title` in `mngr list`: the name codex's app-server lists for the agent's root thread, which is the title codex generates from the first message or the name given with `/rename`. It is written at each turn end and every 5 seconds while a turn is open or a background task runs, so a rename made while the agent is idle shows at its next turn. Existing agents pick this up via `mngr upgrade`.
+
 ## 2026-12-15
 
 Test-only: the codex upgrade test's example of a file `mngr upgrade` keeps is no longer `commands/codex_usage.sh`, which `mngr upgrade` now rewrites when imbue-mngr-codex-usage is installed. A new codex upgrade test checks that rewrite.

@@ -6,6 +6,10 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+### Added
+
+- Added: Agent listings carry the agent's `session_title`.
+
 ## [v0.2.0] - 2026-12-14
 
 ### Added

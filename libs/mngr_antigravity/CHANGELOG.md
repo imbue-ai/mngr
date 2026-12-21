@@ -6,6 +6,11 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+### Added
+
+- Added: Antigravity agents report `session_title` (agy's conversation title or `/rename` name), written by the statusLine script; existing agents need `mngr upgrade`.
+- Added: The background-tasks supervisor starts and stops the `imbue-mngr-antigravity-usage` writer when it is installed.
+
 ### Changed
 
 - Changed: Antigravity transcripts time steps to the microsecond and stamp agent replies and tool results with when agy finished them, not when the model request went out.

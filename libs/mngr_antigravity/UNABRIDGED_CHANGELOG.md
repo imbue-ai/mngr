@@ -4,6 +4,12 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-20
+
+The background-tasks supervisor starts the usage writer `imbue-mngr-antigravity-usage` installs (`commands/antigravity_usage.sh`) whenever the script is present and the writer is not running, and stops it with the agent. The README points to `imbue-mngr-antigravity-usage` for `mngr usage` on antigravity agents, and says `mngr upgrade` rewrites its usage writer where an agent has one.
+
+Antigravity agents report a `session_title` in `mngr list`: the conversation's name as agy shows it (its generated title, or the name set with `/rename`). mngr's statusLine script writes agy's `conversation_title` to the agent's `status/session_title` whenever it changes. Existing agents get the updated script via `mngr upgrade`.
+
 ## 2026-12-16
 
 Antigravity transcripts time each step to the microsecond, and stamp an agent reply or tool result with the moment agy finished it. A reply's step opens when its model request goes out, often seconds before the reply exists, so its opening time no longer stands in for when it was written.

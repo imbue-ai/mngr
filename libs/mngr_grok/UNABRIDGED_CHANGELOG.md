@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-20
+
+A grok agent's status-line command writes the session's title to `status/session_title` in its state dir, which `mngr list` publishes as the agent's `session_title`: the `session_name` grok gives its status line, which is text taken from the first prompt until grok generates a title, then that title, and a `/rename` (`/title`) name from the moment it is set. The file is written only when grok sends a non-blank name that changed, and never removed. Existing agents pick this up via `mngr upgrade`.
+
 ## 2026-12-16
 
 The grok binary contract test of a turn cancelled before its first reply is marked flaky: on 2026-12-16 grok's run marker was still empty for the held turn when the test read it, and the test passed on a re-run of the same commit.

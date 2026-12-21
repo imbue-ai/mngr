@@ -6,6 +6,10 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+### Added
+
+- Added: pi agents report `session_title`: the name set with pi's `/name` (pi generates none), written by the lifecycle extension; on pi older than 0.80.3 it updates on restart. Existing agents need `mngr upgrade`.
+
 ### Fixed
 
 - Fixed: pi agents on pi 0.80.4+ stay `RUNNING` until `agent_settled`, so an agent retrying a failed model call no longer reads `WAITING` and chats no longer take the error as its reply; existing agents need `mngr c <name> --reuse --update`.
