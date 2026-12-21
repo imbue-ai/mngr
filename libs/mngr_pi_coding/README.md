@@ -30,6 +30,9 @@ plugin shares into each agent).
 - **Per-agent isolation.** Each agent gets its own pi config dir, so settings,
   sessions, and state never collide. Your `~/.pi/agent/` auth and settings are
   shared in, so a `/login` or token refresh in any agent propagates to the rest.
+  Agents hide pi's streamed thinking text by default (`hide_thinking_block`): when
+  your settings leave `hideThinkingBlock` unset, each agent gets its own copy of
+  them with the key added, instead of a link to `~/.pi/agent/settings.json`.
 - **RUNNING vs WAITING.** `mngr list` shows whether the agent is mid-turn or idle.
 - **Transcripts.** `mngr transcript my-agent` renders the conversation.
 - **Resume.** `mngr stop` then `mngr start` continues the same pi session with full
@@ -69,6 +72,7 @@ Tunables on the `pi-coding` agent type:
 |---|---|---|
 | `command` | `pi` | Command to run the pi coding agent. |
 | `sync_home_settings` | `true` | Share settings.json and resource dirs from ~/.pi/agent/ into the per-agent config dir. |
+| `hide_thinking_block` | `true` | Set pi's `hideThinkingBlock` in the per-agent settings when the user's settings leave it unset, so the tmux pane shows a `Thinking...` placeholder instead of spending CPU rendering streamed thinking text that nobody is watching. An explicit `hideThinkingBlock` in ~/.pi/agent/settings.json wins. When the key is added to a synced settings.json, the agent gets its own copy instead of a symlink, so later edits to the home file, or settings changed inside the agent, do not cross over. On a local host, re-creating the agent (`--reuse --update`) keeps that copy. |
 | `share_home_npm_dir` | `false` | Symlink the per-agent pi npm dir to the shared ~/.pi/agent/npm instead of copying it (local hosts only). The default copy gives every agent a UNIQUE npm path, which is a cache miss for pi's jiti transpile cache (keyed by absolute path) -- so a fresh agent re-transpiles all extension TypeScript from scratch (~16-24s for a couple of extensions). Sharing the one stable path lets that cache hit across agents, cutting extension-heavy startup from ~30s to ~10s. SAFE ONLY when every package pinned in settings.json is already installed in ~/.pi/agent/npm (e.g. baked into the image): if pi has to install a missing package it writes into node_modules, and a shared dir would race across concurrent agent startups and mutate the user's home npm. The copy default exists precisely to avoid that race, so leave this off unless the extension set is fully pre-seeded. Ignored on remote hosts, which have no shared home npm. |
 | `sync_auth` | `true` | Share ~/.pi/agent/auth.json into the per-agent config dir. |
 | `check_installation` | `true` | Verify pi is installed (and install on remote hosts when allowed). If False, assumes it is already present. |

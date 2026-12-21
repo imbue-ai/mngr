@@ -255,6 +255,14 @@ _PI_TRUST_FILE_NAME: str = "trust.json"
 # trusted via pi's own code path rather than relying solely on the seeded trust store.
 _PI_APPROVE_FLAG: str = "--approve"
 
+# pi's main settings file, read from ``$PI_CODING_AGENT_DIR``.
+_PI_SETTINGS_FILE_NAME: str = "settings.json"
+
+# pi setting that shows a one-line "Thinking..." placeholder instead of streaming the
+# model's thinking text through its markdown renderer. pi has no CLI flag or env var
+# for it and extensions cannot set it, so mngr writes it into the per-agent settings.
+_PI_HIDE_THINKING_BLOCK_KEY: str = "hideThinkingBlock"
+
 
 def _read_pi_trust(content: str | None, path: Path) -> dict[str, bool]:
     """Parse a pi ``trust.json`` body into ``{canonical_path: bool}``.
@@ -285,6 +293,29 @@ def _read_pi_trust(content: str | None, path: Path) -> dict[str, bool]:
 def _serialize_pi_trust(trust: Mapping[str, bool]) -> str:
     """Serialize a trust map in pi's format (sorted keys, 2-space indent, trailing newline)."""
     return json.dumps({key: trust[key] for key in sorted(trust)}, indent=2) + "\n"
+
+
+def _add_hide_thinking_block(settings_content: str | None) -> str | None:
+    """Return pi settings JSON with ``hideThinkingBlock: true`` added, or None to leave the settings as they are.
+
+    None when the settings already set the key (the user's choice wins) or are not a JSON
+    object: mngr warns and does not rewrite those, and pi reports them itself at startup.
+    Missing or empty settings get a file holding just the key. Written in pi's own format
+    (2-space indent, non-ASCII text kept as is).
+    """
+    if settings_content is None or settings_content.strip() == "":
+        return json.dumps({_PI_HIDE_THINKING_BLOCK_KEY: True}, indent=2) + "\n"
+    try:
+        settings = json.loads(settings_content)
+    except json.JSONDecodeError as error:
+        logger.warning("pi settings.json is not valid JSON ({}); not setting {}", error, _PI_HIDE_THINKING_BLOCK_KEY)
+        return None
+    if not isinstance(settings, dict):
+        logger.warning("pi settings.json is not a JSON object; not setting {}", _PI_HIDE_THINKING_BLOCK_KEY)
+        return None
+    if _PI_HIDE_THINKING_BLOCK_KEY in settings:
+        return None
+    return json.dumps({**settings, _PI_HIDE_THINKING_BLOCK_KEY: True}, indent=2, ensure_ascii=False) + "\n"
 
 
 def _inbox_append_command(inbox_path: Path, message: str | Mapping[str, Any]) -> str:
@@ -418,6 +449,15 @@ class PiCodingAgentConfig(AgentTypeConfig):
     sync_home_settings: bool = Field(
         default=True,
         description="Share settings.json and resource dirs from ~/.pi/agent/ into the per-agent config dir.",
+    )
+    hide_thinking_block: bool = Field(
+        default=True,
+        description="Set pi's `hideThinkingBlock` in the per-agent settings when the user's settings leave it "
+        "unset, so the tmux pane shows a `Thinking...` placeholder instead of spending CPU rendering streamed "
+        "thinking text that nobody is watching. An explicit `hideThinkingBlock` in ~/.pi/agent/settings.json "
+        "wins. When the key is added to a synced settings.json, the agent gets its own copy instead of a "
+        "symlink, so later edits to the home file, or settings changed inside the agent, do not cross over. "
+        "On a local host, re-creating the agent (`--reuse --update`) keeps that copy.",
     )
     share_home_npm_dir: bool = Field(
         default=False,
@@ -937,19 +977,59 @@ class PiCodingAgent(
                 ensure_source_parent=True,
             )
 
-        if config.sync_home_settings:
-            # settings + resource dirs are read-shares of the user's existing config: only
-            # link what is actually present, rather than fabricating a write-through link.
-            settings_source = home_pi / "settings.json"
-            if settings_source.exists():
-                symlink_on_host(host, settings_source, config_dir / "settings.json")
+        self._provision_settings(host, config, config_dir, home_pi)
 
+        if config.sync_home_settings:
+            # resource dirs are read-shares of the user's existing config: only
+            # link what is actually present, rather than fabricating a write-through link.
             for dir_name in _SYNCED_RESOURCE_DIRS:
                 source = home_pi / dir_name
                 if source.exists():
                     symlink_on_host(host, source, config_dir / dir_name)
 
             self._seed_npm_dir_from_home(host, config, home_pi, config_dir)
+
+    def _provision_settings(
+        self, host: OnlineHostInterface, config: PiCodingAgentConfig, config_dir: Path, home_pi: Path
+    ) -> None:
+        """Set up the per-agent ``settings.json``: the user's shared settings, plus ``hideThinkingBlock`` when they leave it unset.
+
+        With ``sync_home_settings`` the base is ``~/.pi/agent/settings.json``; without it, whatever
+        the agent's own settings file already holds. When ``hide_thinking_block`` adds the key, the
+        result is written as the agent's own file, never into the home file: on a local host the
+        atomic write replaces a symlink left by an earlier provision instead of writing through it.
+        Otherwise the home settings are shared as before: symlinked locally, copied to remote hosts.
+
+        A local agent that already has its own settings file (not a symlink) keeps it when it is
+        provisioned again (``mngr create --reuse --update``), with the key added if it is missing,
+        so settings changed inside the agent survive. Remote copies are refreshed from home as before.
+        """
+        settings_path = config_dir / _PI_SETTINGS_FILE_NAME
+        home_settings_path = home_pi / _PI_SETTINGS_FILE_NAME
+        has_own_local_settings = (
+            config.hide_thinking_block and host.is_local and settings_path.is_file() and not settings_path.is_symlink()
+        )
+        is_sharing_home = config.sync_home_settings and not has_own_local_settings
+        if is_sharing_home:
+            base_content = home_settings_path.read_text() if home_settings_path.exists() else None
+        else:
+            try:
+                base_content = host.read_text_file(settings_path)
+            except FileNotFoundError:
+                base_content = None
+
+        updated_content = _add_hide_thinking_block(base_content) if config.hide_thinking_block else None
+        if updated_content is not None:
+            with log_span("Writing pi settings with {} to {}", _PI_HIDE_THINKING_BLOCK_KEY, settings_path):
+                host.write_text_file(settings_path, updated_content)
+        elif not is_sharing_home or base_content is None:
+            # Nothing to share: no home settings, or the agent's own file is left as it is.
+            return
+        elif host.is_local:
+            symlink_on_host(host, home_settings_path, settings_path)
+        else:
+            logger.info("Transferring settings.json to per-agent config dir...")
+            host.write_text_file(settings_path, base_content)
 
     def _seed_npm_dir_from_home(
         self, host: OnlineHostInterface, config: PiCodingAgentConfig, home_pi: Path, config_dir: Path
@@ -1000,12 +1080,9 @@ class PiCodingAgent(
                 logger.info("Transferring auth.json to per-agent config dir...")
                 host.write_text_file(config_dir / "auth.json", auth_source.read_text())
 
-        if config.sync_home_settings:
-            settings_source = home_pi / "settings.json"
-            if settings_source.exists():
-                logger.info("Transferring settings.json to per-agent config dir...")
-                host.write_text_file(config_dir / "settings.json", settings_source.read_text())
+        self._provision_settings(host, config, config_dir, home_pi)
 
+        if config.sync_home_settings:
             # Transfer the resource directories with a single rsync rather than
             # one write_file per file. A per-file upload opens an SFTP channel
             # per file (a full round-trip over the SSH tunnel) and does not
