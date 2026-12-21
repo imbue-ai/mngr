@@ -1163,7 +1163,7 @@ def _hook_trust_keys(state_dir: Path) -> set[str]:
 
 
 def _make_hooks_look_written_before_the_turn_hook(state_dir: Path) -> None:
-    """Give the stopped agent the hooks.json, trust and scripts of a codex agent an mngr before codex_turn_hook.sh created."""
+    """Give the agent the hooks.json, trust and scripts of a codex agent an mngr before codex_turn_hook.sh created."""
     codex_home = get_codex_home(state_dir)
     get_codex_hooks_path(codex_home).write_text(serialize_codex_hooks(HOOKS_BEFORE_THE_TURN_HOOK))
     config_path = get_codex_config_path(codex_home)
@@ -1259,11 +1259,9 @@ def test_codex_upgrade_moves_an_agent_onto_new_hooks_trusts_them_and_keeps_its_c
         _wait_for_turn_end(profile, ctx, agent_name, "COMPLETED")
         created_hook_trust_keys = _hook_trust_keys(state_dir)
 
-        # Give it the hooks.json, hook trust and scripts of an agent an older mngr created and ran.
-        _run_mngr_expecting_success(profile, ctx, "stop", agent_name)
-        _make_hooks_look_written_before_the_turn_hook(state_dir)
-        _run_mngr_expecting_success(profile, ctx, "start", agent_name)
+        # Give the running agent a hooks.json, hook trust and scripts older than the ones this mngr writes.
         assert poll_until(lambda: _published_agent(profile, ctx, agent_name)["state"] == "WAITING", timeout=120)
+        _make_hooks_look_written_before_the_turn_hook(state_dir)
 
         restart_upgrade = _run_mngr_expecting_success(profile, ctx, "upgrade", agent_name)
 

@@ -1,0 +1,1 @@
+The release test of `mngr upgrade` on a codex agent with older hooks runs again: it gives the running agent the older files and upgrades it, instead of restarting it on them, which failed once every codex launch began trusting its hooks through `record_background_tasks.py`.
