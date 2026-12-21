@@ -73,6 +73,7 @@ from imbue.mngr_kanpan.data_source import BoolField
 from imbue.mngr_kanpan.data_source import CellDisplay
 from imbue.mngr_kanpan.data_source import CellRun
 from imbue.mngr_kanpan.data_source import FIELD_MUTED
+from imbue.mngr_kanpan.data_source import FIELD_SESSION_TITLE
 from imbue.mngr_kanpan.data_source import FieldValue
 from imbue.mngr_kanpan.data_source import KanpanDataSource
 from imbue.mngr_kanpan.data_source import KanpanFieldTypeError
@@ -132,6 +133,7 @@ _TMUX_LIST_PANES_TIMEOUT_SECONDS: Final[float] = 5.0
 # User-configured label/shell columns are appended after these.
 DEFAULT_COLUMN_ORDER: tuple[str, ...] = (
     _NAME_COLUMN,
+    FIELD_SESSION_TITLE,
     STATE_COLUMN,
     "commits_ahead",
     "pr",

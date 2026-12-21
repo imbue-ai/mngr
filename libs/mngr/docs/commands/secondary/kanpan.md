@@ -16,8 +16,9 @@ By default the sections follow each agent's PR (done, in review, in progress,
 muted); `plugins.kanpan.sections` replaces them with your own CEL rules, and
 `plugins.kanpan.sort` orders the agents within each section.
 
-Each agent shows its name, current state, and associated GitHub PR information
-including PR number, state (open/closed/merged), and CI check status.
+Each agent shows its name, the session title its harness reports, its current
+state, and associated GitHub PR information including PR number, state
+(open/closed/merged), and CI check status.
 
 The display auto-refreshes every 10 minutes. Press 'r' to refresh manually,
 or 'q' to quit.

@@ -67,6 +67,7 @@ def make_agent_details(
     turn_end: TurnEnd | None = None,
     background_tasks: Sequence[BackgroundTask] = (),
     create_time: datetime | None = None,
+    session_title: str | None = None,
 ) -> AgentDetails:
     """Create a minimal AgentDetails for testing."""
     return AgentDetails(
@@ -81,6 +82,7 @@ def make_agent_details(
         state=state,
         turn_end=turn_end,
         background_tasks=tuple(background_tasks),
+        session_title=session_title,
         host=make_host_details(provider_name, host_id=host_id, host_state=host_state),
         labels=labels or {},
         plugin=plugin or {},

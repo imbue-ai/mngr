@@ -301,7 +301,7 @@ class KanpanPluginConfig(PluginConfig):
         default=None,
         description="Display order for columns. Uses field keys from data sources. "
         "Built-in column names: name, state. "
-        "Data source field keys: commits_ahead, pr, ci, conflicts, unresolved, repo_path. "
+        "Data source field keys: session_title, commits_ahead, pr, ci, conflicts, unresolved, repo_path. "
         "If None, uses the default column order plus any user-configured columns.",
     )
     sections: list[dict[str, Any]] | None = Field(

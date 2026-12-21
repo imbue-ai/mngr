@@ -137,11 +137,17 @@ Interact with an agent without leaving the board:
 
 These are builtins; they do not need any configuration.
 
+## Session title column
+
+`SESSION TITLE` shows the title each agent's harness gives its session, exactly as `mngr list` publishes it in `session_title`: the title the harness generated for the conversation, or the name you gave the session with the harness's own rename command (for example Claude's `/rename`). `/` [search](#search) finds an agent by its session title, and `--format json` prints it in each entry's `fields.session_title.value` (the displayed text is `cells.session_title.text`).
+
+A row's session title is blank until the agent's harness reports one, for an agent created before mngr recorded session titles, and for an agent whose host is offline. A stopped agent keeps the last session title it reported. To hide the column, set `[plugins.kanpan.data_sources.session_title] enabled = false`.
+
 ## Search
 
 Press `/` to jump to a row on a crowded board. A prompt opens in the footer and the selection moves to the best match as you type -- the board itself is never reordered or hidden.
 
-The query is matched case-insensitively against every column you can see, so you can jump by agent name, PR number, CI status, repo, or the value of any custom column: `/kanpan` finds an agent by name, `/#2531` finds the agent whose PR that is. Matches are ranked by name prefix, then name substring, then any other cell, and ties keep board order. The prompt shows which match you are on (`2/6`), or `no match`, in which case the selection stays where it was.
+The query is matched case-insensitively against every column you can see, so you can jump by agent name, session title, PR number, CI status, repo, or the value of any custom column: `/kanpan` finds an agent by name, `/#2531` finds the agent whose PR that is. Matches are ranked by name prefix, then name substring, then any other cell, and ties keep board order. The prompt shows which match you are on (`2/6`), or `no match`, in which case the selection stays where it was.
 
 | Key | Effect |
 |---|---|
@@ -234,6 +240,7 @@ Pass `--format json` (or `--format jsonl`) to skip the TUI and print a single bo
 
 Kanpan uses pluggable data sources to fetch per-agent data. Each data source produces typed fields that become columns on the board. Built-in data sources:
 
+- **session_title**: The session title each agent's harness reports (see [Session title column](#session-title-column))
 - **repo_paths**: Extracts GitHub repo path from agent remote labels (infrastructure data for other sources)
 - **git_info**: Computes commits-ahead count from `git rev-list`
 - **github**: Fetches PRs, CI status, merge conflict status, and unresolved review comments via the `gh` CLI
@@ -508,7 +515,7 @@ Control which columns appear and in what order:
 column_order = ["name", "state", "commits_ahead", "ci", "pr"]
 ```
 
-Built-in column names: `name`, `state`. Data source field keys: `commits_ahead`, `pr`, `ci`, `conflicts`, `unresolved`, `repo_path`. Shell command field keys match their config key (e.g. `slack_thread`).
+Built-in column names: `name`, `state`. Data source field keys: `session_title`, `commits_ahead`, `pr`, `ci`, `conflicts`, `unresolved`, `repo_path`. Shell command field keys match their config key (e.g. `slack_thread`).
 
 Each column is as wide as its widest cell. When the columns together are wider than the terminal, the widest one gives up the difference, down to its header's width at the least: its longer cells are cut and end in `…`, and every other column keeps its text. On a terminal too narrow even for that, the columns that do not fit are not drawn, starting from the right.
 
@@ -666,7 +673,7 @@ kanpan checks `sections`, `section_order` and `sort` at startup, before it takes
 Kanpan uses two refresh strategies:
 
 - **Full refresh** (manual 'r' key, periodic 10-minute timer): runs all data sources. Only one can be in flight at a time -- pressing 'r' while a refresh is running is ignored.
-- **Local refresh** (after push, delete, custom commands, attach, and a peek reply whether or not it was delivered, plus on a timer if you set one): runs every local data source -- `repo_paths`, `git_info`, and any label-backed column -- and carries the rest (PR, CI, shell columns) forward from the previous snapshot. Label-backed columns being local is why `refresh_afterwards` on a command that writes a label repaints that label's column.
+- **Local refresh** (after push, delete, custom commands, attach, and a peek reply whether or not it was delivered, plus on a timer if you set one): runs every local data source -- `session_title`, `repo_paths`, `git_info`, and any label-backed column -- and carries the rest (PR, CI, shell columns) forward from the previous snapshot. Label-backed columns being local is why `refresh_afterwards` on a command that writes a label repaints that label's column.
 
 An action's refresh is held, not dropped, when one is already running: the fetch in flight was started before the action, so it cannot show what the action changed, and a second one runs as soon as it lands. So the board always catches up with an action you took, whatever the refresh timing happened to be. A held outcome message waits for that second refresh too, keeping the message and the rows it describes together. A periodic full refresh that lands mid-fetch is skipped for that interval and resumes on the next one.
 

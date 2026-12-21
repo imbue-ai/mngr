@@ -45,6 +45,7 @@ from imbue.mngr.providers.mock_provider_test import MockProviderInstance
 from imbue.mngr.providers.mock_provider_test import make_offline_host
 from imbue.mngr.utils.read_deadline import remaining_read_timeout
 from imbue.mngr_kanpan.data_source import FIELD_PR
+from imbue.mngr_kanpan.data_source import FIELD_SESSION_TITLE
 from imbue.mngr_kanpan.data_source import FieldValue
 from imbue.mngr_kanpan.data_source import KanpanDataSource
 from imbue.mngr_kanpan.data_source import StringField
@@ -642,6 +643,7 @@ def test_plugin_kanpan_data_sources_default() -> None:
     result = kanpan_data_sources(mngr_ctx=ctx)
     assert result is not None
     names = [s.name for s in result]
+    assert FIELD_SESSION_TITLE in names
     assert "repo_paths" in names
     assert "git_info" in names
     assert "github" in names
@@ -668,20 +670,13 @@ def test_is_source_enabled_dict_missing_enabled_defaults_true() -> None:
     assert _is_source_enabled(config, "github") is True
 
 
-def test_plugin_excludes_disabled_github() -> None:
-    config = KanpanPluginConfig(data_sources={"github": {"enabled": False}})
+@pytest.mark.parametrize("source_name", ["github", "repo_paths", FIELD_SESSION_TITLE])
+def test_plugin_excludes_a_disabled_source(source_name: str) -> None:
+    config = KanpanPluginConfig(data_sources={source_name: {"enabled": False}})
     ctx = make_mngr_ctx_with_config(config)
     result = kanpan_data_sources(mngr_ctx=ctx)
     assert result is not None
-    assert not any(s.name == "github" for s in result)
-
-
-def test_plugin_excludes_disabled_repo_paths() -> None:
-    config = KanpanPluginConfig(data_sources={"repo_paths": {"enabled": False}})
-    ctx = make_mngr_ctx_with_config(config)
-    result = kanpan_data_sources(mngr_ctx=ctx)
-    assert result is not None
-    assert not any(s.name == "repo_paths" for s in result)
+    assert not any(s.name == source_name for s in result)
 
 
 def test_plugin_kanpan_data_sources_with_shell_commands() -> None:

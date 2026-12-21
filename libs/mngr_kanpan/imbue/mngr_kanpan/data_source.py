@@ -3,6 +3,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from datetime import timezone
 from typing import Any
+from typing import Final
 from typing import Literal
 from typing import Protocol
 from typing import runtime_checkable
@@ -133,6 +134,9 @@ class StringField(FieldValue):
         return {f"MNGR_FIELD_{key.upper()}": self.value}
 
 
+STRING_FIELD_ADAPTER: Final[TypeAdapter[FieldValue]] = TypeAdapter(StringField)
+
+
 class BoolField(FieldValue):
     """Boolean field (e.g. muted state)."""
 
@@ -217,6 +221,7 @@ FIELD_REPO_PATH = "repo_path"
 FIELD_COMMITS_AHEAD = "commits_ahead"
 FIELD_CONFLICTS = "conflicts"
 FIELD_UNRESOLVED = "unresolved"
+FIELD_SESSION_TITLE = "session_title"
 
 
 def is_muted(kanpan_plugin_data: Mapping[str, Any]) -> bool:

@@ -15,6 +15,7 @@ from imbue.mngr.primitives import DiscoveredAgent
 from imbue.mngr_kanpan import hookspecs as kanpan_hookspecs
 from imbue.mngr_kanpan.cli import kanpan
 from imbue.mngr_kanpan.data_source import FIELD_MUTED
+from imbue.mngr_kanpan.data_source import FIELD_SESSION_TITLE
 from imbue.mngr_kanpan.data_source import PLUGIN_NAME
 from imbue.mngr_kanpan.data_source import is_muted
 from imbue.mngr_kanpan.data_sources.git_info import GitInfoDataSource
@@ -23,6 +24,7 @@ from imbue.mngr_kanpan.data_sources.github import GitHubDataSourceConfig
 from imbue.mngr_kanpan.data_sources.labels import LabelColumnConfig
 from imbue.mngr_kanpan.data_sources.labels import LabelsDataSource
 from imbue.mngr_kanpan.data_sources.repo_paths import RepoPathsDataSource
+from imbue.mngr_kanpan.data_sources.session_title import SessionTitleDataSource
 from imbue.mngr_kanpan.data_sources.shell import ShellCommandConfig
 from imbue.mngr_kanpan.data_sources.shell import ShellCommandDataSource
 from imbue.mngr_kanpan.data_types import KanpanPluginConfig
@@ -98,6 +100,9 @@ def kanpan_data_sources(mngr_ctx: MngrContext) -> Sequence[Any] | None:
     nested_repo_globs = compile_nested_repo_globs(config.nested_repo_globs)
 
     sources: list[Any] = []
+
+    if _is_source_enabled(config, FIELD_SESSION_TITLE):
+        sources.append(SessionTitleDataSource())
 
     if _is_source_enabled(config, "repo_paths"):
         sources.append(RepoPathsDataSource())

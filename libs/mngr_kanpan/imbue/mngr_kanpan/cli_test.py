@@ -98,8 +98,11 @@ def test_kanpan_json_format_skips_tui_and_emits_json(
     assert patched_run_kanpan == []
     payload = json.loads(result.stdout)
     assert set(payload.keys()) == {"columns", "sections", "errors", "fetch_time_seconds"}
-    # Builtin columns are always present and ordered first.
-    assert payload["columns"][:2] == [{"key": "name", "header": "NAME"}, {"key": "state", "header": "STATE"}]
+    assert payload["columns"][:3] == [
+        {"key": "name", "header": "NAME"},
+        {"key": "session_title", "header": "SESSION TITLE"},
+        {"key": "state", "header": "STATE"},
+    ]
     assert payload["sections"] == []
 
 

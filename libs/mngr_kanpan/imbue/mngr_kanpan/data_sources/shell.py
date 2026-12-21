@@ -12,6 +12,7 @@ from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.interfaces.data_types import AgentDetails
 from imbue.mngr.primitives import AgentId
 from imbue.mngr_kanpan.data_source import FieldValue
+from imbue.mngr_kanpan.data_source import STRING_FIELD_ADAPTER
 from imbue.mngr_kanpan.data_source import StringField
 from imbue.mngr_kanpan.data_source import now_utc
 from imbue.mngr_kanpan.data_source import oldest_created
@@ -34,9 +35,6 @@ class ShellCommandConfig(FrozenModel):
         "shell still receives MNGR_FIELD_<KEY> for every cached field regardless of this "
         "list -- `inputs` only governs which keys feed into the staleness calculation.",
     )
-
-
-_STRING_ADAPTER: TypeAdapter[FieldValue] = TypeAdapter(StringField)
 
 
 class ShellCommandDataSource(FrozenModel):
@@ -65,7 +63,7 @@ class ShellCommandDataSource(FrozenModel):
 
     @property
     def field_types(self) -> dict[str, TypeAdapter[FieldValue]]:
-        return {self.field_key: _STRING_ADAPTER}
+        return {self.field_key: STRING_FIELD_ADAPTER}
 
     def compute(
         self,
