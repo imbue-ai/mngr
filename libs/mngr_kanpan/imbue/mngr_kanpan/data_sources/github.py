@@ -1,4 +1,6 @@
 import json
+from abc import ABC
+from abc import abstractmethod
 from collections.abc import Mapping
 from collections.abc import Sequence
 from datetime import datetime
@@ -8,6 +10,7 @@ from typing import Annotated
 from typing import Any
 from typing import Final
 from typing import Literal
+from typing import assert_never
 
 from loguru import logger
 from pydantic import Field
@@ -40,6 +43,7 @@ from imbue.mngr_kanpan.data_sources.repo_paths import RepoPathField
 from imbue.mngr_kanpan.data_sources.repo_paths import parse_github_repo_path
 from imbue.mngr_kanpan.data_sources.repo_paths import repo_path_from_labels
 from imbue.mngr_kanpan.data_types import DataSourceConfig
+from imbue.mngr_kanpan.terminal_colors import TerminalColor
 from imbue.mngr_kanpan.worktree_branches import MAX_BRANCHES_PER_AGENT
 from imbue.mngr_kanpan.worktree_branches import find_nested_repo_dirs
 from imbue.mngr_kanpan.worktree_branches import read_origin_urls
@@ -96,17 +100,34 @@ class PrState(UpperCaseStrEnum):
     CLOSED = auto()
     MERGED = auto()
 
-    @property
-    def color(self) -> str | None:
-        """Color for a PR in this state, so a merged or closed PR reads as finished or abandoned.
 
-        An open PR takes the default foreground: it is live work, and the
-        column's leading entry is never colored.
-        """
-        return {
-            PrState.MERGED: "light magenta",
-            PrState.CLOSED: "dark gray",
-        }.get(self)
+class PrColorKey(UpperCaseStrEnum):
+    """A key of the `pr_colors` setting: a PR's state, with an open draft told apart from the other open PRs."""
+
+    OPEN = auto()
+    DRAFT = auto()
+    MERGED = auto()
+    CLOSED = auto()
+
+
+@pure
+def pr_color_key(state: PrState, is_draft: bool) -> PrColorKey:
+    """The `pr_colors` key a PR is drawn by: DRAFT for an open draft, else its state."""
+    match state:
+        case PrState.OPEN:
+            return PrColorKey.DRAFT if is_draft else PrColorKey.OPEN
+        case PrState.MERGED:
+            return PrColorKey.MERGED
+        case PrState.CLOSED:
+            return PrColorKey.CLOSED
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+@pure
+def _pr_color(color_by_key: Mapping[PrColorKey, TerminalColor], state: PrState, is_draft: bool) -> str | None:
+    """The color `color_by_key` gives a PR, where None is the default text color."""
+    return color_by_key.get(pr_color_key(state, is_draft)) or None
 
 
 class CiStatus(UpperCaseStrEnum):
@@ -157,6 +178,7 @@ class AdditionalPrReference(FrozenModel):
     number: int = Field(description="PR number")
     url: str = Field(description="PR URL")
     state: PrState = Field(description="PR state (open/closed/merged)")
+    is_draft: bool = Field(default=False, description="Whether the PR is a draft")
     repo: str | None = Field(
         default=None,
         description="The PR's repository as owner/name when it is one nested in the agent's work dir "
@@ -164,16 +186,16 @@ class AdditionalPrReference(FrozenModel):
     )
 
 
-class PrColumnField(FieldValue):
+class PrColumnField(FieldValue, ABC):
     """Common shape for every value the PR column can hold.
 
     The cell leads with whatever the branch mngr recorded for the agent
     resolved to -- that branch's pull request, a create-PR link, or a
     fetch-failure marker -- and then lists the pull requests found on the other
-    branches that agent's worktree has hosted, each colored by its own state.
-    Leading with the recorded branch keeps the cell's first entry the same PR
-    the board sections the row by. The pull requests in a repository nested in the
-    agent's work dir follow its name, e.g. ` · nested-repo #1264, #1270`.
+    branches that agent's worktree has hosted. Leading with the recorded branch
+    keeps the cell's first entry the same PR the board sections the row by. The
+    pull requests in a repository nested in the agent's work dir follow its name,
+    e.g. ` · nested-repo #1264, #1270`.
     """
 
     additional_prs: tuple[AdditionalPrReference, ...] = Field(
@@ -182,12 +204,20 @@ class PrColumnField(FieldValue):
         "repositories'. Empty when that agent has no other branch carrying one, which is the common case.",
     )
 
-    def _cell_led_by(self, leading_run: CellRun) -> CellDisplay:
-        """Build this field's cell from its leading run plus one run per additional PR.
+    @abstractmethod
+    def _leading_run(self, color_by_key: Mapping[PrColorKey, TerminalColor]) -> CellRun:
+        """The cell's first entry: what the branch mngr recorded for the agent resolved to."""
 
-        With no additional PRs the cell carries no runs at all, so the common
-        case of one PR renders exactly the single-hyperlink cell it always has.
+    def display(self) -> CellDisplay:
+        """The cell with every PR in the default text color."""
+        return self.display_in_colors({})
+
+    def display_in_colors(self, color_by_key: Mapping[PrColorKey, TerminalColor]) -> CellDisplay:
+        """The cell with each PR in it drawn in the color `color_by_key` gives its state.
+
+        With no additional PRs the cell carries no runs, so one PR renders as a single hyperlink.
         """
+        leading_run = self._leading_run(color_by_key)
         if not self.additional_prs:
             return CellDisplay(text=leading_run.text, url=leading_run.url, color=leading_run.color)
         prs_by_repo: dict[str | None, list[AdditionalPrReference]] = {None: []}
@@ -202,8 +232,14 @@ class PrColumnField(FieldValue):
                     else f"{_NESTED_REPO_SEPARATOR}{repo.rpartition('/')[2]} "
                 )
                 runs.append(CellRun(text=separator))
-                runs.append(CellRun(text=f"#{repo_pr.number}", url=repo_pr.url, color=repo_pr.state.color))
-        return CellDisplay(text="".join(run.text for run in runs), runs=tuple(runs))
+                runs.append(
+                    CellRun(
+                        text=f"#{repo_pr.number}",
+                        url=repo_pr.url,
+                        color=_pr_color(color_by_key, repo_pr.state, repo_pr.is_draft),
+                    )
+                )
+        return CellDisplay(text="".join(run.text for run in runs), color=leading_run.color, runs=tuple(runs))
 
 
 class PrField(PrColumnField):
@@ -217,8 +253,8 @@ class PrField(PrColumnField):
     state: PrState = Field(description="PR state (open/closed/merged)")
     head_branch: str = Field(description="Head branch name of the PR")
 
-    def display(self) -> CellDisplay:
-        return self._cell_led_by(CellRun(text=f"#{self.number}", url=self.url))
+    def _leading_run(self, color_by_key: Mapping[PrColorKey, TerminalColor]) -> CellRun:
+        return CellRun(text=f"#{self.number}", url=self.url, color=_pr_color(color_by_key, self.state, self.is_draft))
 
     def env_vars(self, key: str) -> dict[str, str]:
         return {
@@ -252,8 +288,8 @@ class CreatePrUrlField(PrColumnField):
     kind: Literal["create_pr_url"] = Field(default="create_pr_url", description="Discriminator tag")
     url: str = Field(description="URL to create a PR")
 
-    def display(self) -> CellDisplay:
-        return self._cell_led_by(CellRun(text="+PR", url=self.url))
+    def _leading_run(self, color_by_key: Mapping[PrColorKey, TerminalColor]) -> CellRun:
+        return CellRun(text="+PR", url=self.url)
 
 
 class PrFetchFailedField(PrColumnField):
@@ -271,8 +307,8 @@ class PrFetchFailedField(PrColumnField):
     kind: Literal["pr_fetch_failed"] = Field(default="pr_fetch_failed", description="Discriminator tag")
     repo: str = Field(description="Repo path that failed to load (e.g. 'org/repo')")
 
-    def display(self) -> CellDisplay:
-        return self._cell_led_by(CellRun(text="?", color="light red"))
+    def _leading_run(self, color_by_key: Mapping[PrColorKey, TerminalColor]) -> CellRun:
+        return CellRun(text="?", color="light red")
 
 
 class ConflictsField(FieldValue):
@@ -925,7 +961,13 @@ def _resolve_additional_prs(
         listed_keys.add(key)
         nested_repo = None if key[0] == recorded_key[0] else pr_info.repo
         references.append(
-            AdditionalPrReference(number=pr_info.number, url=pr_info.url, state=pr_info.state, repo=nested_repo)
+            AdditionalPrReference(
+                number=pr_info.number,
+                url=pr_info.url,
+                state=pr_info.state,
+                is_draft=pr_info.is_draft,
+                repo=nested_repo,
+            )
         )
     return tuple(references)
 

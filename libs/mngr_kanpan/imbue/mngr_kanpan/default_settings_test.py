@@ -7,6 +7,8 @@ import pytest
 
 from imbue.mngr.primitives import AgentLifecycleState
 from imbue.mngr.primitives import TurnEndKind
+from imbue.mngr_kanpan.data_sources.github import PrColorKey
+from imbue.mngr_kanpan.data_sources.github import PrState
 from imbue.mngr_kanpan.data_types import KanpanConfigError
 from imbue.mngr_kanpan.data_types import KanpanPluginConfig
 from imbue.mngr_kanpan.default_settings import KanpanDefaultSettingsError
@@ -20,6 +22,8 @@ from imbue.mngr_kanpan.state_cell_config import StateCellColors
 from imbue.mngr_kanpan.state_cell_config import StateCellConfig
 from imbue.mngr_kanpan.state_cell_config import StateCellPart
 from imbue.mngr_kanpan.testing import make_board_entry
+from imbue.mngr_kanpan.testing import make_pr_colors
+from imbue.mngr_kanpan.testing import make_pr_field
 from imbue.mngr_kanpan.testing import make_state_cell_config
 
 _SHIPPED_PARTS = (StateCellPart.AGE, StateCellPart.WAITING_REASON, StateCellPart.TURN_END, StateCellPart.HOST_STATE)
@@ -76,6 +80,28 @@ def test_user_state_age_colors_apply_as_set_alongside_the_shipped_state_colors()
         age_bands=(StateAgeBand(upper_bound=timedelta(hours=1), color="h34"),),
         older_age_color="h240",
     )
+
+
+def test_without_user_settings_open_merged_and_closed_prs_take_their_shipped_colors() -> None:
+    assert make_pr_colors() == {PrColorKey.OPEN: "h71", PrColorKey.MERGED: "h135", PrColorKey.CLOSED: "h167"}
+
+
+def test_a_user_pr_color_replaces_the_shipped_color_for_its_key_and_keeps_the_others() -> None:
+    assert make_pr_colors(pr_colors={"DRAFT": "h244", "CLOSED": "dark red"}) == {
+        PrColorKey.OPEN: "h71",
+        PrColorKey.DRAFT: "h244",
+        PrColorKey.MERGED: "h135",
+        PrColorKey.CLOSED: "dark red",
+    }
+
+
+def test_an_empty_user_pr_color_clears_the_shipped_color() -> None:
+    color_by_key = make_pr_colors(pr_colors={"MERGED": ""})
+
+    merged_pr = make_pr_field(number=7, state=PrState.MERGED, created=_NOW)
+    closed_pr = make_pr_field(number=8, state=PrState.CLOSED, created=_NOW)
+    assert merged_pr.display_in_colors(color_by_key).color is None
+    assert closed_pr.display_in_colors(color_by_key).color == "h167"
 
 
 @pytest.mark.parametrize(

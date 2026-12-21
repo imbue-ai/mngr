@@ -6,6 +6,8 @@ import pytest
 from imbue.mngr.primitives import AgentLifecycleState
 from imbue.mngr.primitives import TurnEndKind
 from imbue.mngr.primitives import WaitingReason
+from imbue.mngr_kanpan.color_settings import KanpanColorSettingError
+from imbue.mngr_kanpan.data_types import KanpanConfigError
 from imbue.mngr_kanpan.data_types import KanpanPluginConfig
 from imbue.mngr_kanpan.state_cell_config import KanpanStateCellConfigError
 from imbue.mngr_kanpan.state_cell_config import StateAgeBand
@@ -269,7 +271,7 @@ def test_a_color_may_be_anything_urwid_draws(color: str) -> None:
 def test_compile_rejects_a_misconfigured_table_in_one_line(
     state_colors: dict[str, Any], state_age_colors: dict[str, Any], expected_message: str
 ) -> None:
-    with pytest.raises(KanpanStateCellConfigError) as raised:
+    with pytest.raises(KanpanConfigError) as raised:
         _compile_colors(state_colors, state_age_colors)
 
     assert str(raised.value).startswith(expected_message)
@@ -286,5 +288,5 @@ def test_compile_rejects_a_misconfigured_table_in_one_line(
     ),
 )
 def test_compile_rejects_a_colors_table_that_is_not_a_table(raw_config: dict[str, Any], expected_message: str) -> None:
-    with pytest.raises(KanpanStateCellConfigError, match=f"^{expected_message}$"):
+    with pytest.raises(KanpanColorSettingError, match=f"^{expected_message}$"):
         make_state_cell_config(**raw_config)

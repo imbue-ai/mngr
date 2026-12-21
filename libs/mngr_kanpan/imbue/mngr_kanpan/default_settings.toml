@@ -13,6 +13,11 @@ section_order = ["PR_MERGED", "PR_CLOSED", "PR_BEING_REVIEWED", "PR_DRAFT", "STI
 RUNNING = "light green"
 WAITING = "light magenta"
 
+[plugins.kanpan.pr_colors]
+OPEN = "h71"
+MERGED = "h135"
+CLOSED = "h167"
+
 # The board's sections. An agent goes into the first one whose `when` holds for it.
 # `sections` is a list, so setting it replaces all of these: to change one, copy them all.
 

@@ -78,6 +78,7 @@ from imbue.mngr_kanpan.data_source import FieldValue
 from imbue.mngr_kanpan.data_source import KanpanDataSource
 from imbue.mngr_kanpan.data_source import KanpanFieldTypeError
 from imbue.mngr_kanpan.data_source import now_utc
+from imbue.mngr_kanpan.data_sources.github import PrColorKey
 from imbue.mngr_kanpan.data_types import ActionBuiltinCommand
 from imbue.mngr_kanpan.data_types import ActionBuiltinRole
 from imbue.mngr_kanpan.data_types import AgentBoardEntry
@@ -104,6 +105,8 @@ from imbue.mngr_kanpan.fetcher import set_agent_mute
 from imbue.mngr_kanpan.header_status import HeaderStatus
 from imbue.mngr_kanpan.header_status import compile_header_status
 from imbue.mngr_kanpan.header_status import render_header_status
+from imbue.mngr_kanpan.pr_cell import compile_pr_colors
+from imbue.mngr_kanpan.pr_cell import with_pr_cells
 from imbue.mngr_kanpan.primitives import SectionId
 from imbue.mngr_kanpan.sections import arrange_board_entries
 from imbue.mngr_kanpan.sections import default_board_sections
@@ -113,6 +116,7 @@ from imbue.mngr_kanpan.state_cell import with_state_cells
 from imbue.mngr_kanpan.state_cell_config import StateCellConfig
 from imbue.mngr_kanpan.state_cell_config import compile_state_cell_config
 from imbue.mngr_kanpan.terminal_colors import HIGH_COLOR_COUNT
+from imbue.mngr_kanpan.terminal_colors import TerminalColor
 from imbue.mngr_kanpan.terminal_colors import is_256_color_gray
 from imbue.mngr_kanpan.terminal_colors import needs_256_colors
 from imbue.mngr_kanpan.terminal_colors import read_terminfo_color_count
@@ -499,6 +503,7 @@ class _KanpanState(MutableModel):
     mngr_ctx: MngrContext
     snapshot: BoardSnapshot | None = None
     state_cell_config: StateCellConfig
+    pr_colors: dict[PrColorKey, TerminalColor]
     frame: Any  # urwid Frame widget
     footer_left_text: Any  # urwid Text widget (left side of footer)
     footer_left_attr: Any  # urwid AttrMap wrapping footer_left_text
@@ -3751,7 +3756,11 @@ def _refresh_display(state: _KanpanState) -> None:
     previous_order = tuple(entry.instance_key for _index, entry in sorted(state.index_to_entry.items()))
 
     now = now_utc()
-    shown_snapshot = None if state.snapshot is None else with_state_cells(state.snapshot, now, state.state_cell_config)
+    shown_snapshot = (
+        None
+        if state.snapshot is None
+        else with_pr_cells(with_state_cells(state.snapshot, now, state.state_cell_config), state.pr_colors)
+    )
 
     # Update field color palette from snapshot and register new entries with the screen
     field_palette, field_attr_names = _build_field_color_palette(shown_snapshot)
@@ -3922,6 +3931,7 @@ def run_kanpan(
     # on the terminal rather than under the board.
     header_status = compile_header_status(plugin_config.header_status)
     state_cell_config = compile_state_cell_config(plugin_config)
+    pr_colors = compile_pr_colors(plugin_config)
     sections = resolve_board_sections(plugin_config)
     plugin_config.check_refresh_intervals()
 
@@ -3955,6 +3965,7 @@ def run_kanpan(
     state = _KanpanState(
         mngr_ctx=mngr_ctx,
         state_cell_config=state_cell_config,
+        pr_colors=pr_colors,
         frame=frame,
         footer_left_text=footer_left_text,
         footer_left_attr=footer_left_attr,

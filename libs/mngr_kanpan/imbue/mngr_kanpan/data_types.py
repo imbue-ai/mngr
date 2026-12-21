@@ -356,6 +356,12 @@ class KanpanPluginConfig(PluginConfig):
         "last bound. Colors take the forms state_colors does. Merges key by key over the table in kanpan's "
         "default settings; an age no key covers takes the rest of the cell's color.",
     )
+    pr_colors: dict[str, str] | None = Field(
+        default=None,
+        description="Color of each PR in the PRS cell, keyed by its state: OPEN, DRAFT (an open draft PR), MERGED "
+        "or CLOSED. Colors take the forms state_colors does. Merges key by key over the table in kanpan's default "
+        "settings; a state no table names is drawn in the default text color.",
+    )
     nested_repo_globs: list[str] | None = Field(
         default=None,
         description="Glob patterns, relative to an agent's work dir, of the directories holding other repositories "

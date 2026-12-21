@@ -24,15 +24,18 @@ from imbue.mngr_kanpan.data_sources.github import PrState
 from imbue.mngr_kanpan.data_types import AgentBoardEntry
 from imbue.mngr_kanpan.data_types import BoardSections
 from imbue.mngr_kanpan.data_types import BoardSnapshot
+from imbue.mngr_kanpan.pr_cell import with_pr_cells
 from imbue.mngr_kanpan.primitives import SectionId
 from imbue.mngr_kanpan.serialize import board_snapshot_to_json
 from imbue.mngr_kanpan.serialize import board_snapshot_to_jsonl_entries
 from imbue.mngr_kanpan.state_cell import with_state_cells
+from imbue.mngr_kanpan.testing import EXAMPLE_PR_COLORS
 from imbue.mngr_kanpan.testing import make_additional_pr
 from imbue.mngr_kanpan.testing import make_agent_details
 from imbue.mngr_kanpan.testing import make_board_entry
 from imbue.mngr_kanpan.testing import make_board_sections
 from imbue.mngr_kanpan.testing import make_board_snapshot
+from imbue.mngr_kanpan.testing import make_pr_colors
 from imbue.mngr_kanpan.testing import make_pr_field
 from imbue.mngr_kanpan.testing import make_state_cell_config
 
@@ -268,20 +271,54 @@ def test_board_snapshot_to_json_names_the_repo_of_a_nested_repo_pr(
     repository; one on the agent's own repository names none.
     """
     entry = make_board_entry(fields={"pr": pr_field}, cells={"pr": pr_field.display()})
+    shown = with_pr_cells(make_board_snapshot(entries=(entry,)), make_pr_colors())
 
-    result = board_snapshot_to_json(make_board_snapshot(entries=(entry,)), _COLUMNS, _SECTIONS)
+    result = board_snapshot_to_json(shown, _COLUMNS, _SECTIONS)
 
     dumped = result["sections"][0]["entries"][0]
     assert dumped["fields"]["pr"]["kind"] == expected_kind
     assert dumped["fields"]["pr"]["additional_prs"] == [
-        {"number": 2482, "url": "https://github.com/org/repo/pull/2482", "state": "OPEN", "repo": None},
-        {"number": 1264, "url": _NESTED_REPO_PR_URL, "state": "MERGED", "repo": _NESTED_REPO},
+        {
+            "number": 2482,
+            "url": "https://github.com/org/repo/pull/2482",
+            "state": "OPEN",
+            "is_draft": False,
+            "repo": None,
+        },
+        {"number": 1264, "url": _NESTED_REPO_PR_URL, "state": "MERGED", "is_draft": False, "repo": _NESTED_REPO},
     ]
     assert dumped["cells"]["pr"]["text"] == expected_cell_text
     assert dumped["cells"]["pr"]["runs"][-2:] == [
         {"text": " · default-workspace-template ", "url": None, "color": None},
-        {"text": "#1264", "url": _NESTED_REPO_PR_URL, "color": "light magenta"},
+        {"text": "#1264", "url": _NESTED_REPO_PR_URL, "color": "h135"},
     ]
+
+
+def test_json_and_jsonl_print_the_pr_cell_in_the_configured_colors() -> None:
+    pr_field = make_pr_field(
+        number=2392,
+        additional_prs=(make_additional_pr(2482, is_draft=True), make_additional_pr(2400, PrState.CLOSED)),
+        created=_NOW,
+    )
+    entry = make_board_entry(fields={"pr": pr_field}, cells={"pr": pr_field.display()})
+    shown = with_pr_cells(make_board_snapshot(entries=(entry,)), make_pr_colors(pr_colors=EXAMPLE_PR_COLORS))
+
+    [json_entry] = board_snapshot_to_json(shown, _COLUMNS, _SECTIONS)["sections"][0]["entries"]
+    [jsonl_entry] = board_snapshot_to_jsonl_entries(shown, _SECTIONS.display_order)
+
+    assert json_entry == jsonl_entry
+    assert json_entry["cells"]["pr"] == {
+        "text": "#2392, #2482, #2400",
+        "url": None,
+        "color": "h71",
+        "runs": [
+            {"text": "#2392", "url": "https://github.com/org/repo/pull/2392", "color": "h71"},
+            {"text": ", ", "url": None, "color": None},
+            {"text": "#2482", "url": "https://github.com/org/repo/pull/2482", "color": None},
+            {"text": ", ", "url": None, "color": None},
+            {"text": "#2400", "url": "https://github.com/org/repo/pull/2400", "color": "dark red"},
+        ],
+    }
 
 
 def _state_cell_snapshot() -> BoardSnapshot:

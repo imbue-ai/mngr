@@ -359,6 +359,25 @@ def test_deserialize_fields_polymorphic_via_discriminator() -> None:
     assert create_result["pr"].url == "https://example.com/compare"
 
 
+def test_deserialize_fields_loads_additional_pr_cached_without_is_draft() -> None:
+    raw = {
+        "pr": {
+            "kind": "pr",
+            "number": 42,
+            "url": "https://example.com/42",
+            "is_draft": False,
+            "title": "Test",
+            "state": "OPEN",
+            "head_branch": "b",
+            "created": datetime(2024, 1, 1, 0, 0, 21, tzinfo=timezone.utc).isoformat(),
+            "additional_prs": [{"number": 43, "url": "https://example.com/43", "state": "MERGED", "repo": None}],
+        },
+    }
+    result = deserialize_fields(raw, {"pr": TypeAdapter(PrField)})
+    assert isinstance(result["pr"], PrField)
+    assert [(pr.number, pr.state, pr.is_draft) for pr in result["pr"].additional_prs] == [(43, PrState.MERGED, False)]
+
+
 def test_deserialize_fields_drops_invalid_payload_keeps_others() -> None:
     """A payload that fails pydantic validation is logged and dropped, while
     the rest of the dict still loads. Locks in the swallow path so a future

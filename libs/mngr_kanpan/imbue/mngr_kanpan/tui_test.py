@@ -7,6 +7,7 @@ import subprocess
 import threading
 from collections.abc import Callable
 from collections.abc import Hashable
+from collections.abc import Mapping
 from collections.abc import Sequence
 from concurrent.futures import Future
 from concurrent.futures import ThreadPoolExecutor
@@ -69,6 +70,7 @@ from imbue.mngr_kanpan.data_source import KanpanDataSourceError
 from imbue.mngr_kanpan.data_sources.git_info import CommitsAheadField
 from imbue.mngr_kanpan.data_sources.github import CiField
 from imbue.mngr_kanpan.data_sources.github import CiStatus
+from imbue.mngr_kanpan.data_sources.github import PrColorKey
 from imbue.mngr_kanpan.data_sources.github import PrField
 from imbue.mngr_kanpan.data_sources.github import PrState
 from imbue.mngr_kanpan.data_sources.labels import LabelColumnConfig
@@ -97,6 +99,8 @@ from imbue.mngr_kanpan.state_cell import with_state_cells
 from imbue.mngr_kanpan.state_cell_config import StateCellConfig
 from imbue.mngr_kanpan.state_cell_config import StateCellPart
 from imbue.mngr_kanpan.terminal_colors import HIGH_COLOR_COUNT
+from imbue.mngr_kanpan.terminal_colors import TerminalColor
+from imbue.mngr_kanpan.testing import EXAMPLE_PR_COLORS
 from imbue.mngr_kanpan.testing import EXAMPLE_STATE_AGE_COLORS
 from imbue.mngr_kanpan.testing import EXAMPLE_STATE_COLORS
 from imbue.mngr_kanpan.testing import log_error_from_mngr_code
@@ -109,6 +113,7 @@ from imbue.mngr_kanpan.testing import make_board_snapshot
 from imbue.mngr_kanpan.testing import make_mngr_ctx
 from imbue.mngr_kanpan.testing import make_mngr_ctx_with_config
 from imbue.mngr_kanpan.testing import make_mngr_ctx_with_profile_dir
+from imbue.mngr_kanpan.testing import make_pr_colors
 from imbue.mngr_kanpan.testing import make_pr_field
 from imbue.mngr_kanpan.testing import make_state_cell_config
 from imbue.mngr_kanpan.tui import HEADER_TITLE
@@ -329,6 +334,7 @@ def _make_state(
     snapshot: BoardSnapshot | None = None,
     commands: dict[str, CustomCommand] | None = None,
     state_cell_config: StateCellConfig = _UNCOLORED_STATE_CELL,
+    pr_colors: Mapping[PrColorKey, TerminalColor] | None = None,
 ) -> _KanpanState:
     footer_left_text = Text("  Loading...")
     footer_left_attr = AttrMap(footer_left_text, "footer")
@@ -339,6 +345,7 @@ def _make_state(
         mngr_ctx=mock_ctx,
         snapshot=snapshot,
         state_cell_config=state_cell_config,
+        pr_colors=dict(pr_colors or {}),
         frame=frame,
         footer_left_text=footer_left_text,
         footer_left_attr=footer_left_attr,
@@ -3403,11 +3410,9 @@ def test_build_agent_row_multi_link_cell_in_the_flexible_last_column() -> None:
 
 
 def test_build_agent_row_colors_each_run_by_its_own_state() -> None:
-    """A merged or closed PR listed away from its section carries its state in its
-    color, and the runs around it keep theirs.
-    """
+    """Each PR in the cell is drawn in its own state's color, and the runs around it keep theirs."""
     prs = _make_multi_pr_field(100, (101, PrState.MERGED), (102, PrState.CLOSED))
-    entry = make_board_entry(fields={FIELD_PR: prs}, cells={FIELD_PR: prs.display()})
+    entry = make_board_entry(fields={FIELD_PR: prs}, cells={FIELD_PR: prs.display_in_colors(make_pr_colors())})
     column_defs = [*_BUILTIN_COLUMN_DEFS, _make_prs_def()]
     widths = _compute_board_column_widths((entry,), column_defs)
 
@@ -3420,22 +3425,22 @@ def test_build_agent_row_colors_each_run_by_its_own_state() -> None:
     attr_by_number = {visible: attr for visible, attr in visible_by_attr if visible in ("#100", "#101", "#102")}
 
     assert attr_by_number == {
-        "#100": None,
-        "#101": "field_pr_light_magenta",
-        "#102": "field_pr_dark_gray",
+        "#100": "field_pr_h71",
+        "#101": "field_pr_h135",
+        "#102": "field_pr_h167",
     }
 
 
 def test_build_field_color_palette_registers_the_colors_runs_ask_for() -> None:
     """A run's color only renders if the palette carries it, focus variant included."""
     prs = _make_multi_pr_field(100, (101, PrState.MERGED))
-    entry = make_board_entry(fields={FIELD_PR: prs}, cells={FIELD_PR: prs.display()})
+    entry = make_board_entry(fields={FIELD_PR: prs}, cells={FIELD_PR: prs.display_in_colors(make_pr_colors())})
 
     palette_entries, attr_names = _build_field_color_palette(make_board_snapshot(entries=(entry,)))
 
-    assert "field_pr_light_magenta" in attr_names
-    assert ("field_pr_light_magenta", "light magenta", "") in palette_entries
-    assert ("field_pr_light_magenta_focus", "light magenta,standout", "") in palette_entries
+    assert "field_pr_h135" in attr_names
+    assert ("field_pr_h135", "", "", "", "h135", "") in palette_entries
+    assert ("field_pr_h135_focus", "standout", "", "", "h135,standout", "") in palette_entries
 
 
 def test_build_agent_row_stale_multi_link_cell_greys_every_run() -> None:
@@ -3443,7 +3448,7 @@ def test_build_agent_row_stale_multi_link_cell_greys_every_run() -> None:
     its own color, must not leave some of them at full brightness.
     """
     prs = _make_multi_pr_field(2482, (2392, PrState.MERGED))
-    entry = make_board_entry(fields={FIELD_PR: prs}, cells={FIELD_PR: prs.display()})
+    entry = make_board_entry(fields={FIELD_PR: prs}, cells={FIELD_PR: prs.display_in_colors(make_pr_colors())})
     column_defs = [*_BUILTIN_COLUMN_DEFS, _make_prs_def()]
     widths = _compute_board_column_widths((entry,), column_defs)
 
@@ -3466,7 +3471,10 @@ def test_build_agent_row_muted_multi_link_cell_greys_every_run() -> None:
     """
     prs = _make_multi_pr_field(2482, (2392, PrState.MERGED))
     entry = make_board_entry(
-        is_muted=True, section=SectionId("MUTED"), fields={FIELD_PR: prs}, cells={FIELD_PR: prs.display()}
+        is_muted=True,
+        section=SectionId("MUTED"),
+        fields={FIELD_PR: prs},
+        cells={FIELD_PR: prs.display_in_colors(make_pr_colors())},
     )
     column_defs = [*_BUILTIN_COLUMN_DEFS, _make_prs_def()]
     widths = _compute_board_column_widths((entry,), column_defs)
@@ -3476,6 +3484,104 @@ def test_build_agent_row_muted_multi_link_cell_greys_every_run() -> None:
 
     linked_attrs = {attr for attr, _charset, text in rendered_content if b"#2482" in text or b"#2392" in text}
     assert linked_attrs == {"muted"}
+
+
+def _refresh_prs_board(entry: AgentBoardEntry, pr_colors: Mapping[PrColorKey, TerminalColor]) -> _KanpanState:
+    """A board of one row with a PRS column, refreshed onto a recording screen with `pr_colors`."""
+    state = _make_state(snapshot=make_board_snapshot(entries=(entry,)), pr_colors=pr_colors)
+    state.column_defs = [*_BUILTIN_COLUMN_DEFS, _make_prs_def()]
+    state.loop = _make_mock_loop()
+    _refresh_display(state)
+    return state
+
+
+def _pr_attr_by_text(state: _KanpanState, *, is_focused: bool) -> dict[str, Hashable | None]:
+    """The attribute the one board row draws each PR number in, keyed by its visible text, e.g. `#7`."""
+    [index] = state.index_to_entry
+    rendered = state.list_walker[index].render((_TEST_SCREEN_COLS,), focus=is_focused)
+    segments = [segment for row_content in rendered.content() for segment in row_content]
+    visible_by_attr = [
+        (_OSC8_SEQUENCE_PATTERN.sub(b"", text).decode().rstrip(), attr) for attr, _charset, text in segments
+    ]
+    return {visible: attr for visible, attr in visible_by_attr if visible.startswith("#")}
+
+
+def _make_every_state_pr_field(created: datetime) -> PrField:
+    """An open PR leading a draft, a merged and a closed one."""
+    return make_pr_field(
+        number=100,
+        additional_prs=(
+            make_additional_pr(101, is_draft=True),
+            make_additional_pr(102, PrState.MERGED),
+            make_additional_pr(103, PrState.CLOSED),
+        ),
+        created=created,
+    )
+
+
+def test_refresh_display_draws_every_pr_in_the_color_pr_colors_gives_its_state_highlighted_on_focus() -> None:
+    entry = _make_entry_from_fields("agent-a", {FIELD_PR: _make_every_state_pr_field(datetime.now(timezone.utc))})
+
+    board = _refresh_prs_board(entry, make_pr_colors(pr_colors=EXAMPLE_PR_COLORS))
+
+    assert _pr_attr_by_text(board, is_focused=False) == {
+        "#100": "field_pr_h71",
+        "#101": None,
+        "#102": "field_pr_light_magenta",
+        "#103": "field_pr_dark_red",
+    }
+    assert _pr_attr_by_text(board, is_focused=True) == {
+        "#100": "field_pr_h71_focus",
+        "#101": "reversed",
+        "#102": "field_pr_light_magenta_focus",
+        "#103": "field_pr_dark_red_focus",
+    }
+    assert set(board.loop.screen.registered_palette) == {
+        ("field_pr_h71", "", "", "", "h71", ""),
+        ("field_pr_h71_focus", "standout", "", "", "h71,standout", ""),
+        ("field_pr_light_magenta", "light magenta", ""),
+        ("field_pr_light_magenta_focus", "light magenta,standout", ""),
+        ("field_pr_dark_red", "dark red", ""),
+        ("field_pr_dark_red_focus", "dark red,standout", ""),
+    }
+
+
+@pytest.mark.parametrize(
+    ("state", "expected_attr"),
+    (
+        pytest.param(PrState.OPEN, "field_pr_h71", id="open"),
+        pytest.param(PrState.MERGED, "field_pr_h135", id="merged"),
+        pytest.param(PrState.CLOSED, "field_pr_h167", id="closed"),
+    ),
+)
+def test_without_user_settings_a_lone_pr_is_drawn_in_its_states_shipped_color(
+    state: PrState, expected_attr: str | None
+) -> None:
+    pr = make_pr_field(number=7, state=state, created=datetime.now(timezone.utc))
+
+    board = _refresh_prs_board(_make_entry_from_fields("agent-a", {FIELD_PR: pr}), make_pr_colors())
+
+    assert _pr_attr_by_text(board, is_focused=False) == {"#7": expected_attr}
+
+
+def test_refresh_display_flattens_a_muted_agents_prs_to_gray_whatever_their_colors() -> None:
+    pr = _make_every_state_pr_field(datetime.now(timezone.utc))
+    entry = make_board_entry(
+        name="agent-a",
+        is_muted=True,
+        section=SectionId("MUTED"),
+        fields={FIELD_PR: pr},
+        cells={FIELD_PR: pr.display()},
+    )
+
+    board = _refresh_prs_board(entry, make_pr_colors(pr_colors=EXAMPLE_PR_COLORS))
+
+    assert _pr_attr_by_text(board, is_focused=False) == {
+        "#100": "muted",
+        "#101": "muted",
+        "#102": "muted",
+        "#103": "muted",
+    }
 
 
 def test_build_agent_row_single_url_cell_still_links_the_whole_cell() -> None:

@@ -17,6 +17,7 @@ from imbue.mngr.primitives import PluginName
 from imbue.mngr.primitives import ProviderInstanceName
 from imbue.mngr_kanpan.data_sources.github import CiField
 from imbue.mngr_kanpan.data_sources.github import CiStatus
+from imbue.mngr_kanpan.data_sources.github import PrColorKey
 from imbue.mngr_kanpan.data_sources.github import PrField
 from imbue.mngr_kanpan.data_sources.github import PrState
 from imbue.mngr_kanpan.data_types import AgentBoardEntry
@@ -25,6 +26,7 @@ from imbue.mngr_kanpan.data_types import BoardSnapshot
 from imbue.mngr_kanpan.data_types import CustomCommand
 from imbue.mngr_kanpan.data_types import KanpanConfigError
 from imbue.mngr_kanpan.data_types import KanpanPluginConfig
+from imbue.mngr_kanpan.pr_cell import compile_pr_colors
 from imbue.mngr_kanpan.primitives import SectionId
 from imbue.mngr_kanpan.state_cell_config import KanpanStateCellConfigError
 from imbue.mngr_kanpan.state_cell_config import StateAgeBand
@@ -362,6 +364,16 @@ def test_kanpan_state_cell_settings_set_in_a_higher_scope_do_not_narrow_and_surv
             age_bands=(StateAgeBand(upper_bound=timedelta(hours=1), color="h34"),),
         ),
     )
+
+
+def test_kanpan_pr_colors_set_in_a_higher_scope_do_not_narrow_and_survive_the_merge() -> None:
+    base = _kanpan_mngr_config_base(KanpanPluginConfig.model_construct(header_status="{total} agents"))
+    override = _kanpan_mngr_config_override(KanpanPluginConfig.model_construct(pr_colors={"OPEN": "h71"}))
+
+    merged_kanpan, narrowings = _merged_kanpan_config(base, override)
+
+    assert [path for path in narrowings if path.startswith("plugins.kanpan.")] == []
+    assert compile_pr_colors(merged_kanpan) == {PrColorKey.OPEN: "h71"}
 
 
 def test_kanpan_state_cell_parts_misnamed_in_a_higher_scope_reaches_the_one_line_startup_error() -> None:

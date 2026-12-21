@@ -13,10 +13,11 @@ from imbue.imbue_common.pure import pure
 from imbue.mngr.primitives import AgentLifecycleState
 from imbue.mngr.primitives import TurnEndKind
 from imbue.mngr.primitives import WaitingReason
+from imbue.mngr_kanpan.color_settings import check_colors_table_type
+from imbue.mngr_kanpan.color_settings import parse_color_setting
+from imbue.mngr_kanpan.color_settings import parse_colors_by_key
 from imbue.mngr_kanpan.data_types import KanpanConfigError
 from imbue.mngr_kanpan.data_types import KanpanPluginConfig
-from imbue.mngr_kanpan.terminal_colors import InvalidTerminalColorError
-from imbue.mngr_kanpan.terminal_colors import TERMINAL_COLOR_FORMS
 from imbue.mngr_kanpan.terminal_colors import TerminalColor
 
 _STATE_CELL_PARTS_PATH: Final[str] = "plugins.kanpan.state_cell_parts"
@@ -43,7 +44,7 @@ class StateCellPart(LowerCaseStrEnum):
 
 
 class KanpanStateCellConfigError(KanpanConfigError):
-    """Raised when `state_cell_parts`, `state_colors` or `state_age_colors` is misconfigured."""
+    """Raised when `state_cell_parts` or a `state_age_colors` bound is misconfigured."""
 
     ...
 
@@ -112,25 +113,6 @@ def _compile_parts(raw_parts: Sequence[str] | None) -> tuple[StateCellPart, ...]
 
 
 @pure
-def _check_table_type(table: Mapping[str, str], path: str) -> None:
-    """Check that a colors table holds the type it is declared with, which `model_construct` does not."""
-    if not isinstance(table, Mapping):
-        raise KanpanStateCellConfigError(f"{path} must be a table, got {type(table).__name__}")
-
-
-@pure
-def _parse_color(value: str, location: str) -> TerminalColor:
-    if not isinstance(value, str):
-        raise KanpanStateCellConfigError(f"{location} must be a string, got {type(value).__name__}")
-    try:
-        return TerminalColor(value)
-    except InvalidTerminalColorError as e:
-        raise KanpanStateCellConfigError(
-            f"{location} is {value!r}, which is not a color ({e}); use {TERMINAL_COLOR_FORMS}"
-        ) from e
-
-
-@pure
 def _parse_age_bound(key: str) -> timedelta:
     """An age bound such as `30m`, `6h` or `7d`."""
     match = _AGE_BOUND_PATTERN.fullmatch(key)
@@ -146,14 +128,14 @@ def _parse_age_bound(key: str) -> timedelta:
 @pure
 def _compile_age_colors(state_age_colors: Mapping[str, str]) -> tuple[tuple[StateAgeBand, ...], TerminalColor | None]:
     """The age ramp's bands, and the color of an age past all of them."""
-    _check_table_type(state_age_colors, _STATE_AGE_COLORS_PATH)
+    check_colors_table_type(state_age_colors, _STATE_AGE_COLORS_PATH)
     bands: list[StateAgeBand] = []
     previous_key: str | None = None
     older_age_color: TerminalColor | None = None
     for key, value in state_age_colors.items():
         location = f"{_STATE_AGE_COLORS_PATH}.{key}"
         if key == _OLDER_KEY:
-            older_age_color = _parse_color(value, location)
+            older_age_color = parse_color_setting(value, location)
         else:
             upper_bound = _parse_age_bound(key)
             if bands and upper_bound <= bands[-1].upper_bound:
@@ -161,38 +143,31 @@ def _compile_age_colors(state_age_colors: Mapping[str, str]) -> tuple[tuple[Stat
                     f"{_STATE_AGE_COLORS_PATH} lists {key!r} after {previous_key!r}; "
                     "list the bounds in increasing order"
                 )
-            bands.append(StateAgeBand(upper_bound=upper_bound, color=_parse_color(value, location)))
+            bands.append(StateAgeBand(upper_bound=upper_bound, color=parse_color_setting(value, location)))
             previous_key = key
     return tuple(bands), older_age_color
 
 
 @pure
 def _compile_colors(state_colors: Mapping[str, str], state_age_colors: Mapping[str, str]) -> StateCellColors:
-    _check_table_type(state_colors, _STATE_COLORS_PATH)
     waiting_reasons = {reason.value: reason for reason in WaitingReason}
     turn_end_kinds = {kind.value: kind for kind in TurnEndKind}
     states = {state.value: state for state in AgentLifecycleState}
-    color_by_waiting_reason: dict[WaitingReason, TerminalColor] = {}
-    color_by_turn_end_kind: dict[TurnEndKind, TerminalColor] = {}
-    color_by_state: dict[AgentLifecycleState, TerminalColor] = {}
-    for key, value in state_colors.items():
-        location = f"{_STATE_COLORS_PATH}.{key}"
-        if key in waiting_reasons:
-            color_by_waiting_reason[waiting_reasons[key]] = _parse_color(value, location)
-        elif key in turn_end_kinds:
-            color_by_turn_end_kind[turn_end_kinds[key]] = _parse_color(value, location)
-        elif key in states:
-            color_by_state[states[key]] = _parse_color(value, location)
-        else:
-            raise KanpanStateCellConfigError(
-                f"{_STATE_COLORS_PATH} has key {key!r}, which is not a waiting_reason, turn_end kind or state; "
-                f"use one of {', '.join((*waiting_reasons, *turn_end_kinds, *states))}"
-            )
+    color_by_key = parse_colors_by_key(
+        state_colors,
+        _STATE_COLORS_PATH,
+        "a waiting_reason, turn_end kind or state",
+        (*waiting_reasons, *turn_end_kinds, *states),
+    )
     age_bands, older_age_color = _compile_age_colors(state_age_colors)
     return StateCellColors(
-        color_by_waiting_reason=color_by_waiting_reason,
-        color_by_turn_end_kind=color_by_turn_end_kind,
-        color_by_state=color_by_state,
+        color_by_waiting_reason={
+            waiting_reasons[key]: color for key, color in color_by_key.items() if key in waiting_reasons
+        },
+        color_by_turn_end_kind={
+            turn_end_kinds[key]: color for key, color in color_by_key.items() if key in turn_end_kinds
+        },
+        color_by_state={states[key]: color for key, color in color_by_key.items() if key in states},
         age_bands=age_bands,
         older_age_color=older_age_color,
     )

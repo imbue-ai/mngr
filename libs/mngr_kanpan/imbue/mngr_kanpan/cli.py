@@ -21,6 +21,8 @@ from imbue.mngr_kanpan.default_settings import read_default_settings_text
 from imbue.mngr_kanpan.fetcher import collect_data_sources
 from imbue.mngr_kanpan.fetcher import fetch_board_snapshot
 from imbue.mngr_kanpan.fetcher import load_field_cache
+from imbue.mngr_kanpan.pr_cell import compile_pr_colors
+from imbue.mngr_kanpan.pr_cell import with_pr_cells
 from imbue.mngr_kanpan.serialize import board_snapshot_to_json
 from imbue.mngr_kanpan.serialize import board_snapshot_to_jsonl_entries
 from imbue.mngr_kanpan.state_cell import with_state_cells
@@ -46,6 +48,7 @@ def _emit_board_data(
     """
     plugin_config = load_kanpan_plugin_config(mngr_ctx)
     state_cell_config = compile_state_cell_config(plugin_config)
+    pr_colors = compile_pr_colors(plugin_config)
     data_sources = collect_data_sources(mngr_ctx)
     columns, sections = resolve_board_layout(data_sources, plugin_config)
     cached_fields = load_field_cache(mngr_ctx, data_sources)
@@ -58,7 +61,7 @@ def _emit_board_data(
         include_filters=include_filters,
         exclude_filters=exclude_filters,
     )
-    snapshot = with_state_cells(fetch_result.snapshot, now_utc(), state_cell_config)
+    snapshot = with_pr_cells(with_state_cells(fetch_result.snapshot, now_utc(), state_cell_config), pr_colors)
 
     match output_format:
         case OutputFormat.JSON:

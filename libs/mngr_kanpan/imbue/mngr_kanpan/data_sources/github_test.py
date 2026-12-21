@@ -18,6 +18,7 @@ from imbue.mngr.interfaces.data_types import AgentDetails
 from imbue.mngr.primitives import AgentId
 from imbue.mngr.utils.testing import init_git_repo
 from imbue.mngr.utils.testing import run_git_command
+from imbue.mngr_kanpan.data_source import CellDisplay
 from imbue.mngr_kanpan.data_source import FIELD_CI
 from imbue.mngr_kanpan.data_source import FIELD_CONFLICTS
 from imbue.mngr_kanpan.data_source import FIELD_PR
@@ -32,6 +33,7 @@ from imbue.mngr_kanpan.data_sources.github import FetchBoardResult
 from imbue.mngr_kanpan.data_sources.github import GitHubBoardFetchError
 from imbue.mngr_kanpan.data_sources.github import GitHubDataSource
 from imbue.mngr_kanpan.data_sources.github import GitHubDataSourceConfig
+from imbue.mngr_kanpan.data_sources.github import PrColorKey
 from imbue.mngr_kanpan.data_sources.github import PrFetchFailedField
 from imbue.mngr_kanpan.data_sources.github import PrField
 from imbue.mngr_kanpan.data_sources.github import PrInfo
@@ -53,15 +55,18 @@ from imbue.mngr_kanpan.data_sources.github import _resolve_worktree_branches
 from imbue.mngr_kanpan.data_sources.github import _select_branches_within_query_budget
 from imbue.mngr_kanpan.data_sources.github import _summarize_failed_response
 from imbue.mngr_kanpan.data_sources.github import fetch_board
+from imbue.mngr_kanpan.data_sources.github import pr_color_key
 from imbue.mngr_kanpan.data_sources.repo_paths import RepoPathField
 from imbue.mngr_kanpan.primitives import SectionId
 from imbue.mngr_kanpan.sections import arrange_board_entries
 from imbue.mngr_kanpan.sections import default_board_sections
+from imbue.mngr_kanpan.testing import EXAMPLE_PR_COLORS
 from imbue.mngr_kanpan.testing import make_additional_pr
 from imbue.mngr_kanpan.testing import make_agent_details
 from imbue.mngr_kanpan.testing import make_board_entry
 from imbue.mngr_kanpan.testing import make_board_snapshot
 from imbue.mngr_kanpan.testing import make_mngr_ctx_with_cg
+from imbue.mngr_kanpan.testing import make_pr_colors
 from imbue.mngr_kanpan.testing import make_pr_field
 
 _ADDITIONAL_PRS_CREATED = datetime(2028, 1, 1, 0, 0, 20, tzinfo=timezone.utc)
@@ -887,27 +892,101 @@ def test_pr_field_display_links_each_pr_number_separately() -> None:
     ]
 
 
-def test_pr_field_display_colors_each_additional_pr_by_its_state() -> None:
-    """The row's section reports the leading PR's state, so only the additional ones
-    need to carry theirs -- and they carry it in the colors the sections already use.
-    """
+@pytest.mark.parametrize(
+    ("state", "is_draft", "expected_key"),
+    (
+        pytest.param(PrState.OPEN, False, PrColorKey.OPEN, id="open"),
+        pytest.param(PrState.OPEN, True, PrColorKey.DRAFT, id="open-draft"),
+        pytest.param(PrState.MERGED, False, PrColorKey.MERGED, id="merged"),
+        pytest.param(PrState.MERGED, True, PrColorKey.MERGED, id="merged-draft"),
+        pytest.param(PrState.CLOSED, False, PrColorKey.CLOSED, id="closed"),
+        pytest.param(PrState.CLOSED, True, PrColorKey.CLOSED, id="closed-draft"),
+    ),
+)
+def test_a_pr_is_colored_by_its_state_and_an_open_draft_by_draft(
+    state: PrState, is_draft: bool, expected_key: PrColorKey
+) -> None:
+    assert pr_color_key(state, is_draft) == expected_key
+
+
+def test_pr_field_display_in_colors_draws_every_pr_in_its_own_states_color_the_leading_one_included() -> None:
     field = make_pr_field(
         number=100,
         additional_prs=(
             make_additional_pr(101, PrState.OPEN),
-            make_additional_pr(102, PrState.MERGED),
-            make_additional_pr(103, PrState.CLOSED),
+            make_additional_pr(102, PrState.OPEN, is_draft=True),
+            make_additional_pr(103, PrState.MERGED),
+            make_additional_pr(104, PrState.CLOSED),
+            make_additional_pr(105, PrState.CLOSED, is_draft=True),
         ),
         created=_ADDITIONAL_PRS_CREATED,
     )
-    cell = field.display()
-    assert cell.text == "#100, #101, #102, #103"
-    assert [(run.text, run.color) for run in cell.runs if run.url is not None] == [
-        ("#100", None),
-        ("#101", None),
-        ("#102", "light magenta"),
-        ("#103", "dark gray"),
+
+    cell = field.display_in_colors(make_pr_colors(pr_colors=EXAMPLE_PR_COLORS))
+
+    assert cell.text == "#100, #101, #102, #103, #104, #105"
+    assert cell.color == "h71"
+    assert [(run.text, run.color) for run in cell.runs] == [
+        ("#100", "h71"),
+        (", ", None),
+        ("#101", "h71"),
+        (", ", None),
+        ("#102", None),
+        (", ", None),
+        ("#103", "light magenta"),
+        (", ", None),
+        ("#104", "dark red"),
+        (", ", None),
+        ("#105", "dark red"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("state", "is_draft", "default_color", "example_color"),
+    (
+        pytest.param(PrState.OPEN, False, "h71", "h71", id="open"),
+        pytest.param(PrState.OPEN, True, None, None, id="draft"),
+        pytest.param(PrState.MERGED, False, "h135", "light magenta", id="merged"),
+        pytest.param(PrState.CLOSED, False, "h167", "dark red", id="closed"),
+    ),
+)
+def test_a_lone_pr_is_one_link_drawn_in_its_states_color(
+    state: PrState, is_draft: bool, default_color: str | None, example_color: str | None
+) -> None:
+    field = make_pr_field(number=7, state=state, is_draft=is_draft, created=_ADDITIONAL_PRS_CREATED)
+    url = "https://github.com/org/repo/pull/7"
+
+    assert field.display_in_colors(make_pr_colors()) == CellDisplay(text="#7", url=url, color=default_color)
+    assert field.display_in_colors(make_pr_colors(pr_colors=EXAMPLE_PR_COLORS)) == CellDisplay(
+        text="#7", url=url, color=example_color
+    )
+
+
+def test_pr_field_display_draws_every_pr_in_the_default_text_color() -> None:
+    field = make_pr_field(
+        number=100,
+        state=PrState.MERGED,
+        additional_prs=(make_additional_pr(101, PrState.CLOSED), make_additional_pr(102, PrState.OPEN)),
+        created=_ADDITIONAL_PRS_CREATED,
+    )
+
+    cell = field.display()
+
+    assert cell.color is None
+    assert [run.color for run in cell.runs] == [None, None, None, None, None]
+
+
+def test_create_pr_url_field_display_in_colors_leaves_the_create_link_uncolored_and_colors_the_prs_after_it() -> None:
+    field = CreatePrUrlField(
+        url="https://github.com/org/repo/compare/mngr/fresh?expand=1",
+        additional_prs=(make_additional_pr(110, PrState.MERGED),),
+        created=_ADDITIONAL_PRS_CREATED,
+    )
+
+    cell = field.display_in_colors(make_pr_colors(pr_colors=EXAMPLE_PR_COLORS))
+
+    assert cell.color is None
+    assert [(run.text, run.color) for run in cell.runs] == [("+PR", None), (", ", None), ("#110", "light magenta")]
 
 
 def test_pr_field_display_without_additional_prs_is_a_plain_single_link_cell() -> None:
@@ -951,16 +1030,16 @@ def test_pr_field_display_names_a_nested_repo_once_ahead_of_its_prs() -> None:
         ),
         created=_ADDITIONAL_PRS_CREATED,
     )
-    cell = field.display()
+    cell = field.display_in_colors(make_pr_colors())
     assert cell.text == "#2392, #2482 · default-workspace-template #1264, #1270"
     assert [(run.text, run.url, run.color) for run in cell.runs] == [
-        ("#2392", "https://github.com/org/repo/pull/2392", None),
+        ("#2392", "https://github.com/org/repo/pull/2392", "h71"),
         (", ", None, None),
-        ("#2482", "https://github.com/org/repo/pull/2482", None),
+        ("#2482", "https://github.com/org/repo/pull/2482", "h71"),
         (" · default-workspace-template ", None, None),
-        ("#1264", "https://github.com/imbue-ai/default-workspace-template/pull/1264", "light magenta"),
+        ("#1264", "https://github.com/imbue-ai/default-workspace-template/pull/1264", "h135"),
         (", ", None, None),
-        ("#1270", "https://github.com/imbue-ai/default-workspace-template/pull/1270", None),
+        ("#1270", "https://github.com/imbue-ai/default-workspace-template/pull/1270", "h71"),
     ]
 
 
@@ -1011,7 +1090,7 @@ def test_create_pr_url_field_display_keeps_the_create_link_ahead_of_a_nested_rep
 
 def test_pr_fetch_failed_field_display_keeps_its_marker_and_color() -> None:
     field = PrFetchFailedField(repo="org/repo", created=_ADDITIONAL_PRS_CREATED)
-    cell = field.display()
+    cell = field.display_in_colors(make_pr_colors(pr_colors=EXAMPLE_PR_COLORS))
     assert cell.text == "?"
     assert cell.color == "light red"
     assert cell.runs == ()
@@ -1090,7 +1169,7 @@ def test_compute_lists_a_follow_up_branch_pr_the_recorded_branch_misses(
     pr_field = fields[agent.id][FIELD_PR]
     assert isinstance(pr_field, PrField)
     assert pr_field.number == 2392
-    assert [additional.number for additional in pr_field.additional_prs] == [2482]
+    assert [(additional.number, additional.is_draft) for additional in pr_field.additional_prs] == [(2482, True)]
     assert pr_field.display().text == "#2392, #2482"
 
 
@@ -1477,13 +1556,17 @@ def test_compute_lists_a_nested_repo_pr_on_the_agent_that_holds_the_repo_and_no_
     assert holder_pr.number == 2392
     assert holder_pr.additional_prs == (
         AdditionalPrReference(
-            number=1264, url=f"https://github.com/{_NESTED_REPO}/pull/1264", state=PrState.MERGED, repo=_NESTED_REPO
+            number=1264,
+            url=f"https://github.com/{_NESTED_REPO}/pull/1264",
+            state=PrState.MERGED,
+            is_draft=False,
+            repo=_NESTED_REPO,
         ),
     )
-    assert [(run.text, run.url, run.color) for run in holder_pr.display().runs] == [
-        ("#2392", "https://github.com/org/repo/pull/2392", None),
+    assert [(run.text, run.url, run.color) for run in holder_pr.display_in_colors(make_pr_colors()).runs] == [
+        ("#2392", "https://github.com/org/repo/pull/2392", "h71"),
         (" · default-workspace-template ", None, None),
-        ("#1264", f"https://github.com/{_NESTED_REPO}/pull/1264", "light magenta"),
+        ("#1264", f"https://github.com/{_NESTED_REPO}/pull/1264", "h135"),
     ]
     assert fields[holder.id][FIELD_CI] == CiField(status=CiStatus.SUCCESS, created=holder_pr.created)
     assert _default_section_of(fields[holder.id]) == SectionId("PR_BEING_REVIEWED")
@@ -1599,7 +1682,11 @@ def test_compute_matches_a_repo_whose_remote_spells_it_in_another_case(
     assert pr_field.number == 7
     assert pr_field.additional_prs == (
         AdditionalPrReference(
-            number=1264, url=f"https://github.com/{_NESTED_REPO}/pull/1264", state=PrState.OPEN, repo=_NESTED_REPO
+            number=1264,
+            url=f"https://github.com/{_NESTED_REPO}/pull/1264",
+            state=PrState.OPEN,
+            is_draft=False,
+            repo=_NESTED_REPO,
         ),
     )
 

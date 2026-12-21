@@ -91,9 +91,11 @@ A color is anything urwid can draw: a 16-color name (`light red`, `yellow,bold`)
 
 kanpan checks both tables at startup, the default settings' merged with yours, before it takes over the terminal, and stops with a one-line `Error: ...` on an unknown key, a bound it cannot read, bounds out of order, or a color urwid cannot draw. The colors never change the words, so search and the column's width are the same with or without them. A muted agent's row stays gray. On the focused row each color is highlighted in its own hue, except a gray, which takes the plain highlight.
 
+The `PRS` column's colors are set the same way, by [`pr_colors`](#pr-colors).
+
 ## Default settings
 
-The defaults of some kanpan settings, such as the `STATE` column's parts and colors and the board's [default sections](#the-default-sections), ship inside the package as a TOML file, written the way you write `[plugins.kanpan]` in your mngr settings. Print it with:
+The defaults of some kanpan settings, such as the `STATE` column's parts and colors, the `PRS` column's colors and the board's [default sections](#the-default-sections), ship inside the package as a TOML file, written the way you write `[plugins.kanpan]` in your mngr settings. Print it with:
 
 ```bash
 mngr kanpan --print-default-settings
@@ -277,7 +279,7 @@ The `pr` column lists the pull requests on every branch an agent's worktree has 
   dev-bundle  STOPPED  [not pushed]  +PR, #110                           success  imbue-ai/mngr-internal
 ```
 
-There is nothing to turn on, and one PR is the ordinary case: an agent with a single branch renders `#2376` exactly as it always has, one cell with one hyperlink. The column only grows for a worktree that has been on more than one branch.
+There is nothing to turn on, and one PR is the ordinary case: an agent with a single branch renders `#2376` as one cell with one hyperlink. The column only grows for a worktree that has been on more than one branch.
 
 Note what that does and does not claim. These are branches the worktree has *had checked out*, which is not the same as branches it *produced*: check out a colleague's branch to look at it and its PR joins this agent's cell, because a reflog cannot tell working from visiting. The lookup also matches your own PRs rather than PRs this particular agent opened.
 
@@ -285,7 +287,7 @@ A column is as wide as its widest cell, so an agent on six branches makes `PRS` 
 
 Each PR number is its own clickable hyperlink. The cell leads with the branch mngr recorded -- the PR that `fields.pr` holds for [section rules](#what-a-rule-reads) and that its `CI`, `CONFLICTS` and `UNRESOLVED` columns describe -- so nothing else about the row changes meaning; the rest follow in priority order. `dev-bundle` shows the shape when the recorded branch has no PR yet: `+PR` still opens the create-PR page, and `#110` came out of the same worktree.
 
-PRs are listed whatever their state, as the column has always done for a single PR. Only the entries after the first are colored, since the [default sections](#the-default-sections) already group rows by the leading PR's state: a merged PR is drawn in light magenta and a closed one in dark gray, so a finished PR listed away from its section still reads as finished. A muted or stale row still greys out whole.
+PRs are listed whatever their state, each drawn in its state's [color](#pr-colors), the first included.
 
 The branch list is the agent's recorded branch plus its worktree's HEAD reflog, in this priority order: the checked-out branch, the recorded branch, then the rest of the checkout history most recent first.
 
@@ -298,6 +300,21 @@ Each branch is another clause in that one query, and GitHub refuses a query past
 That cap covers the query's length only. GitHub's search API separately returns at most its first 1000 results, and a wider query matches more PRs, so a very large board that already sits near that ceiling can be pushed over it. That truncates the fetch rather than failing it: the agents whose PR fell past the ceiling show `?`.
 
 The reflog infers rather than records which branches belong to an agent: a branch checked out once in passing shows up, and git expires reflog entries after 90 days by default, so a long-idle branch drops out. Branches are read against the repository's actual branch list, so a tag or an abbreviated commit checked out along the way cannot take a slot from a branch that has a PR, and a branch that never became a PR contributes nothing at all.
+
+##### PR colors
+
+`pr_colors` colors each PR in the cell by its state, keyed by `OPEN`, `DRAFT` (an open draft PR), `MERGED` and `CLOSED`. As GitHub colors PR states, the [default settings](#default-settings) draw an open PR in `h71` (green), a merged one in `h135` (purple), a closed one in `h167` (red) and a draft in the default text color. Your table merges key by key over theirs; this one draws drafts gray and closed PRs in the default text color, and keeps the other defaults:
+
+```toml
+[plugins.kanpan.pr_colors]
+DRAFT = "h244"
+CLOSED = ""
+```
+
+- A color takes any of the forms the [`STATE` colors](#colors) take, and `""` is the default text color.
+- kanpan checks the table at startup, before it takes over the terminal, and stops with a one-line `Error: ...` on an unknown key or a color urwid cannot draw.
+- The colors never change the cell's text or links. A muted or stale row still greys out whole, and on the focused row each color is highlighted in its own hue, except a gray, which takes the plain highlight.
+- `--format json` prints the cell in the same colors: `cells.pr.color` is the first PR's color, and a cell listing more than one PR carries each one's own in its entry in `cells.pr.runs`. Each `fields.pr.additional_prs` entry carries `is_draft`.
 
 #### Pull requests from nested repositories
 

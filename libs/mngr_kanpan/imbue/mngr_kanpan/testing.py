@@ -26,6 +26,7 @@ from imbue.mngr.primitives import WaitingReason
 from imbue.mngr_kanpan.data_source import CellDisplay
 from imbue.mngr_kanpan.data_source import FieldValue
 from imbue.mngr_kanpan.data_sources.github import AdditionalPrReference
+from imbue.mngr_kanpan.data_sources.github import PrColorKey
 from imbue.mngr_kanpan.data_sources.github import PrField
 from imbue.mngr_kanpan.data_sources.github import PrState
 from imbue.mngr_kanpan.data_types import AgentBoardEntry
@@ -33,10 +34,12 @@ from imbue.mngr_kanpan.data_types import BoardSections
 from imbue.mngr_kanpan.data_types import BoardSnapshot
 from imbue.mngr_kanpan.data_types import KanpanPluginConfig
 from imbue.mngr_kanpan.default_settings import layer_over_default_settings
+from imbue.mngr_kanpan.pr_cell import compile_pr_colors
 from imbue.mngr_kanpan.primitives import SectionId
 from imbue.mngr_kanpan.sections import resolve_board_sections
 from imbue.mngr_kanpan.state_cell_config import StateCellConfig
 from imbue.mngr_kanpan.state_cell_config import compile_state_cell_config
+from imbue.mngr_kanpan.terminal_colors import TerminalColor
 
 
 def make_host_details(
@@ -132,13 +135,14 @@ def make_pr_field(
 
 
 def make_additional_pr(
-    number: int, state: PrState = PrState.OPEN, nested_repo: str | None = None
+    number: int, state: PrState = PrState.OPEN, nested_repo: str | None = None, is_draft: bool = False
 ) -> AdditionalPrReference:
     """Create a reference to an additional PR: on another worktree branch, or in a nested repository."""
     return AdditionalPrReference(
         number=number,
         url=f"https://github.com/{nested_repo or 'org/repo'}/pull/{number}",
         state=state,
+        is_draft=is_draft,
         repo=nested_repo,
     )
 
@@ -231,6 +235,7 @@ EXAMPLE_STATE_COLORS: Mapping[str, str] = {
     "STOPPED": "h244",
 }
 EXAMPLE_STATE_AGE_COLORS: Mapping[str, str] = {"1m": "h46", "1h": "h34", "1d": "h214", "7d": "h250", "older": "h240"}
+EXAMPLE_PR_COLORS: Mapping[str, str] = {"OPEN": "h71", "DRAFT": "", "MERGED": "light magenta", "CLOSED": "dark red"}
 
 
 def _load_plugin_config(**raw_config: Any) -> KanpanPluginConfig:
@@ -241,6 +246,11 @@ def _load_plugin_config(**raw_config: Any) -> KanpanPluginConfig:
 def make_state_cell_config(**raw_config: Any) -> StateCellConfig:
     """The STATE cell's config from raw TOML values over the default settings, as kanpan compiles it at startup."""
     return compile_state_cell_config(_load_plugin_config(**raw_config))
+
+
+def make_pr_colors(**raw_config: Any) -> dict[PrColorKey, TerminalColor]:
+    """The PRS cell's colors from raw TOML values over the default settings, as kanpan compiles them at startup."""
+    return compile_pr_colors(_load_plugin_config(**raw_config))
 
 
 def make_board_sections(**raw_config: Any) -> BoardSections:
