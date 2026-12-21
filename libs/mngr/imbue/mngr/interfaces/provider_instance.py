@@ -249,6 +249,7 @@ def _build_agent_details_from_online_agent(
         turn_end=lifecycle.turn_end,
         pid=lifecycle.pid,
         url=agent.get_reported_url(),
+        session_title=agent.get_reported_session_title(),
         start_time=start_time,
         runtime_seconds=runtime_seconds,
         user_activity_time=user_activity,

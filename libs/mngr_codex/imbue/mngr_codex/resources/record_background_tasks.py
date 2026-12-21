@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Calls a codex agent's ``codex app-server`` from the agent's host.
 
-By default it rewrites the agent's ``background_tasks/task-*`` records from what the app-server lists. With
-``--trust-hooks`` it trusts the hooks codex lists as new or changed in the current directory, as the "Trust all and
-continue" of codex's hook review does.
+By default it rewrites the agent's ``background_tasks/task-*`` records from what the app-server lists, and writes the
+name the app-server lists for the agent's root thread to the session title file when it changed. With ``--trust-hooks`` it
+trusts the hooks codex lists as new or changed in the current directory, as the "Trust all and continue" of codex's hook
+review does.
 
 Standard library only, for Python 3.9 and later: it runs under the ``python3`` of the agent's host.
 """
@@ -43,6 +44,10 @@ BACKGROUND_TERMINAL_NATIVE_TYPE: Final[str] = "backgroundTerminals"
 DEFAULT_TIME_LIMIT_SECONDS: Final[float] = 5.0
 # How ``--trust-hooks`` starts its outcome once it has trusted every hook codex would review.
 HOOKS_TRUSTED_OUTCOME_PREFIX: Final[str] = "trusted:"
+SESSION_TITLE_DIR_NAME: Final[str] = "status"
+SESSION_TITLE_FILE_NAME: Final[str] = "session_title"
+# The state-dir files naming the agent's root thread, the first non-empty one winning.
+ROOT_THREAD_FILE_NAMES: Final[tuple[str, ...]] = ("codex_app_server_thread", "codex_root_session")
 
 _PLUGIN_DIR_PARTS: Final[tuple[str, ...]] = ("plugin", "codex")
 _CODEX_HOME_DIR_NAME: Final[str] = "home"
@@ -84,6 +89,8 @@ class CodexThread(TypedDict):
     thread_id: str
     parent_thread_id: str | None
     thread_source: str | None
+    # ``thread.name`` as thread/read lists it: the title codex generated, or the one the user renamed it to.
+    name: object
     is_turn_open: bool
     background_terminal_ids: tuple[str, ...]
 
@@ -152,6 +159,58 @@ def write_records(record_dir: Path, records: Mapping[str, RecordFields], now: in
         os.replace(staging_path, record_dir / name)
     for name in existing_record_names(record_dir).difference(records):
         (record_dir / name).unlink(missing_ok=True)
+
+
+def read_root_thread_id(state_dir: Path) -> str | None:
+    for file_name in ROOT_THREAD_FILE_NAMES:
+        try:
+            thread_id = (state_dir / file_name).read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            continue
+        if thread_id:
+            return thread_id
+    return None
+
+
+def find_session_title(threads: Sequence[CodexThread], root_thread_id: str | None) -> str | None:
+    """The root thread's name, unless codex lists it without one.
+
+    Raises AppServerReadError when the root thread's name is not text.
+    """
+    for thread in threads:
+        name = thread["name"]
+        if thread["thread_id"] != root_thread_id or name is None:
+            continue
+        if not isinstance(name, str):
+            raise AppServerReadError(f"thread/read: a name this writer does not know for {root_thread_id}")
+        if name.strip():
+            return name
+    return None
+
+
+def write_session_title(state_dir: Path, session_title: str) -> None:
+    """Replace the session title file with ``session_title`` in one rename, unless it already holds it."""
+    session_title_path = state_dir / SESSION_TITLE_DIR_NAME / SESSION_TITLE_FILE_NAME
+    content = session_title.encode("utf-8")
+    try:
+        current_content = session_title_path.read_bytes()
+    except FileNotFoundError:
+        current_content = None
+    if current_content == content:
+        return
+    session_title_path.parent.mkdir(parents=True, exist_ok=True)
+    staging_path = session_title_path.with_name(f".{SESSION_TITLE_FILE_NAME}.{os.getpid()}.tmp")
+    try:
+        staging_path.write_bytes(content)
+        os.replace(staging_path, session_title_path)
+    finally:
+        staging_path.unlink(missing_ok=True)
+
+
+def _update_session_title(state_dir: Path, threads: Sequence[CodexThread]) -> None:
+    session_title = find_session_title(threads, read_root_thread_id(state_dir))
+    if session_title is not None:
+        write_session_title(state_dir, session_title)
 
 
 def _connect(socket_path: Path, time_limit_seconds: float) -> socket.socket:
@@ -312,6 +371,7 @@ def _read_thread(connection: _Connection, thread_id: str) -> CodexThread:
         thread_id=thread_id,
         parent_thread_id=thread.get("parentThreadId"),
         thread_source=thread.get("threadSource"),
+        name=thread.get("name"),
         is_turn_open=status["type"] == _TURN_OPEN_STATUS,
         background_terminal_ids=tuple(terminal["itemId"] for terminal in terminals),
     )
@@ -393,9 +453,10 @@ def sync_records(
     ended_thread_id: str | None = None,
     time_limit_seconds: float = DEFAULT_TIME_LIMIT_SECONDS,
 ) -> str:
-    """Rewrite this writer's records under ``state_dir`` from the app-server on ``socket_path``; return the outcome.
+    """Rewrite the records and session_title under ``state_dir`` from the app-server on ``socket_path``; return the outcome.
 
-    One pass at a time holds the lock, so a pass never removes a record another wrote after it read codex.
+    One pass at a time holds the lock, so a pass never removes a record, nor overwrites a session_title, another wrote after it
+    read codex.
     """
     record_dir = state_dir / RECORD_DIR_NAME
     lock_path = pass_lock_path(state_dir)
@@ -411,7 +472,12 @@ def sync_records(
             return f"unchanged: {error}"
         records = plan_records(threads, existing_record_names(record_dir), ended_thread_id)
         write_records(record_dir, records, now)
-    return "recorded: " + (" ".join(sorted(records)) or "none")
+        outcome = "recorded: " + (" ".join(sorted(records)) or "none")
+        try:
+            _update_session_title(state_dir, threads)
+        except (AppServerReadError, OSError, UnicodeDecodeError) as error:
+            return f"{outcome}; session_title unchanged: {error}"
+    return outcome
 
 
 def main() -> None:

@@ -112,6 +112,15 @@ detection on does not stop while the agent works.
 
 With `auto_allow_permissions = true` codex never asks for an approval.
 
+## Session title
+
+`mngr list` shows a codex agent's `session_title`: the name codex's app-server lists for the agent's
+conversation, which is the title codex generates from its first message, or the name you gave it
+with codex's `/rename`. The same app-server passes that rewrite the background task records write
+it to `status/session_title` in the agent's state dir when it changes: at each turn's end, every 5
+seconds while a turn is open or work is left running, and once after a turn closes. A stopped agent
+keeps its last session title. It needs `python3` on the agent's host.
+
 ## Limitations
 
 - An approved command keeps reading `WAITING` with reason `PERMISSIONS` until it finishes,
@@ -122,6 +131,11 @@ With `auto_allow_permissions = true` codex never asks for an approval.
   question.
 - A turn that fails runs no `Stop` hook, so work it leaves running reads `WAITING` for up to 5
   seconds after it.
+- A `/rename` made while the agent is idle, or a title codex saves after the pass that follows a
+  turn's end (up to 5 seconds after it), reaches the session title at the agent's next turn.
+- The session title follows the conversation mngr drives, not one you switch to in codex's TUI.
+- The generated title comes from codex's TUI, so it needs a codex version that generates titles,
+  and it shows only once codex saves it.
 - On a host without `python3`, work left running after a turn does not count as the agent's
   activity, so it does not keep a docker, lima, vps or modal host with idle detection on from
   stopping.

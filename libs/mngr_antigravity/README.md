@@ -88,6 +88,10 @@ While a turn is open or agy holds a background task or a running subagent, mngr'
 
 `mngr list` reports `plugin.antigravity.waiting_reason` for each antigravity agent. While agy holds a tool confirmation dialog open (for example `Run this command?`), the agent reads `WAITING` with reason `PERMISSIONS`. agy reports the open dialog as `tool_confirmation_pending` in the statusLine payload, and mngr's statusLine script raises a `permissions_waiting` marker from it for as long as the dialog is open. Once the turn ends the reason is `END_OF_TURN`; while the turn runs it is empty. With `auto_allow_permissions = true` agy starts with `--dangerously-skip-permissions`, which should keep a confirmation dialog from opening, so the reason should not be `PERMISSIONS`.
 
+## Session title
+
+`mngr list` reports each antigravity agent's `session_title`: the name agy shows for its conversation, which is agy's generated title or the name set with `/rename`. agy reports it as `conversation_title` in the statusLine payload (agy 1.1.27 and later), and mngr's statusLine script writes it to the agent's `status/session_title` whenever it changes. A stopped agent keeps its last session title. It needs `jq` on the agent's host.
+
 ## Caveats
 
 - **`agy` PATH shadowing**: if the Antigravity 2.0 desktop app is installed, its bundled `agy` shim can shadow the standalone CLI in `PATH`. Remove the desktop app's `bin/agy` or override `command` with an absolute path to the Go binary.

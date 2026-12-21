@@ -57,6 +57,7 @@ from imbue.mngr.config.data_types import MngrConfig
 from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.errors import ConfigStructureError
 from imbue.mngr.errors import MngrError
+from imbue.mngr.hosts.background_tasks import SESSION_TITLE_RELATIVE_PATH
 from imbue.mngr.hosts.background_tasks import TURN_END_FILE_NAME
 from imbue.mngr.hosts.background_tasks import parse_background_tasks
 from imbue.mngr.hosts.background_tasks import parse_turn_end
@@ -835,6 +836,25 @@ def capture_tmux_pane_contents(target: TmuxWindowTarget) -> str:
         text=True,
     )
     return result.stdout
+
+
+_SEND_KEYS_TIMEOUT_SECONDS: Final[float] = 30.0
+
+
+def agent_primary_window_target(env: Mapping[str, str], agent_name: str) -> TmuxWindowTarget:
+    """The tmux target of the primary window of the agent ``agent_name`` created under ``env``."""
+    return TmuxWindowTarget(session_name=f"{env['MNGR_PREFIX']}{agent_name}")
+
+
+def send_tmux_keys_to_agent(env: Mapping[str, str], agent_name: str, *key_args: str) -> None:
+    """Run ``tmux send-keys <key_args>`` on the primary window of the agent ``agent_name`` created under ``env``."""
+    target = agent_primary_window_target(env, agent_name)
+    subprocess.run(
+        ["tmux", "send-keys", "-t", *shlex.split(target.as_shell_arg()), *key_args],
+        env=dict(env),
+        check=True,
+        timeout=_SEND_KEYS_TIMEOUT_SECONDS,
+    )
 
 
 def wait_for_agent_session(session_name: str, timeout: float = 15.0) -> None:
@@ -2299,6 +2319,12 @@ def read_turn_end_in(state_dir: Path) -> TurnEnd | None:
     if not turn_end_path.is_file():
         return None
     return parse_turn_end(turn_end_path.read_bytes().decode().split("\n", 1)[0])
+
+
+def read_session_title_in(state_dir: Path) -> str | None:
+    """The session_title file under ``state_dir`` exactly as written, decoded as UTF-8; None when there is none."""
+    session_title_path = state_dir / SESSION_TITLE_RELATIVE_PATH
+    return session_title_path.read_bytes().decode("utf-8") if session_title_path.is_file() else None
 
 
 # The external commands mngr's per-agent poll loops can run in a cycle.

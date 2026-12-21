@@ -231,6 +231,14 @@ def test_build_single_agent_details_publishes_the_turn_end_of_a_listed_agent(
     assert (result.state, result.turn_end) == (AgentLifecycleState.WAITING, FAILED_TURN_END)
 
 
+def test_build_single_agent_details_publishes_the_session_title_of_a_listed_agent(
+    testing_provider: ModalProviderInstance,
+) -> None:
+    result = _build_listed_idle_agent_details(testing_provider, {"session_title": "Fix the login bug"})
+    assert result is not None
+    assert result.session_title == "Fix the login bug"
+
+
 def test_build_single_agent_details_reads_an_agent_listed_by_its_versioned_file_as_waiting_under_its_pid(
     testing_provider: ModalProviderInstance,
 ) -> None:

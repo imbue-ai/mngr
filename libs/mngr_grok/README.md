@@ -203,6 +203,15 @@ mngr registers its own status-line command in the agent's `config.toml` (`[ui.st
 - The file is written when grok's session starts and within about a second of a `/model` or `/effort` switch, and only when its content changes.
 - A `settings_overrides` that sets its own `[ui.status_line]` replaces mngr's command and stops the file being written; one that leaves out `type` or `command` needs `"ui.status_line" = "assign"` in `__mngr_merge`.
 
+### Session title
+
+The same status-line command writes `$MNGR_AGENT_STATE_DIR/status/session_title`, the agent's `session_title` in `mngr list`: the `session_name` grok gives its status line, exactly as grok sends it. That is the session's title as grok shows it:
+
+- from the first prompt, text grok takes from that prompt, until grok replaces it with the title it generates from the conversation;
+- after `/rename <title>` (alias `/title`), that title, within about a second and without a turn; grok's title generation then leaves it alone until `/rename --auto`.
+
+The file is written only when grok sends a non-blank name that differs from the file's, and is never removed: a stopped agent keeps its session title, and a new session (`/new`) shows the previous one's until its first prompt or `/rename`. A `settings_overrides` with its own `[ui.status_line]` stops this file being written too.
+
 ### Sessions
 
 Grok keeps each session, top-level or a subagent's, in `agent-host/sessions/<session id>` in the agent's grok home.
@@ -317,7 +326,7 @@ Paths are relative to the agent's grok home unless they say otherwise.
 
 **Hooks.** mngr registers `hooks/mngr.json` for `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `PermissionDenied`, `Stop`, `StopFailure`, `StopCancelled`, `Notification`, `PreCompact`, `PostCompact`, `SubagentStart` and `SessionEnd`. It reads these payload fields: `hookEventName`, `sessionId`, `promptId`, `prompt`, `source`, `reason`, `backgroundTasks` (`id`, `type`, `status`), `error`, `errorDetails`, `notificationType`, `subagentId`, `subagentType`, `toolUseId`, `toolName`, `toolInput`, `toolResult` (for a call that started a background command, its `type` `BackgroundTaskStarted`, `task_id`, `task_type` and `status`), `toolResultTruncated` and `durationMs`. Grok writes the line of a message that calls a tool into its transcript before it runs that call's `PreToolUse` hooks, and with none registered it writes no line until the tool ends. mngr's `PreToolUse` hook records only the start of a `spawn_subagent` call, the hooks' name for `Task`, with its `toolUseId` and `toolInput`.
 
-**Status line.** `model.id` and `effort.level` of the payload grok gives the `[ui.status_line]` command.
+**Status line.** `model.id`, `effort.level` and `session_name` of the payload grok gives the `[ui.status_line]` command.
 
 **Environment variables grok sets**
 
@@ -355,6 +364,7 @@ Paths are relative to the agent's grok home unless they say otherwise.
 - `grok_config.CREDENTIAL_RELATIVE_PATH` is `plugin/grok/credential` in the state dir: written each time the launch script starts grok: `login` when grok's credential file then holds a sign-in, which grok uses over `XAI_API_KEY`, else `api_key`.
 - `resources.grok_hook.SESSION_STARTED_FILENAME` is `grok_session_started`, a file in the state dir touched at every top-level session start and removed at launch.
 - `resources.grok_statusline.MODEL_STATE_FILENAME` is `model_state.json` in the state dir (see [Model state](#model-state)).
+- `resources.grok_statusline.SESSION_TITLE_RELATIVE_PATH` is `status/session_title` in the state dir (see [Session title](#session-title)).
 - `grok_config.write_pinned_grok_home_config(grok_home)` lays the settings mngr pins in an agent's `config.toml` over a grok home's own, for a grok run outside an agent such as a sign-in: approval prompts on, memory off, no status-line command. Every other key is kept with the file's comments and layout, `[consent.answers.*]` included, so an agent whose `GROK_AUTH_PATH` is that home's `auth.json` takes those answers at its next provision.
 - `grok_config.build_pinned_grok_environment(grok_home=..., is_isolated_from_claude_config=True)` returns the environment variables to run that grok with.
 
@@ -369,11 +379,12 @@ A session directory holds grok's own files for the session, such as `meta.json` 
 - **"grok's SessionStart hook did not run"**: grok did not reach its session view, and mngr recognised no [screen](#what-mngr-reads-from-grok); the agent's pane is in mngr's log.
 - **A hook failure line in grok's TUI** (`◆ <event> hook (global/mngr) failed, ignored: …`): mngr's hook handler could not run, so the agent's state is unreliable. Check that `python3` 3.9 or newer is on the host's `PATH`, then run `mngr upgrade <name>` to reinstall the handler.
 - **`model_state.json` does not follow `/model` or `/effort`**: a `[status line: …]` row in grok means mngr's status-line command could not run; check `python3` as above, then run `mngr upgrade <name>`. An agent whose `config.toml` an older mngr rendered without the command writes no `model_state.json` until `mngr create <name> --reuse --update`.
+- **No `session_title` in `mngr list`**: an agent whose status-line command an older mngr installed writes no `status/session_title` until `mngr upgrade <name>`; otherwise check as for `model_state.json` above.
 
 Logs, under `$MNGR_AGENT_STATE_DIR`:
 
 - `logs/grok_hooks.log`: one line per run of mngr's handler, `<time> event=<event> session=<id> prompt=<id> <outcome>`. An error inside the handler reads `error:<exception>` and shows nowhere else, as grok sees that run succeed; a handler that could not run writes no line.
-- `logs/grok_statusline.log`: `<time> error:<exception>` for a status-line run that could not write `model_state.json`.
+- `logs/grok_statusline.log`: `<time> error:<exception>` for a status-line run that could not read its payload or write `model_state.json` or `status/session_title`.
 - `events/logs/grok_launch/events.jsonl`: the launch script's log.
 
 See the [mngr agent types documentation](https://github.com/imbue-ai/mngr/blob/main/libs/mngr/docs/concepts/agent_types.md) for more details.

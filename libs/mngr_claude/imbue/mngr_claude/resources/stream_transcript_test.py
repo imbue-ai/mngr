@@ -19,6 +19,7 @@ import shutil
 import signal
 import subprocess
 import time
+from collections.abc import Callable
 from collections.abc import Mapping
 from datetime import datetime
 from datetime import timezone
@@ -29,10 +30,12 @@ from uuid import uuid4
 import pytest
 
 from imbue.mngr import resources as mngr_resources
+from imbue.mngr.hosts.background_tasks import SESSION_TITLE_RELATIVE_PATH
 from imbue.mngr.primitives import TurnEndKind
 from imbue.mngr.utils.polling import poll_until
 from imbue.mngr.utils.testing import assert_poll_loop_stays_idle
 from imbue.mngr.utils.testing import get_short_random_string
+from imbue.mngr.utils.testing import read_session_title_in
 from imbue.mngr.utils.testing import read_spawned_commands
 from imbue.mngr.utils.testing import read_turn_end_in
 from imbue.mngr.utils.testing import wait_for_a_pass_after_the_first
@@ -50,7 +53,7 @@ def _make_jsonl_line(uuid: str | None = None) -> str:
 
 
 def _append_lines(path: Path, lines: list[str]) -> None:
-    with path.open("a") as f:
+    with path.open("a", encoding="utf-8") as f:
         f.write("".join(line + "\n" for line in lines))
 
 
@@ -120,9 +123,25 @@ def _make_stop_hook_summary_line(timestamp_epoch: float) -> str:
     )
 
 
+def _make_custom_title_line(title: str, session_id: str) -> str:
+    """Create a raw session line for the record claude appends for a session's custom title (e.g. from /rename)."""
+    return json.dumps(
+        {"type": "custom-title", "customTitle": title, "sessionId": session_id},
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+
+def _make_ai_title_line(title: str, session_id: str) -> str:
+    """Create a raw session line for the record claude appends for the title it generated for a session."""
+    return json.dumps(
+        {"type": "ai-title", "aiTitle": title, "sessionId": session_id}, ensure_ascii=False, separators=(",", ":")
+    )
+
+
 def _write_lines(path: Path, lines: list[str]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("\n".join(lines) + "\n" if lines else "")
+    path.write_text("\n".join(lines) + "\n" if lines else "", encoding="utf-8")
 
 
 def _read_lines(path: Path) -> list[str]:
@@ -207,6 +226,11 @@ class ScriptRunner:
         self.session_search_backoff_dir = self.offset_dir / ".session_search_backoff"
         # The mkdir-based mutex the streamer takes around its emit and reconciliation.
         self.lock_dir = self.agent_state_dir / ".common_transcript_convert.lock"
+        self.session_title_file = self.agent_state_dir / SESSION_TITLE_RELATIVE_PATH
+
+    def read_session_title(self) -> str | None:
+        """The session_title the streamer wrote, decoded as UTF-8; None when there is none."""
+        return read_session_title_in(self.agent_state_dir)
 
     def is_lock_taken_from_the_streamer(self) -> bool:
         """Take the lock the way the streamer does, by making its directory; False while the streamer holds it."""
@@ -1128,9 +1152,7 @@ def test_a_daemon_pass_deferred_by_a_held_lock_streams_once_the_lock_frees(
 # when the current session's last record is an interrupt sentinel that postdates
 # the marker. These tests require jq (like the hooks the heal mirrors).
 
-_REQUIRES_JQ = pytest.mark.skipif(
-    shutil.which("jq") is None, reason="jq is required by the interrupt-stranded marker heal"
-)
+_REQUIRES_JQ = pytest.mark.skipif(shutil.which("jq") is None, reason="jq is required by stream_transcript.sh")
 
 
 def _assert_single_pass_leaves_marker(runner: ScriptRunner, marker: Path) -> None:
@@ -1594,3 +1616,259 @@ def test_single_pass_leaves_the_agent_idle_without_a_stop_hook_block_the_stop_ho
     assert runner.get_activity_event_lines() == []
     turn_end = read_turn_end_in(runner.agent_state_dir)
     assert (turn_end.kind if turn_end is not None else None) == turn_end_kind
+
+
+# The agent's session_title is the title claude shows for its current session: the latest custom title, else the latest
+# title claude generated.
+
+
+def _run_passing_single_pass(runner: ScriptRunner) -> None:
+    result = runner.run_single_pass()
+    assert result.returncode == 0, f"stderr: {result.stderr}"
+
+
+@_REQUIRES_JQ
+def test_a_custom_title_stays_the_session_title_while_later_passes_stream_generated_titles(
+    tmp_path: Path, stub_mngr_log_sh: str, mngr_transcript_lib_sh: str
+) -> None:
+    runner = ScriptRunner(tmp_path, stub_mngr_log_sh, mngr_transcript_lib_sh)
+    session_file = runner.add_session(
+        "sess-cur", [_make_jsonl_line(), _make_ai_title_line("Generated title", "sess-cur")]
+    )
+    runner.set_current_session("sess-cur")
+    _run_passing_single_pass(runner)
+    assert runner.read_session_title() == "Generated title"
+
+    _append_lines(session_file, [_make_custom_title_line("Name from rename", "sess-cur")])
+    _run_passing_single_pass(runner)
+    assert runner.read_session_title() == "Name from rename"
+
+    _append_lines(session_file, [_make_ai_title_line("Newer generated title", "sess-cur"), _make_jsonl_line()])
+    _run_passing_single_pass(runner)
+    assert runner.read_session_title() == "Name from rename"
+
+    _append_lines(session_file, [_make_custom_title_line("Second name", "sess-cur")])
+    _run_passing_single_pass(runner)
+    assert runner.read_session_title() == "Second name"
+
+
+@_REQUIRES_JQ
+def test_a_custom_title_emptied_hands_the_session_title_back_to_the_generated_title(
+    tmp_path: Path, stub_mngr_log_sh: str, mngr_transcript_lib_sh: str
+) -> None:
+    runner = ScriptRunner(tmp_path, stub_mngr_log_sh, mngr_transcript_lib_sh)
+    session_file = runner.add_session(
+        "sess-cur",
+        [_make_ai_title_line("Generated title", "sess-cur"), _make_custom_title_line("Name from rename", "sess-cur")],
+    )
+    runner.set_current_session("sess-cur")
+    _run_passing_single_pass(runner)
+    assert runner.read_session_title() == "Name from rename"
+
+    _append_lines(session_file, [_make_custom_title_line("", "sess-cur")])
+    _run_passing_single_pass(runner)
+    assert runner.read_session_title() == "Generated title"
+
+
+@_REQUIRES_JQ
+def test_the_latest_generated_title_is_the_session_title_of_a_session_without_a_custom_title(
+    tmp_path: Path, stub_mngr_log_sh: str, mngr_transcript_lib_sh: str
+) -> None:
+    runner = ScriptRunner(tmp_path, stub_mngr_log_sh, mngr_transcript_lib_sh)
+    runner.add_session(
+        "sess-cur",
+        [
+            _make_ai_title_line("First generated title", "sess-cur"),
+            _make_jsonl_line(),
+            _make_ai_title_line("Latest generated title", "sess-cur"),
+            _make_jsonl_line(),
+        ],
+    )
+    runner.set_current_session("sess-cur")
+
+    _run_passing_single_pass(runner)
+
+    assert runner.read_session_title() == "Latest generated title"
+
+
+@_REQUIRES_JQ
+def test_titles_of_other_sessions_never_become_the_session_title(
+    tmp_path: Path, stub_mngr_log_sh: str, mngr_transcript_lib_sh: str
+) -> None:
+    """Neither another session's file nor a record in the current session's file naming another session counts."""
+    runner = ScriptRunner(tmp_path, stub_mngr_log_sh, mngr_transcript_lib_sh)
+    runner.add_session("sess-earlier", [_make_custom_title_line("Earlier session's name", "sess-earlier")])
+    session_file = runner.add_session(
+        "sess-cur", [_make_custom_title_line("Another session's name", "sess-elsewhere"), _make_jsonl_line()]
+    )
+    runner.set_current_session("sess-cur")
+    _run_passing_single_pass(runner)
+    assert runner.read_session_title() is None
+
+    _append_lines(session_file, [_make_ai_title_line("Current session's title", "sess-cur")])
+    _run_passing_single_pass(runner)
+    assert runner.read_session_title() == "Current session's title"
+
+
+@_REQUIRES_JQ
+def test_returning_to_an_earlier_session_brings_back_its_title_at_its_next_line(
+    tmp_path: Path, stub_mngr_log_sh: str, mngr_transcript_lib_sh: str
+) -> None:
+    runner = ScriptRunner(tmp_path, stub_mngr_log_sh, mngr_transcript_lib_sh)
+    first_session_file = runner.add_session(
+        "sess-first", [_make_custom_title_line("First session's name", "sess-first")]
+    )
+    runner.set_current_session("sess-first")
+    _run_passing_single_pass(runner)
+    runner.add_session("sess-second", [_make_ai_title_line("Second session's title", "sess-second")])
+    runner.set_current_session("sess-second")
+    _run_passing_single_pass(runner)
+    assert runner.read_session_title() == "Second session's title"
+
+    runner.set_current_session("sess-first")
+    _append_lines(first_session_file, [_make_jsonl_line()])
+    _run_passing_single_pass(runner)
+
+    assert runner.read_session_title() == "First session's name"
+
+
+@_REQUIRES_JQ
+def test_titles_a_session_appends_after_it_stopped_being_current_leave_the_session_title_alone(
+    tmp_path: Path, stub_mngr_log_sh: str, mngr_transcript_lib_sh: str
+) -> None:
+    runner = ScriptRunner(tmp_path, stub_mngr_log_sh, mngr_transcript_lib_sh)
+    first_session_file = runner.add_session("sess-first", [_make_ai_title_line("First session's title", "sess-first")])
+    runner.set_current_session("sess-first")
+    _run_passing_single_pass(runner)
+    runner.add_session("sess-second", [_make_ai_title_line("Second session's title", "sess-second")])
+    runner.set_current_session("sess-second")
+    _run_passing_single_pass(runner)
+
+    _append_lines(first_session_file, [_make_custom_title_line("First session's late name", "sess-first")])
+    _run_passing_single_pass(runner)
+
+    assert runner.read_session_title() == "Second session's title"
+
+
+@_REQUIRES_JQ
+def test_a_new_session_keeps_the_previous_sessions_title_until_it_gets_a_title_of_its_own(
+    tmp_path: Path, stub_mngr_log_sh: str, mngr_transcript_lib_sh: str
+) -> None:
+    runner = ScriptRunner(tmp_path, stub_mngr_log_sh, mngr_transcript_lib_sh)
+    runner.add_session("sess-first", [_make_ai_title_line("First session's title", "sess-first")])
+    runner.set_current_session("sess-first")
+    _run_passing_single_pass(runner)
+    second_session_file = runner.add_session("sess-second", [_make_jsonl_line()])
+    runner.set_current_session("sess-second")
+    _run_passing_single_pass(runner)
+    assert runner.read_session_title() == "First session's title"
+
+    _append_lines(second_session_file, [_make_ai_title_line("Second session's title", "sess-second")])
+    _run_passing_single_pass(runner)
+
+    assert runner.read_session_title() == "Second session's title"
+
+
+@_REQUIRES_JQ
+def test_title_records_streamed_before_are_not_read_again(
+    tmp_path: Path, stub_mngr_log_sh: str, mngr_transcript_lib_sh: str
+) -> None:
+    """A title streamed by a streamer that kept no titles only counts once claude appends it again."""
+    runner = ScriptRunner(tmp_path, stub_mngr_log_sh, mngr_transcript_lib_sh)
+    session_file = runner.add_session(
+        "sess-cur", [_make_jsonl_line(), _make_ai_title_line("Already streamed title", "sess-cur")]
+    )
+    runner.set_current_session("sess-cur")
+    _run_passing_single_pass(runner)
+    runner.session_title_file.unlink()
+    shutil.rmtree(runner.offset_dir / ".session_titles")
+
+    _append_lines(session_file, [_make_jsonl_line()])
+    _run_passing_single_pass(runner)
+    assert runner.read_session_title() is None
+
+    _append_lines(session_file, [_make_ai_title_line("Already streamed title", "sess-cur")])
+    _run_passing_single_pass(runner)
+    assert runner.read_session_title() == "Already streamed title"
+
+
+@_REQUIRES_JQ
+def test_a_title_claude_appends_again_leaves_the_session_title_file_untouched(
+    tmp_path: Path, stub_mngr_log_sh: str, mngr_transcript_lib_sh: str
+) -> None:
+    runner = ScriptRunner(tmp_path, stub_mngr_log_sh, mngr_transcript_lib_sh)
+    session_file = runner.add_session("sess-cur", [_make_ai_title_line("Stable title", "sess-cur")])
+    runner.set_current_session("sess-cur")
+    _run_passing_single_pass(runner)
+    an_hour_ago = time.time() - 3600
+    os.utime(runner.session_title_file, (an_hour_ago, an_hour_ago))
+    written = runner.session_title_file.stat()
+
+    _append_lines(session_file, [_make_jsonl_line(), _make_ai_title_line("Stable title", "sess-cur")])
+    _run_passing_single_pass(runner)
+
+    rewritten = runner.session_title_file.stat()
+    assert (rewritten.st_ino, rewritten.st_mtime_ns) == (written.st_ino, written.st_mtime_ns)
+    assert runner.read_session_title() == "Stable title"
+
+
+@_REQUIRES_JQ
+@pytest.mark.parametrize("make_title_line", [_make_custom_title_line, _make_ai_title_line])
+def test_a_title_with_quotes_and_non_ascii_text_is_the_session_title_byte_for_byte(
+    tmp_path: Path, stub_mngr_log_sh: str, mngr_transcript_lib_sh: str, make_title_line: Callable[[str, str], str]
+) -> None:
+    runner = ScriptRunner(tmp_path, stub_mngr_log_sh, mngr_transcript_lib_sh)
+    title = 'Fix the "login" bug\'s edge case \\ ü 登录 — ok'
+    runner.add_session("sess-cur", [make_title_line(title, "sess-cur")])
+    runner.set_current_session("sess-cur")
+
+    _run_passing_single_pass(runner)
+
+    assert runner.session_title_file.read_bytes() == title.encode("utf-8")
+    assert list(runner.session_title_file.parent.iterdir()) == [runner.session_title_file]
+
+
+@_REQUIRES_JQ
+def test_a_session_title_that_cannot_be_written_leaves_a_pass_silent_and_its_streaming_done(
+    tmp_path: Path, stub_mngr_log_sh: str, mngr_transcript_lib_sh: str
+) -> None:
+    runner = ScriptRunner(tmp_path, stub_mngr_log_sh, mngr_transcript_lib_sh)
+    uuids = [uuid4().hex for _ in range(2)]
+    runner.add_session("sess-cur", [_make_jsonl_line(uuids[0]), _make_ai_title_line("Unwritable title", "sess-cur")])
+    runner.add_session("sess-other", [_make_jsonl_line(uuids[1])])
+    runner.set_current_session("sess-cur")
+    runner.session_title_file.parent.write_text("a file where the status dir belongs\n")
+
+    result = runner.run_single_pass()
+
+    assert (result.returncode, result.stdout, result.stderr) == (0, "", "")
+    assert set(runner.get_output_uuids()) == set(uuids)
+    assert (runner.get_offset("sess-cur"), runner.get_offset("sess-other")) == (2, 1)
+
+
+@_REQUIRES_JQ
+def test_a_daemon_that_cannot_write_the_session_title_keeps_streaming(
+    tmp_path: Path, stub_mngr_log_sh: str, mngr_transcript_lib_sh: str
+) -> None:
+    runner = ScriptRunner(tmp_path, stub_mngr_log_sh, mngr_transcript_lib_sh)
+    first_uuid = uuid4().hex
+    session_file = runner.add_session(
+        "sess-cur", [_make_ai_title_line("Unwritable title", "sess-cur"), _make_jsonl_line(first_uuid)]
+    )
+    runner.set_current_session("sess-cur")
+    runner.session_title_file.parent.write_text("a file where the status dir belongs\n")
+
+    daemon = runner.start_daemon()
+    try:
+        assert poll_until(lambda: runner.get_output_uuids() == [first_uuid], timeout=30.0, poll_interval=0.05), (
+            f"the daemon never streamed the first batch: {runner.get_output_uuids()}"
+        )
+        later_uuid = uuid4().hex
+        _append_lines(session_file, [_make_custom_title_line("Another unwritable title", "sess-cur")])
+        _append_lines(session_file, [_make_jsonl_line(later_uuid)])
+        assert poll_until(
+            lambda: runner.get_output_uuids() == [first_uuid, later_uuid], timeout=30.0, poll_interval=0.05
+        ), f"the daemon stopped streaming after failing to write the session_title: {runner.get_output_uuids()}"
+        assert daemon.poll() is None, f"the daemon exited with {daemon.returncode}"
+    finally:
+        runner.stop_daemon(daemon)

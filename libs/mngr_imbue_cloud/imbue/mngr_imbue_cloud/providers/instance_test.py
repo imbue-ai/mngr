@@ -49,6 +49,7 @@ from imbue.mngr.errors import ProviderUnavailableError
 from imbue.mngr.errors import PublishedPortUnsupportedError
 from imbue.mngr.hosts.host import Host
 from imbue.mngr.hosts.offline_host import OfflineHost
+from imbue.mngr.interfaces.data_types import AgentDetails
 from imbue.mngr.interfaces.data_types import CommandResult
 from imbue.mngr.interfaces.data_types import HostDetails
 from imbue.mngr.interfaces.host import HostInterface
@@ -1879,24 +1880,39 @@ def test_agent_details_of_a_partial_listing_keep_the_cached_services_agent(temp_
     ]
 
 
-def test_build_agent_details_from_raw_publishes_the_turn_end_of_a_listed_agent(temp_mngr_ctx: MngrContext) -> None:
+def _build_listed_idle_agent_details(
+    temp_mngr_ctx: MngrContext, listing_fields: Mapping[str, str]
+) -> AgentDetails | None:
+    """The details of a listed agent between turns whose pane runs its process, its row extended by ``listing_fields``."""
     provider = _make_sequenced_provider(_make_lease(HostId.generate()), [], temp_mngr_ctx)
     agent_raw: dict[str, Any] = {
         "data": {"id": str(AgentId.generate()), "name": "worker", "type": "unknown-type", "command": "my-agent"},
         "tmux_info": "0|my-agent|100",
         "is_active": False,
-        "raw_turn_end": FAILED_TURN_END_LINE,
+        **listing_fields,
     }
-
-    details = provider._build_agent_details_from_raw(
+    return provider._build_agent_details_from_raw(
         agent_raw=agent_raw,
         host_details=HostDetails(id=HostId.generate(), name="test-host", provider_name=_STICKY_PROVIDER_NAME),
         ssh_activity=None,
         ps_output="",
     )
 
+
+def test_build_agent_details_from_raw_publishes_the_turn_end_of_a_listed_agent(temp_mngr_ctx: MngrContext) -> None:
+    details = _build_listed_idle_agent_details(temp_mngr_ctx, {"raw_turn_end": FAILED_TURN_END_LINE})
+
     assert details is not None
     assert (details.state, details.turn_end) == (AgentLifecycleState.WAITING, FAILED_TURN_END)
+
+
+def test_build_agent_details_from_raw_publishes_the_session_title_of_a_listed_agent(
+    temp_mngr_ctx: MngrContext,
+) -> None:
+    details = _build_listed_idle_agent_details(temp_mngr_ctx, {"session_title": "Fix the login bug"})
+
+    assert details is not None
+    assert details.session_title == "Fix the login bug"
 
 
 def test_build_agent_details_from_raw_reads_an_agent_listed_by_its_versioned_file_as_waiting_under_its_pid(

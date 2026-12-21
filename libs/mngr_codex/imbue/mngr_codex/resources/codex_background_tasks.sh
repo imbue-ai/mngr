@@ -11,11 +11,11 @@
 #      $MNGR_AGENT_STATE_DIR/events/codex/common_transcript/events.jsonl.
 #      Only launched if the script is present in commands/ (provision() writes
 #      it when emit_common_transcript=True).
-#   3. Background task records: each pass while a turn is open, on the pass after
-#      one closes or a turn's end is recorded, and while any record remains,
+#   3. Background task records and session_title: each pass while a turn is open, on the pass
+#      after one closes or a turn's end is recorded, and while any record remains,
 #      record_background_tasks.py rewrites
-#      $MNGR_AGENT_STATE_DIR/background_tasks/task-* from what codex's app-server
-#      lists, and each new outcome is logged.
+#      $MNGR_AGENT_STATE_DIR/background_tasks/task-* and the session title file from what
+#      codex's app-server lists, and each new outcome is logged.
 #   4. Activity tracking: every pass, while a turn is open (the `active` marker)
 #      or a background task record is recent, it writes
 #      $MNGR_AGENT_STATE_DIR/activity/agent, whose mtime the host's idle watcher
@@ -137,7 +137,7 @@ _start_usage_if_needed() {
     fi
 }
 
-# Rewrite the background task records from codex's app-server, logging the outcome when it changes.
+# Rewrite the background task records and the session_title from codex's app-server, logging the outcome when it changes.
 _record_background_tasks() {
     local outcome
     if [ ! -f "$RECORD_SCRIPT" ] || ! command -v python3 >/dev/null 2>&1; then return 0; fi

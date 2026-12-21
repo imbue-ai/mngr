@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import errno
+import subprocess
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Final
@@ -9,15 +12,24 @@ from typing import Final
 import pytest
 
 from imbue.mngr.hosts.background_tasks import BACKGROUND_TASK_DIR_NAME
+from imbue.mngr.hosts.background_tasks import SESSION_TITLE_RELATIVE_PATH
 from imbue.mngr.hosts.background_tasks import parse_background_tasks
 from imbue.mngr.primitives import BackgroundTaskKind
+from imbue.mngr_codex.codex_config import APP_SERVER_THREAD_FILENAME
+from imbue.mngr_codex.codex_config import ROOT_SESSION_FILENAME
 from imbue.mngr_codex.codex_config import get_codex_app_server_socket_path
 from imbue.mngr_codex.codex_config import get_codex_home
 from imbue.mngr_codex.resources.record_background_tasks import CodexThread
 from imbue.mngr_codex.resources.record_background_tasks import RECORD_DIR_NAME
+from imbue.mngr_codex.resources.record_background_tasks import ROOT_THREAD_FILE_NAMES
+from imbue.mngr_codex.resources.record_background_tasks import SESSION_TITLE_DIR_NAME
+from imbue.mngr_codex.resources.record_background_tasks import SESSION_TITLE_FILE_NAME
 from imbue.mngr_codex.resources.record_background_tasks import app_server_socket_path
+from imbue.mngr_codex.resources.record_background_tasks import find_session_title
 from imbue.mngr_codex.resources.record_background_tasks import plan_records
+from imbue.mngr_codex.resources.record_background_tasks import read_root_thread_id
 from imbue.mngr_codex.resources.record_background_tasks import write_records
+from imbue.mngr_codex.resources.record_background_tasks import write_session_title
 
 _ROOT: Final[str] = "01a1f2b2-6d9c-7b93-87cc-4beb530e40ef"
 _TITLE_THREAD: Final[str] = "01a1f2b4-0062-7d10-ab9e-7c3b52147701"
@@ -33,11 +45,13 @@ def _thread(
     parent_thread_id: str | None = None,
     terminal_ids: Sequence[str] = (),
     thread_source: str | None = None,
+    name: str | None = None,
 ) -> CodexThread:
     return CodexThread(
         thread_id=thread_id,
         parent_thread_id=parent_thread_id,
         thread_source=thread_source,
+        name=name,
         is_turn_open=is_turn_open,
         background_terminal_ids=tuple(terminal_ids),
     )
@@ -180,3 +194,124 @@ def test_the_socket_is_the_one_mngr_launches_the_app_server_on(tmp_path: Path) -
     state_dir = tmp_path / "agents" / "agent-0f2c4c9e1d8b4f6aa1b3c5d7e9f01234"
 
     assert app_server_socket_path(state_dir) == get_codex_app_server_socket_path(get_codex_home(state_dir))
+
+
+_SESSION_TITLE: Final[str] = "Fix the login redirect for SSO ünïcode — users"
+
+
+@pytest.mark.parametrize(
+    ("threads", "root_thread_id", "expected_session_title"),
+    [
+        pytest.param([_thread(_ROOT, name=_SESSION_TITLE)], _ROOT, _SESSION_TITLE, id="named_root"),
+        pytest.param(
+            [_thread(_ROOT, name=f"  {_SESSION_TITLE}\n")], _ROOT, f"  {_SESSION_TITLE}\n", id="kept_verbatim"
+        ),
+        pytest.param([_thread(_ROOT)], _ROOT, None, id="unnamed_root"),
+        pytest.param([_thread(_ROOT, name=" \n")], _ROOT, None, id="blank_name"),
+        pytest.param(
+            [
+                _thread(_ROOT),
+                _thread(_TITLE_THREAD, name="Other"),
+                _thread(_SUBAGENT, parent_thread_id=_ROOT, name="Sub"),
+            ],
+            _ROOT,
+            None,
+            id="only_other_threads_named",
+        ),
+        pytest.param([_thread(_ROOT, name=_SESSION_TITLE)], None, None, id="no_root_recorded"),
+        pytest.param([_thread(_TITLE_THREAD, name="Other")], _ROOT, None, id="root_not_loaded"),
+    ],
+)
+def test_find_session_title_is_the_root_threads_name_as_codex_lists_it(
+    threads: list[CodexThread], root_thread_id: str | None, expected_session_title: str | None
+) -> None:
+    assert find_session_title(threads, root_thread_id) == expected_session_title
+
+
+def _session_title_path(state_dir: Path) -> Path:
+    return state_dir / SESSION_TITLE_DIR_NAME / SESSION_TITLE_FILE_NAME
+
+
+def test_write_session_title_creates_the_status_dir_and_writes_the_session_title_exactly(tmp_path: Path) -> None:
+    write_session_title(tmp_path, _SESSION_TITLE)
+
+    assert _session_title_path(tmp_path).read_bytes() == _SESSION_TITLE.encode("utf-8")
+    assert sorted(path.name for path in (tmp_path / SESSION_TITLE_DIR_NAME).iterdir()) == [SESSION_TITLE_FILE_NAME]
+
+
+def test_write_session_title_replaces_a_different_session_title(tmp_path: Path) -> None:
+    write_session_title(tmp_path, "Earlier title")
+
+    write_session_title(tmp_path, _SESSION_TITLE)
+
+    assert _session_title_path(tmp_path).read_text(encoding="utf-8") == _SESSION_TITLE
+    assert sorted(path.name for path in (tmp_path / SESSION_TITLE_DIR_NAME).iterdir()) == [SESSION_TITLE_FILE_NAME]
+
+
+def test_write_session_title_leaves_an_unchanged_session_title_file_untouched(tmp_path: Path) -> None:
+    write_session_title(tmp_path, _SESSION_TITLE)
+    written = _session_title_path(tmp_path).stat()
+
+    write_session_title(tmp_path, _SESSION_TITLE)
+
+    rewritten = _session_title_path(tmp_path).stat()
+    assert (rewritten.st_ino, rewritten.st_mtime_ns) == (written.st_ino, written.st_mtime_ns)
+
+
+_WRITE_SESSION_TITLE_PROGRAM: Final[str] = (
+    "import sys, pathlib\n"
+    "from imbue.mngr_codex.resources.record_background_tasks import write_session_title\n"
+    "write_session_title(pathlib.Path(sys.argv[1]), sys.argv[2])\n"
+)
+
+
+def test_a_failed_session_title_write_leaves_no_staging_file(tmp_path: Path) -> None:
+    result = subprocess.run(
+        [
+            "sh",
+            "-c",
+            'ulimit -f 0 && exec "$0" "$@"',
+            sys.executable,
+            "-c",
+            _WRITE_SESSION_TITLE_PROGRAM,
+            str(tmp_path),
+            "Fix login bug",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+    assert result.returncode != 0
+    assert f"[Errno {errno.EFBIG}]" in result.stderr
+    assert list((tmp_path / SESSION_TITLE_DIR_NAME).iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("pointer_contents", "expected_root"),
+    [
+        pytest.param(
+            {APP_SERVER_THREAD_FILENAME: _ROOT, ROOT_SESSION_FILENAME: _SUBAGENT}, _ROOT, id="app_server_thread"
+        ),
+        pytest.param({ROOT_SESSION_FILENAME: f"{_ROOT}\n"}, _ROOT, id="root_session_only"),
+        pytest.param(
+            {APP_SERVER_THREAD_FILENAME: "\n", ROOT_SESSION_FILENAME: _ROOT}, _ROOT, id="empty_app_server_thread"
+        ),
+        pytest.param({}, None, id="none_recorded"),
+    ],
+)
+def test_read_root_thread_id_reads_the_first_recorded_root(
+    pointer_contents: dict[str, str], expected_root: str | None, tmp_path: Path
+) -> None:
+    for file_name, content in pointer_contents.items():
+        (tmp_path / file_name).write_text(content)
+
+    assert read_root_thread_id(tmp_path) == expected_root
+
+
+def test_the_root_thread_files_are_the_ones_mngr_records_the_root_thread_in() -> None:
+    assert ROOT_THREAD_FILE_NAMES == (APP_SERVER_THREAD_FILENAME, ROOT_SESSION_FILENAME)
+
+
+def test_the_session_title_file_is_the_one_mngr_reads() -> None:
+    assert Path(SESSION_TITLE_DIR_NAME, SESSION_TITLE_FILE_NAME) == Path(SESSION_TITLE_RELATIVE_PATH)

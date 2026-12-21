@@ -63,6 +63,12 @@
 //      `$MNGR_AGENT_STATE_DIR/turn_end` before removing `active`, and
 //      `agent_start` removes it.
 //
+//   7. Session title. It writes the session name pi shows the user (set with `--name`,
+//      `/name` or `pi.setSessionName()`) to SESSION_TITLE_DIR_NAME/SESSION_TITLE_NAME
+//      under `$MNGR_AGENT_STATE_DIR` on `session_start`, `session_switch` and
+//      `session_info_changed` (pi 0.80.3+). A blank or unchanged name writes
+//      nothing, and the file is never removed.
+//
 // Design rules:
 //   * Every handler body is wrapped so a bug here can never disrupt pi's loop.
 //   * All filesystem work is synchronous (node's *Sync calls), so ordering is
@@ -143,6 +149,12 @@ interface MessageUpdateEvent {
 
 interface SessionManager {
   getSessionFile?: () => string | undefined;
+  // The session's display name, or undefined when it has none.
+  getSessionName?: () => string | undefined;
+}
+// pi's notice that the session's display name changed; `name` is undefined when cleared.
+interface SessionInfoChangedEvent {
+  name?: string;
 }
 interface PiModel {
   provider?: string;
@@ -226,6 +238,9 @@ const MODEL_STATE_NAME = "model_state.json";
 const REPLY_DRAFT_NAME = "pi_reply_draft";
 // How the last turn ended; kept in sync with TURN_END_FILE_NAME in imbue/mngr/hosts/background_tasks.py.
 const TURN_END_NAME = "turn_end";
+// The session name; kept in sync with SESSION_TITLE_RELATIVE_PATH in imbue/mngr/hosts/background_tasks.py.
+const SESSION_TITLE_DIR_NAME = "status";
+const SESSION_TITLE_NAME = "session_title";
 // message_update fires per token; the draft is rewritten at most this often
 // while a message streams (message_end always writes the finished text).
 const REPLY_DRAFT_MIN_WRITE_INTERVAL_MS = 100;
@@ -486,6 +501,8 @@ export default async function mngrPiLifecycle(pi: PiApi): Promise<void> {
   const modelStatePath = join(stateDir, MODEL_STATE_NAME);
   const replyDraftPath = join(stateDir, REPLY_DRAFT_NAME);
   const turnEndPath = join(stateDir, TURN_END_NAME);
+  const sessionTitleDir = join(stateDir, SESSION_TITLE_DIR_NAME);
+  const sessionTitlePath = join(sessionTitleDir, SESSION_TITLE_NAME);
   const rawPath = join(stateDir, "logs", `${agentType}_transcript`, "events.jsonl");
   const commonPath = join(stateDir, "events", agentType, "common_transcript", "events.jsonl");
   const commonEmitter = `${agentType}/common_transcript`;
@@ -616,6 +633,36 @@ export default async function mngrPiLifecycle(pi: PiApi): Promise<void> {
       renameSync(stagingPath, turnEndPath);
     } finally {
       rmSync(stagingPath, { force: true });
+    }
+  };
+
+  // Publish the session name `readName` returns as the session_title; never throws or prints.
+  const recordSessionTitle = (readName: () => unknown): void => {
+    try {
+      const name = readName();
+      if (typeof name !== "string" || name.trim() === "") {
+        return;
+      }
+      const isUnchanged = (() => {
+        try {
+          return readFileSync(sessionTitlePath, "utf-8") === name;
+        } catch {
+          return false;
+        }
+      })();
+      if (isUnchanged) {
+        return;
+      }
+      mkdirSync(sessionTitleDir, { recursive: true });
+      const stagingPath = join(sessionTitleDir, `.${SESSION_TITLE_NAME}.${process.pid}.tmp`);
+      try {
+        writeFileSync(stagingPath, name);
+        renameSync(stagingPath, sessionTitlePath);
+      } finally {
+        rmSync(stagingPath, { force: true });
+      }
+    } catch {
+      // The last published session_title stays in place.
     }
   };
 
@@ -936,6 +983,7 @@ export default async function mngrPiLifecycle(pi: PiApi): Promise<void> {
       // model_state.json) must already be on disk when that signal fires.
       recordSessionFile(ctx);
       recordModelState(ctx);
+      recordSessionTitle(() => ctx.sessionManager?.getSessionName?.());
       // A draft left by a process that died mid-reply belongs to no turn.
       rmSync(replyDraftPath, { force: true });
       mkdirSync(dirname(sentinelPath), { recursive: true });
@@ -947,6 +995,11 @@ export default async function mngrPiLifecycle(pi: PiApi): Promise<void> {
     safe("session_switch", () => {
       recordSessionFile(ctx);
     });
+    recordSessionTitle(() => ctx.sessionManager?.getSessionName?.());
+  });
+
+  pi.on("session_info_changed", (event: SessionInfoChangedEvent, _ctx) => {
+    recordSessionTitle(() => event?.name);
   });
 
   // pi's model + thinking-level (effort) selectors. model_select fires on the

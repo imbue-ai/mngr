@@ -29,6 +29,7 @@ from imbue.mngr.errors import MngrError
 from imbue.mngr.errors import SnapshotNotFoundError
 from imbue.mngr.errors import SnapshotsNotSupportedError
 from imbue.mngr.interfaces.cleanup_failures import CleanupFailedGroup
+from imbue.mngr.interfaces.data_types import AgentDetails
 from imbue.mngr.interfaces.data_types import CertifiedHostData
 from imbue.mngr.interfaces.data_types import CommandResult
 from imbue.mngr.interfaces.data_types import HostDetails
@@ -1181,7 +1182,10 @@ def test_describe_instance_shape_tolerates_an_api_error_so_the_create_still_fini
 # _build_single_agent_details
 
 
-def test_build_single_agent_details_publishes_the_turn_end_of_a_listed_agent(temp_mngr_ctx: MngrContext) -> None:
+def _build_listed_idle_agent_details(
+    temp_mngr_ctx: MngrContext, listing_fields: Mapping[str, str]
+) -> AgentDetails | None:
+    """The details of a listed agent between turns whose pane runs its process, its row extended by ``listing_fields``."""
     agent_raw: dict[str, Any] = {
         "data": {
             "id": str(AgentId.generate()),
@@ -1192,10 +1196,9 @@ def test_build_single_agent_details_publishes_the_turn_end_of_a_listed_agent(tem
         },
         "tmux_info": "0|my-agent|100",
         "is_active": False,
-        "raw_turn_end": FAILED_TURN_END_LINE,
+        **listing_fields,
     }
-
-    details = _minimal_provider(temp_mngr_ctx)._build_single_agent_details(
+    return _minimal_provider(temp_mngr_ctx)._build_single_agent_details(
         agent_raw=agent_raw,
         host_details=HostDetails(
             id=HostId.generate(), name="test-host", provider_name=ProviderInstanceName("test-vps-docker")
@@ -1207,8 +1210,21 @@ def test_build_single_agent_details_publishes_the_turn_end_of_a_listed_agent(tem
         idle_mode=IdleMode.USER,
     )
 
+
+def test_build_single_agent_details_publishes_the_turn_end_of_a_listed_agent(temp_mngr_ctx: MngrContext) -> None:
+    details = _build_listed_idle_agent_details(temp_mngr_ctx, {"raw_turn_end": FAILED_TURN_END_LINE})
+
     assert details is not None
     assert (details.state, details.turn_end) == (AgentLifecycleState.WAITING, FAILED_TURN_END)
+
+
+def test_build_single_agent_details_publishes_the_session_title_of_a_listed_agent(
+    temp_mngr_ctx: MngrContext,
+) -> None:
+    details = _build_listed_idle_agent_details(temp_mngr_ctx, {"session_title": "Fix the login bug"})
+
+    assert details is not None
+    assert details.session_title == "Fix the login bug"
 
 
 def test_build_single_agent_details_reads_an_agent_listed_by_its_versioned_file_as_waiting_under_its_pid(

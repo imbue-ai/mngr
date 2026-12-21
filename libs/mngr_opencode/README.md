@@ -23,7 +23,10 @@ mngr create my-agent opencode -- --model anthropic/claude-sonnet-4-5
 `mngr stop` then `mngr start` resumes the agent's conversation; `mngr transcript
 <agent>` prints the conversation; `mngr list` reports the agent as RUNNING while
 it works and WAITING when it is idle. `mngr list` also reports a `waiting_reason`:
-`PERMISSIONS` when blocked on an approval prompt, `END_OF_TURN` when idle.
+`PERMISSIONS` when blocked on an approval prompt, `END_OF_TURN` when idle. Its
+`session_title` is the title of the agent's own session (the one `mngr message` sends
+to), not of whichever session the attached TUI shows: the title opencode
+generates after the first message, or the name given with `/rename`.
 
 One `opencode auth login` (in any agent) authenticates them all (the per-agent
 `auth.json` is shared).

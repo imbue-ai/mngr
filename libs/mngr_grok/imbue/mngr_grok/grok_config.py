@@ -514,7 +514,7 @@ def build_config_toml(
     is_settings_narrowing_allowed: bool,
     # The `own_model_settings` of the agent's last provision, from RENDERED_MODEL_SETTINGS_RELATIVE_PATH.
     previously_rendered_model_settings: Mapping[str, str],
-    # The status-line command that writes model_state.json, or None to leave `[ui] status_line` unset.
+    # mngr's status-line command, or None to leave `[ui] status_line` unset.
     status_line_command_path: Path | None,
 ) -> RenderedGrokConfig:
     """Build the per-agent grok config.toml body; `settings_overrides` is folded on with `apply_settings_patch`.

@@ -28,15 +28,16 @@ from imbue.mngr.agents.agent_release_testing import AgentReleaseContext
 from imbue.mngr.agents.agent_release_testing import AgentReleaseProfile
 from imbue.mngr.agents.agent_release_testing import agent_state_dir
 from imbue.mngr.agents.agent_release_testing import send_expecting_success
-from imbue.mngr.hosts.tmux import TmuxWindowTarget
 from imbue.mngr.hosts.tmux import build_tmux_capture_pane_command
 from imbue.mngr.primitives import BackgroundTaskKind
 from imbue.mngr.utils.polling import poll_until
+from imbue.mngr.utils.testing import agent_primary_window_target
 from imbue.mngr.utils.testing import get_short_random_string
 from imbue.mngr.utils.testing import get_subprocess_test_env
 from imbue.mngr.utils.testing import init_git_repo
 from imbue.mngr.utils.testing import run_git_command
 from imbue.mngr.utils.testing import run_mngr_subprocess
+from imbue.mngr.utils.testing import send_tmux_keys_to_agent
 from imbue.mngr_claude.claude_config import get_agent_claude_config_dir
 from imbue.mngr_claude.dialogs import get_pane_text_without_input_row_hints
 from imbue.mngr_claude.dialogs import has_input_prompt_line
@@ -627,11 +628,6 @@ def setup_ctx_that_answers_dialogs(profile: ClaudeReleaseProfile, tmp_path: Path
 _TMUX_COMMAND_TIMEOUT_SECONDS: Final[float] = 30.0
 
 
-def _agent_pane_target(ctx: AgentReleaseContext, agent_name: str) -> TmuxWindowTarget:
-    """The tmux target of the agent's primary window."""
-    return TmuxWindowTarget(session_name=f"{ctx.env['MNGR_PREFIX']}{agent_name}")
-
-
 def _capture_agent_pane_output(
     ctx: AgentReleaseContext,
     agent_name: str,
@@ -642,7 +638,9 @@ def _capture_agent_pane_output(
 ) -> str:
     """The output of ``tmux capture-pane`` on the agent's primary tmux window pane, with ``-J`` when ``is_wrapped_lines_joined``."""
     capture_command = build_tmux_capture_pane_command(
-        _agent_pane_target(ctx, agent_name), include_scrollback=is_scrollback_included, include_styles=is_styled
+        agent_primary_window_target(ctx.env, agent_name),
+        include_scrollback=is_scrollback_included,
+        include_styles=is_styled,
     )
     capture_args = [*shlex.split(capture_command), *(["-J"] if is_wrapped_lines_joined else [])]
     result = subprocess.run(
@@ -731,13 +729,8 @@ def wait_for_agent_prompt(ctx: AgentReleaseContext, agent_name: str, *, failure:
 
 def send_keys_to_agent_pane(ctx: AgentReleaseContext, agent_name: str, key: str, *, is_literal: bool) -> None:
     """Send ``key`` to the agent's primary tmux window pane, as literal text when ``is_literal``."""
-    literal_flag = ["-l"] if is_literal else []
-    target_arg = _agent_pane_target(ctx, agent_name).as_shell_arg()
-    subprocess.run(
-        ["tmux", "send-keys", "-t", *shlex.split(target_arg), *literal_flag, key],
-        check=True,
-        timeout=_TMUX_COMMAND_TIMEOUT_SECONDS,
-    )
+    literal_flag = ("-l",) if is_literal else ()
+    send_tmux_keys_to_agent(ctx.env, agent_name, *literal_flag, key)
 
 
 # The ``message.usage`` counters whose sum is a reply's prompt tokens.

@@ -4,6 +4,7 @@ import json
 import os
 import time
 from pathlib import Path
+from typing import Any
 
 import click
 import pluggy
@@ -13,6 +14,7 @@ from click.testing import CliRunner
 from imbue.mngr.cli.create import create
 from imbue.mngr.cli.list import list_command
 from imbue.mngr.primitives import AgentLifecycleState
+from imbue.mngr.utils.testing import get_short_random_string
 from imbue.mngr.utils.testing import tmux_session_cleanup
 from imbue.mngr.utils.testing import wait_for_agent_session
 
@@ -143,6 +145,58 @@ def test_list_command_json_format_with_agent(
         assert result.exit_code == 0
         assert '"agents":' in result.output
         assert agent_name in result.output
+
+
+def _list_json_row_of_agent(
+    cli_runner: CliRunner, plugin_manager: pluggy.PluginManager, agent_name: str
+) -> dict[str, Any]:
+    result = cli_runner.invoke(list_command, ["--format", "json"], obj=plugin_manager, catch_exceptions=False)
+    assert result.exit_code == 0
+    return next(row for row in json.loads(result.output)["agents"] if row["name"] == agent_name)
+
+
+@pytest.mark.tmux
+def test_list_command_json_format_shows_the_session_title_the_agent_reported(
+    cli_runner: CliRunner,
+    temp_work_dir: Path,
+    temp_host_dir: Path,
+    mngr_test_prefix: str,
+    plugin_manager: pluggy.PluginManager,
+) -> None:
+    agent_name = f"test-list-session-title-{get_short_random_string()}"
+    session_name = f"{mngr_test_prefix}{agent_name}"
+
+    with tmux_session_cleanup(session_name):
+        create_result = cli_runner.invoke(
+            create,
+            [
+                "--name",
+                agent_name,
+                "--type",
+                "command",
+                "--source",
+                str(temp_work_dir),
+                "--transfer=none",
+                "--no-connect",
+                "--no-ensure-clean",
+                "--",
+                "sleep",
+                "110917",
+            ],
+            obj=plugin_manager,
+            catch_exceptions=False,
+        )
+        assert create_result.exit_code == 0
+        wait_for_agent_session(session_name)
+
+        row_before_report = _list_json_row_of_agent(cli_runner, plugin_manager, agent_name)
+        status_dir = temp_host_dir / "agents" / str(row_before_report["id"]) / "status"
+        status_dir.mkdir(parents=True, exist_ok=True)
+        (status_dir / "session_title").write_text("Fix the flaky login test\n")
+        row_after_report = _list_json_row_of_agent(cli_runner, plugin_manager, agent_name)
+
+    assert row_before_report["session_title"] is None
+    assert row_after_report["session_title"] == "Fix the flaky login test"
 
 
 @pytest.mark.tmux

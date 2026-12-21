@@ -36,10 +36,13 @@ from loguru import logger
 from imbue.imbue_common.pure import pure
 from imbue.mngr.hosts.background_tasks import BACKGROUND_TASK_DIR_NAME
 from imbue.mngr.hosts.background_tasks import BACKGROUND_TASK_PREFIX
+from imbue.mngr.hosts.background_tasks import SESSION_TITLE_RELATIVE_PATH
 from imbue.mngr.hosts.background_tasks import TURN_END_FILE_NAME
 from imbue.mngr.hosts.background_tasks import TURN_END_PREFIX
 from imbue.mngr.hosts.background_tasks import build_background_task_scan
+from imbue.mngr.hosts.background_tasks import build_first_line_read
 from imbue.mngr.hosts.background_tasks import build_turn_end_read
+from imbue.mngr.hosts.background_tasks import parse_reported_session_title
 from imbue.mngr.hosts.common import TMUX_PANE_LISTING_FORMAT
 from imbue.mngr.hosts.common import find_agent_session_name
 from imbue.mngr.hosts.common import find_first_pane_info
@@ -62,6 +65,9 @@ SEP_AGENT_BACKGROUND_TASKS_START: Final[str] = "---MNGR_AGENT_BACKGROUND_TASKS_S
 SEP_AGENT_BACKGROUND_TASKS_END: Final[str] = "---MNGR_AGENT_BACKGROUND_TASKS_END---"
 SEP_TMUX_PANES_START: Final[str] = "---MNGR_TMUX_PANES_START---"
 SEP_TMUX_PANES_END: Final[str] = "---MNGR_TMUX_PANES_END---"
+
+# Starts the line carrying the first line of an agent's SESSION_TITLE_RELATIVE_PATH file, e.g. `SESSION_TITLE=Fix the login bug`.
+_SESSION_TITLE_PREFIX: Final[str] = "SESSION_TITLE="
 
 # The activity files whose mtimes the listing reports, by the agent-dict key each fills.
 _AGENT_ACTIVITY_MTIME_KEY_BY_FILE_NAME: Final[dict[str, str]] = {
@@ -273,6 +279,7 @@ if [ -d "$HOST_DIR/agents" ]; then
         else
             echo "URL="
         fi
+        {build_first_line_read(f'"${{agent_dir}}{SESSION_TITLE_RELATIVE_PATH}"', _SESSION_TITLE_PREFIX, "mngr_session_title")}
         echo '{SEP_AGENT_END}'
     done
 fi
@@ -499,6 +506,8 @@ def _parse_agent_section(lines: list[str], idx: int) -> tuple[dict[str, Any], in
         elif aline.startswith("URL="):
             val = aline[len("URL=") :].strip()
             agent_raw["url"] = val if val else None
+        elif aline.startswith(_SESSION_TITLE_PREFIX):
+            agent_raw["session_title"] = parse_reported_session_title(aline[len(_SESSION_TITLE_PREFIX) :])
         else:
             pass
         idx += 1

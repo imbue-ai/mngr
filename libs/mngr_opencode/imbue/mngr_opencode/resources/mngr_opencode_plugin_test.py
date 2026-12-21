@@ -29,10 +29,13 @@ from typing import Any
 import pytest
 
 from imbue.mngr.agents.common_transcript_records import validate_common_transcript_record
+from imbue.mngr.hosts.background_tasks import SESSION_TITLE_RELATIVE_PATH
 from imbue.mngr.hosts.background_tasks import TURN_END_FILE_NAME
 from imbue.mngr.primitives import TurnEndKind
 from imbue.mngr.utils.testing import read_turn_end_in
+from imbue.mngr_opencode.opencode_config import ACTIVE_MARKER_FILENAME
 from imbue.mngr_opencode.opencode_config import PERMISSIONS_WAITING_FILENAME
+from imbue.mngr_opencode.opencode_config import ROOT_SESSION_FILENAME
 
 _PLUGIN_NAME = "mngr_opencode_plugin.ts"
 _PLUGIN_PATH = Path(__file__).parent / _PLUGIN_NAME
@@ -466,19 +469,23 @@ _CONTEXT_OVERFLOW_ERROR = {"name": "ContextOverflowError", "data": {"message": "
 _TASK_INPUT = {"prompt": "Find the README", "description": "Find the README", "subagent_type": "general"}
 
 
-def _session_created(session_id: str, parent_id: str | None = None) -> dict[str, Any]:
+def _session_event(event_type: str, session_id: str, title: str, parent_id: str | None = None) -> dict[str, Any]:
     info: dict[str, Any] = {
         "id": session_id,
         "slug": session_id,
         "projectID": "prj_work",
         "directory": "/work",
-        "title": "New session",
+        "title": title,
         "version": "1.19.5",
         "time": {"created": 500, "updated": 500},
     }
     if parent_id is not None:
         info["parentID"] = parent_id
-    return {"type": "session.created", "properties": {"sessionID": session_id, "info": info}}
+    return {"type": event_type, "properties": {"sessionID": session_id, "info": info}}
+
+
+def _session_created(session_id: str, parent_id: str | None = None) -> dict[str, Any]:
+    return _session_event("session.created", session_id, "New session", parent_id)
 
 
 def _went_busy(session_id: str = _ROOT) -> dict[str, Any]:
@@ -1086,3 +1093,180 @@ def test_an_idle_without_an_open_turn_keeps_the_last_turn_end(tmp_path: Path) ->
         ],
     )
     assert (state / TURN_END_FILE_NAME).read_text() == _EARLIER_TURN_END_LINE
+
+
+# Session title. A `_ROOT_SESSION_RECORDED` event never reaches the plugin: the driver writes the root session file instead,
+# as the launch script does once the session exists.
+_ROOT_SESSION_RECORDED = "test.root_session_recorded"
+_RECORDING_DRIVER_MJS = (
+    f"const ROOT_SESSION_RECORDED = {json.dumps(_ROOT_SESSION_RECORDED)};\n"
+    + """
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const events = JSON.parse(readFileSync(process.argv[2], "utf8"));
+const mod = await import("./mngr_opencode_plugin.ts");
+const hooks = await mod.MngrLifecyclePlugin({});
+for (const event of events) {
+  if (event.type === ROOT_SESSION_RECORDED) {
+    writeFileSync(join(process.env.MNGR_AGENT_STATE_DIR, event.properties.fileName), event.properties.sessionID);
+    continue;
+  }
+  await hooks.event({ event });
+}
+"""
+)
+_SESSION_TITLE_RENAMES_FILENAME = "session_title_renames"
+# Records the source and target of each rename onto the session_title file, one JSON object per line.
+_SESSION_TITLE_WRITE_PROBE_MJS = (
+    f"const SESSION_TITLE_RELATIVE_PATH = {json.dumps(SESSION_TITLE_RELATIVE_PATH)};\n"
+    f"const SESSION_TITLE_RENAMES_FILENAME = {json.dumps(_SESSION_TITLE_RENAMES_FILENAME)};\n"
+    + """
+import fs from "node:fs";
+import path from "node:path";
+import { syncBuiltinESMExports } from "node:module";
+const stateDir = process.env.MNGR_AGENT_STATE_DIR;
+const renameSync = fs.renameSync;
+fs.renameSync = (from, to) => {
+  if (to === path.join(stateDir, SESSION_TITLE_RELATIVE_PATH)) {
+    fs.appendFileSync(path.join(stateDir, "..", SESSION_TITLE_RENAMES_FILENAME), JSON.stringify({ from, to }) + "\\n");
+  }
+  return renameSync(from, to);
+};
+syncBuiltinESMExports();
+"""
+    + _RECORDING_DRIVER_MJS
+)
+_PLACEHOLDER_TITLE = "New session - 2026-12-17T09:41:07.512Z"
+_GENERATED_TITLE = "Fixing the login redirect loop"
+_RENAMED_TITLE = "  Réparer « auth » : étape 2  "
+
+
+def _root_session_recorded() -> dict[str, Any]:
+    return {"type": _ROOT_SESSION_RECORDED, "properties": {"fileName": ROOT_SESSION_FILENAME, "sessionID": _ROOT}}
+
+
+def _titled(title: str, session_id: str = _ROOT, parent_id: str | None = None) -> dict[str, Any]:
+    return _session_event("session.updated", session_id, title, parent_id)
+
+
+def _run_session_title_events(
+    tmp_path: Path, events: list[dict[str, Any]], driver: str = _RECORDING_DRIVER_MJS
+) -> str | None:
+    """Run ``events`` and return the session_title file's content, or None when there is none."""
+    session_title_path = _run_plugin(tmp_path, events, driver=driver) / SESSION_TITLE_RELATIVE_PATH
+    return session_title_path.read_text() if session_title_path.exists() else None
+
+
+def _seed_session_title(tmp_path: Path, title: str) -> None:
+    session_title_path = tmp_path / "state" / SESSION_TITLE_RELATIVE_PATH
+    session_title_path.parent.mkdir(parents=True)
+    session_title_path.write_text(title)
+
+
+def _session_title_renames(tmp_path: Path) -> list[tuple[Path, Path]]:
+    """The (source, target) of each rename onto the session_title file the probe recorded."""
+    renames_path = tmp_path / _SESSION_TITLE_RENAMES_FILENAME
+    if not renames_path.exists():
+        return []
+    return [(Path(rename["from"]), Path(rename["to"])) for rename in _read_jsonl(renames_path)]
+
+
+def test_the_title_opencode_generates_for_the_root_session_becomes_the_session_title(tmp_path: Path) -> None:
+    """opencode creates the session under its placeholder title before the launch script records the session's id."""
+    events = [
+        _session_event("session.created", _ROOT, _PLACEHOLDER_TITLE),
+        _root_session_recorded(),
+        _titled(_PLACEHOLDER_TITLE),
+        _titled(_GENERATED_TITLE),
+    ]
+    assert _run_session_title_events(tmp_path, events) == _GENERATED_TITLE
+
+
+def test_a_title_seen_before_the_root_session_is_recorded_is_written_by_its_next_update(tmp_path: Path) -> None:
+    events = [
+        _session_event("session.created", _ROOT, _GENERATED_TITLE),
+        _root_session_recorded(),
+        _titled(_GENERATED_TITLE),
+    ]
+    assert _run_session_title_events(tmp_path, events) == _GENERATED_TITLE
+
+
+def test_a_rename_replaces_the_session_title_with_the_new_title_verbatim(tmp_path: Path) -> None:
+    events = [_root_session_recorded(), _titled(_GENERATED_TITLE), _titled(_RENAMED_TITLE)]
+    assert _run_session_title_events(tmp_path, events) == _RENAMED_TITLE
+
+
+def test_the_placeholder_title_writes_no_session_title(tmp_path: Path) -> None:
+    events = [
+        _root_session_recorded(),
+        _session_event("session.created", _ROOT, _PLACEHOLDER_TITLE),
+        _titled(_PLACEHOLDER_TITLE),
+    ]
+    assert _run_session_title_events(tmp_path, events) is None
+
+
+@pytest.mark.parametrize(
+    "titled_event",
+    [
+        pytest.param(_titled(_GENERATED_TITLE), id="root-session"),
+        pytest.param({"type": "session.updated", "properties": {"info": {"title": _GENERATED_TITLE}}}, id="no-id"),
+    ],
+)
+def test_no_title_is_written_before_the_root_session_is_recorded(tmp_path: Path, titled_event: dict[str, Any]) -> None:
+    assert _run_session_title_events(tmp_path, [titled_event]) is None
+
+
+@pytest.mark.parametrize(
+    "other_session",
+    [
+        pytest.param(_titled("Find the README", _CHILD, _ROOT), id="child-session"),
+        pytest.param(_session_event("session.created", "ses_fork", f"{_GENERATED_TITLE} (fork #1)"), id="fork"),
+    ],
+)
+def test_another_session_title_leaves_the_session_title(tmp_path: Path, other_session: dict[str, Any]) -> None:
+    events = [_root_session_recorded(), _titled(_GENERATED_TITLE), other_session]
+    assert _run_session_title_events(tmp_path, events) == _GENERATED_TITLE
+
+
+@pytest.mark.parametrize("blank_title", ["", "  \n"])
+def test_a_blank_title_leaves_the_session_title(tmp_path: Path, blank_title: str) -> None:
+    events = [_root_session_recorded(), _titled(_GENERATED_TITLE), _titled(blank_title)]
+    assert _run_session_title_events(tmp_path, events) == _GENERATED_TITLE
+
+
+def test_an_unchanged_title_is_written_once(tmp_path: Path) -> None:
+    events = [
+        _root_session_recorded(),
+        _titled(_GENERATED_TITLE),
+        _titled(_GENERATED_TITLE),
+        _went_busy(),
+        _titled(_GENERATED_TITLE),
+    ]
+    assert _run_session_title_events(tmp_path, events, driver=_SESSION_TITLE_WRITE_PROBE_MJS) == _GENERATED_TITLE
+    assert len(_session_title_renames(tmp_path)) == 1
+
+
+def test_the_session_title_is_staged_in_its_status_directory(tmp_path: Path) -> None:
+    events = [_root_session_recorded(), _titled(_GENERATED_TITLE)]
+    assert _run_session_title_events(tmp_path, events, driver=_SESSION_TITLE_WRITE_PROBE_MJS) == _GENERATED_TITLE
+    ((staging_path, session_title_path),) = _session_title_renames(tmp_path)
+    assert session_title_path == tmp_path / "state" / SESSION_TITLE_RELATIVE_PATH
+    assert staging_path.parent == session_title_path.parent
+
+
+def test_a_restarted_server_does_not_rewrite_the_session_title_it_finds_on_disk(tmp_path: Path) -> None:
+    _seed_session_title(tmp_path, _GENERATED_TITLE)
+    events = [_root_session_recorded(), _titled(_GENERATED_TITLE)]
+    assert _run_session_title_events(tmp_path, events, driver=_SESSION_TITLE_WRITE_PROBE_MJS) == _GENERATED_TITLE
+    assert _session_title_renames(tmp_path) == []
+
+
+def test_a_failed_session_title_write_leaves_no_staging_file_and_later_events_still_apply(tmp_path: Path) -> None:
+    """A session_title the plugin cannot replace (here a directory) fails the rename, and the staged title is removed."""
+    session_title_path = tmp_path / "state" / SESSION_TITLE_RELATIVE_PATH
+    (session_title_path / "occupied").mkdir(parents=True)
+    state = _run_plugin(
+        tmp_path, [_root_session_recorded(), _titled(_GENERATED_TITLE), _went_busy()], driver=_RECORDING_DRIVER_MJS
+    )
+    assert list(session_title_path.parent.iterdir()) == [session_title_path]
+    assert (state / ACTIVE_MARKER_FILENAME).exists()

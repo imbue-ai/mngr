@@ -4,10 +4,10 @@
 # Usage: codex_turn_hook.sh <UserPromptSubmit|Stop|Interrupt|PermissionRequest|PreToolUse|PostToolUse>, codex's payload on stdin.
 #
 #   UserPromptSubmit   writes the payload's turn_id into `active` and removes `permissions_waiting`
-#   Stop               rewrites the background task records with this turn counted as over, then removes
-#                      `permissions_waiting`
-#   Interrupt          rewrites the background task records with this turn counted as over, then removes
-#                      `active` and `permissions_waiting`
+#   Stop               rewrites the background task records, with this turn counted as over, and the session_title,
+#                      then removes `permissions_waiting`
+#   Interrupt          rewrites the background task records, with this turn counted as over, and the session_title,
+#                      then removes `active` and `permissions_waiting`
 #   PermissionRequest  touches `permissions_waiting`
 #   PreToolUse         touches `permissions_waiting` when the tool is request_user_input
 #   PostToolUse        removes `permissions_waiting`
@@ -35,7 +35,7 @@ _field() {
     printf '%s' "$payload" | { grep -oE "\"$1\":\"[^\"]*\"" || :; } | sed -n -E "1s/^\"$1\":\"(.*)\"\$/\1/p"
 }
 
-# Rewrite the background task records, counting the root thread's turn as over.
+# Rewrite the background task records, counting the root thread's turn as over, and the session_title.
 _record_background_tasks() {
     local writer="$MNGR_AGENT_STATE_DIR/commands/record_background_tasks.py"
     [ -f "$writer" ] && command -v python3 >/dev/null 2>&1 || return 0

@@ -9,6 +9,7 @@ import pytest
 
 from imbue.mngr.api.preservation import iter_agent_session_paths
 from imbue.mngr.errors import UserInputError
+from imbue.mngr.hosts.background_tasks import SESSION_TITLE_RELATIVE_PATH
 from imbue.mngr.hosts.background_tasks import TURN_END_FILE_NAME
 from imbue.mngr.interfaces.host import OnlineHostInterface
 from imbue.mngr.primitives import HostName
@@ -171,6 +172,8 @@ def test_plugin_resource_literals_stay_in_sync_with_constants() -> None:
     assert f'"{SERVER_ROLE}"' in plugin_source
     assert f'"{EMIT_COMMON_ENV_VAR}"' in plugin_source
     assert f'"{TURN_END_FILE_NAME}"' in plugin_source
+    assert f'"{ROOT_SESSION_FILENAME}"' in plugin_source
+    assert f'"{SESSION_TITLE_RELATIVE_PATH}"' in plugin_source
     assert "type TurnEndKind = " + " | ".join(f'"{kind.value}"' for kind in TurnEndKind) in plugin_source
 
 

@@ -265,6 +265,7 @@ def codex_thread(
     active_flags: Sequence[str] = (),
     parent_thread_id: str | None = None,
     thread_source: str | None = None,
+    name: str | None = None,
 ) -> dict[str, Any]:
     """A loaded thread as codex 0.163.0's ``thread/read`` returns it, trimmed to the fields that vary here."""
     status: dict[str, Any] = {"type": status_type}
@@ -277,6 +278,7 @@ def codex_thread(
         "source": "vscode" if parent_thread_id is None else {"subAgent": {"thread_spawn": {"depth": 1}}},
         "threadSource": thread_source,
         "agentNickname": None if parent_thread_id is None else "Planck",
+        "name": name,
         "createdAt": 1795073526,
         "updatedAt": 1795073531,
         "turns": [],

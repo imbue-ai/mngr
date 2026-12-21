@@ -29,6 +29,9 @@
 # A crash between an append and that record leaves the sizes apart, and the
 # next instance to start reconciles.
 #
+# An emit of the current session's lines also updates SESSION_TITLE_FILE when
+# its title changes (see "Session title" below).
+#
 # Each pass also clears the 'active' marker a terminal interrupt strands
 # (see "Interrupt-stranded marker heal" below), and restores one the Stop hook
 # cleared ahead of a stop hook that then blocked the turn end (see "Stop hook
@@ -65,6 +68,10 @@ CLAUDE_PROJECTS_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects"
 SESSION_SEARCH_BACKOFF_DIR="$OFFSET_DIR/.session_search_backoff"
 SESSION_SEARCH_FIRST_DELAY_SECONDS=5
 SESSION_SEARCH_MAX_DELAY_SECONDS=60
+# Each session's latest title of each kind, e.g. "<session id>.custom-title".
+SESSION_TITLE_DIR="$OFFSET_DIR/.session_titles"
+# The current session's title, which `mngr list` reports as the agent's session_title.
+SESSION_TITLE_FILE="$MNGR_AGENT_STATE_DIR/status/session_title"
 
 # A --single-pass flush runs at the end of every turn, when all of this exists.
 if [ ! -d "${OUTPUT_FILE%/*}" ] || [ ! -d "$SESSION_SEARCH_BACKOFF_DIR" ]; then
@@ -261,13 +268,14 @@ _output_size() {
     printf '%s' "${size//[[:space:]]/}"
 }
 
-# Whether the output file is the size the last emit to save its offset left it,
-# so every stored offset covers what the file holds. Call with the lock held.
+# Whether the output file, $1 bytes long when given, is the size the last emit
+# to save its offset left it, so every stored offset covers what the file holds.
+# Call with the lock held.
 _is_output_committed() {
     local committed_size=""
     [ -f "$COMMITTED_OUTPUT_SIZE_FILE" ] || return 1
     read -r committed_size < "$COMMITTED_OUTPUT_SIZE_FILE" || true
-    [ -n "$committed_size" ] && [ "$committed_size" = "$(_output_size)" ]
+    [ -n "$committed_size" ] && [ "$committed_size" = "${1:-$(_output_size)}" ]
 }
 
 _mark_output_committed() {
@@ -382,6 +390,90 @@ _reconcile_offsets_locked() {
     mngr_common_transcript_release_lock
 }
 
+# Session title
+#
+# The title Claude shows for a session is its custom title (e.g. from /rename)
+# when it has one, else the title Claude generated after its first prompt.
+# Claude appends each to the session file, again and again, as a `custom-title`
+# or `ai-title` record; an empty one clears that title.
+
+# Print "<record type>\0<title>\0" for the last custom-title and the last
+# ai-title record of session $1 among the JSONL lines $2.
+_print_last_session_titles() {
+    jq -R -s -j --arg sid "$1" '
+        reduce (split("\n")[] | fromjson? | objects | select(.sessionId == $sid)
+            | if .type == "custom-title" then [.type, .customTitle]
+              elif .type == "ai-title" then [.type, .aiTitle]
+              else empty end
+            | select(.[1] | strings)) as $title ({}; .[$title[0]] = $title[1])
+        | to_entries[] | .key + "\u0000" + .value + "\u0000"' <<< "$2"
+}
+
+# Save the last title of each kind among the JSONL lines $2 as session $1's.
+_save_session_titles() {
+    local record_type="" title=""
+    while IFS= read -r -d '' record_type && IFS= read -r -d '' title; do
+        _load_file_text "$SESSION_TITLE_DIR/$1.$record_type"
+        [ "$_FILE_TEXT" != "$title" ] || continue
+        if ! { [ -d "$SESSION_TITLE_DIR" ] || mkdir -p "$SESSION_TITLE_DIR"; } ||
+            ! _replace_file_text "$SESSION_TITLE_DIR/$1.$record_type" "$title"; then
+            log_warn "Could not record the $record_type of session $1"
+            return 1
+        fi
+    done < <(_print_last_session_titles "$1" "$2")
+}
+
+# Set _FILE_TEXT to the content of file $1, "" when there is none.
+_load_file_text() {
+    _FILE_TEXT=""
+    if [ -f "$1" ]; then
+        IFS= read -r -d '' _FILE_TEXT < "$1" || true
+    fi
+}
+
+# Replace file $1 with the text $2 through a temporary file beside it.
+_replace_file_text() {
+    local temporary_file="${1%/*}/.${1##*/}.$$.tmp"
+    if ! { printf '%s' "$2" > "$temporary_file" && mv -f "$temporary_file" "$1"; }; then
+        rm -f "$temporary_file"
+        return 1
+    fi
+}
+
+# When session $1 is the current session, save the titles in the lines appended
+# to the output file past byte $2 as its own, then write its title to SESSION_TITLE_FILE
+# if that changes it. Call with the lock held.
+_record_session_titles() {
+    local sid="$1" appended_after="$2" current_sid="" title_lines="" session_title=""
+    case "$appended_after" in
+        '' | *[!0-9]*) return 0 ;;
+    esac
+    read -r current_sid 2>/dev/null < "$MNGR_AGENT_STATE_DIR/claude_session_id" || true
+    if [ -z "$current_sid" ] || [ "$current_sid" != "$sid" ]; then
+        return 0
+    fi
+
+    # Substring pre-filter, so jq parses only lines naming a title record type
+    if title_lines=$(tail -c "+$((appended_after + 1))" "$OUTPUT_FILE" | grep -a -F -e '"custom-title"' -e '"ai-title"'); then
+        _save_session_titles "$sid" "$title_lines" || return 0
+    fi
+
+    _load_file_text "$SESSION_TITLE_DIR/$sid.custom-title"
+    session_title="$_FILE_TEXT"
+    if [ -z "$session_title" ]; then
+        _load_file_text "$SESSION_TITLE_DIR/$sid.ai-title"
+        session_title="$_FILE_TEXT"
+    fi
+    [ -n "$session_title" ] || return 0
+    _load_file_text "$SESSION_TITLE_FILE"
+    [ "$_FILE_TEXT" != "$session_title" ] || return 0
+    if ! { [ -d "${SESSION_TITLE_FILE%/*}" ] || mkdir -p "${SESSION_TITLE_FILE%/*}"; } || ! _replace_file_text "$SESSION_TITLE_FILE" "$session_title"; then
+        log_warn "Could not write the session_title of session $sid to $SESSION_TITLE_FILE"
+        return 0
+    fi
+    log_debug "Wrote the session_title of session $sid"
+}
+
 # Session processing
 
 # Check a session file for new lines and append them to the output.
@@ -424,8 +516,9 @@ _emit_new_lines() {
     fi
 
     # An output file that was not committed before this append is not made so by it
-    local was_output_committed=false
-    if _is_output_committed; then
+    local output_size_before_emit was_output_committed=false
+    output_size_before_emit=$(_output_size)
+    if _is_output_committed "$output_size_before_emit"; then
         was_output_committed=true
     fi
 
@@ -438,6 +531,8 @@ _emit_new_lines() {
     if [ "$was_output_committed" = true ]; then
         _mark_output_committed
     fi
+
+    _record_session_titles "$sid" "$output_size_before_emit" 2>/dev/null || true
 
     mngr_common_transcript_release_lock
 

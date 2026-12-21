@@ -58,6 +58,7 @@ from imbue.mngr.utils.polling import poll_until
 from imbue.mngr.utils.testing import get_short_random_string
 from imbue.mngr.utils.testing import get_subprocess_test_env
 from imbue.mngr.utils.testing import init_git_repo
+from imbue.mngr.utils.testing import read_session_title_in
 from imbue.mngr.utils.testing import run_git_command
 from imbue.mngr.utils.testing import run_mngr_subprocess
 from imbue.mngr_codex.app_server_client import CodexAppServerClient
@@ -405,6 +406,65 @@ def test_codex_agent_user_step_carries_the_client_id_it_was_sent_with(tmp_path: 
     assert [(r.get("extra") or {}).get("client_id") for r in user_steps] == [client_id], (
         f"user steps {user_steps} do not carry client_id {client_id!r}; the rollout's user message display copy drifted "
         "(consumer: common_transcript_convert's user_message / UserMessage item_completed branches)"
+    )
+
+
+_SET_NAME_REQUEST_ID: Final[int] = 1_000_001
+_SESSION_TITLE_CONSUMER: Final[str] = (
+    "record_background_tasks.py's _read_thread and find_session_title, which read the root thread's thread/read "
+    "thread.name and write it to status/session_title"
+)
+
+
+def _installed_codex_version() -> str:
+    assert _CODEX_BIN is not None
+    return subprocess.run(
+        [_CODEX_BIN, "--version"], capture_output=True, text=True, check=False, timeout=60
+    ).stdout.strip()
+
+
+@pytest.mark.release
+@pytest.mark.harness_internals(harness="codex")
+@pytest.mark.tmux
+@pytest.mark.rsync
+@pytest.mark.timeout(900)
+def test_codex_agent_records_the_name_its_root_thread_was_renamed_to_as_its_session_title(tmp_path: Path) -> None:
+    """A name set on the root thread with ``thread/name/set`` reaches ``status/session_title`` in one pass.
+
+    Pins ``thread/read`` listing that name as ``thread.name``. Makes no model call.
+    """
+    profile = _CodexReleaseProfile()
+    reason = profile.unavailable_reason()
+    if reason is not None:
+        pytest.skip(reason)
+    ctx = profile.setup(tmp_path)
+    agent_name = f"codex-session-title-{get_short_random_string()}"
+    session_title = f"Rename probe {get_short_random_string()}"
+    with _created_codex_agent(profile, ctx, agent_name, *profile.create_extra_args(ctx)):
+        state_dir = agent_state_dir(ctx.host_dir)
+        with _root_thread_client(profile, ctx) as client:
+            set_name = {"threadId": client.thread_id, "name": session_title}
+            client.transport.send(
+                json.dumps(
+                    {"jsonrpc": "2.0", "id": _SET_NAME_REQUEST_ID, "method": "thread/name/set", "params": set_name}
+                )
+            )
+            set_name_reply = _await_frame(client, lambda frame: frame.get("id") == _SET_NAME_REQUEST_ID, lambda: None)
+        record_pass = subprocess.run(
+            ["python3", str(state_dir / "commands" / RECORD_BACKGROUND_TASKS_SCRIPT_NAME)],
+            env={**ctx.env, "MNGR_AGENT_STATE_DIR": str(state_dir)},
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        recorded_session_title = read_session_title_in(state_dir)
+
+    assert "result" in set_name_reply, set_name_reply
+    assert record_pass.stdout.startswith("recorded: "), (record_pass.stdout, record_pass.stderr)
+    assert recorded_session_title == session_title, (
+        f"status/session_title holds {recorded_session_title!r}, not the name {session_title!r} the root thread was given, under "
+        f"{_installed_codex_version()}; {_SESSION_TITLE_CONSUMER}"
     )
 
 

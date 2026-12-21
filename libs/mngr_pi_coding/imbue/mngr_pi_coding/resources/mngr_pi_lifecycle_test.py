@@ -26,6 +26,7 @@ from typing import Any
 import pytest
 
 from imbue.mngr.agents.common_transcript_records import validate_common_transcript_record
+from imbue.mngr.hosts.background_tasks import SESSION_TITLE_RELATIVE_PATH
 from imbue.mngr.hosts.background_tasks import TURN_END_FILE_NAME
 from imbue.mngr.primitives import TurnEndKind
 from imbue.mngr.utils.testing import read_turn_end_in
@@ -34,9 +35,9 @@ from imbue.mngr_pi_coding.plugin import _load_resource
 
 # Node driver: load the extension, register its handlers via a fake `pi`, then
 # replay a JSON list of events. Each event is `{event, payload?, sessionId?,
-# sessionFile?, now?}`; the fake ctx returns the given session id/file, and `now`
-# fixes `Date.now()` in ms from that event on. Assertions live in Python (below)
-# against the files the extension writes.
+# sessionFile?, sessionName?, now?}`; the fake ctx returns the given session
+# id/file/name, and `now` fixes `Date.now()` in ms from that event on. Assertions
+# live in Python (below) against the files the extension writes.
 _DRIVER_MJS = """
 import { readFileSync } from "node:fs";
 const events = JSON.parse(readFileSync(process.argv[2], "utf8"));
@@ -48,7 +49,11 @@ for (const ev of events) {
     Date.now = () => ev.now;
   }
   const ctx = {
-    sessionManager: { getSessionId: () => ev.sessionId, getSessionFile: () => ev.sessionFile },
+    sessionManager: {
+      getSessionId: () => ev.sessionId,
+      getSessionFile: () => ev.sessionFile,
+      getSessionName: () => ev.sessionName,
+    },
     model: ev.model,
     thinkingLevel: ev.thinkingLevel,
   };
@@ -341,6 +346,100 @@ def test_session_start_removes_a_draft_left_by_a_dead_process(tmp_path: Path) ->
     assert not (state / _REPLY_DRAFT).exists()
 
 
+_SESSION_TITLE = Path(SESSION_TITLE_RELATIVE_PATH)
+_SESSION_NAME = "Fix the  login bug: café ✓"
+_NAMED_SESSION_START: dict[str, Any] = {
+    "event": "session_start",
+    "sessionFile": "/s/s1.jsonl",
+    "sessionName": _SESSION_NAME,
+}
+
+
+def test_session_start_publishes_the_session_name_verbatim_as_the_session_title(tmp_path: Path) -> None:
+    state = _run_extension(tmp_path, [_NAMED_SESSION_START])
+
+    assert (state / _SESSION_TITLE).read_bytes() == _SESSION_NAME.encode()
+
+
+@pytest.mark.parametrize(
+    "rename_event",
+    [
+        pytest.param(
+            {"event": "session_info_changed", "payload": {"name": "Refactor auth"}}, id="session_info_changed"
+        ),
+        pytest.param(
+            {"event": "session_switch", "sessionFile": "/s/s2.jsonl", "sessionName": "Refactor auth"},
+            id="session_switch",
+        ),
+    ],
+)
+def test_a_renamed_or_switched_session_replaces_the_session_title_with_its_name(
+    rename_event: dict[str, Any], tmp_path: Path
+) -> None:
+    state = _run_extension(tmp_path, [_NAMED_SESSION_START])
+    published_inode = (state / _SESSION_TITLE).stat().st_ino
+
+    _rerun_extension_against_state(tmp_path, state, [_NAMED_SESSION_START, rename_event])
+
+    assert (state / _SESSION_TITLE).read_text() == "Refactor auth"
+    assert (state / _SESSION_TITLE).stat().st_ino != published_inode
+    assert [path.name for path in (state / _SESSION_TITLE.parent).iterdir()] == [_SESSION_TITLE.name]
+
+
+def test_an_unnamed_session_publishes_no_session_title(tmp_path: Path) -> None:
+    state = _run_extension(tmp_path, [{"event": "session_start", "sessionFile": "/s/s1.jsonl"}])
+
+    assert not (state / _SESSION_TITLE).exists()
+
+
+@pytest.mark.parametrize(
+    "later_events",
+    [
+        pytest.param([{"event": "session_info_changed", "payload": {}}], id="name_cleared"),
+        pytest.param([{"event": "session_info_changed", "payload": {"name": " \n"}}], id="blank_name"),
+        pytest.param([{"event": "session_switch", "sessionFile": "/s/s2.jsonl"}], id="switch_to_an_unnamed_session"),
+        pytest.param(
+            [{"event": "session_shutdown"}, {"event": "session_start", "sessionFile": "/s/s2.jsonl"}],
+            id="new_unnamed_session",
+        ),
+    ],
+)
+def test_a_session_without_a_name_keeps_the_last_session_title(
+    later_events: list[dict[str, Any]], tmp_path: Path
+) -> None:
+    state = _run_extension(tmp_path, [_NAMED_SESSION_START, *later_events])
+
+    assert (state / _SESSION_TITLE).read_text() == _SESSION_NAME
+
+
+def test_an_unchanged_name_leaves_the_session_title_file_untouched(tmp_path: Path) -> None:
+    state = _run_extension(tmp_path, [_NAMED_SESSION_START])
+    published_inode = (state / _SESSION_TITLE).stat().st_ino
+
+    _rerun_extension_against_state(
+        tmp_path,
+        state,
+        [_NAMED_SESSION_START, {"event": "session_info_changed", "payload": {"name": _SESSION_NAME}}],
+    )
+
+    assert (state / _SESSION_TITLE).stat().st_ino == published_inode
+    assert (state / _SESSION_TITLE).read_text() == _SESSION_NAME
+
+
+def test_a_session_title_that_cannot_be_written_is_dropped_without_output(tmp_path: Path) -> None:
+    state = _run_extension(tmp_path, [])
+    (state / _SESSION_TITLE.parent).write_text("a file where the status directory belongs")
+
+    result = _rerun_extension_against_state(
+        tmp_path,
+        state,
+        [_NAMED_SESSION_START, {"event": "session_info_changed", "payload": {"name": "Refactor auth"}}],
+    )
+
+    assert (state / "pi_session_started").read_text() == "1"
+    assert (result.stdout, result.stderr) == ("", "")
+
+
 _EMITTER = "pi-coding/common_transcript"
 
 
@@ -578,8 +677,10 @@ def test_raw_transcript_captures_every_message(tmp_path: Path) -> None:
     assert raw[1]["message"]["role"] == "bashExecution"
 
 
-def _rerun_extension_against_state(tmp_path: Path, state: Path, events: list[dict[str, Any]]) -> None:
-    """Replay ``events`` through a second extension load against an existing state dir.
+def _rerun_extension_against_state(
+    tmp_path: Path, state: Path, events: list[dict[str, Any]]
+) -> subprocess.CompletedProcess[str]:
+    """Replay ``events`` through a second extension load against an existing state dir, returning the finished driver.
 
     Simulates a resumed restart: a fresh process over a stream the previous one wrote.
     The caller must already have run :func:`_run_extension` (which sets the work dir up,
@@ -601,6 +702,7 @@ def _rerun_extension_against_state(tmp_path: Path, state: Path, events: list[dic
         },
     )
     assert result.returncode == 0, result.stderr
+    return result
 
 
 def test_common_transcript_event_ids_stay_unique_across_restart(tmp_path: Path) -> None:

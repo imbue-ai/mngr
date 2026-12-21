@@ -29,9 +29,11 @@ from imbue.mngr.errors import HostConnectionError
 from imbue.mngr.errors import MessageLockTimeoutError
 from imbue.mngr.errors import SendMessageError
 from imbue.mngr.errors import UserInputError
+from imbue.mngr.hosts.background_tasks import SESSION_TITLE_RELATIVE_PATH
 from imbue.mngr.hosts.background_tasks import build_lifecycle_probe_read_command
 from imbue.mngr.hosts.background_tasks import determine_agent_probe_result
 from imbue.mngr.hosts.background_tasks import parse_lifecycle_probe_reading
+from imbue.mngr.hosts.background_tasks import parse_reported_session_title
 from imbue.mngr.hosts.common import check_agent_type_known
 from imbue.mngr.hosts.common import find_agent_session_name
 from imbue.mngr.hosts.common import find_first_pane_info
@@ -637,6 +639,14 @@ class BaseAgent(AgentInterface[AgentConfigT]):
             return datetime.fromisoformat(content)
         except FileNotFoundError:
             return None
+
+    def get_reported_session_title(self) -> str | None:
+        session_title_path = self._get_agent_dir() / SESSION_TITLE_RELATIVE_PATH
+        try:
+            content = self.host.read_file(session_title_path).decode("utf-8", errors="replace")
+        except FileNotFoundError:
+            return None
+        return parse_reported_session_title(content)
 
     # Activity
 

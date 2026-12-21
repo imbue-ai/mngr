@@ -53,8 +53,8 @@ while the agent works and WAITING when idle (agy maintains no such marker on its
 own), records the root conversation for resume, records the background tasks
 and running subagents agy reports, which can outlast the root's turn, maintains
 a ``permissions_waiting`` marker while agy's payload reports a tool confirmation
-dialog open (``tool_confirmation_pending``), and fires the tmux
-message-submission signal.
+dialog open (``tool_confirmation_pending``), writes agy's ``conversation_title``
+to the session title file, and fires the tmux message-submission signal.
 
 Hooks: a ``PreInvocation`` handler captures every conversation id (incl.
 subagents', which ``statusLine`` does not surface) for transcript scoping, and
@@ -326,9 +326,8 @@ _MIN_CONTENT_PROBE_LENGTH: Final[int] = 3
 
 # Runs once events.jsonl grows past the pre-Enter byte offset. Prints "found" if a newly appended
 # root USER_EXPLICIT/USER_INPUT record ends with the normalized ASCII-alphanumeric needle in argv[1]
-# (or has any non-blank content when argv[1] is empty). Kept inline under python3 rather than jq or
-# a provisioned resource script: agy hosts do not assume jq (stream_transcript.sh already requires
-# python3), and probes must work on already-created agents without reprovisioning.
+# (or has any non-blank content when argv[1] is empty). Kept inline rather than in a provisioned
+# resource script so probes work on already-created agents without reprovisioning.
 _RAW_TRANSCRIPT_USER_INPUT_MATCH_SCRIPT: Final[str] = (
     "import json, re, sys\n"
     "needle = sys.argv[1]\n"

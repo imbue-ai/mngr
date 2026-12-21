@@ -458,6 +458,9 @@ class InvalidBackgroundTaskError(ValueError):
 # What a record's file name may be: no leading dot, and only characters that survive the tab-delimited scan.
 BACKGROUND_TASK_NAME_PATTERN: Final[re.Pattern[str]] = re.compile(r"\A[A-Za-z0-9_-][A-Za-z0-9_.-]*\Z")
 
+# The longest session title mngr publishes, in characters.
+SESSION_TITLE_MAX_LENGTH: Final[int] = 200
+
 
 class BackgroundTaskKind(UpperCaseStrEnum):
     """mngr's category for a background task."""

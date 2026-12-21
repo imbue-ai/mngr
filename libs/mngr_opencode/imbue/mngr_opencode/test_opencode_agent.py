@@ -16,6 +16,8 @@ Drive the real ``mngr`` CLI against the real ``opencode`` binary (no mocks):
 * ``test_opencode_upgrade_restarts_an_idle_agent_on_its_packaged_plugin_and_keeps_its_conversation``
   -- ``mngr upgrade`` swaps a stale lifecycle plugin back in, the restarted agent resumes its
   session, and the upgraded plugin records the next turn.
+* ``test_opencode_session_title_reports_the_title_a_rename_sets`` -- ``mngr list`` publishes the root
+  session's title the lifecycle plugin writes, without a model call.
 
 All use OpenCode's free OpenCode-Zen model so no API key is required. The lifecycle
 arc and assertions live in ``imbue.mngr.agents.agent_release_testing``; this file
@@ -35,11 +37,13 @@ used for the free model).
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import urllib.request
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 from typing import Final
 
 import pytest
@@ -48,6 +52,7 @@ from imbue.mngr.agents.agent_release_testing import AgentReleaseContext
 from imbue.mngr.agents.agent_release_testing import AgentReleaseProfile
 from imbue.mngr.agents.agent_release_testing import run_agent_release_lifecycle
 from imbue.mngr.agents.agent_release_testing import send_expecting_success
+from imbue.mngr.hosts.background_tasks import SESSION_TITLE_RELATIVE_PATH
 from imbue.mngr.hosts.background_tasks import TURN_END_FILE_NAME
 from imbue.mngr.utils.polling import poll_until
 from imbue.mngr.utils.testing import get_short_random_string
@@ -91,6 +96,15 @@ _UPGRADE_TIMEOUT_SECONDS: Final[float] = 300.0
 # opencode installs its plugin dependencies on its first run in a fresh home, which each release test has.
 _FIRST_RUN_READY_TIMEOUT_SECONDS: Final[int] = 120
 _RECALL_PROMPT: Final[str] = "What is the secret I asked you to remember? Do not use any tools. Reply with just it."
+# opencode's placeholder title for a root session it has not titled yet (its `isDefaultTitle`).
+_PLACEHOLDER_TITLE_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"New session - \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z"
+)
+_SESSION_TITLE_TIMEOUT_SECONDS: Final[float] = 30.0
+_SESSION_TITLE_CONSUMER: Final[str] = (
+    "mngr_opencode_plugin.ts's writeSessionTitle, which reads `info.title` from the root session's `session.created` and "
+    "`session.updated` and skips opencode's placeholder title"
+)
 
 
 class _OpenCodeReleaseProfile(AgentReleaseProfile):
@@ -300,13 +314,17 @@ def _wait_for_listed_turn_end(
         timeout=_TURN_TIMEOUT_SECONDS,
         poll_interval=0.5,
     ), f"{turn} never wrote turn_end"
+    turn_end = _listed_agent(profile, ctx, agent_name).get("turn_end")
+    return None if turn_end is None else (turn_end["kind"], turn_end["native_type"])
+
+
+def _listed_agent(profile: _OpenCodeReleaseProfile, ctx: AgentReleaseContext, agent_name: str) -> dict[str, Any]:
     listing = profile.run_mngr(
         ctx, "list", "--provider", "local", "--format", "json", timeout=_LIFECYCLE_TIMEOUT_SECONDS
     )
     assert listing.returncode == 0, f"mngr list failed:\n{listing.stdout}\n{listing.stderr}"
     (listed_agent,) = [agent for agent in json.loads(listing.stdout)["agents"] if agent["name"] == agent_name]
-    turn_end = listed_agent.get("turn_end")
-    return None if turn_end is None else (turn_end["kind"], turn_end["native_type"])
+    return listed_agent
 
 
 def _raw_transcript_lines(state_dir: Path) -> list[str]:
@@ -347,6 +365,31 @@ def _reject_pending_permission(state_dir: Path) -> None:
     )
     with urllib.request.urlopen(request, timeout=_LIFECYCLE_TIMEOUT_SECONDS) as response:
         assert response.status == 200, f"permission.reply answered {response.status}"
+
+
+def _get_root_session(state_dir: Path) -> dict[str, Any]:
+    """The root session as the agent's server's `session.get` endpoint returns it."""
+    server_url, session_id = _server_url_and_root_session(state_dir)
+    with urllib.request.urlopen(f"{server_url}/session/{session_id}", timeout=_LIFECYCLE_TIMEOUT_SECONDS) as response:
+        return json.loads(response.read())
+
+
+def _rename_root_session(state_dir: Path, title: str) -> None:
+    """Rename the root session through the agent's server's `session.update` endpoint, which the TUI's `/rename` calls."""
+    server_url, session_id = _server_url_and_root_session(state_dir)
+    request = urllib.request.Request(
+        f"{server_url}/session/{session_id}",
+        data=json.dumps({"title": title}).encode(),
+        headers={"Content-Type": "application/json"},
+        method="PATCH",
+    )
+    with urllib.request.urlopen(request, timeout=_LIFECYCLE_TIMEOUT_SECONDS) as response:
+        assert response.status == 200, f"session.update answered {response.status}"
+
+
+def _installed_opencode_version() -> str:
+    version = subprocess.run(["opencode", "--version"], capture_output=True, text=True, timeout=60)
+    return version.stdout.strip() or version.stderr.strip()
 
 
 @pytest.mark.release
@@ -531,3 +574,50 @@ def test_opencode_upgrade_restarts_an_idle_agent_on_its_packaged_plugin_and_keep
         profile.run_mngr(ctx, "destroy", agent_name, "--force", timeout=_LIFECYCLE_TIMEOUT_SECONDS)
         if ctx.teardown is not None:
             ctx.teardown()
+
+
+@pytest.mark.release
+@pytest.mark.harness_internals(harness="opencode")
+@pytest.mark.tmux
+@pytest.mark.timeout(900)
+def test_opencode_session_title_reports_the_title_a_rename_sets(tmp_path: Path) -> None:
+    """``mngr list`` reports the title a rename sets as the agent's session_title.
+
+    Pins that opencode creates the root session under a placeholder title matching its ``isDefaultTitle``, and
+    publishes a rename through ``session.update`` as a root ``session.updated`` carrying the new ``info.title``.
+    """
+    profile = _OpenCodeReleaseProfile()
+    reason = profile.unavailable_reason()
+    if reason is not None:
+        pytest.skip(reason)
+
+    ctx = profile.setup(tmp_path)
+    agent_name = f"opencode-session-title-{get_short_random_string()}"
+    title = f"Session title {get_short_random_string()}"
+    try:
+        state_dir = _create_agent(
+            profile, ctx, agent_name, "-S", f"agent_ready_timeout={_FIRST_RUN_READY_TIMEOUT_SECONDS}"
+        )
+        placeholder_title = _get_root_session(state_dir)["title"]
+        _rename_root_session(state_dir, title)
+        assert poll_until(
+            condition=(state_dir / SESSION_TITLE_RELATIVE_PATH).exists,
+            timeout=_SESSION_TITLE_TIMEOUT_SECONDS,
+            poll_interval=0.5,
+        ), (
+            f"the rename never wrote the session_title; consumer: {_SESSION_TITLE_CONSUMER}; opencode {_installed_opencode_version()}"
+        )
+        session_title_after_rename = _listed_agent(profile, ctx, agent_name).get("session_title")
+    finally:
+        profile.run_mngr(ctx, "destroy", agent_name, "--force", timeout=_LIFECYCLE_TIMEOUT_SECONDS)
+        if ctx.teardown is not None:
+            ctx.teardown()
+
+    opencode_version = _installed_opencode_version()
+    assert _PLACEHOLDER_TITLE_PATTERN.fullmatch(placeholder_title), (
+        f"opencode {opencode_version} created the root session as {placeholder_title!r}; consumer: {_SESSION_TITLE_CONSUMER}"
+    )
+    assert session_title_after_rename == title, (
+        f"mngr list published session_title {session_title_after_rename!r} after renaming the session to {title!r} "
+        f"(opencode {opencode_version}); consumer: {_SESSION_TITLE_CONSUMER}"
+    )

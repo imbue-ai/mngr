@@ -156,3 +156,16 @@ appears.
 
 Without `auto_allow_permissions`, a command you approved keeps reading `PERMISSIONS` until
 it finishes.
+
+## Session title
+
+`mngr list` reports a claude agent's `session_title`: the name Claude shows for its current session. That is
+the session's custom name when it has one (set with `/rename`, `claude --name` or a hook's
+`sessionTitle`, or the `<first message> (Branch)` name `/branch` gives), else the title Claude
+generates after the first prompt. Claude records both in the session's transcript, and mngr's
+transcript streamer writes the current session's to `status/session_title` in the agent's state dir when it
+changes. A stopped agent keeps its last session title, and a new session (`/clear`) shows the previous
+session's until it gets a title of its own.
+
+An agent created by an older mngr gets this from `mngr upgrade`, and shows a session title once Claude next
+writes the session's title to its transcript.

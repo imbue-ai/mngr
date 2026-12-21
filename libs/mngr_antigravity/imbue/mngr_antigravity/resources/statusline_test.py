@@ -5,14 +5,14 @@ agy invokes this on every agent-state change, piping a JSON payload on stdin
 `active` marker BaseAgent reads for RUNNING/WAITING (active iff `agent_state` is
 a busy state -- a denylist excluding idle/initializing/authenticating/empty),
 records the root `conversation_id` for resume, touches `antigravity_ready` once
-`agent_state` is past startup, rewrites the background-task
-records from `task_count` and `subagents`, keeps the `permissions_waiting`
-marker present while `tool_confirmation_pending` is true, and fires the tmux
-submission signal when busy. mngr's statusLine is lifecycle-only and prints nothing of its
-own (agy already shows working/idle), so stdout is empty unless a user statusLine
-is composed, in which case the row is that command's output verbatim.
-`tmux wait-for` is `|| true`-guarded, so it is a no-op without a usable TMUX in
-tests.
+`agent_state` is past startup, rewrites the background-task records from
+`task_count` and `subagents`, keeps the `permissions_waiting` marker present
+while `tool_confirmation_pending` is true, fires the tmux submission signal when
+busy, and writes `conversation_title` to SESSION_TITLE_RELATIVE_PATH. mngr's statusLine is
+lifecycle-only and prints nothing of its own (agy already shows working/idle),
+so stdout is empty unless a user statusLine is composed, in which case the row
+is that command's output verbatim. `tmux wait-for` is `|| true`-guarded, so it
+is a no-op without a usable TMUX in tests.
 """
 
 from __future__ import annotations
@@ -33,6 +33,7 @@ from typing import Final
 import pytest
 
 from imbue.mngr import resources as mngr_resources
+from imbue.mngr.hosts.background_tasks import SESSION_TITLE_RELATIVE_PATH
 from imbue.mngr.primitives import BackgroundTaskKind
 from imbue.mngr.utils.testing import read_background_task_records_in
 from imbue.mngr_antigravity.resources.testing import STATUSLINE_PAYLOAD_FIELD_PATHS
@@ -580,8 +581,118 @@ def test_no_removal_leaves_the_agent_reading_waiting_from_a_turn_end_through_the
     assert removal_log.read_text().splitlines() == ["active:absent records:1", "active:present records:0"]
 
 
+_REQUIRES_JQ = pytest.mark.skipif(shutil.which("jq") is None, reason="jq is required to decode conversation_title")
+
+
+def _session_title(state_dir: Path) -> Path:
+    return state_dir / SESSION_TITLE_RELATIVE_PATH
+
+
+def _titled_payload(title: str, *, agent_state: str = "idle") -> str:
+    return json.dumps(
+        {"conversation_id": _ROOT_CONV, "conversation_title": title, "agent_state": agent_state}, ensure_ascii=False
+    )
+
+
+def _encode_as_go_json(text: str) -> str:
+    """``text`` as a JSON string the way Go's encoding/json writes it: UTF-8 kept, ``&``, ``<`` and ``>`` escaped."""
+    return json.dumps(text, ensure_ascii=False).replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
+
+
+@_REQUIRES_JQ
+@pytest.mark.parametrize(
+    ("encoded_title", "expected_session_title"),
+    [
+        pytest.param(json.dumps("Fix the login bug"), "Fix the login bug", id="plain"),
+        pytest.param(
+            _encode_as_go_json('Fix "A" & <B> \\path 日本語'), 'Fix "A" & <B> \\path 日本語', id="as_agy_escapes_it"
+        ),
+        pytest.param(json.dumps("G clef \U0001d11e"), "G clef \U0001d11e", id="surrogate_pair"),
+        pytest.param(json.dumps("first line\nsecond line"), "first line\nsecond line", id="newline"),
+    ],
+)
+def test_conversation_title_is_written_decoded_to_the_session_title_file(
+    tmp_path: Path, encoded_title: str, expected_session_title: str
+) -> None:
+    result = _run(
+        tmp_path, f'{{"conversation_id":"{_ROOT_CONV}","conversation_title":{encoded_title},"agent_state":"idle"}}'
+    )
+
+    assert _session_title(tmp_path).read_text(encoding="utf-8") == expected_session_title
+    assert (result.stdout, result.stderr) == ("", "")
+
+
+@_REQUIRES_JQ
+def test_a_written_session_title_leaves_the_user_statusline_row_as_it_is(tmp_path: Path) -> None:
+    _user_cmd_file(tmp_path).write_text("echo USER-PART")
+
+    result = _run(tmp_path, _titled_payload("Fix the login bug", agent_state="working"))
+
+    assert (result.stdout, result.stderr) == ("USER-PART\n", "")
+    assert _session_title(tmp_path).read_text(encoding="utf-8") == "Fix the login bug"
+
+
+@_REQUIRES_JQ
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param(_payload(agent_state="idle"), id="absent"),
+        pytest.param('{"agent_state":"idle","conversation_title":""}', id="empty"),
+        pytest.param('{"agent_state":"idle","conversation_title":null}', id="null"),
+        pytest.param('{"agent_state":"idle","conversation_title":7}', id="not_a_string"),
+        pytest.param("not json at all\n", id="garbage"),
+    ],
+)
+def test_a_payload_without_a_title_writes_no_session_title(tmp_path: Path, payload: str) -> None:
+    _run(tmp_path, payload)
+
+    assert not (tmp_path / "status").exists()
+
+
+@_REQUIRES_JQ
+def test_a_payload_without_a_title_keeps_the_recorded_session_title(tmp_path: Path) -> None:
+    _run(tmp_path, _titled_payload("Fix the login bug"))
+
+    _run(tmp_path, _payload(agent_state="working", conversation_id=None))
+
+    assert _session_title(tmp_path).read_text(encoding="utf-8") == "Fix the login bug"
+
+
+@_REQUIRES_JQ
+def test_an_unchanged_title_leaves_the_session_title_file_unwritten(tmp_path: Path) -> None:
+    _run(tmp_path, _titled_payload("Fix the login bug"))
+    written_inode = _session_title(tmp_path).stat().st_ino
+
+    _run(tmp_path, _titled_payload("Fix the login bug", agent_state="working"))
+
+    assert _session_title(tmp_path).stat().st_ino == written_inode
+
+
+@_REQUIRES_JQ
+def test_a_renamed_title_replaces_the_session_title_and_leaves_no_temporary_file(tmp_path: Path) -> None:
+    _run(tmp_path, _titled_payload("Generated title"))
+
+    _run(tmp_path, _titled_payload("Renamed by the user"))
+
+    assert _session_title(tmp_path).read_text(encoding="utf-8") == "Renamed by the user"
+    assert [path.name for path in (tmp_path / "status").iterdir()] == ["session_title"]
+
+
+@_REQUIRES_JQ
+def test_a_session_title_that_cannot_be_written_changes_neither_the_row_nor_the_lifecycle(tmp_path: Path) -> None:
+    (tmp_path / "status").write_text("a file where the status directory belongs")
+    _user_cmd_file(tmp_path).write_text("echo USER-PART")
+
+    result = _run(tmp_path, _titled_payload("Fix the login bug", agent_state="working"))
+
+    assert (result.stdout, result.stderr) == ("USER-PART\n", "")
+    assert _marker(tmp_path).exists()
+    assert _root_file(tmp_path).read_text() == _ROOT_CONV
+
+
 def test_every_payload_key_the_script_reads_is_on_a_pinned_path() -> None:
-    keys_read = set(re.findall(r'"(\w+)"\[\[:space:\]\]\*:', _SCRIPT_PATH.read_text()))
+    script = _SCRIPT_PATH.read_text()
+    keys_read = set(re.findall(r'"(\w+)"\[\[:space:\]\]\*:', script)) | set(re.findall(r"jq -r '\.(\w+)", script))
 
     assert keys_read == {key for path in STATUSLINE_PAYLOAD_FIELD_PATHS for key in path}, (
         "statusline.sh reads a statusLine payload key that STATUSLINE_PAYLOAD_FIELD_PATHS does not list, or the "

@@ -23,9 +23,9 @@ Requires the ``agy`` binary on PATH and a signed-in agy: ``~/.gemini/oauth_creds
 ``MNGR_AGY_TEST_SIGNED_IN=1`` where agy keeps its sign-in in the OS keyring and writes no file (macOS);
 skipped otherwise. Not run in CI.
 
-The immediate-refusal test is the exception: it runs offline in agy's Gemini API-key mode against a
-local HTTP stub that rejects every request, so it needs only the ``agy`` binary on PATH (no sign-in,
-no pinned model).
+The immediate-refusal and session_title tests are the exception: they run offline in agy's Gemini API-key mode
+against a local HTTP stub that rejects every request, so they need only the ``agy`` binary on PATH (no
+sign-in, no pinned model).
 """
 
 from __future__ import annotations
@@ -67,8 +67,11 @@ from imbue.mngr.utils.polling import poll_until
 from imbue.mngr.utils.testing import get_short_random_string
 from imbue.mngr.utils.testing import init_git_repo
 from imbue.mngr.utils.testing import mngr_agent_cleanup
+from imbue.mngr.utils.testing import read_session_title_in
 from imbue.mngr.utils.testing import run_mngr_subprocess
+from imbue.mngr.utils.testing import send_tmux_keys_to_agent
 from imbue.mngr_antigravity.antigravity_config import PERMISSIONS_WAITING_FILENAME
+from imbue.mngr_antigravity.antigravity_config import READY_MARKER_FILENAME
 from imbue.mngr_antigravity.antigravity_config import get_antigravity_hooks_config_path
 from imbue.mngr_antigravity.antigravity_config import get_antigravity_oauth_token_path
 from imbue.mngr_antigravity.antigravity_config import get_antigravity_settings_path
@@ -581,6 +584,39 @@ def _read_raw_antigravity_records(state_dir: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in raw_path.read_text().splitlines() if line.strip()]
 
 
+def _set_up_offline_agy(tmp_path: Path) -> tuple[dict[str, str], Path]:
+    """A release test env whose agy uses Gemini API-key mode, and a git work dir to create the agent from."""
+    env = build_release_test_env(tmp_path)
+    settings_path = get_antigravity_settings_path(Path(env["HOME"]))
+    settings_path.parent.mkdir(parents=True, exist_ok=True)
+    settings_path.write_text(json.dumps({"modelProvider": "gemini"}))
+    seed_macos_keychains(Path(env["HOME"]))
+    work_dir = tmp_path / "work"
+    init_git_repo(work_dir, initial_commit=True)
+    return env, work_dir
+
+
+def _create_offline_agent(env: dict[str, str], work_dir: Path, agent_name: str, base_url: str) -> None:
+    """Create an antigravity agent whose model requests go to the local stub at ``base_url``."""
+    create = run_mngr_subprocess(
+        "create",
+        agent_name,
+        "antigravity",
+        "--no-connect",
+        "--yes",
+        "--no-ensure-clean",
+        "--source",
+        str(work_dir),
+        "--env",
+        "GEMINI_API_KEY=fake-key-for-local-stub",
+        "--env",
+        f"GOOGLE_GEMINI_BASE_URL={base_url}",
+        env=dict(env),
+        timeout=_CREATE_TIMEOUT_SECONDS,
+    )
+    assert create.returncode == 0, f"create failed:\n{create.stdout}\n{create.stderr}"
+
+
 @pytest.mark.release
 @pytest.mark.harness_internals(harness="antigravity")
 @pytest.mark.tmux
@@ -598,16 +634,7 @@ def test_antigravity_message_confirms_promptly_when_model_refuses_immediately(tm
     if shutil.which("agy") is None:
         pytest.skip("Release test requires the `agy` binary on PATH.")
 
-    env = build_release_test_env(tmp_path)
-
-    settings_path = get_antigravity_settings_path(Path(env["HOME"]))
-    settings_path.parent.mkdir(parents=True, exist_ok=True)
-    settings_path.write_text(json.dumps({"modelProvider": "gemini"}))
-
-    seed_macos_keychains(Path(env["HOME"]))
-
-    work_dir = tmp_path / "work"
-    init_git_repo(work_dir, initial_commit=True)
+    env, work_dir = _set_up_offline_agy(tmp_path)
     host_dir = Path(env["MNGR_HOST_DIR"])
     agent_name = f"antigravity-refused-{get_short_random_string()}"
     drift = (
@@ -616,23 +643,7 @@ def test_antigravity_message_confirms_promptly_when_model_refuses_immediately(tm
     )
 
     with _refusing_gemini_api_server() as base_url, mngr_agent_cleanup(agent_name, env=dict(env)):
-        create = run_mngr_subprocess(
-            "create",
-            agent_name,
-            "antigravity",
-            "--no-connect",
-            "--yes",
-            "--no-ensure-clean",
-            "--source",
-            str(work_dir),
-            "--env",
-            "GEMINI_API_KEY=fake-key-for-local-stub",
-            "--env",
-            f"GOOGLE_GEMINI_BASE_URL={base_url}",
-            env=dict(env),
-            timeout=_CREATE_TIMEOUT_SECONDS,
-        )
-        assert create.returncode == 0, f"create failed:\n{create.stdout}\n{create.stderr}"
+        _create_offline_agent(env, work_dir, agent_name, base_url)
         state_dir = agent_state_dir(host_dir)
 
         prompts = (
@@ -681,3 +692,52 @@ def test_antigravity_message_confirms_promptly_when_model_refuses_immediately(tm
             timeout=10.0,
             poll_interval=0.5,
         ), f"final turn {len(prompts)} did not record kind:FAILED native_type:ERROR in turn_end {drift}"
+
+
+_SESSION_TITLE_TIMEOUT_SECONDS: Final[float] = 60.0
+
+
+@pytest.mark.release
+@pytest.mark.harness_internals(harness="antigravity")
+@pytest.mark.tmux
+@pytest.mark.rsync
+@pytest.mark.timeout(180)
+def test_antigravity_session_title_is_the_conversation_name_set_with_rename(tmp_path: Path) -> None:
+    """A conversation named with agy's ``/rename`` becomes the agent's session_title, via the statusLine ``conversation_title``.
+
+    Offline: ``/rename`` names the conversation before any message is sent, so agy makes no model request.
+    """
+    if shutil.which("agy") is None:
+        pytest.skip("Release test requires the `agy` binary on PATH.")
+
+    env, work_dir = _set_up_offline_agy(tmp_path)
+    agent_name = f"antigravity-session-title-{get_short_random_string()}"
+    title = f'Session title {get_short_random_string()} "quoted" & <angled> 日本語'
+    drift = (
+        f"(agy version: {read_installed_agy_version()}; consumer: statusline.sh, which writes the statusLine "
+        "payload's conversation_title to status/session_title)"
+    )
+
+    with _refusing_gemini_api_server() as base_url, mngr_agent_cleanup(agent_name, env=dict(env)):
+        _create_offline_agent(env, work_dir, agent_name, base_url)
+        state_dir = agent_state_dir(Path(env["MNGR_HOST_DIR"]))
+        assert poll_until(
+            (state_dir / READY_MARKER_FILENAME).exists, timeout=_SESSION_TITLE_TIMEOUT_SECONDS, poll_interval=0.5
+        ), f"agy never reported a state past startup to mngr's statusLine {drift}"
+
+        send_tmux_keys_to_agent(env, agent_name, "-l", f"/rename {title}")
+        send_tmux_keys_to_agent(env, agent_name, "Enter")
+
+        assert poll_until(
+            lambda: read_session_title_in(state_dir) == title,
+            timeout=_SESSION_TITLE_TIMEOUT_SECONDS,
+            poll_interval=0.5,
+        ), (
+            f"after `/rename {title}` the agent's status/session_title reads {read_session_title_in(state_dir)!r} {drift}"
+        )
+        listing = run_mngr_subprocess(
+            "list", "--provider", "local", "--format", "json", env=dict(env), timeout=_LIST_TIMEOUT_SECONDS
+        )
+        assert listing.returncode == 0, f"mngr list failed:\n{listing.stdout}\n{listing.stderr}"
+        (listed_agent,) = [agent for agent in json.loads(listing.stdout)["agents"] if agent["name"] == agent_name]
+        assert listed_agent["session_title"] == title

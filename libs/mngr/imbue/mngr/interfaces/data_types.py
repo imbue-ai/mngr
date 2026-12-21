@@ -42,6 +42,7 @@ from imbue.mngr.primitives import HostState
 from imbue.mngr.primitives import IdleMode
 from imbue.mngr.primitives import ProviderInstanceName
 from imbue.mngr.primitives import PublishedEndpoint
+from imbue.mngr.primitives import SESSION_TITLE_MAX_LENGTH
 from imbue.mngr.primitives import SSHInfo
 from imbue.mngr.primitives import SnapshotId
 from imbue.mngr.primitives import SnapshotName
@@ -711,6 +712,16 @@ class AgentDetails(FrozenModel):
         ),
     )
     url: str | None = Field(default=None, description="Agent URL (reported)")
+    session_title: str | None = Field(
+        default=None,
+        description=(
+            "The title the agent's harness shows for its session, as the harness reported it, cut to its first "
+            f"{SESSION_TITLE_MAX_LENGTH} characters and with control characters replaced: a title the harness "
+            "generated, or a name the user gave the session inside the harness. None "
+            "until the harness reports one, for an agent created before mngr recorded it, and for an agent whose host "
+            "is offline"
+        ),
+    )
     start_time: datetime | None = Field(default=None, description="Last start time (reported)")
     runtime_seconds: float | None = Field(default=None, description="Runtime in seconds")
     user_activity_time: datetime | None = Field(default=None, description="Last user activity (reported)")

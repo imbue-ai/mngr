@@ -61,6 +61,10 @@
 //      persisted append-only raw transcript at startup, so the rebuild reflects
 //      full history rather than truncating pre-restart turns.
 //
+//   4. Session title. The title a session.created / session.updated carries for the agent's
+//      root session, unless it is opencode's placeholder, is written to
+//      SESSION_TITLE_RELATIVE_PATH under $MNGR_AGENT_STATE_DIR.
+//
 // The root session id (for resume) is owned by mngr (opencode_launch.sh). Paths,
 // the role/emit env vars, and the common `emitter` below are kept in sync with
 // opencode_config.py (the Python side cannot be imported here). Every fs touch is
@@ -74,7 +78,7 @@ import { basename, dirname, join } from "node:path"
 // Keep in sync with opencode_config.py: ACTIVE_MARKER_FILENAME,
 // PERMISSIONS_WAITING_FILENAME, RAW_TRANSCRIPT_RELATIVE_PATH,
 // COMMON_TRANSCRIPT_RELATIVE_PATH, COMMON_TRANSCRIPT_EMITTER, ROLE_ENV_VAR,
-// SERVER_ROLE, EMIT_COMMON_ENV_VAR.
+// SERVER_ROLE, EMIT_COMMON_ENV_VAR, ROOT_SESSION_FILENAME.
 const ACTIVE_MARKER_FILENAME = "active"
 const PERMISSIONS_WAITING_FILENAME = "permissions_waiting"
 const RAW_TRANSCRIPT_RELATIVE_PATH = "logs/opencode_transcript/events.jsonl"
@@ -83,6 +87,12 @@ const COMMON_TRANSCRIPT_EMITTER = "opencode/common_transcript"
 const ROLE_ENV_VAR = "MNGR_OPENCODE_ROLE"
 const SERVER_ROLE = "server"
 const EMIT_COMMON_ENV_VAR = "MNGR_OPENCODE_EMIT_COMMON"
+const ROOT_SESSION_FILENAME = "opencode_root_session"
+// Keep in sync with SESSION_TITLE_RELATIVE_PATH in imbue/mngr/hosts/background_tasks.py.
+const SESSION_TITLE_RELATIVE_PATH = "status/session_title"
+// opencode's placeholder title for a session it has not titled yet: `isDefaultTitle` in
+// packages/opencode/src/session/session.ts (1.19.5).
+const DEFAULT_TITLE_PATTERN = /^(New session - |Child session - )\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
 // Keep in sync with TURN_END_FILE_NAME in imbue/mngr/hosts/background_tasks.py.
 const TURN_END_FILENAME = "turn_end"
 // Keep in sync with TurnEndKind in imbue/mngr/primitives.py.
@@ -559,6 +569,51 @@ export const MngrLifecyclePlugin: Plugin = async () => {
     rebuildCommon()
   }
 
+  const sessionTitlePath = join(stateDir, SESSION_TITLE_RELATIVE_PATH)
+  // The launch script records the root session id after creating the session, so it is read until found.
+  let rootSessionId: string | undefined = undefined
+  const readRootSessionId = (): string | undefined => {
+    if (rootSessionId === undefined) {
+      try {
+        rootSessionId = readFileSync(join(stateDir, ROOT_SESSION_FILENAME), "utf8").trim() || undefined
+      } catch {
+        // not recorded yet
+      }
+    }
+    return rootSessionId
+  }
+
+  let writtenSessionTitle: string | undefined = undefined
+  try {
+    writtenSessionTitle = readFileSync(sessionTitlePath, "utf8")
+  } catch {
+    // no session_title written yet
+  }
+
+  const writeSessionTitle = (info: any): void => {
+    const title = info?.title
+    if (typeof title !== "string" || !title.trim() || DEFAULT_TITLE_PATTERN.test(title) || title === writtenSessionTitle) {
+      return
+    }
+    const rootId = readRootSessionId()
+    if (rootId === undefined || info.id !== rootId) {
+      return
+    }
+    const stagingPath = join(dirname(sessionTitlePath), `.session_title.${process.pid}.tmp`)
+    try {
+      mkdirSync(dirname(sessionTitlePath), { recursive: true })
+      writeFileSync(stagingPath, title)
+      renameSync(stagingPath, sessionTitlePath)
+      writtenSessionTitle = title
+    } catch {
+      try {
+        rmSync(stagingPath, { force: true })
+      } catch {
+        // best-effort
+      }
+    }
+  }
+
   return {
     event: async ({ event }) => {
       const type = event.type
@@ -566,6 +621,7 @@ export const MngrLifecyclePlugin: Plugin = async () => {
       if (type === "session.created" || type === "session.updated") {
         const info = event.properties.info
         parentBySession.set(info.id, info.parentID)
+        writeSessionTitle(info)
         return
       }
 

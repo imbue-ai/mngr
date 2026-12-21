@@ -3382,6 +3382,7 @@ log "=== Shutdown script completed ==="
             turn_end=lifecycle.turn_end,
             pid=lifecycle.pid,
             url=agent_raw.get("url"),
+            session_title=agent_raw.get("session_title"),
             start_time=start_time,
             runtime_seconds=runtime_seconds,
             user_activity_time=user_activity,

@@ -101,7 +101,7 @@ PERMISSIONS_WAITING_FILENAME: str = "permissions_waiting"
 # session id. ``opencode_launch.sh`` creates the session (via the server API)
 # and writes its id here on first launch, then reuses it on every restart so the
 # attached TUI resumes the same conversation; ``send_message`` reads it to know
-# which session to POST to. The launch script hardcodes this same literal.
+# which session to POST to. The launch script and the plugin hardcode this same literal.
 ROOT_SESSION_FILENAME: str = "opencode_root_session"
 
 # Per-agent file (in ``$MNGR_AGENT_STATE_DIR``) recording the TCP port the

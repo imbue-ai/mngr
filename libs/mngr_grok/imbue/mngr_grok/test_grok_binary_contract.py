@@ -67,6 +67,7 @@ from imbue.mngr.utils.testing import capture_loguru
 from imbue.mngr.utils.testing import capture_tmux_pane_contents
 from imbue.mngr.utils.testing import get_short_random_string
 from imbue.mngr.utils.testing import init_git_repo
+from imbue.mngr.utils.testing import read_session_title_in
 from imbue.mngr.utils.testing import tmux_session_cleanup
 from imbue.mngr.utils.testing import write_executable_script
 from imbue.mngr_grok.grok_config import CONFIG_FILENAME
@@ -229,6 +230,8 @@ _SECOND_STUB_MODEL_ALIAS: Final[str] = "stub2"
 _SECOND_STUB_MODEL_ID: Final[str] = "stub-model-two"
 _MESSAGE_EVENTS_RELATIVE_PATH: Final[Path] = Path("events", "messages", "events.jsonl")
 _STATUS_LINE_LOG_RELATIVE_PATH: Final[Path] = Path("logs", "grok_statusline.log")
+# Words in the system prompt of each request grok makes to generate a session's title.
+_SESSION_TITLE_REQUEST_MARKER: Final[str] = "session title"
 # The starts of the row grok shows for a status-line command it could not run or a `[ui.status_line]` it could not read.
 _STATUS_LINE_ERROR_ROW_PREFIXES: Final[tuple[str, ...]] = ("[status line:", "[ui.status_line]")
 # What grok answers to `/remote` and to `grok cloud send` under the `[features]` keys mngr turns off.
@@ -4186,6 +4189,66 @@ def test_status_line_reports_the_model_alias_and_the_effort_and_confirms_their_s
 
     assert "(confirmed by model-state)" in effort_send_log.getvalue()
     assert "(confirmed by model-state)" in model_send_log.getvalue()
+    assert [prefix for prefix in _STATUS_LINE_ERROR_ROW_PREFIXES if prefix in pane] == []
+    assert not is_status_line_failure_logged
+
+
+def _build_session_name_failure_message(expected_title_description: str) -> str:
+    return (
+        f"pinned grok {read_pinned_grok_version()} never gave {expected_title_description} as the status line's "
+        f"session_name, which grok_statusline.read_session_title reads"
+    )
+
+
+def _read_stub_session_title_answers(stub: GrokStubModelServer) -> list[str]:
+    """The stub's answers to grok's session-title requests, in order."""
+    return [
+        record.chat_reply.text
+        for record in stub.get_request_records()
+        if record.chat_reply is not None
+        and record.chat_reply.kind == GrokStubReplyKind.SIDE_CALL
+        and any(
+            _SESSION_TITLE_REQUEST_MARKER in extract_message_text(message)
+            for message in get_chat_messages(record.body)
+            if message.get("role") == "system"
+        )
+    ]
+
+
+@pytest.mark.release
+@pytest.mark.harness_internals(harness="grok")
+@pytest.mark.tmux
+def test_status_line_session_name_is_the_generated_session_title_until_a_rename_replaces_it(
+    pinned_grok_binary: Path,
+    grok_stub_server: GrokStubModelServer,
+    hermetic_stub_grok_config: GrokAgentConfig,
+    temp_mngr_ctx: MngrContext,
+    tmp_path: Path,
+) -> None:
+    manual_title = f"Renamed after title generation {get_short_random_string()}"
+
+    with _running_grok_agent(temp_mngr_ctx, hermetic_stub_grok_config, tmp_path / "project") as agent:
+        _send_and_wait_for_turn(agent, f"first prompt {get_short_random_string()}")
+        _send_and_wait_for_turn(agent, f"second prompt {get_short_random_string()}")
+        wait_for(
+            lambda: read_session_title_in(_state_dir(agent)) in _read_stub_session_title_answers(grok_stub_server),
+            timeout=_TURN_TIMEOUT_SECONDS,
+            error_message=_build_session_name_failure_message("a generated title"),
+        )
+        agent.send_message(f"/rename {manual_title}")
+        wait_for(
+            lambda: read_session_title_in(_state_dir(agent)) == manual_title,
+            timeout=_TURN_TIMEOUT_SECONDS,
+            error_message=_build_session_name_failure_message("a `/rename`"),
+        )
+        _send_and_wait_for_turn(agent, f"third prompt {get_short_random_string()}")
+        session_title_after_a_later_turn = read_session_title_in(_state_dir(agent))
+        pane = capture_tmux_pane_contents(agent.tmux_target)
+        is_status_line_failure_logged = (_state_dir(agent) / _STATUS_LINE_LOG_RELATIVE_PATH).exists()
+
+    assert session_title_after_a_later_turn == manual_title, (
+        f"pinned grok {read_pinned_grok_version()} replaced a `/rename` in session_name at a later turn"
+    )
     assert [prefix for prefix in _STATUS_LINE_ERROR_ROW_PREFIXES if prefix in pane] == []
     assert not is_status_line_failure_logged
 

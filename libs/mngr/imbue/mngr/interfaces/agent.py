@@ -271,6 +271,11 @@ class AgentInterface(MutableModel, ABC, Generic[AgentConfigT]):
         """Return the agent's self-reported start time, or None if not set."""
         ...
 
+    @abstractmethod
+    def get_reported_session_title(self) -> str | None:
+        """Return the session title the agent's harness last reported, or None if it has reported none."""
+        ...
+
     # Activity
 
     @abstractmethod

@@ -141,6 +141,7 @@ Fields marked `(cel only)` cannot be used in `--fields`/`--format` template stri
 - `turn_end.native_type` - The harness's own word for how the turn ended, e.g. `model_not_found`, with control characters replaced; empty when the file has none
 - `turn_end.ended_at` - Instant mngr recorded the turn's end
 - `url` - Agent URL (reported)
+- `session_title` - The title the agent's harness shows for its session, as the harness reported it, cut to its first 200 characters and with control characters replaced: a title the harness generated, or a name the user gave the session inside the harness. None until the harness reports one, for an agent created before mngr recorded it, and for an agent whose host is offline
 - `start_time` - Last start time (reported)
 - `runtime_seconds` - Runtime in seconds
 - `user_activity_time` - Last user activity (reported)

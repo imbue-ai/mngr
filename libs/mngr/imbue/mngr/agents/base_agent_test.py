@@ -54,6 +54,7 @@ from imbue.mngr.primitives import CommandString
 from imbue.mngr.primitives import HostId
 from imbue.mngr.primitives import InvalidName
 from imbue.mngr.primitives import LifecycleProbeResult
+from imbue.mngr.primitives import SESSION_TITLE_MAX_LENGTH
 from imbue.mngr.providers.local.instance import LocalProviderInstance
 from imbue.mngr.utils.polling import wait_for
 from imbue.mngr.utils.testing import cleanup_tmux_session
@@ -1085,6 +1086,50 @@ def test_get_reported_url_returns_url_when_set(
     (status_dir / "url").write_text("https://example.com/agent\n")
 
     assert test_agent.get_reported_url() == "https://example.com/agent"
+
+
+def test_get_reported_session_title_returns_none_when_not_set(
+    test_agent: BaseAgent,
+) -> None:
+    assert test_agent.get_reported_session_title() is None
+
+
+@pytest.mark.parametrize(
+    ("file_content", "expected_session_title"),
+    [
+        (b"Fix the login bug", "Fix the login bug"),
+        (b"  Fix the login bug \n", "Fix the login bug"),
+        (b'Rename "auth" \\ cleanup\nsecond line\n', 'Rename "auth" \\ cleanup'),
+        (b"", None),
+        (b"   \n", None),
+        ("Fix \x1b[31mlogin\x1b[0m\tbug\u2028now".encode(), "Fix \ufffd[31mlogin\ufffd[0m\ufffdbug\ufffdnow"),
+        (b"caf\xc3", "caf\ufffd"),
+        (b"x" * (SESSION_TITLE_MAX_LENGTH + 1), "x" * SESSION_TITLE_MAX_LENGTH),
+        (b"x" * (SESSION_TITLE_MAX_LENGTH - 1) + b" yz", "x" * (SESSION_TITLE_MAX_LENGTH - 1)),
+    ],
+    ids=[
+        "bare",
+        "padded",
+        "first-line-only",
+        "empty",
+        "blank",
+        "control-characters",
+        "invalid-utf-8",
+        "longer-than-the-cap",
+        "cut-at-a-space",
+    ],
+)
+def test_get_reported_session_title_returns_the_stripped_first_line(
+    test_agent: BaseAgent,
+    local_provider: LocalProviderInstance,
+    file_content: bytes,
+    expected_session_title: str | None,
+) -> None:
+    status_dir = local_provider.host_dir / "agents" / str(test_agent.id) / "status"
+    status_dir.mkdir(parents=True, exist_ok=True)
+    (status_dir / "session_title").write_bytes(file_content)
+
+    assert test_agent.get_reported_session_title() == expected_session_title
 
 
 # get_reported_start_time tests

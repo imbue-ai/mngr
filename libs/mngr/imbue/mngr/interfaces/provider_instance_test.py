@@ -256,6 +256,7 @@ def _make_mock_online_agent(agent_id: AgentId) -> MagicMock:
     agent.create_time = datetime.now(timezone.utc)
     agent.get_is_start_on_boot.return_value = False
     agent.get_reported_url.return_value = None
+    agent.get_reported_session_title.return_value = None
     agent.get_labels.return_value = {}
     agent.get_lifecycle_state.return_value = AgentLifecycleState.RUNNING
     agent.probe_lifecycle_from_snapshot.return_value = LifecycleProbeResult(
@@ -303,6 +304,18 @@ def test_build_agent_details_carries_the_probed_turn_end(host_id: HostId) -> Non
     details = _build_agent_details_from_online_agent(agent, host_details, online_host, None, {}, None)
 
     assert (details.state, details.turn_end) == (AgentLifecycleState.WAITING, turn_end)
+
+
+def test_build_agent_details_carries_the_reported_session_title(host_id: HostId) -> None:
+    online_host = _make_mock_online_host(host_id)
+    online_host.get_activity_config.return_value = _make_activity_config_mock()
+    agent = _make_mock_online_agent(AgentId.generate())
+    agent.get_reported_session_title.return_value = "Fix the flaky login test"
+    host_details = HostDetails(id=host_id, name="test-host", provider_name=ProviderInstanceName("local"))
+
+    details = _build_agent_details_from_online_agent(agent, host_details, online_host, None, {}, None)
+
+    assert details.session_title == "Fix the flaky login test"
 
 
 def test_connection_error_fallback_applies_provider_state_override(

@@ -32,9 +32,10 @@ Lifecycle: codex's hooks keep the ``active`` turn marker and the
 ``permissions_waiting`` dialog marker (``codex_turn_hook.sh``), which mngr's shared
 state probe reads on any host; the transcript streamer also opens and closes the turn
 marker from the rollout's task records, and the background supervisor clears both at launch.
-``record_background_tasks.py`` rewrites the ``background_tasks/task-*`` records from what the
-daemon lists, run by the root turn's ``Stop`` and ``Interrupt`` hook and by the supervisor on each
-pass; the supervisor clears them at launch.
+``record_background_tasks.py`` rewrites the ``background_tasks/task-*`` records and the
+session title file (the root thread's name) from what the daemon lists, run by the root turn's
+``Stop`` and ``Interrupt`` hook and by the supervisor on each pass; the supervisor clears the
+records at launch.
 ``record_session_pointers.sh`` records the rollout session id + transcript path and
 removes ``turn_end`` at ``UserPromptSubmit``; see :func:`codex_config.build_codex_hooks_config`.
 

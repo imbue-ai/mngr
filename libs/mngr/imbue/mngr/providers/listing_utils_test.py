@@ -214,7 +214,7 @@ def test_parse_listing_collection_output_basic() -> None:
 
 
 @pytest.mark.tmux
-def test_listing_script_reports_each_agents_activity_active_marker_and_url(tmp_path: Path) -> None:
+def test_listing_script_reports_each_agents_activity_active_marker_url_and_session_title(tmp_path: Path) -> None:
     """The fields collected for all agents at once land on the right agent.
 
     Marked ``tmux`` because the agent branch lists the tmux server's panes.
@@ -222,12 +222,15 @@ def test_listing_script_reports_each_agents_activity_active_marker_and_url(tmp_p
     host_dir = tmp_path / "mngr"
     busy_dir = host_dir / "agents" / "agent-busy"
     idle_dir = host_dir / "agents" / "agent-idle"
+    titled_dir = host_dir / "agents" / "agent-titled"
     (busy_dir / "activity").mkdir(parents=True)
     (busy_dir / "status").mkdir()
     (idle_dir / "activity").mkdir(parents=True)
+    (titled_dir / "status").mkdir(parents=True)
     (host_dir / "data.json").write_text(json.dumps({"host_id": "host-abc"}))
     (busy_dir / "data.json").write_text(json.dumps({"id": "agent-busy", "name": "busy"}))
     (idle_dir / "data.json").write_text(json.dumps({"id": "agent-idle", "name": "idle"}))
+    (titled_dir / "data.json").write_text(json.dumps({"id": "agent-titled", "name": "titled"}))
     for activity_path, mtime in (
         (busy_dir / "activity" / "user", 1700000301),
         (busy_dir / "activity" / "agent", 1700000302),
@@ -238,6 +241,9 @@ def test_listing_script_reports_each_agents_activity_active_marker_and_url(tmp_p
         os.utime(activity_path, (mtime, mtime))
     (busy_dir / "active").write_text("")
     (busy_dir / "status" / "url").write_text("http://localhost:8123\n")
+    (busy_dir / "status" / "session_title").write_text('  Rename "auth" \\ 100%s done  \nsecond line\n')
+    # Unterminated, as every harness writes it.
+    (titled_dir / "status" / "session_title").write_text("Fix the \x1b[1mlogin\x1b[0m bug")
 
     result = _run_listing_script(build_listing_collection_script(str(host_dir), "mngr-"))
     agents_by_id = {agent["data"]["id"]: agent for agent in result["agents"]}
@@ -247,11 +253,14 @@ def test_listing_script_reports_each_agents_activity_active_marker_and_url(tmp_p
     assert agents_by_id["agent-busy"]["start_activity_mtime"] == 1700000303
     assert agents_by_id["agent-busy"]["is_active"] is True
     assert agents_by_id["agent-busy"]["url"] == "http://localhost:8123"
+    assert agents_by_id["agent-busy"]["session_title"] == 'Rename "auth" \\ 100%s done'
     assert agents_by_id["agent-idle"]["user_activity_mtime"] is None
     assert agents_by_id["agent-idle"]["agent_activity_mtime"] is None
     assert agents_by_id["agent-idle"]["start_activity_mtime"] == 1700000404
     assert agents_by_id["agent-idle"]["is_active"] is False
     assert agents_by_id["agent-idle"]["url"] is None
+    assert agents_by_id["agent-idle"].get("session_title") is None
+    assert agents_by_id["agent-titled"]["session_title"] == "Fix the \ufffd[1mlogin\ufffd[0m bug"
 
 
 @pytest.mark.tmux

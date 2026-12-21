@@ -7,6 +7,7 @@ import json
 import os
 import socket
 import subprocess
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import wait
 from pathlib import Path
@@ -15,11 +16,15 @@ from typing import Final
 
 import pytest
 
+from imbue.mngr.utils.testing import read_session_title_in
 from imbue.mngr_codex.codex_config import ACTIVE_MARKER_FILENAME
 from imbue.mngr_codex.codex_config import APP_SERVER_THREAD_FILENAME
 from imbue.mngr_codex.codex_config import RECORD_BACKGROUND_TASKS_SCRIPT_NAME
+from imbue.mngr_codex.codex_config import ROOT_SESSION_FILENAME
 from imbue.mngr_codex.codex_config import TURN_HOOK_SCRIPT_NAME
 from imbue.mngr_codex.resources.record_background_tasks import RECORD_DIR_NAME
+from imbue.mngr_codex.resources.record_background_tasks import SESSION_TITLE_DIR_NAME
+from imbue.mngr_codex.resources.record_background_tasks import SESSION_TITLE_FILE_NAME
 from imbue.mngr_codex.resources.record_background_tasks import pass_lock_path
 from imbue.mngr_codex.resources.record_background_tasks import sync_records
 from imbue.mngr_codex.resources.record_background_tasks import trust_hooks
@@ -211,6 +216,131 @@ def test_a_pass_waits_for_the_pass_holding_the_lock(short_socket_path: Path, tmp
     assert outcome.startswith("recorded: ")
 
 
+_SESSION_TITLE: Final[str] = "Fix the SSO redirect — ünïcode"
+
+
+def _threads_with_the_root_named(root_name: str | None) -> FakeCodexAppServer:
+    """The root idle under ``root_name``, beside codex's unnamed title thread and a named subagent."""
+    return FakeCodexAppServer(
+        threads=(
+            codex_thread(_ROOT, name=root_name),
+            codex_thread(_TITLE_THREAD, thread_source="thread_title"),
+            codex_thread(_SUBAGENT, parent_thread_id=_ROOT, thread_source="subagent", name="Review the diff"),
+        )
+    )
+
+
+@pytest.mark.parametrize("root_thread_file_name", [APP_SERVER_THREAD_FILENAME, ROOT_SESSION_FILENAME])
+def test_a_pass_writes_the_name_codex_lists_for_the_root_thread_as_the_session_title(
+    root_thread_file_name: str, short_socket_path: Path, tmp_path: Path
+) -> None:
+    (tmp_path / root_thread_file_name).write_text(_ROOT)
+
+    with serving_fake_codex_app_server(short_socket_path, _threads_with_the_root_named(_SESSION_TITLE)):
+        outcome = sync_records(tmp_path, short_socket_path, _NOW)
+
+    assert read_session_title_in(tmp_path) == _SESSION_TITLE
+    assert outcome == "recorded: none"
+
+
+def _agent_with_a_session_title(state_dir: Path, session_title: str) -> Path:
+    """An agent state dir naming ``_ROOT`` as its root thread, with ``session_title`` written as its session_title."""
+    (state_dir / APP_SERVER_THREAD_FILENAME).write_text(_ROOT)
+    (state_dir / SESSION_TITLE_DIR_NAME).mkdir()
+    (state_dir / SESSION_TITLE_DIR_NAME / SESSION_TITLE_FILE_NAME).write_text(session_title, encoding="utf-8")
+    return state_dir
+
+
+def test_a_pass_finding_the_root_thread_unnamed_keeps_the_last_session_title(
+    short_socket_path: Path, tmp_path: Path
+) -> None:
+    state_dir = _agent_with_a_session_title(tmp_path, _SESSION_TITLE)
+
+    with serving_fake_codex_app_server(short_socket_path, _threads_with_the_root_named(None)):
+        sync_records(state_dir, short_socket_path, _NOW)
+
+    assert read_session_title_in(state_dir) == _SESSION_TITLE
+
+
+def test_a_pass_after_a_rename_replaces_the_session_title(short_socket_path: Path, tmp_path: Path) -> None:
+    state_dir = _agent_with_a_session_title(tmp_path, "Fix the SSO redirect")
+
+    with serving_fake_codex_app_server(short_socket_path, _threads_with_the_root_named(_SESSION_TITLE)):
+        sync_records(state_dir, short_socket_path, _NOW)
+
+    assert read_session_title_in(state_dir) == _SESSION_TITLE
+    assert sorted(path.name for path in (state_dir / SESSION_TITLE_DIR_NAME).iterdir()) == [SESSION_TITLE_FILE_NAME]
+
+
+def test_a_pass_with_the_app_server_gone_keeps_the_last_session_title(short_socket_path: Path, tmp_path: Path) -> None:
+    state_dir = _agent_with_a_session_title(tmp_path, _SESSION_TITLE)
+
+    outcome = sync_records(state_dir, short_socket_path, _NOW)
+
+    assert outcome.startswith("cleared: ")
+    assert read_session_title_in(state_dir) == _SESSION_TITLE
+
+
+def test_a_pass_reading_a_root_name_of_unknown_shape_writes_the_records_and_keeps_the_last_session_title(
+    short_socket_path: Path, tmp_path: Path
+) -> None:
+    state_dir = _agent_with_a_session_title(_state_dir_with_earlier_records(tmp_path), _SESSION_TITLE)
+    server = _idle_root_with_a_terminal_and_a_working_subagent(
+        threads=({**codex_thread(_ROOT), "name": ["Fix the bug"]}, *_THREADS[1:])
+    )
+
+    with serving_fake_codex_app_server(short_socket_path, server):
+        outcome = sync_records(state_dir, short_socket_path, _NOW)
+
+    assert _records(state_dir) == _EXPECTED_RECORDS
+    assert read_session_title_in(state_dir) == _SESSION_TITLE
+    assert outcome == (
+        f"recorded: task-{_SUBAGENT} task-{_TERMINAL}; session_title unchanged: "
+        f"thread/read: a name this writer does not know for {_ROOT}"
+    )
+
+
+@pytest.mark.parametrize(
+    "make_unreadable",
+    [
+        pytest.param(lambda path: path.write_bytes(b"\xff\xfe"), id="not_utf8"),
+        pytest.param(lambda path: path.mkdir(), id="a_directory"),
+    ],
+)
+def test_a_root_thread_file_that_cannot_be_read_still_leaves_the_records_written(
+    make_unreadable: Callable[[Path], object], short_socket_path: Path, tmp_path: Path
+) -> None:
+    state_dir = _state_dir_with_earlier_records(tmp_path)
+    make_unreadable(state_dir / APP_SERVER_THREAD_FILENAME)
+    server = _idle_root_with_a_terminal_and_a_working_subagent(
+        threads=(codex_thread(_ROOT, name=_SESSION_TITLE), *_THREADS[1:])
+    )
+
+    with serving_fake_codex_app_server(short_socket_path, server):
+        outcome = sync_records(state_dir, short_socket_path, _NOW)
+
+    assert _records(state_dir) == _EXPECTED_RECORDS
+    assert read_session_title_in(state_dir) is None
+    assert outcome.startswith(f"recorded: task-{_SUBAGENT} task-{_TERMINAL}; session_title unchanged: ")
+
+
+def test_a_session_title_that_cannot_be_written_still_leaves_the_records_written(
+    short_socket_path: Path, tmp_path: Path
+) -> None:
+    state_dir = _state_dir_with_earlier_records(tmp_path)
+    (state_dir / APP_SERVER_THREAD_FILENAME).write_text(_ROOT)
+    (state_dir / SESSION_TITLE_DIR_NAME).write_text("not a directory\n")
+    server = _idle_root_with_a_terminal_and_a_working_subagent(
+        threads=(codex_thread(_ROOT, name=_SESSION_TITLE), *_THREADS[1:])
+    )
+
+    with serving_fake_codex_app_server(short_socket_path, server):
+        outcome = sync_records(state_dir, short_socket_path, _NOW)
+
+    assert _records(state_dir) == _EXPECTED_RECORDS
+    assert outcome.startswith(f"recorded: task-{_SUBAGENT} task-{_TERMINAL}; session_title unchanged: ")
+
+
 def _agent_with_its_turn_open(tmp_path: Path) -> Path:
     """An agent state dir holding the turn hook and the record writer, with `active` naming ``_TURN``."""
     state_dir = tmp_path / "agent"
@@ -283,6 +413,18 @@ def test_the_stop_after_another_stop_hook_blocked_rewrites_the_records(tmp_path:
     assert records_while_continuing == {f"task-{_TERMINAL}": "kind:SHELL native_type:backgroundTerminals\n"}
     assert _active(state_dir) == f"{_TURN}\n"
     assert _record_kinds(state_dir) == {f"task-{_SECOND_TERMINAL}": "kind:SHELL native_type:backgroundTerminals\n"}
+
+
+@pytest.mark.parametrize("event", ["Stop", "Interrupt"])
+def test_a_root_turn_end_writes_the_root_threads_name_as_the_session_title(event: str, tmp_path: Path) -> None:
+    state_dir = _agent_with_its_turn_open(tmp_path)
+    server = FakeCodexAppServer(threads=(codex_thread(_ROOT, status_type="active", name=_SESSION_TITLE),))
+
+    with serving_fake_codex_app_server_for_agent(state_dir, server):
+        result = _run_turn_hook(state_dir, event)
+
+    assert (result.stdout, result.stderr) == ("", "")
+    assert read_session_title_in(state_dir) == _SESSION_TITLE
 
 
 _HOOKS_FILE: Final[str] = "/state/plugin/codex/home/hooks.json"

@@ -13,8 +13,7 @@
 # once the dialog is answered.
 #
 # On each invocation this script:
-#   1. Parses `agent_state` and `conversation_id` (POSIX grep/sed only -- no jq;
-#      jq may be absent on remote hosts).
+#   1. Parses `agent_state` and `conversation_id` with grep/sed.
 #   2. Records the (root) `conversation_id` in `root_conversation` when present,
 #      and touches `antigravity_ready` once `agent_state` is past startup.
 #   3. Maintains the `permissions_waiting` marker, present iff the payload
@@ -33,7 +32,9 @@
 #      woken instantly), which is exactly why the channel stopped being
 #      trusted. Kept only so old senders messaging a newly created agent still
 #      confirm.
-#   6. Renders the status row (stdout IS the rendered statusline, unlike the hook
+#   6. Records agy's `conversation_title` in `$session_title_file` when it
+#      differs from the file's.
+#   7. Renders the status row (stdout IS the rendered statusline, unlike the hook
 #      scripts whose stdout agy treats as injected steps). mngr is lifecycle-only
 #      and prints NOTHING of its own -- agy already shows working/idle -- so the
 #      row stays exactly as it would be without mngr. When the user configured
@@ -58,6 +59,7 @@ permissions_marker_file="$MNGR_AGENT_STATE_DIR/permissions_waiting"
 ready_file="$MNGR_AGENT_STATE_DIR/antigravity_ready"
 root_file="$MNGR_AGENT_STATE_DIR/root_conversation"
 model_state_file="$MNGR_AGENT_STATE_DIR/model_state.json"
+session_title_file="$MNGR_AGENT_STATE_DIR/status/session_title"
 
 payload=$(cat)
 
@@ -112,10 +114,8 @@ fi
 # For one that can, the effort is written as its own axis and its suffix is dropped from the
 # name, so the model reads the same at every effort ("Gemini 3.8 Flash").
 #
-# Two passes because there is no jq here: isolate the model object (it has no nested braces),
-# then take its fields. Falls back to a bare string value, so an agy that ever reports
-# "model":"..." still works. Tolerant throughout: no match writes nothing and the bar shows no
-# model, which must never disturb the lifecycle work above.
+# Two passes: isolate the model object (it has no nested braces), then take its fields, else a
+# bare string value. No match writes nothing.
 agy_effort=""
 agy_model_object=$(
     printf '%s' "$payload" \
@@ -244,6 +244,20 @@ case "$agent_state" in
         fi
         ;;
 esac
+
+# The conversation's name as agy shows it (its generated title, or the one set with /rename), e.g. `Fix the login bug`.
+_record_session_title() {
+    local session_title current
+    session_title=$(printf '%s' "$payload" | jq -r '.conversation_title | strings')
+    [ -n "$session_title" ] || return 0
+    current=$(cat "$session_title_file")
+    [ "$session_title" != "$current" ] || return 0
+    mkdir -p "${session_title_file%/*}" || return 0
+    if ! { printf '%s' "$session_title" > "$session_title_file.$$.tmp" && mv -f "$session_title_file.$$.tmp" "$session_title_file"; }; then
+        rm -f "$session_title_file.$$.tmp"
+    fi
+}
+_record_session_title 2>/dev/null
 
 # Render the statusline. mngr's statusLine is lifecycle-only: the side-effects
 # above (marker, root, submit signal) are the whole point, and agy already shows

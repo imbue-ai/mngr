@@ -1,4 +1,4 @@
-"""The readers of an agent's background task records and its ``turn_end`` record."""
+"""The readers of an agent's background task records, its ``turn_end`` record and its session title file."""
 
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ from imbue.mngr.primitives import BackgroundTask
 from imbue.mngr.primitives import BackgroundTaskKind
 from imbue.mngr.primitives import LifecycleProbeReading
 from imbue.mngr.primitives import LifecycleProbeResult
+from imbue.mngr.primitives import SESSION_TITLE_MAX_LENGTH
 from imbue.mngr.primitives import TurnEnd
 from imbue.mngr.primitives import TurnEndKind
 
@@ -37,6 +38,9 @@ BACKGROUND_TASK_SINCE_KEY: Final[str] = "since"
 TURN_END_FILE_NAME: Final[str] = "turn_end"
 TURN_END_ENDED_KEY: Final[str] = "ended"
 _TURN_END_KIND_VALUES: Final[frozenset[str]] = frozenset(kind.value for kind in TurnEndKind)
+
+# The file under an agent's state dir whose first line is the session title its harness reports, e.g. `Fix the login bug`.
+SESSION_TITLE_RELATIVE_PATH: Final[str] = "status/session_title"
 
 # The longest native type a record publishes, in characters.
 BACKGROUND_TASK_NATIVE_TYPE_MAX_LENGTH: Final[int] = 200
@@ -81,12 +85,18 @@ def build_background_task_scan(record_glob: str, record_key_expression: str) -> 
 
 
 @pure
+def build_first_line_read(file_path: str, prefix: str, variable_name: str) -> str:
+    """Build the shell builtins printing ``<prefix><first line>`` of the file at the shell word ``file_path``, if it exists."""
+    return (
+        f"if [ -f {file_path} ]; then {variable_name}=; IFS= read -r {variable_name} 2>/dev/null < {file_path}; "
+        f"""printf '{prefix}%s\\n' "${variable_name}"; fi"""
+    )
+
+
+@pure
 def build_turn_end_read(turn_end_path: str) -> str:
     """Build the shell builtins printing `TURN_END=<first line>` of the file at the shell word ``turn_end_path``."""
-    return (
-        f"if [ -f {turn_end_path} ]; then mngr_turn_end=; IFS= read -r mngr_turn_end 2>/dev/null < {turn_end_path}; "
-        f"""printf '{TURN_END_PREFIX}%s\\n' "$mngr_turn_end"; fi"""
-    )
+    return build_first_line_read(turn_end_path, TURN_END_PREFIX, "mngr_turn_end")
 
 
 @pure
@@ -147,15 +157,27 @@ def _parse_record_kind(raw_kind: str) -> BackgroundTaskKind:
 
 
 @pure
-def _parse_record_native_type(raw_native_type: str) -> str:
-    """A native type as published: decoded, capped, and with every control character replaced."""
-    native_type = unquote(raw_native_type)[:BACKGROUND_TASK_NATIVE_TYPE_MAX_LENGTH]
+def _replace_control_characters(text: str) -> str:
+    """``text`` with every control character and line or paragraph separator replaced."""
     return "".join(
         _UNPRINTABLE_REPLACEMENT
         if unicodedata.category(character) == "Cc" or character in _LINE_SEPARATORS
         else character
-        for character in native_type
+        for character in text
     )
+
+
+@pure
+def _parse_record_native_type(raw_native_type: str) -> str:
+    """A native type as published: decoded, capped, and with every control character replaced."""
+    return _replace_control_characters(unquote(raw_native_type)[:BACKGROUND_TASK_NATIVE_TYPE_MAX_LENGTH])
+
+
+@pure
+def parse_reported_session_title(content: str) -> str | None:
+    """The session title an agent's SESSION_TITLE_RELATIVE_PATH holds: its first line, stripped and cut to
+    SESSION_TITLE_MAX_LENGTH characters, with every control character replaced; None when that is blank."""
+    return _replace_control_characters(content.partition("\n")[0].strip()[:SESSION_TITLE_MAX_LENGTH].rstrip()) or None
 
 
 @pure

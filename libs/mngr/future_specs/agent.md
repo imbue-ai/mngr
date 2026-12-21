@@ -38,7 +38,8 @@ Agent state is separated into two classes:
 
 | Field             | Notes                                        | Storage Location (within `MNGR_AGENT_STATE_DIR`) |
 |-------------------|----------------------------------------------|--------------------------------------------------|
-| `url`             | For communicating with the agent via http(s) | `url`                                            |
+| `url`             | For communicating with the agent via http(s) | `status/url`                                     |
+| `session_title`   | The session's title, as its harness shows it | `status/session_title` (first line)              |
 | `start_time`      | When the tmux session was started            | `activity/start` (mtime)                         |
 | `runtime_seconds` | `current_time` - `start_time`                | (computed)                                       |
 | `plugin.*`        | Plugin-specific (reported) state             | `plugin/<plugin>/*`                              |

@@ -32,6 +32,11 @@ plugin shares into each agent).
   shared in, so a `/login` or token refresh in any agent propagates to the rest.
 - **RUNNING vs WAITING.** `mngr list` shows whether the agent is mid-turn or idle.
 - **Transcripts.** `mngr transcript my-agent` renders the conversation.
+- **Session title.** The session name set with pi's `--name` flag or `/name` command is the agent's
+  session title in `mngr list`, kept while the agent is stopped or on an unnamed session. pi generates
+  no name, so an agent that never named a session has no session title. On pi older than 0.80.3 a
+  `/name` reaches the session title when the agent restarts. A name passed at create time
+  (`-- --name ...`) is applied again on every restart, replacing a later `/name`.
 - **Resume.** `mngr stop` then `mngr start` continues the same pi session with full
   context.
 - **Upgrade.** `mngr upgrade my-agent` gives an agent that an older mngr created this mngr's

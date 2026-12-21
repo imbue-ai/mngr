@@ -45,9 +45,8 @@ parents_file="$MNGR_AGENT_STATE_DIR/antigravity_conversation_parents"
 
 payload=$(cat)
 
-# Extract the first `"<key>":"<uuid>"` value. POSIX grep/sed only -- no jq
-# dependency (jq may be absent on remote hosts). `|| true` keeps a payload with
-# no match (grep exits 1) from tripping `set -e` via `pipefail`.
+# Extract the first `"<key>":"<uuid>"` value. `|| true` keeps a payload with no
+# match (grep exits 1) from tripping `set -e` via `pipefail`.
 _extract_uuid_field() {
     printf '%s' "$payload" \
         | grep -oE "\"$1\"[[:space:]]*:[[:space:]]*\"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\"" \

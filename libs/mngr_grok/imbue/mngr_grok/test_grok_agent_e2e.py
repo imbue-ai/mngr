@@ -28,12 +28,13 @@ from imbue.mngr.agents.agent_release_testing import run_agent_release_lifecycle
 from imbue.mngr.agents.agent_release_testing import run_concurrent_message_delivery
 from imbue.mngr.agents.agent_release_testing import run_message_delivery_journey
 from imbue.mngr.hosts.tmux import LONG_MESSAGE_THRESHOLD
-from imbue.mngr.hosts.tmux import TmuxWindowTarget
 from imbue.mngr.utils.polling import wait_for
+from imbue.mngr.utils.testing import agent_primary_window_target
 from imbue.mngr.utils.testing import capture_tmux_pane_contents
 from imbue.mngr.utils.testing import get_short_random_string
 from imbue.mngr.utils.testing import mngr_agent_cleanup
 from imbue.mngr.utils.testing import run_mngr_subprocess
+from imbue.mngr.utils.testing import send_tmux_keys_to_agent
 from imbue.mngr.utils.testing import write_executable_script
 from imbue.mngr_grok.grok_config import GROK_HOME_RELATIVE_PATH
 from imbue.mngr_grok.grok_config import GROK_PLUGIN_STATE_RELATIVE_PATH
@@ -69,7 +70,6 @@ _CREATE_TIMEOUT_SECONDS: Final[float] = 600.0
 _MESSAGE_TIMEOUT_SECONDS: Final[float] = 180.0
 _LIFECYCLE_TIMEOUT_SECONDS: Final[float] = 150.0
 _RESPONSE_TIMEOUT_SECONDS: Final[float] = 120.0
-_TMUX_COMMAND_TIMEOUT_SECONDS: Final[float] = 10.0
 # Makes grok switch screen mode by re-executing itself in place.
 _SCREEN_MODE_SWITCH_BY_RE_EXECUTING: Final[str] = "GROK_SCREEN_MODE_SWITCH=exec"
 # Part of the status line grok draws once its minimal screen is up.
@@ -548,23 +548,10 @@ def _read_process_column(pid: int, column: str) -> str:
     return listing.stdout.strip()
 
 
-def _agent_pane_target(ctx: AgentReleaseContext, agent_name: str) -> TmuxWindowTarget:
-    """The tmux target of the agent's primary window."""
-    return TmuxWindowTarget(session_name=f"{ctx.env['MNGR_PREFIX']}{agent_name}")
-
-
-def _send_keys_to_agent_pane(ctx: AgentReleaseContext, agent_name: str, *key_args: str) -> None:
-    subprocess.run(
-        ["tmux", "send-keys", "-t", *shlex.split(_agent_pane_target(ctx, agent_name).as_shell_arg()), *key_args],
-        check=True,
-        timeout=_TMUX_COMMAND_TIMEOUT_SECONDS,
-    )
-
-
 def _switch_screen_mode(ctx: AgentReleaseContext, agent_name: str, pid: int, mode: str) -> None:
     """Enter grok's ``/<mode>`` command in the agent's pane, then wait until process ``pid`` runs with ``--<mode>``."""
-    _send_keys_to_agent_pane(ctx, agent_name, "-l", f"/{mode}")
-    _send_keys_to_agent_pane(ctx, agent_name, "Enter")
+    send_tmux_keys_to_agent(ctx.env, agent_name, "-l", f"/{mode}")
+    send_tmux_keys_to_agent(ctx.env, agent_name, "Enter")
     wait_for(
         lambda: f"--{mode}" in _read_process_column(pid, "args"),
         timeout=_RESPONSE_TIMEOUT_SECONDS,
@@ -592,7 +579,8 @@ def test_grok_agent_keeps_its_state_and_pid_after_grok_re_executes_itself(
             assert pid_before is not None, f"mngr list reported no pid for the new agent (state {state_before})"
             _switch_screen_mode(ctx, agent_name, pid_before, "minimal")
             wait_for(
-                lambda: _MINIMAL_MODE_STATUS_TEXT in capture_tmux_pane_contents(_agent_pane_target(ctx, agent_name)),
+                lambda: _MINIMAL_MODE_STATUS_TEXT
+                in capture_tmux_pane_contents(agent_primary_window_target(ctx.env, agent_name)),
                 timeout=_RESPONSE_TIMEOUT_SECONDS,
                 poll_interval=0.2,
                 error_message="the re-executed grok never drew its minimal screen",
