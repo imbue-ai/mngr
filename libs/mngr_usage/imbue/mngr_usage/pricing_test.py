@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Final
 
 import pytest
 
@@ -34,6 +35,42 @@ def test_a_cache_write_bills_at_the_input_rate_on_a_model_with_no_cache_write_ra
 
 def test_a_cache_write_bills_at_the_cache_write_rate_on_a_model_that_has_one() -> None:
     assert compute_cost("openai/gpt-6.1-sol", TokenSnapshot(cache_creation=1_000_000)) == pytest.approx(2.5)
+
+
+# Every model codex's bundled catalog has listed through 0.179.0, less those litellm's map has
+# no rate for (codex-auto-review, gpt-5-codex-mini, gpt-oss-120b, gpt-oss-20b).
+_CODEX_CATALOG_MODELS: Final[tuple[str, ...]] = (
+    "gpt-6.3-astra",
+    "gpt-6.2-astra",
+    "gpt-6.2-sol",
+    "gpt-6.1-sol",
+    "gpt-6.1-terra",
+    "gpt-6-astra",
+    "gpt-6-sol",
+    "gpt-6-luna",
+    "gpt-5.6-sol",
+    "gpt-5.6-terra",
+    "gpt-5.6-luna",
+    "gpt-daybreak-blue-latest",
+    "gpt-daybreak-red-latest",
+    "gpt-5.5",
+    "gpt-5.4",
+    "gpt-5.4-mini",
+    "gpt-5.3-codex",
+    "gpt-5.2-codex",
+    "gpt-5.2",
+    "gpt-5.1-codex-max",
+    "gpt-5.1-codex",
+    "gpt-5.1-codex-mini",
+    "gpt-5.1",
+    "gpt-5-codex",
+    "gpt-5",
+)
+
+
+@pytest.mark.parametrize("codex_model", _CODEX_CATALOG_MODELS)
+def test_every_model_in_codex_catalog_is_priced_under_its_openai_key(codex_model: str) -> None:
+    assert compute_cost(f"openai/{codex_model}", TokenSnapshot(input=1_000_000)) is not None
 
 
 def test_compute_cost_unknown_model_is_none_not_zero() -> None:
