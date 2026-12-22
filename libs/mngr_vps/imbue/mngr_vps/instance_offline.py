@@ -302,6 +302,12 @@ class OfflineCapableVpsProvider(VpsProvider):
         placement start to ``super()`` (whose ``_find_host_record`` reads the
         refreshed cache entry). The single mirror here keeps the offline view of a
         resumed host correct on every provider.
+
+        The shared host setup is brought up to date on the way: a stored payload
+        that runs on every boot is refreshed before the instance boots
+        (``_refresh_bootstrap_before_resume``), and once the record is written the
+        setup and the container's memory cap are re-applied
+        (``_bring_host_setup_up_to_date``), which never fails the start.
         """
         host_id = host.id if isinstance(host, HostInterface) else host
         instance = self._find_instance_for_host(host_id)
