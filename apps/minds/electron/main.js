@@ -84,6 +84,7 @@ const {
   popoutOpenBounds,
   surfaceBounds,
   isTornOut,
+  canWatchDragForTearOut,
   isReattachHandshakeNeeded,
   isNavigationTarget,
   TITLEBAR_HEIGHT,
@@ -4270,12 +4271,28 @@ function sendTearOut(source, request, phase) {
   }
 }
 
+// Whether a title-bar drag can pull a window out in this session, by the
+// display backend Electron chose at startup and recorded on its command line.
+// A drag that cannot is an ordinary move inside the desktop, and the window
+// menu's "Open in its own window" is how a window gets out.
+let isDragTearOutRefusalLogged = false;
+function isDragTearOutAvailable() {
+  const ozonePlatform = app.commandLine.getSwitchValue('ozone-platform');
+  if (canWatchDragForTearOut(ozonePlatform)) return true;
+  if (!isDragTearOutRefusalLogged) {
+    isDragTearOutRefusalLogged = true;
+    console.log(`[popout] not watching title-bar drags for a tear-out: the ${ozonePlatform} session gives no cursor position`);
+  }
+  return false;
+}
+
 ipcMain.on('begin-workspace-window-drag', (event, rawRequest) => {
   const source = popoutSenderBundle(event);
   if (!source || !isValidPopoutRequest(rawRequest, ['width', 'height', 'grabX', 'grabY'])) {
     console.warn('[popout] dropped a drag-begin ask from an untrusted sender frame or with a malformed request');
     return;
   }
+  if (!isDragTearOutAvailable()) return;
   const request = scaledToSourceZoom(source, rawRequest);
   const watch = source.dragWatch;
   if (

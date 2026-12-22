@@ -130,6 +130,17 @@ function isTornOut(cursor, surface) {
 }
 
 /**
+ * Whether main can watch a title-bar drag for a tear-out, given the display
+ * backend Chromium runs on (its ``--ozone-platform``; empty off Linux). The
+ * watch reads the cursor, and a native Wayland session tells an app neither
+ * where the cursor is nor where its own windows are: the read answers a fixed
+ * point there, which would pull every dragged window out as its drag begins.
+ */
+function canWatchDragForTearOut(ozonePlatform) {
+  return ozonePlatform !== 'wayland';
+}
+
+/**
  * Whether a popout's OS close must first ask its page to return the window
  * to the desktop. Not during a quit (the popout is restored next launch), and
  * not once the page already settled the window (it reattached, or the window
@@ -159,6 +170,7 @@ module.exports = {
   surfaceBounds,
   overshootPastSurface,
   isTornOut,
+  canWatchDragForTearOut,
   isReattachHandshakeNeeded,
   isNavigationTarget,
 };

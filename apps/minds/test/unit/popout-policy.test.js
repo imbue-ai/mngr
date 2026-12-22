@@ -17,6 +17,7 @@ const {
   popoutOpenBounds,
   overshootPastSurface,
   isTornOut,
+  canWatchDragForTearOut,
   TEAR_OUT_DISTANCE,
   surfaceBounds,
   isReattachHandshakeNeeded,
@@ -134,4 +135,17 @@ test('isTornOut turns on at the tear-out distance and not a pixel before', () =>
   assert.strictEqual(isTornOut({ x: 900 + TEAR_OUT_DISTANCE - 1, y: 400 }, surface), false);
   assert.strictEqual(isTornOut({ x: 900 + TEAR_OUT_DISTANCE, y: 400 }, surface), true);
   assert.strictEqual(isTornOut({ x: 500, y: 138 - TEAR_OUT_DISTANCE }, surface), true);
+});
+
+test('a native Wayland session reads the cursor at the origin, which a drag watch would take for a tear-out', () => {
+  // What Electron answers there for a full-screen window restored at its saved (16, 10): the watch is what must be off.
+  const surface = surfaceBounds({ x: 16, y: 10, width: 1920, height: 1044 });
+  assert.strictEqual(isTornOut({ x: 0, y: 0 }, surface), true);
+  assert.strictEqual(canWatchDragForTearOut('wayland'), false);
+});
+
+test('canWatchDragForTearOut holds on every backend that reports the cursor', () => {
+  assert.strictEqual(canWatchDragForTearOut('x11'), true);
+  // macOS and Windows have no ozone backend, and the switch reads empty.
+  assert.strictEqual(canWatchDragForTearOut(''), true);
 });

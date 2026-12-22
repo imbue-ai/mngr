@@ -210,8 +210,11 @@ def test_discover_hosts_includes_created_host(real_modal_provider: ModalProvider
         # Modal's sandbox listing is eventually consistent: a just-created
         # sandbox can be briefly absent from the control plane's list (CI has
         # seen discovery return an empty list right after create), so poll
-        # discovery rather than asserting a single snapshot.
+        # discovery rather than asserting a single snapshot. The provider keeps
+        # the first listing it reads until its caches are reset, so each poll
+        # resets them; a stale first listing would otherwise answer every poll.
         def _host_is_discovered() -> bool:
+            real_modal_provider.reset_caches()
             hosts = real_modal_provider.discover_hosts(cg=real_modal_provider.mngr_ctx.concurrency_group)
             return host.id in [h.host_id for h in hosts]
 

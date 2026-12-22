@@ -1,0 +1,1 @@
+The acceptance test that waits for a new Modal host to show up in `discover_hosts` now resets the provider's caches before each poll. The provider keeps the first sandbox listing it reads, so when Modal's listing lagged the create, every later poll repeated that stale answer and the test timed out however long it waited.
