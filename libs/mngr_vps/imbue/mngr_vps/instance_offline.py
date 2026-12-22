@@ -242,6 +242,7 @@ class OfflineCapableVpsProvider(VpsProvider):
         """
         mirrored_record = self._state_store.read_host_record(host_id)
         if mirrored_record is None:
+            logger.debug("No mirrored record for host {}; its stop reason is not recorded", host_id)
             return
         certified = mirrored_record.certified_host_data
         self._persist_host_record_externally(

@@ -948,6 +948,18 @@ def test_a_host_stopped_through_the_cloud_api_alone_reads_as_stopped_afterwards(
     assert provider.to_offline_host(host_id).get_state() == HostState.STOPPED
 
 
+def test_stop_host_pauses_an_unanswering_instance_that_has_no_mirrored_record(temp_mngr_ctx: MngrContext) -> None:
+    """With no mirrored record there is no stop reason to write, and the instance is paused all the same."""
+    host_id = HostId.generate()
+    provider = _ssh_dead_provider_with_mirrored_host(temp_mngr_ctx, host_id, instance_state="running")
+    provider._store.delete_host_state(host_id)
+
+    provider.stop_host(host_id)
+
+    assert provider._paused_instance_ids == [_MIRRORED_INSTANCE_ID]
+    assert provider._store.read_host_record(host_id) is None
+
+
 def test_stop_host_pauses_through_the_cloud_api_when_the_connection_fails_after_the_record_was_read(
     temp_mngr_ctx: MngrContext,
 ) -> None:
