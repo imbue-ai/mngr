@@ -402,6 +402,10 @@ class VpsProvider(BaseProviderInstance):
 
     _host_record_cache: dict[HostId, VpsHostRecord] = PrivateAttr(default_factory=dict)
     _instances_cache: list[dict[str, Any]] | None = PrivateAttr(default=None)
+    # The hosts whose VPS gave up no record on its latest read. A lookup of one of
+    # them does not read every VPS again: the read that just failed already spent
+    # its whole connection budget on it.
+    _unread_host_ids: set[HostId] = PrivateAttr(default_factory=set)
     _realizer_cache: dict[IsolationMode, HostRealizer] = PrivateAttr(default_factory=dict)
 
     def _realizer_for_isolation(self, isolation: IsolationMode) -> HostRealizer:
@@ -523,6 +527,7 @@ class VpsProvider(BaseProviderInstance):
             self._evict_cached_host(host_id)
         self._host_record_cache.clear()
         self._instances_cache = None
+        self._unread_host_ids.clear()
 
     def _fetch_provider_instances(self) -> list[dict[str, Any]]:
         """Provider-specific listing hook: return the raw instance dicts from the API.
@@ -2249,6 +2254,7 @@ class VpsProvider(BaseProviderInstance):
             realizer = self._realizer_for_host_id(entry.host_id)
             with self._make_outer_for_vps_ip(vps_ip, entry.host_id) as outer:
                 found = realizer.find_host_record(outer)
+                self._unread_host_ids.discard(entry.host_id)
                 if found is None:
                     logger.debug("No mngr host on VPS {} yet, skipping", vps_ip)
                     return _VpsDiscoveryData()
@@ -2282,6 +2288,7 @@ class VpsProvider(BaseProviderInstance):
                     is_running_by_host_id={host_id: is_running},
                 )
         except VpsHostKeyMissingError as e:
+            self._unread_host_ids.add(entry.host_id)
             # Expected while a host created elsewhere has no access material
             # here yet, so not a warning on every poll.
             cached_records = [r for r in self._host_record_cache.values() if r.vps_ip == vps_ip]
@@ -2293,6 +2300,7 @@ class VpsProvider(BaseProviderInstance):
             )
             return _VpsDiscoveryData(records=tuple(cached_records))
         except MngrError as e:
+            self._unread_host_ids.add(entry.host_id)
             cached_records = [r for r in self._host_record_cache.values() if r.vps_ip == vps_ip]
             if cached_records:
                 logger.warning(
@@ -2359,6 +2367,8 @@ class VpsProvider(BaseProviderInstance):
             for cached_record in self._host_record_cache.values():
                 if cached_record.certified_host_data.host_name == str(host):
                     return cached_record
+        if isinstance(host, HostId) and host in self._unread_host_ids:
+            return None
 
         if not self._credentials_configured():
             logger.warning("{} credentials not configured, cannot resolve host", self.config.backend)

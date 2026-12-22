@@ -231,6 +231,25 @@ class OfflineCapableVpsProvider(VpsProvider):
             )
             self._evict_cached_host(host_id)
             self._force_pause_cloud_instance(VpsInstanceId(instance["id"]))
+            self._mark_mirrored_record_stopped(host_id, stop_reason or HostState.STOPPED)
+
+    def _mark_mirrored_record_stopped(self, host_id: HostId, stop_reason: HostState) -> None:
+        """Record a stop in the external store alone, for a host whose own volume could not be written.
+
+        Without it the mirrored record carries no stop reason, and the offline
+        host built from it reads CRASHED where the user asked for the stop.
+        ``start_host`` rewrites both copies once the host answers again.
+        """
+        mirrored_record = self._state_store.read_host_record(host_id)
+        if mirrored_record is None:
+            return
+        certified = mirrored_record.certified_host_data
+        self._persist_host_record_externally(
+            mirrored_record.with_certified_updates(
+                to_update(certified.field_ref().stop_reason, stop_reason.value),
+                to_update(certified.field_ref().updated_at, datetime.now(timezone.utc)),
+            )
+        )
 
     def _stop_reachable_host(
         self,

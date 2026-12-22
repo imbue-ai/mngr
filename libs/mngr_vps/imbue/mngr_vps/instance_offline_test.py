@@ -943,6 +943,22 @@ def test_stop_host_pauses_an_unanswering_instance_through_the_cloud_api(temp_mng
     assert provider._paused_instance_ids == [VpsInstanceId("i-hung")]
 
 
+def test_a_host_stopped_through_the_cloud_api_alone_reads_as_stopped_afterwards(temp_mngr_ctx: MngrContext) -> None:
+    """The user asked for the stop, so the host must not read as CRASHED for want of a record write."""
+    host_id = HostId.generate()
+    provider = _ssh_dead_provider(
+        temp_mngr_ctx, [_instance(host_id, instance_id="i-hung", state="running", main_ip="203.0.113.9")]
+    )
+    provider._mint_vps_ssh_keypair(host_id)
+    _mirror_host_with_one_agent(provider, host_id, "i-hung")
+
+    provider.stop_host(host_id)
+    provider._instances = [_instance(host_id, instance_id="i-hung", state="stopped", main_ip="")]
+    provider.reset_caches()
+
+    assert provider.to_offline_host(host_id).get_state() == HostState.STOPPED
+
+
 def test_stop_host_pauses_through_the_cloud_api_when_the_connection_fails_after_the_record_was_read(
     temp_mngr_ctx: MngrContext,
 ) -> None:

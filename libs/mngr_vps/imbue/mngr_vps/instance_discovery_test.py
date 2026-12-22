@@ -638,6 +638,38 @@ def test_find_host_record_triggers_discovery_on_cache_miss_and_populates_cache(
     assert provider._find_host_record(host_fresh) is record
 
 
+def test_find_host_record_does_not_read_every_vps_again_for_a_host_that_just_failed_to_answer(
+    provider: _DiscoveryTestProvider,
+) -> None:
+    """Each read of an unanswering VPS spends its whole connection budget, so one lookup must not repeat it."""
+    host_id = HostId.generate()
+    provider.hostnames = ["10.0.0.7"]
+    provider.host_id_by_hostname = {"10.0.0.7": host_id}
+    provider.per_vps_outer_errors["10.0.0.7"] = HostConnectionError("timed out")
+
+    assert provider._find_host_record(host_id) is None
+    assert provider._find_host_record(host_id) is None
+
+    assert provider._list_entries_calls == 1
+
+
+def test_find_host_record_reads_a_host_that_failed_to_answer_again_once_caches_are_reset(
+    provider: _DiscoveryTestProvider,
+) -> None:
+    host_id = HostId.generate()
+    provider.hostnames = ["10.0.0.7"]
+    provider.host_id_by_hostname = {"10.0.0.7": host_id}
+    provider.per_vps_outer_errors["10.0.0.7"] = HostConnectionError("timed out")
+    assert provider._find_host_record(host_id) is None
+
+    del provider.per_vps_outer_errors["10.0.0.7"]
+    record = _make_record(host_id, "host-back", vps_ip="10.0.0.7")
+    provider.per_vps_records = {"10.0.0.7": _VpsDiscoveryData(records=(record,))}
+    provider.reset_caches()
+
+    assert provider._find_host_record(host_id) is record
+
+
 def test_find_host_record_returns_none_when_discovery_finds_no_match(
     provider: _DiscoveryTestProvider,
 ) -> None:
