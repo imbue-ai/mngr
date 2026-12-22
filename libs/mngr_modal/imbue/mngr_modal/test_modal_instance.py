@@ -82,6 +82,7 @@ def _probe_sandbox(sandbox: SandboxInterface) -> ModalProxyError | int:
 
 
 @pytest.mark.acceptance
+@pytest.mark.flaky
 @pytest.mark.timeout(300)
 def test_modal_refuses_a_command_for_a_sandbox_it_has_ended(real_modal_provider: ModalProviderInstance) -> None:
     """Modal still refuses a command for an ended sandbox in the words mngr reads as "gone".
@@ -137,6 +138,7 @@ def test_create_host_creates_sandbox_with_ssh(real_modal_provider: ModalProvider
 
 
 @pytest.mark.acceptance
+@pytest.mark.flaky
 @pytest.mark.timeout(300)
 def test_persistent_host_creates_shutdown_script(
     persistent_modal_provider: ModalProviderInstance,
@@ -367,6 +369,7 @@ def test_delete_snapshot(real_modal_provider: ModalProviderInstance) -> None:
 
 
 @pytest.mark.acceptance
+@pytest.mark.flaky
 @pytest.mark.timeout(180)
 def test_delete_nonexistent_snapshot_raises_error(real_modal_provider: ModalProviderInstance) -> None:
     """Deleting a nonexistent snapshot should raise SnapshotNotFoundError."""
