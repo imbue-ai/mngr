@@ -408,8 +408,7 @@ class VmMemoryGuard(FrozenModel):
     )
 
 
-# What every VM had before the guard could vary, and what a caller that does not
-# choose one keeps.
+# The guard a caller of the shared host setup gets when it names none.
 FIXED_RESERVE_VM_MEMORY_GUARD: Final[VmMemoryGuard] = VmMemoryGuard(
     reserve_policy=ContainerMemoryReservePolicy.FIXED, is_oom_task_dump_disabled=False
 )
