@@ -1,0 +1,1 @@
+- On macOS, clicking the dock icon while the app is still launching no longer crashes it. The click now waits until startup finishes and then opens a window only if none is open.

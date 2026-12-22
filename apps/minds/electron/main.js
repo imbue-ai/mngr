@@ -646,6 +646,9 @@ const everSeenDestroying = new Set();
 const systemInterfaceStatusByAgent = new Map();
 let isShuttingDown = false;
 let initialBundle = null;
+// An 'activate' that arrived before 'ready', awaiting replay by onReady (see the
+// 'activate' handler).
+let isActivateDeferredUntilReady = false;
 let hasCompletedInitialStart = false;
 // The app's FIRST-window route (session restore / start flow / consent) has not
 // landed on a window yet: either it is still being computed, or the window it
@@ -2994,6 +2997,12 @@ async function onReady() {
   // held for whichever window is asked for first (see startBackendWithRetry).
   initialBundle = isBackgroundStart ? null : createBundle({ accountId: savedLaunchAccountId() });
   if (initialBundle !== null) sizeFromSavedSession(initialBundle);
+  // Replayed after the startup window is decided, so it opens one only when
+  // there is none (a background start).
+  if (isActivateDeferredUntilReady) {
+    isActivateDeferredUntilReady = false;
+    handleActivate();
+  }
   updater.init({
     onStatus: (status) => {
       crashAnnotations.recordMainEvent(`updater-${status.type}`);
@@ -4758,7 +4767,20 @@ app.on('window-all-closed', () => {
 // With a window already open the OS just brings it forward, so we act only
 // when none remain. A popout is such a window: the OS raises it too, and a
 // main window is a Cmd+N away.
+//
+// An activate before 'ready' (a dock click during launch) is deferred to
+// onReady: opening a window needs session.fromPartition(), which throws until
+// the app is ready.
 app.on('activate', () => {
+  if (!app.isReady()) {
+    console.log('[activate] before ready: deferred until the startup window is decided');
+    isActivateDeferredUntilReady = true;
+    return;
+  }
+  handleActivate();
+});
+
+function handleActivate() {
   const hasLiveWindow = getMostRecentWindow({ includePopouts: true }) != null;
   const opensWindow = shouldOpenWindowOnActivate({
     isShuttingDown,
@@ -4769,7 +4791,7 @@ app.on('activate', () => {
   console.log(formatActivateStart({ hasLiveWindow, isShuttingDown, isQuitSequenceRunning, opensWindow }));
   if (opensWindow) openOrFocusWindow({ isReopen: true });
   console.log(formatActivateEnd({ openedWindow: opensWindow }));
-});
+}
 
 app.on('before-quit', (event) => {
   crashAnnotations.recordMainEvent('app-before-quit');
