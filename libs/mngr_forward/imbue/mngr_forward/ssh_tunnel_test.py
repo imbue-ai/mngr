@@ -56,6 +56,8 @@ from imbue.mngr_forward.ssh_tunnel import SSHTunnelError
 from imbue.mngr_forward.ssh_tunnel import SSHTunnelManager
 from imbue.mngr_forward.ssh_tunnel import SSHTunnelPhase
 from imbue.mngr_forward.ssh_tunnel import _CHANNEL_OPEN_TIMEOUT_SECONDS
+from imbue.mngr_forward.ssh_tunnel import _HostSetupSlot
+from imbue.mngr_forward.ssh_tunnel import _HostSetupTicket
 from imbue.mngr_forward.ssh_tunnel import _REVERSE_TUNNEL_BACKOFF_CAP_SECONDS
 from imbue.mngr_forward.ssh_tunnel import _ReverseForwardDispatcher
 from imbue.mngr_forward.ssh_tunnel import _TransportFailureHandler
@@ -917,6 +919,50 @@ def test_remove_reverse_tunnels_for_agent_keeps_connection_for_forward_tunnel(tm
         # The forward tunnel is still using the connection -- it must survive.
         assert conn_key in manager._connections
     manager.cleanup()
+
+
+class _ReverseTunnelRemovedMidSetupManager(SSHTunnelManager):
+    """Removes ``agent-a``'s reverse tunnels the moment a tunnel being set up has been handed its connection."""
+
+    def _get_or_create_connection(self, ticket: _HostSetupTicket) -> tuple[paramiko.SSHClient, ClockReading | None]:
+        connection = super()._get_or_create_connection(ticket)
+        self.remove_reverse_tunnels_for_agent("agent-a")
+        return connection
+
+
+_FORWARD_AND_REVERSE_TUNNEL_BUILDS = pytest.mark.parametrize(
+    "build_tunnel",
+    [
+        lambda manager, ssh_info: manager.get_tunnel_socket_path(ssh_info, "127.0.0.1", 8000),
+        lambda manager, ssh_info: manager.setup_reverse_tunnel(ssh_info, local_port=9001, agent_id="agent-b"),
+    ],
+    ids=["forward", "reverse"],
+)
+
+
+@_FORWARD_AND_REVERSE_TUNNEL_BUILDS
+def test_removing_a_hosts_last_reverse_tunnel_keeps_the_connection_a_tunnel_is_being_built_over(
+    tmp_path: Path, build_tunnel: Callable[[SSHTunnelManager, RemoteSSHInfo], object]
+) -> None:
+    """A reverse tunnel removed while another tunnel to its host is mid-setup must not close that tunnel's connection."""
+    ssh_info = _sample_ssh_info(tmp_path)
+    conn_key = f"{ssh_info.host}:{ssh_info.port}"
+    fake_client = FakeSSHClient.create(active=True)
+    manager = _ReverseTunnelRemovedMidSetupManager()
+    _register_reverse_tunnel(
+        manager,
+        (conn_key, 8420),
+        ReverseTunnelInfo(ssh_info=ssh_info, local_port=8420, remote_port=5000, agent_id="agent-a"),
+        fake_client,
+    )
+    try:
+        build_tunnel(manager, ssh_info)
+
+        with manager._lock:
+            assert (conn_key, 8420) not in manager._reverse_tunnels
+            assert manager._connections.get(conn_key) is fake_client
+    finally:
+        manager.cleanup()
 
 
 def test_remove_reverse_tunnel_drops_only_the_named_endpoint(tmp_path: Path) -> None:
@@ -1995,16 +2041,18 @@ class _StubDialTunnelManager(SSHTunnelManager):
 
     _clients_handed_out: list[FakeSSHClient] = PrivateAttr(default_factory=list)
 
-    def _get_or_create_connection(self, ssh_info: RemoteSSHInfo) -> paramiko.SSHClient:
-        conn_key = f"{ssh_info.host}:{ssh_info.port}"
-        existing = self._connections.get(conn_key)
-        if existing is not None and not self._has_connection_outlived_a_suspension(conn_key):
-            return existing
-        client = FakeSSHClient.create(active=True)
-        self._connections[conn_key] = client
-        self._connection_established_at[conn_key] = read_clocks()
-        self._clients_handed_out.append(client)
-        return client
+    def _get_or_create_connection(self, ticket: _HostSetupTicket) -> tuple[paramiko.SSHClient, ClockReading | None]:
+        conn_key = ticket.conn_key
+        with self._lock:
+            existing = self._connections.get(conn_key)
+            if existing is not None and not self._has_connection_outlived_a_suspension(conn_key):
+                return existing, self._connection_established_at.get(conn_key)
+            client = FakeSSHClient.create(active=True)
+            established_at = read_clocks()
+            self._connections[conn_key] = client
+            self._connection_established_at[conn_key] = established_at
+            self._clients_handed_out.append(client)
+            return client, established_at
 
 
 def _pose_a_suspension_since_the_connection(manager: SSHTunnelManager, conn_key: str, seconds: float) -> None:
@@ -2150,15 +2198,12 @@ def test_a_connection_with_no_recorded_stamp_is_never_called_suspension_stale(tm
         assert not manager._has_connection_outlived_a_suspension(conn_key)
 
 
-def test_reading_the_refusal_count_does_not_wait_on_a_tunnel_being_established(tmp_path: Path) -> None:
-    """The refusal count must be readable while another tunnel is mid-setup.
+def test_reading_the_refusal_count_does_not_take_the_tunnel_managers_lock(tmp_path: Path) -> None:
+    """The refusal count must be readable while another thread holds ``_lock``.
 
     The proxy reads it on its event loop, once per request, to tell a refused
-    inner port from an unreachable host. ``_lock`` is held for the whole of
-    ``get_tunnel_socket_path`` -- including a ``paramiko`` connect that runs to
-    its 10s timeout against a host that has gone away, which is exactly the
-    situation this count exists to classify. Sharing that lock would park every
-    request the proxy is serving behind it, so the counter keeps its own.
+    inner port from an unreachable host, so the counter keeps a lock of its own
+    rather than contending with every tunnel operation on ``_lock``.
     """
     manager = SSHTunnelManager()
     ssh_info = _sample_ssh_info(tmp_path)
@@ -2171,7 +2216,7 @@ def test_reading_the_refusal_count_does_not_wait_on_a_tunnel_being_established(t
         )
         reader.start()
         reader.join(timeout=5.0)
-        assert not reader.is_alive(), "get_backend_refusal_count blocked on the tunnel manager's setup lock"
+        assert not reader.is_alive(), "get_backend_refusal_count blocked on the tunnel manager's _lock"
 
     assert read_count == [1]
 
@@ -2692,16 +2737,24 @@ def _refusing_sshd(tmp_path: Path) -> Generator[tuple[RemoteSSHInfo, list[parami
 _HANGUP_DRAIN_TIMEOUT_SECONDS: Final[float] = 10.0
 
 
-@contextmanager
-def _sshd_that_hangs_up_after_the_banner(tmp_path: Path) -> Generator[RemoteSSHInfo, None, None]:
-    """Run a loopback "sshd" that announces itself and then closes every connection.
+def _write_client_key_for_dialing(tmp_path: Path) -> Path:
+    """Write a client key and an empty known_hosts beside it, so ``_create_ssh_client`` gets as far as dialing.
 
-    Yields the ``RemoteSSHInfo`` that addresses it, with a key file and a
-    known_hosts file on disk so ``_create_ssh_client`` gets as far as dialing.
+    Returns the key's path. For fake hosts that never finish a handshake, so no host key is pinned.
     """
     key_path = tmp_path / "id_ecdsa"
     paramiko.ECDSAKey.generate().write_private_key_file(str(key_path))
     (tmp_path / "known_hosts").write_text("")
+    return key_path
+
+
+@contextmanager
+def _sshd_that_hangs_up_after_the_banner(tmp_path: Path) -> Generator[RemoteSSHInfo, None, None]:
+    """Run a loopback "sshd" that announces itself and then closes every connection.
+
+    Yields the ``RemoteSSHInfo`` that addresses it.
+    """
+    key_path = _write_client_key_for_dialing(tmp_path)
 
     def serve(connection: socket.socket) -> None:
         with connection:
@@ -2979,3 +3032,398 @@ def test_a_compressed_connection_carries_a_response_intact(tmp_path: Path) -> No
             assert response.partition(b"\r\n\r\n")[2] == body
         finally:
             client.close()
+
+
+# How long a tunnel to an answering host may take while another host's connect
+# hangs. Must stay well under paramiko's 15s banner timeout, which is when a
+# connect to a host that accepts and never answers finally gives up: a manager
+# that set the second tunnel up behind the first would deliver it just then.
+_UNBLOCKED_TUNNEL_SETUP_BUDGET_SECONDS: Final[float] = 5.0
+
+# How long a test host holds a connection (or a login) before letting it go on
+# its own, in case a test never releases it. Above the banner timeout, so the
+# release is the test's doing rather than the host's.
+_TEST_HOST_HOLD_SECONDS: Final[float] = 30.0
+
+
+@contextmanager
+def _ssh_host_that_never_answers(
+    tmp_path: Path,
+) -> Generator[tuple[RemoteSSHInfo, list[socket.socket], threading.Event], None, None]:
+    """Run a loopback "sshd" that accepts each connection and sends nothing, the way a firewalled or wedged host stalls.
+
+    Yields the ``RemoteSSHInfo`` that addresses it, the dials it has accepted
+    so far, and an event that hangs up on every held connection when set.
+    """
+    key_path = _write_client_key_for_dialing(tmp_path)
+    dials: list[socket.socket] = []
+    hang_up = threading.Event()
+
+    def hold(connection: socket.socket) -> None:
+        with connection:
+            dials.append(connection)
+            hang_up.wait(timeout=_TEST_HOST_HOLD_SECONDS)
+
+    with _loopback_server(hold, "test-silent-sshd") as port:
+        try:
+            yield RemoteSSHInfo(user="root", host="127.0.0.1", port=port, key_path=key_path), dials, hang_up
+        finally:
+            hang_up.set()
+
+
+@pytest.mark.timeout(60)
+@_FORWARD_AND_REVERSE_TUNNEL_BUILDS
+def test_a_host_whose_ssh_connect_hangs_does_not_hold_up_a_tunnel_to_another_host(
+    tmp_path: Path, build_tunnel: Callable[[SSHTunnelManager, RemoteSSHInfo], object]
+) -> None:
+    """One workspace whose host never answers must not stall the tunnels to every other workspace."""
+    (tmp_path / "silent").mkdir()
+    (tmp_path / "answering").mkdir()
+    with (
+        _ssh_host_that_never_answers(tmp_path / "silent") as (silent_info, silent_dials, hang_up),
+        _loopback_sshd(tmp_path / "answering", _InnerPortRefusingServer()) as (answering_info, _served),
+    ):
+        manager = SSHTunnelManager()
+        silent_failures: list[Exception] = []
+
+        def request_the_silent_host() -> None:
+            try:
+                build_tunnel(manager, silent_info)
+            except (SSHTunnelError, paramiko.SSHException, OSError) as e:
+                silent_failures.append(e)
+
+        silent_request = threading.Thread(target=request_the_silent_host, daemon=True)
+        answering_paths: list[Path] = []
+        answering_request = threading.Thread(
+            target=lambda: answering_paths.append(manager.get_tunnel_socket_path(answering_info, "127.0.0.1", 8000)),
+            daemon=True,
+        )
+        try:
+            silent_request.start()
+            assert poll_until(lambda: len(silent_dials) == 1, timeout=10.0), "the request never dialed the silent host"
+
+            answering_request.start()
+            answering_request.join(timeout=_UNBLOCKED_TUNNEL_SETUP_BUDGET_SECONDS)
+
+            assert not answering_request.is_alive(), "the tunnel to the answering host waited on the silent one"
+            assert silent_request.is_alive(), "the silent host's connect ended before the check, so it proved nothing"
+            assert len(answering_paths) == 1 and answering_paths[0].exists()
+        finally:
+            hang_up.set()
+            silent_request.join(timeout=10.0)
+            manager.cleanup()
+        assert len(silent_failures) == 1
+
+
+@pytest.mark.timeout(60)
+def test_requests_queued_behind_a_host_that_never_answers_share_its_one_failed_connect(tmp_path: Path) -> None:
+    """Each request waiting on a dead host's connect fails with it, rather than dialing again one timeout after another."""
+    with _ssh_host_that_never_answers(tmp_path) as (ssh_info, dials, hang_up):
+        manager = SSHTunnelManager()
+        conn_key = f"{ssh_info.host}:{ssh_info.port}"
+        failures: list[Exception] = []
+
+        def request_a_tunnel(remote_port: int) -> None:
+            try:
+                manager.get_tunnel_socket_path(ssh_info, "127.0.0.1", remote_port)
+            except (SSHTunnelError, paramiko.SSHException, OSError) as e:
+                failures.append(e)
+
+        requests = [
+            threading.Thread(target=request_a_tunnel, args=(remote_port,), daemon=True)
+            for remote_port in (8000, 9000, 9001)
+        ]
+        try:
+            requests[0].start()
+            assert poll_until(lambda: len(dials) == 1, timeout=10.0), "the first request never dialed the host"
+            for request in requests[1:]:
+                request.start()
+
+            def are_all_requests_waiting_on_the_host() -> bool:
+                with manager._lock:
+                    slot = manager._host_setup_slots.get(conn_key)
+                    return slot is not None and slot.occupant_count == len(requests)
+
+            assert poll_until(are_all_requests_waiting_on_the_host, timeout=10.0)
+
+            hang_up.set()
+            for request in requests:
+                request.join(timeout=10.0)
+                assert not request.is_alive()
+
+            assert len(failures) == len(requests)
+            assert len(dials) == 1, "a queued request dialed the host again instead of sharing the failed connect"
+            # Callers classify a failure by its type and phase, so the requests
+            # that waited must see what the one that dialed saw.
+            assert all(failure is failures[0] for failure in failures)
+        finally:
+            hang_up.set()
+            manager.cleanup()
+
+
+@pytest.mark.timeout(60)
+def test_a_request_that_waited_through_a_failed_then_a_successful_connect_dials_rather_than_failing(
+    tmp_path: Path,
+) -> None:
+    """A failed connect stops being handed to queued requests once a later connect to the host succeeds."""
+    with _loopback_sshd(tmp_path, _InnerPortRefusingServer()) as (ssh_info, served):
+        manager = SSHTunnelManager()
+        slot = _HostSetupSlot()
+        # Tickets made by hand, since which of several waiting threads takes the
+        # host's turn next is up to the lock: this one arrived first and is
+        # served last.
+        queued_ticket = _HostSetupTicket(ssh_info=ssh_info, slot=slot, failed_connect_count_on_arrival=0)
+        keyless_info = RemoteSSHInfo(
+            user=ssh_info.user, host=ssh_info.host, port=ssh_info.port, key_path=tmp_path / "absent_key"
+        )
+        try:
+            with pytest.raises(SSHTunnelError):
+                manager._get_or_create_connection(
+                    _HostSetupTicket(ssh_info=keyless_info, slot=slot, failed_connect_count_on_arrival=0)
+                )
+            later_ticket = _HostSetupTicket(
+                ssh_info=ssh_info, slot=slot, failed_connect_count_on_arrival=slot.failed_connect_count
+            )
+            later_client, _established_at = manager._get_or_create_connection(later_ticket)
+            later_client.close()
+
+            client, _established_at = manager._get_or_create_connection(queued_ticket)
+
+            assert client is not later_client
+            transport = client.get_transport()
+            assert transport is not None and transport.is_active()
+            assert len(served) == 2
+        finally:
+            manager.cleanup()
+
+
+class _ConnectHoldingTunnelManager(SSHTunnelManager):
+    """Hands the first request the cached connection, then holds every later connect until released."""
+
+    _connects_started: int = PrivateAttr(default=0)
+    _held_connect_arrived: threading.Event = PrivateAttr(default_factory=threading.Event)
+    _release_held_connects: threading.Event = PrivateAttr(default_factory=threading.Event)
+
+    def _get_or_create_connection(self, ticket: _HostSetupTicket) -> tuple[paramiko.SSHClient, ClockReading | None]:
+        with self._lock:
+            self._connects_started += 1
+            is_held = self._connects_started > 1
+        if is_held:
+            self._held_connect_arrived.set()
+            self._release_held_connects.wait(timeout=_TEST_HOST_HOLD_SECONDS)
+        return super()._get_or_create_connection(ticket)
+
+
+@_FORWARD_AND_REVERSE_TUNNEL_BUILDS
+def test_a_tunnel_that_is_up_is_handed_out_while_another_tunnel_to_its_host_is_being_set_up(
+    tmp_path: Path, build_tunnel: Callable[[SSHTunnelManager, RemoteSSHInfo], object]
+) -> None:
+    """A request for a working tunnel must not wait behind a slow setup of a different endpoint on the same host."""
+    ssh_info = _sample_ssh_info(tmp_path)
+    manager = _ConnectHoldingTunnelManager()
+    with manager._lock:
+        manager._connections[f"{ssh_info.host}:{ssh_info.port}"] = FakeSSHClient.create(active=True)
+    other_endpoint_request = threading.Thread(
+        target=lambda: manager.get_tunnel_socket_path(ssh_info, "127.0.0.1", 9000), daemon=True
+    )
+    try:
+        built = build_tunnel(manager, ssh_info)
+        other_endpoint_request.start()
+        assert manager._held_connect_arrived.wait(timeout=10.0), "the other endpoint's setup never reached its connect"
+
+        reused: list[object] = []
+        reuse_request = threading.Thread(target=lambda: reused.append(build_tunnel(manager, ssh_info)), daemon=True)
+        reuse_request.start()
+        reuse_request.join(timeout=_UNBLOCKED_TUNNEL_SETUP_BUDGET_SECONDS)
+
+        assert not reuse_request.is_alive(), "the working tunnel waited on the other endpoint's setup"
+        assert reused == [built]
+    finally:
+        manager._release_held_connects.set()
+        other_endpoint_request.join(timeout=10.0)
+        manager.cleanup()
+
+
+class _LoginHoldingServer(_InnerPortRefusingServer):
+    """An ``_InnerPortRefusingServer`` that holds every login until released, counting each one."""
+
+    login_count: int
+    release_logins: threading.Event
+
+    @classmethod
+    def create(cls) -> "_LoginHoldingServer":
+        instance = cls.__new__(cls)
+        object.__setattr__(instance, "login_count", 0)
+        object.__setattr__(instance, "release_logins", threading.Event())
+        return instance
+
+    def check_auth_publickey(self, username: str, key: paramiko.PKey) -> int:
+        object.__setattr__(self, "login_count", self.login_count + 1)
+        self.release_logins.wait(timeout=_TEST_HOST_HOLD_SECONDS)
+        return super().check_auth_publickey(username, key)
+
+
+# How long a second request gets to dial a connection of its own while the
+# first request's login is held. A manager that shares the connection never
+# dials, so this only bounds how quickly a wrong one is caught.
+_SECOND_DIAL_WINDOW_SECONDS: Final[float] = 2.0
+
+
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize("second_remote_port", [8000, 9000], ids=["same-endpoint", "other-endpoint"])
+def test_concurrent_tunnel_requests_to_one_host_share_one_connection_and_one_listener_per_endpoint(
+    tmp_path: Path, second_remote_port: int
+) -> None:
+    """Requests that arrive while the host's connection is still being made wait for it rather than dialing their own."""
+    server = _LoginHoldingServer.create()
+    with _loopback_sshd(tmp_path, server) as (ssh_info, served):
+        manager = SSHTunnelManager()
+        socket_paths: list[Path] = []
+        requests = [
+            threading.Thread(
+                target=lambda port=remote_port: socket_paths.append(
+                    manager.get_tunnel_socket_path(ssh_info, "127.0.0.1", port)
+                ),
+                daemon=True,
+            )
+            for remote_port in (8000, second_remote_port)
+        ]
+        try:
+            requests[0].start()
+            assert poll_until(lambda: server.login_count == 1, timeout=10.0), "the first request never logged in"
+            requests[1].start()
+            assert not poll_until(lambda: server.login_count > 1, timeout=_SECOND_DIAL_WINDOW_SECONDS), (
+                "the second request dialed a connection of its own"
+            )
+
+            server.release_logins.set()
+            for request in requests:
+                request.join(timeout=10.0)
+                assert not request.is_alive()
+
+            assert len(socket_paths) == 2
+            assert len(served) == 1
+            running_accept_loops = [
+                thread
+                for thread in threading.enumerate()
+                if thread.name.startswith(f"ssh-tunnel-{ssh_info.host}:{ssh_info.port}->")
+            ]
+            assert len(running_accept_loops) == len({8000, second_remote_port})
+        finally:
+            server.release_logins.set()
+            manager.cleanup()
+
+
+@pytest.mark.timeout(60)
+def test_a_connection_finished_after_cleanup_is_closed_rather_than_kept(tmp_path: Path) -> None:
+    """Cleanup does not wait on a connect in flight, so the connection that connect makes must not outlive it."""
+    server = _LoginHoldingServer.create()
+    with _loopback_sshd(tmp_path, server) as (ssh_info, served):
+        manager = SSHTunnelManager()
+        failures: list[SSHTunnelError] = []
+
+        def request_a_tunnel() -> None:
+            try:
+                manager.get_tunnel_socket_path(ssh_info, "127.0.0.1", 8000)
+            except SSHTunnelError as e:
+                failures.append(e)
+
+        request = threading.Thread(target=request_a_tunnel, daemon=True)
+        try:
+            request.start()
+            assert poll_until(lambda: server.login_count == 1, timeout=10.0), "the request never logged in"
+            manager.cleanup()
+
+            server.release_logins.set()
+            request.join(timeout=10.0)
+            assert not request.is_alive()
+
+            assert len(failures) == 1 and failures[0].phase == SSHTunnelPhase.LOCAL_SETUP
+            with manager._lock:
+                assert manager._connections == {}
+            assert poll_until(lambda: not served[0].is_active(), timeout=10.0), "the connection was left open"
+        finally:
+            server.release_logins.set()
+            manager.cleanup()
+
+
+class _CleanedUpMidSetupManager(SSHTunnelManager):
+    """Runs :meth:`cleanup` the moment a tunnel being set up has been handed its connection."""
+
+    def _get_or_create_connection(self, ticket: _HostSetupTicket) -> tuple[paramiko.SSHClient, ClockReading | None]:
+        connection = super()._get_or_create_connection(ticket)
+        self.cleanup()
+        return connection
+
+
+@_FORWARD_AND_REVERSE_TUNNEL_BUILDS
+def test_a_tunnel_whose_setup_outlives_cleanup_raises_and_leaves_nothing_behind(
+    tmp_path: Path, build_tunnel: Callable[[SSHTunnelManager, RemoteSSHInfo], object]
+) -> None:
+    """Cleanup does not wait for a setup over a connection it found cached, so that setup must not record a tunnel after it."""
+    ssh_info = _sample_ssh_info(tmp_path)
+    manager = _CleanedUpMidSetupManager()
+    fake_client = FakeSSHClient.create(active=True)
+    with manager._lock:
+        manager._connections[f"{ssh_info.host}:{ssh_info.port}"] = fake_client
+    try:
+        with pytest.raises(SSHTunnelError) as exc_info:
+            build_tunnel(manager, ssh_info)
+
+        assert exc_info.value.phase == SSHTunnelPhase.LOCAL_SETUP
+        with manager._lock:
+            assert manager._tunnel_socket_paths == {}
+            assert manager._reverse_tunnels == {}
+            assert manager._reverse_forward_dispatchers == {}
+            assert manager._tmpdir is None
+        assert fake_client.get_transport()._port_forward_calls == []
+    finally:
+        manager.cleanup()
+
+
+@_FORWARD_AND_REVERSE_TUNNEL_BUILDS
+def test_a_tunnel_requested_after_cleanup_never_dials_the_host(
+    tmp_path: Path, build_tunnel: Callable[[SSHTunnelManager, RemoteSSHInfo], object]
+) -> None:
+    """A setup that reaches the host's turn once cleanup has started fails at once, rather than waiting on a dial."""
+    with _ssh_host_that_never_answers(tmp_path) as (ssh_info, dials, _hang_up):
+        manager = SSHTunnelManager()
+        manager.cleanup()
+
+        with pytest.raises(SSHTunnelError) as exc_info:
+            build_tunnel(manager, ssh_info)
+
+        assert exc_info.value.phase == SSHTunnelPhase.LOCAL_SETUP
+        assert dials == []
+
+
+class _CleanedUpDuringRepairManager(_FakeReverseTunnelManager):
+    """Runs :meth:`cleanup` from inside each repair, as a repair still connecting when cleanup stops waiting on it sees."""
+
+    def setup_reverse_tunnel(
+        self,
+        ssh_info: RemoteSSHInfo,
+        local_port: int,
+        remote_port: int = 0,
+        agent_id: str | None = None,
+    ) -> int:
+        self.cleanup()
+        return super().setup_reverse_tunnel(ssh_info, local_port, remote_port, agent_id)
+
+
+def test_a_repair_pass_stops_and_records_nothing_once_cleanup_has_started(tmp_path: Path) -> None:
+    """The repair pass outliving cleanup's wait on it must not go on to dial the other broken tunnels' hosts."""
+    manager = _CleanedUpDuringRepairManager()
+    manager._setup_raise = SSHTunnelError("simulated failure", SSHTunnelPhase.HOST_CONNECT)
+    ssh_info = _sample_ssh_info(tmp_path)
+    with manager._lock:
+        for local_port in (8420, 8421):
+            manager._reverse_tunnels[("192.0.2.1:22", local_port)] = ReverseTunnelInfo(
+                ssh_info=ssh_info, local_port=local_port, remote_port=5000
+            )
+
+    manager._check_and_repair_tunnels()
+
+    assert len(manager._setup_calls) == 1
+    with manager._lock:
+        assert manager._failure_state == {}

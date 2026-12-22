@@ -7,6 +7,8 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable
+from collections.abc import Generator
+from contextlib import contextmanager
 from datetime import datetime
 from datetime import timezone
 from enum import auto
@@ -19,6 +21,7 @@ from loguru import logger
 from pydantic import ConfigDict
 from pydantic import Field
 from pydantic import PrivateAttr
+from pydantic import SkipValidation
 
 from imbue.imbue_common.enums import UpperCaseStrEnum
 from imbue.imbue_common.frozen_model import FrozenModel
@@ -226,6 +229,61 @@ class _TunnelFailureState(MutableModel):
     )
 
 
+class _HostSetupSlot(MutableModel):
+    """The threads setting up tunnels over one SSH host, in or waiting on its turn.
+
+    Held in ``SSHTunnelManager._host_setup_slots`` from the first thread's
+    arrival until the last one leaves. Every field but ``setup_lock`` is guarded
+    by the manager's ``_lock``.
+    """
+
+    # ``Exception`` is not pydantic-native.
+    model_config = ConfigDict(frozen=False, extra="forbid", arbitrary_types_allowed=True)
+
+    setup_lock: SkipValidation[threading.Lock] = Field(
+        default_factory=threading.Lock,
+        description="Held for the whole of one tunnel's setup, so the host's tunnels are set up one at a time",
+    )
+    occupant_count: int = Field(default=0, description="Threads in or waiting on the setup lock")
+    failed_connect_count: int = Field(default=0, description="Connects to the host that have failed in this slot")
+    last_connect_failure: Exception | None = Field(
+        default=None, description="What the latest connect in this slot raised, or None if it succeeded"
+    )
+
+
+class _HostSetupTicket(FrozenModel):
+    """A thread's place in its host's setup slot, which it must hold to be handed the host's connection."""
+
+    ssh_info: RemoteSSHInfo = Field(description="The host this thread is setting up a tunnel over")
+    slot: _HostSetupSlot = Field(description="The host's slot, entered by this thread")
+    failed_connect_count_on_arrival: int = Field(
+        description="The slot's failed-connect count when this thread arrived, so it can tell which failures it waited on"
+    )
+
+    @property
+    def conn_key(self) -> str:
+        return _ssh_connection_key(self.ssh_info)
+
+
+def _ssh_connection_key(ssh_info: RemoteSSHInfo) -> str:
+    """Identify the one SSH connection the tunnels to ``ssh_info``'s host share.
+
+    One function, because the maps keyed by it are written and read in
+    different methods: :meth:`SSHTunnelManager._drop_tunnel_keys` matches a
+    reverse tunnel's key against the hosts with a setup in progress, and a
+    disagreement would close a connection out from under that setup.
+    """
+    return f"{ssh_info.host}:{ssh_info.port}"
+
+
+def _shutdown_error(activity: str) -> SSHTunnelError:
+    """The error a tunnel operation raises on finding :meth:`SSHTunnelManager.cleanup` has started.
+
+    ``LOCAL_SETUP``: the manager on this device is going away, which says nothing about the host.
+    """
+    return SSHTunnelError(f"The SSH tunnel manager shut down {activity}", SSHTunnelPhase.LOCAL_SETUP)
+
+
 def _forward_tunnel_key(ssh_info: RemoteSSHInfo, remote_host: str, remote_port: int) -> str:
     """Identify one forward tunnel: an SSH connection, plus the endpoint inside it.
 
@@ -235,7 +293,7 @@ def _forward_tunnel_key(ssh_info: RemoteSSHInfo, remote_host: str, remote_port: 
     would read zero forever and ``BACKEND_NOT_LISTENING`` would silently stop
     firing, which nothing observes.
     """
-    return f"{ssh_info.host}:{ssh_info.port}->{remote_host}:{remote_port}"
+    return f"{_ssh_connection_key(ssh_info)}->{remote_host}:{remote_port}"
 
 
 class SSHTunnelManager(MutableModel):
@@ -282,6 +340,10 @@ class SSHTunnelManager(MutableModel):
     """
 
     _tmpdir: tempfile.TemporaryDirectory[str] | None = PrivateAttr(default=None)
+    # Guards ``_tmpdir`` and the maps below. Never held across a wait on a host
+    # (an SSH connect, a port-forward request) or on a thread (a retired accept
+    # loop), so a host that never answers holds up only the requests for that
+    # host.
     _lock: threading.Lock = PrivateAttr(default_factory=threading.Lock)
     _connections: dict[str, paramiko.SSHClient] = PrivateAttr(default_factory=dict)
     # When each cached connection was established, so one that outlived a machine
@@ -312,7 +374,9 @@ class SSHTunnelManager(MutableModel):
     _reverse_forward_dispatchers: dict[str, tuple[paramiko.SSHClient, "_ReverseForwardDispatcher"]] = PrivateAttr(
         default_factory=dict
     )
-    _reverse_tunnel_setup_locks: dict[str, threading.Lock] = PrivateAttr(default_factory=dict)
+    # The setup slot of each host some thread is setting up a tunnel over, keyed
+    # by conn_key. See :meth:`_host_setup`. Guarded by ``_lock``.
+    _host_setup_slots: dict[str, _HostSetupSlot] = PrivateAttr(default_factory=dict)
     _health_check_thread: threading.Thread | None = PrivateAttr(default=None)
     _on_tunnel_repaired_callbacks: list[Callable[["ReverseTunnelInfo"], None]] = PrivateAttr(default_factory=list)
     # Failure bookkeeping for the per-tunnel exponential backoff used by the
@@ -325,39 +389,99 @@ class SSHTunnelManager(MutableModel):
     # compares two of its own readings.
     _backend_refusal_counts: dict[str, int] = PrivateAttr(default_factory=dict)
     # Guards ``_backend_refusal_counts`` alone, deliberately not ``_lock``. The
-    # counter is read from the proxy's event loop on every request, while
-    # ``_lock`` is held across the blocking SSH connect in
-    # ``get_tunnel_socket_path`` -- sharing it would park the whole proxy behind
-    # any tunnel that is being established. The counter shares no invariant with
-    # the connection/tunnel maps, so it needs nothing that lock provides.
+    # counter is read from the proxy's event loop on every request, and it
+    # shares no invariant with the connection/tunnel maps, so it needs nothing
+    # that lock provides and should not contend with every tunnel operation.
     _backend_refusal_lock: threading.Lock = PrivateAttr(default_factory=threading.Lock)
 
     def _get_tmpdir(self) -> Path:
         """Get or create the secure temporary directory for Unix sockets.
 
+        Must hold ``self._lock``.
+
         The directory is chmodded to 0o700 and contains only 0o600 sockets, so
-        sharing /tmp with other users on the machine is safe.
+        sharing /tmp with other users on the machine is safe. Raises once
+        :meth:`cleanup` has started, rather than make a directory it has
+        already removed or is about to.
         """
+        if self._shutdown_event.is_set():
+            raise _shutdown_error("while setting up a tunnel")
         if self._tmpdir is None:
             self._tmpdir = _create_short_path_tmpdir("mngr-forward-ssh-")
             os.chmod(self._tmpdir.name, 0o700)
         return Path(self._tmpdir.name)
 
-    def _get_or_create_connection(self, ssh_info: RemoteSSHInfo) -> paramiko.SSHClient:
-        """Get or create an SSH connection to the given host.
+    @contextmanager
+    def _host_setup(self, ssh_info: RemoteSSHInfo) -> Generator[_HostSetupTicket, None, None]:
+        """Wait for, then hold, the turn to set up a tunnel over ``ssh_info``'s host.
+
+        Must not hold ``self._lock``. Only threads for the same host wait here,
+        so a host that never answers holds up only its own requests. While any
+        thread is in or waiting on the slot, :meth:`_drop_tunnel_keys` treats
+        the host's connection as in use. :meth:`_get_or_create_connection` takes
+        the ticket this yields, so a connection is only handed to a thread that
+        holds the host's turn.
+        """
+        conn_key = _ssh_connection_key(ssh_info)
+        with self._lock:
+            slot = self._host_setup_slots.get(conn_key)
+            if slot is None:
+                slot = _HostSetupSlot()
+                self._host_setup_slots[conn_key] = slot
+            slot.occupant_count += 1
+            ticket = _HostSetupTicket(
+                ssh_info=ssh_info, slot=slot, failed_connect_count_on_arrival=slot.failed_connect_count
+            )
+        try:
+            with slot.setup_lock:
+                yield ticket
+        finally:
+            with self._lock:
+                slot.occupant_count -= 1
+                if slot.occupant_count == 0:
+                    del self._host_setup_slots[conn_key]
+
+    def _get_or_create_connection(self, ticket: _HostSetupTicket) -> tuple[paramiko.SSHClient, ClockReading | None]:
+        """Get or create an SSH connection to the ticket's host, with when it was established.
+
+        Must not hold ``self._lock``: the connect waits for the host to answer
+        or time out.
 
         Reuses existing active connections. Creates a new connection if none
         exists, the existing one has become inactive, or it was established
         before a machine suspension (see :meth:`_has_connection_outlived_a_suspension`).
+        When the latest connect to the host failed while this thread waited for
+        its turn, it is not tried again: this raises that failure instead, so
+        the requests queued behind a host that does not answer each fail as soon
+        as the one connect in progress does, rather than one connect timeout
+        after another.
+        Once :meth:`cleanup` has started, this raises instead of dialing.
+
+        The stamp is returned alongside the client rather than read back by the
+        caller, since an invalidation can replace or drop the cached entry before
+        then.
         """
-        conn_key = f"{ssh_info.host}:{ssh_info.port}"
-        existing = self._connections.get(conn_key)
-        if (
-            existing is not None
-            and _ssh_connection_is_active(existing)
-            and not self._has_connection_outlived_a_suspension(conn_key)
-        ):
-            return existing
+        ssh_info = ticket.ssh_info
+        conn_key = ticket.conn_key
+        slot = ticket.slot
+        with self._lock:
+            if self._shutdown_event.is_set():
+                raise _shutdown_error(f"before connecting to {conn_key}")
+            existing = self._connections.get(conn_key)
+            if (
+                existing is not None
+                and _ssh_connection_is_active(existing)
+                and not self._has_connection_outlived_a_suspension(conn_key)
+            ):
+                return existing, self._connection_established_at.get(conn_key)
+            if existing is not None:
+                del self._connections[conn_key]
+                self._connection_established_at.pop(conn_key, None)
+            awaited_failure = (
+                slot.last_connect_failure
+                if slot.failed_connect_count > ticket.failed_connect_count_on_arrival
+                else None
+            )
 
         if existing is not None:
             try:
@@ -365,11 +489,39 @@ class SSHTunnelManager(MutableModel):
             except (OSError, paramiko.SSHException) as e:
                 logger.trace("Error closing stale SSH connection: {}", e)
 
-        logger.debug("Establishing SSH connection to {}:{}", ssh_info.host, ssh_info.port)
-        client = _create_ssh_client(ssh_info, is_compressed=_is_compression_worthwhile_for_host(ssh_info.host))
-        self._connections[conn_key] = client
-        self._connection_established_at[conn_key] = read_clocks()
-        return client
+        if awaited_failure is not None:
+            # The very exception, as ``concurrent.futures`` hands every waiter:
+            # callers classify a failure by its type and phase, so a waiter must
+            # see exactly what the request that dialed saw.
+            logger.debug(
+                "Failing a request queued on the SSH connect to {} that failed: {}", conn_key, awaited_failure
+            )
+            raise awaited_failure
+
+        logger.debug("Establishing SSH connection to {}", conn_key)
+        try:
+            client = _create_ssh_client(ssh_info, is_compressed=_is_compression_worthwhile_for_host(ssh_info.host))
+        except (SSHTunnelError, paramiko.SSHException, OSError) as e:
+            with self._lock:
+                slot.failed_connect_count += 1
+                slot.last_connect_failure = e
+            raise
+        established_at = read_clocks()
+        with self._lock:
+            slot.last_connect_failure = None
+            # :meth:`cleanup` sets the event before emptying the map under this
+            # lock, so a connect it did not wait for is closed here instead.
+            is_shut_down = self._shutdown_event.is_set()
+            if not is_shut_down:
+                self._connections[conn_key] = client
+                self._connection_established_at[conn_key] = established_at
+        if is_shut_down:
+            try:
+                client.close()
+            except (OSError, paramiko.SSHException) as e:
+                logger.trace("Error closing SSH connection made during cleanup: {}", e)
+            raise _shutdown_error(f"while connecting to {conn_key}")
+        return client, established_at
 
     def _has_connection_outlived_a_suspension(self, conn_key: str) -> bool:
         """Whether the cached connection for ``conn_key`` predates a machine suspension.
@@ -400,23 +552,24 @@ class SSHTunnelManager(MutableModel):
         established_at = self._tunnel_connection_established_at.get(tunnel_key)
         return established_at is not None and was_suspended_since(established_at)
 
-    def _retire_tunnel_locked(self, tunnel_key: str) -> None:
+    def _retire_tunnel(self, tunnel_key: str) -> None:
         """Stop ``tunnel_key``'s accept loop and wait for it, so the caller can rebuild it.
 
-        Must hold ``self._lock``.
+        Must hold the turn of ``tunnel_key``'s host (see :meth:`_host_setup`), and not ``self._lock``.
 
-        Joined rather than merely signalled, and under the lock: the socket path
-        is a hash of the tunnel key, so the replacement binds the very path this
-        loop unlinks in its ``finally``. A loop still running when the new
-        listener binds would delete the new socket for the rest of the session,
-        and dropping the lock to wait would let a second request build its own
-        tunnel for the key. If the loop outlasts the wait, the tunnel is left
+        Joined rather than merely signalled: the socket path is a hash of the
+        tunnel key, so the replacement binds the very path this loop unlinks in
+        its ``finally``. A loop still running when the new listener binds would
+        delete the new socket for the rest of the session. Holding the host's
+        turn keeps a second request from building its own tunnel for the key
+        during the wait. If the loop outlasts the wait, the tunnel is left
         recorded (so the next request retries the retirement) and this raises.
         """
-        stop_event = self._tunnel_stop_events.get(tunnel_key)
+        with self._lock:
+            stop_event = self._tunnel_stop_events.get(tunnel_key)
+            thread = self._tunnel_threads.get(tunnel_key)
         if stop_event is not None:
             stop_event.set()
-        thread = self._tunnel_threads.get(tunnel_key)
         if thread is not None:
             thread.join(timeout=_TUNNEL_RETIREMENT_TIMEOUT_SECONDS)
             if thread.is_alive():
@@ -425,10 +578,11 @@ class SSHTunnelManager(MutableModel):
                     f"{_TUNNEL_RETIREMENT_TIMEOUT_SECONDS:.0f}s, so its socket cannot be reclaimed",
                     SSHTunnelPhase.LOCAL_SETUP,
                 )
-        self._tunnel_stop_events.pop(tunnel_key, None)
-        self._tunnel_socket_paths.pop(tunnel_key, None)
-        self._tunnel_threads.pop(tunnel_key, None)
-        self._tunnel_connection_established_at.pop(tunnel_key, None)
+        with self._lock:
+            self._tunnel_stop_events.pop(tunnel_key, None)
+            self._tunnel_socket_paths.pop(tunnel_key, None)
+            self._tunnel_threads.pop(tunnel_key, None)
+            self._tunnel_connection_established_at.pop(tunnel_key, None)
 
     def _invalidate_connection(self, conn_key: str, client: paramiko.SSHClient) -> None:
         """Drop ``client`` from the connection cache so the next request reconnects.
@@ -470,8 +624,7 @@ class SSHTunnelManager(MutableModel):
         instant, which is one condition, not two.
 
         Free to call from an event loop: it takes ``_backend_refusal_lock``, held
-        only across this dict lookup, and never ``_lock``, which a tunnel being
-        established holds across a blocking SSH connect.
+        only across this dict lookup, and never ``_lock``.
         """
         tunnel_key = _forward_tunnel_key(ssh_info, remote_host, remote_port)
         with self._backend_refusal_lock:
@@ -493,16 +646,24 @@ class SSHTunnelManager(MutableModel):
         the SSH connection that loop captured has not outlived a machine
         suspension; otherwise both are rebuilt before the path is handed back.
         """
-        conn_key = f"{ssh_info.host}:{ssh_info.port}"
+        conn_key = _ssh_connection_key(ssh_info)
         tunnel_key = _forward_tunnel_key(ssh_info, remote_host, remote_port)
 
+        # Checked before waiting for the host's turn too, so a request for a
+        # tunnel that is already up never waits behind another tunnel's setup.
         with self._lock:
-            existing_path = self._tunnel_socket_paths.get(tunnel_key)
-            existing_thread = self._tunnel_threads.get(tunnel_key)
-            if existing_path is not None and existing_thread is not None and existing_thread.is_alive():
+            live_path = self._live_tunnel_path_locked(tunnel_key)
+            if live_path is not None and not self._has_tunnel_outlived_a_suspension(tunnel_key):
+                return live_path
+
+        with self._host_setup(ssh_info) as ticket:
+            with self._lock:
+                live_path = self._live_tunnel_path_locked(tunnel_key)
+                is_live_tunnel_stale = self._has_tunnel_outlived_a_suspension(tunnel_key)
+            if live_path is not None:
                 # The loop captured its transport, so the connection alone cannot be retired.
-                if not self._has_tunnel_outlived_a_suspension(tunnel_key):
-                    return existing_path
+                if not is_live_tunnel_stale:
+                    return live_path
                 logger.info(
                     "Rebuilding the tunnel to {}:{} through {}: it was established before this machine "
                     "suspended, so its SSH connection is half-open whatever the transport reports",
@@ -510,9 +671,9 @@ class SSHTunnelManager(MutableModel):
                     remote_port,
                     conn_key,
                 )
-                self._retire_tunnel_locked(tunnel_key)
+                self._retire_tunnel(tunnel_key)
 
-            client = self._get_or_create_connection(ssh_info)
+            client, established_at = self._get_or_create_connection(ticket)
             transport = _ssh_connection_transport(client)
             stop_event = threading.Event()
             on_transport_failure = _TransportFailureHandler(
@@ -533,20 +694,23 @@ class SSHTunnelManager(MutableModel):
             # SSH connection above already answered, so a directory that cannot
             # be created or a stale socket file that cannot be removed is this
             # device's own end failing, and says nothing about the agent's host.
-            try:
-                socket_path = self._get_tmpdir() / f"t-{tunnel_id}.sock"
-                if socket_path.exists():
-                    socket_path.unlink()
-            except OSError as e:
-                raise SSHTunnelError(
-                    f"Could not prepare the tunnel socket directory: {e}", SSHTunnelPhase.LOCAL_SETUP
-                ) from e
+            # Bound under the lock, so :meth:`cleanup` cannot be removing the
+            # directory while the socket file appears in it.
+            with self._lock:
+                try:
+                    socket_path = self._get_tmpdir() / f"t-{tunnel_id}.sock"
+                    if socket_path.exists():
+                        socket_path.unlink()
+                except OSError as e:
+                    raise SSHTunnelError(
+                        f"Could not prepare the tunnel socket directory: {e}", SSHTunnelPhase.LOCAL_SETUP
+                    ) from e
 
-            # Bound and listening before the path is handed back, so a caller
-            # that connects immediately cannot land in the window between the
-            # socket file appearing (at bind) and the listen that makes it
-            # connectable -- where the dial is refused.
-            server = _create_tunnel_listener(socket_path)
+                # Bound and listening before the path is handed back, so a caller
+                # that connects immediately cannot land in the window between the
+                # socket file appearing (at bind) and the listen that makes it
+                # connectable -- where the dial is refused.
+                server = _create_tunnel_listener(socket_path)
             thread = threading.Thread(
                 target=_tunnel_accept_loop,
                 args=(
@@ -565,19 +729,36 @@ class SSHTunnelManager(MutableModel):
             )
             thread.start()
 
-            self._tunnel_socket_paths[tunnel_key] = socket_path
-            self._tunnel_threads[tunnel_key] = thread
-            self._tunnel_stop_events[tunnel_key] = stop_event
-            # Copied from the connection just handed over, so a tunnel built on a
-            # reused connection inherits that connection's age instead of looking
-            # as new as the request that built it. A connection with no stamp
-            # leaves the tunnel unstamped, which reads as no evidence.
-            established_at = self._connection_established_at.get(conn_key)
-            if established_at is None:
-                self._tunnel_connection_established_at.pop(tunnel_key, None)
-            else:
-                self._tunnel_connection_established_at[tunnel_key] = established_at
+            with self._lock:
+                # A tunnel finished after :meth:`cleanup` emptied the maps is not
+                # recorded into them; its accept loop exits on the shutdown event.
+                is_shut_down = self._shutdown_event.is_set()
+                if not is_shut_down:
+                    self._tunnel_socket_paths[tunnel_key] = socket_path
+                    self._tunnel_threads[tunnel_key] = thread
+                    self._tunnel_stop_events[tunnel_key] = stop_event
+                    # Copied from the connection just handed over, so a tunnel built on a
+                    # reused connection inherits that connection's age instead of looking
+                    # as new as the request that built it. A connection with no stamp
+                    # leaves the tunnel unstamped, which reads as no evidence.
+                    if established_at is None:
+                        self._tunnel_connection_established_at.pop(tunnel_key, None)
+                    else:
+                        self._tunnel_connection_established_at[tunnel_key] = established_at
+            if is_shut_down:
+                raise _shutdown_error(f"while setting up the tunnel {tunnel_key}")
             return socket_path
+
+    def _live_tunnel_path_locked(self, tunnel_key: str) -> Path | None:
+        """The socket path of ``tunnel_key``'s tunnel, if its accept loop is still running.
+
+        Must hold ``self._lock``.
+        """
+        path = self._tunnel_socket_paths.get(tunnel_key)
+        thread = self._tunnel_threads.get(tunnel_key)
+        if path is None or thread is None or not thread.is_alive():
+            return None
+        return path
 
     def _is_reverse_tunnel_transport_alive_locked(self, tunnel_key: tuple[str, int]) -> bool:
         """Whether ``tunnel_key``'s port forward is still on a live transport.
@@ -605,20 +786,19 @@ class SSHTunnelManager(MutableModel):
         """The dispatcher of ``client``'s reverse forwards, made on the first forward of the connection.
 
         Must hold ``self._lock``.
+
+        Raises once :meth:`cleanup` has started, rather than record a
+        dispatcher into the map it has emptied and go on to ask the host for a
+        port forward.
         """
+        if self._shutdown_event.is_set():
+            raise _shutdown_error(f"while setting up the reverse tunnel to {conn_key}")
         held = self._reverse_forward_dispatchers.get(conn_key)
         if held is not None and held[0] is client:
             return held[1]
         dispatcher = _ReverseForwardDispatcher(shutdown_event=self._shutdown_event)
         self._reverse_forward_dispatchers[conn_key] = (client, dispatcher)
         return dispatcher
-
-    def _get_reverse_tunnel_setup_lock(self, conn_key: str) -> threading.Lock:
-        """Get or create a per-host setup lock for reverse tunnels."""
-        with self._lock:
-            if conn_key not in self._reverse_tunnel_setup_locks:
-                self._reverse_tunnel_setup_locks[conn_key] = threading.Lock()
-            return self._reverse_tunnel_setup_locks[conn_key]
 
     def setup_reverse_tunnel(
         self,
@@ -640,8 +820,8 @@ class SSHTunnelManager(MutableModel):
         single tunnel. Different ``local_port``s on the same SSH host produce
         independent tunnels.
 
-        Concurrent calls for the same host are serialized via a per-host lock to
-        prevent establishing duplicate reverse tunnels.
+        Concurrent calls for the same host take turns (see :meth:`_host_setup`)
+        to prevent establishing duplicate reverse tunnels.
 
         ``agent_id`` (optional) tags the resulting ``ReverseTunnelInfo`` with
         the owning agent's stringified ID so callers can later ask the manager
@@ -649,19 +829,24 @@ class SSHTunnelManager(MutableModel):
         :meth:`remove_reverse_tunnels_for_agent`. Pass ``None`` (the default)
         when the tunnel is not associated with a specific agent.
         """
-        conn_key = f"{ssh_info.host}:{ssh_info.port}"
+        conn_key = _ssh_connection_key(ssh_info)
         tunnel_key = (conn_key, local_port)
-        host_lock = self._get_reverse_tunnel_setup_lock(conn_key)
+        # Checked before waiting for the host's turn too, so a request for a
+        # tunnel that is already up never waits behind another tunnel's setup.
+        with self._lock:
+            live_remote_port = self._live_reverse_tunnel_remote_port_locked(tunnel_key)
+        if live_remote_port is not None:
+            return live_remote_port
 
-        with host_lock:
+        with self._host_setup(ssh_info) as ticket:
             with self._lock:
-                # Check if a reverse tunnel already exists for this (host, local_port)
-                existing = self._reverse_tunnels.get(tunnel_key)
-                if existing is not None and self._is_reverse_tunnel_transport_alive_locked(tunnel_key):
-                    return existing.remote_port
+                live_remote_port = self._live_reverse_tunnel_remote_port_locked(tunnel_key)
+            if live_remote_port is not None:
+                return live_remote_port
 
-                client = self._get_or_create_connection(ssh_info)
-                transport = _ssh_connection_transport(client)
+            client, _established_at = self._get_or_create_connection(ticket)
+            transport = _ssh_connection_transport(client)
+            with self._lock:
                 dispatcher = self._reverse_forward_dispatcher_locked(conn_key, client)
 
             # A fixed remote port is routed before sshd is asked to bind it, so
@@ -698,13 +883,29 @@ class SSHTunnelManager(MutableModel):
                 agent_id=agent_id,
             )
             with self._lock:
-                self._reverse_tunnels[tunnel_key] = tunnel_info
-                self._reverse_tunnel_clients[tunnel_key] = client
-                # Successful setup clears any prior failure bookkeeping so the
-                # next health-check tick treats the tunnel as healthy.
-                self._failure_state.pop(tunnel_key, None)
+                # A tunnel finished after :meth:`cleanup` emptied the maps is not
+                # recorded into them; cleanup closes the connection it is on.
+                is_shut_down = self._shutdown_event.is_set()
+                if not is_shut_down:
+                    self._reverse_tunnels[tunnel_key] = tunnel_info
+                    self._reverse_tunnel_clients[tunnel_key] = client
+                    # Successful setup clears any prior failure bookkeeping so the
+                    # next health-check tick treats the tunnel as healthy.
+                    self._failure_state.pop(tunnel_key, None)
+            if is_shut_down:
+                raise _shutdown_error(f"while setting up the reverse tunnel to {conn_key}")
 
             return assigned_remote_port
+
+    def _live_reverse_tunnel_remote_port_locked(self, tunnel_key: tuple[str, int]) -> int | None:
+        """The remote port of ``tunnel_key``'s reverse tunnel, if its forward is still on a live transport.
+
+        Must hold ``self._lock``.
+        """
+        existing = self._reverse_tunnels.get(tunnel_key)
+        if existing is None or not self._is_reverse_tunnel_transport_alive_locked(tunnel_key):
+            return None
+        return existing.remote_port
 
     def start_reverse_tunnel_health_check(self) -> None:
         """Start a background thread that checks reverse tunnels every 30 seconds."""
@@ -741,6 +942,9 @@ class SSHTunnelManager(MutableModel):
 
         now = time.monotonic()
         for tunnel_key, tunnel_info in tunnels.items():
+            # :meth:`cleanup` waits on this thread for a bounded time only.
+            if self._shutdown_event.is_set():
+                return
             conn_key, _local_port = tunnel_key
             with self._lock:
                 is_alive = self._is_reverse_tunnel_transport_alive_locked(tunnel_key)
@@ -789,6 +993,8 @@ class SSHTunnelManager(MutableModel):
                         except (OSError, RuntimeError) as e:
                             logger.warning("Tunnel-repaired callback failed: {}", e)
             except (paramiko.SSHException, OSError, SSHTunnelError) as e:
+                if self._shutdown_event.is_set():
+                    return
                 self._record_repair_failure(tunnel_key, conn_key, tunnel_info, e)
 
     def _record_repair_failure(
@@ -849,7 +1055,7 @@ class SSHTunnelManager(MutableModel):
         :meth:`remove_reverse_tunnels_for_agent` to drop everything an agent
         owns. Returns whether a tunnel existed and was removed.
         """
-        tunnel_key = (f"{ssh_info.host}:{ssh_info.port}", local_port)
+        tunnel_key = (_ssh_connection_key(ssh_info), local_port)
         return self._drop_tunnel_keys((tunnel_key,)) == 1
 
     def remove_reverse_tunnels_for_agent(self, agent_id: str) -> int:
@@ -858,9 +1064,10 @@ class SSHTunnelManager(MutableModel):
         Cancels each matching port forward on the underlying SSH transport,
         drops the tunnel from the registry, and clears any backoff
         bookkeeping. If the SSH client for a given host has no remaining
-        tunnels (forward or reverse) after removal, that client is closed
-        too -- otherwise its paramiko transport thread would keep polling
-        forever even though no live reverse tunnel uses it.
+        tunnels (forward or reverse, recorded or still being set up) after
+        removal, that client is closed too -- otherwise its paramiko
+        transport thread would keep polling forever even though no live
+        reverse tunnel uses it.
 
         Returns the number of tunnels removed. Safe to call when no tunnel
         for ``agent_id`` exists (returns ``0``).
@@ -880,10 +1087,11 @@ class SSHTunnelManager(MutableModel):
         reverse port forward (best-effort -- the transport may already be
         dead), drop it from ``_reverse_tunnels``, drop its backoff entry.
         For each conn_key whose last *reverse* tunnel is being removed AND
-        which has no active forward-tunnel thread, close and forget the SSH
-        client so its transport thread exits. (Forward tunnels go through
-        the same SSH client; we must not close it out from under a live
-        forward tunnel, even if no reverse tunnel uses the host anymore.)
+        which has no other tunnel (forward or reverse) recorded or being set
+        up, close and forget the SSH client so its transport thread exits.
+        (Every tunnel to a host goes through the same SSH client, so it must
+        not be closed out from under one that is live or still being built,
+        even if no recorded reverse tunnel uses the host anymore.)
         """
         if not tunnel_keys:
             return 0
@@ -897,11 +1105,16 @@ class SSHTunnelManager(MutableModel):
                 if info is not None:
                     removed_infos.append((tunnel_key, info))
             # A conn_key whose every remaining tunnel was just removed has
-            # no further use for its SSH client *unless* a forward tunnel
-            # is still using it. Pop it now so we can close it outside the
-            # lock; the forward-tunnel-still-using-it check is below.
+            # no further use for its SSH client *unless* another tunnel uses
+            # it or is being set up over it. Pop it now so we can close it
+            # outside the lock; the still-in-use checks are below.
             affected_conn_keys = {tunnel_key[0] for tunnel_key, _ in removed_infos}
-            still_in_use_conn_keys = {tunnel_key[0] for tunnel_key in self._reverse_tunnels}
+            # A host with a setup slot has a tunnel being set up over it, which
+            # may already hold the connection without being recorded.
+            still_in_use_conn_keys = {
+                *(tunnel_key[0] for tunnel_key in self._reverse_tunnels),
+                *self._host_setup_slots,
+            }
             # Forward-tunnel keys have the shape ``"<host>:<port>-><rhost>:<rport>"``;
             # the conn_key prefix tells us if any forward tunnel currently
             # uses the connection.
@@ -981,29 +1194,37 @@ class SSHTunnelManager(MutableModel):
             self._health_check_thread.join(timeout=5.0)
             self._health_check_thread = None
 
-        for thread in self._tunnel_threads.values():
+        # Read and emptied under the lock, since a tunnel being set up can be
+        # writing these maps right up until it sees the shutdown event. Joins,
+        # cancels and closes happen outside it: each can wait on a peer.
+        with self._lock:
+            tunnel_threads = tuple(self._tunnel_threads.values())
+        for thread in tunnel_threads:
             thread.join(timeout=5.0)
 
+        with self._lock:
+            reverse_forwards = tuple(
+                (self._connections.get(conn_key), tunnel_info.remote_port)
+                for (conn_key, _local_port), tunnel_info in self._reverse_tunnels.items()
+            )
+            self._reverse_tunnels.clear()
+            self._reverse_tunnel_clients.clear()
+            self._reverse_forward_dispatchers.clear()
+            self._failure_state.clear()
         # Cancel reverse port forwards. Attempt the cancel unconditionally
         # (best-effort) instead of skipping it when the connection looks
         # inactive: a half-dead transport that paramiko has not yet noticed
         # would otherwise leave the remote sshd's forwarded listener bound,
         # orphaning the port across restarts.
-        for tunnel_key, tunnel_info in self._reverse_tunnels.items():
-            conn_key, _local_port = tunnel_key
-            client = self._connections.get(conn_key)
+        for client, remote_port in reverse_forwards:
             if client is None:
                 continue
             try:
                 transport = client.get_transport()
                 if transport is not None:
-                    _cancel_reverse_forward(transport, tunnel_info.remote_port)
+                    _cancel_reverse_forward(transport, remote_port)
             except (paramiko.SSHException, EOFError, OSError) as e:
                 logger.trace("Error cancelling reverse port forward: {}", e)
-        self._reverse_tunnels.clear()
-        self._reverse_tunnel_clients.clear()
-        self._reverse_forward_dispatchers.clear()
-        self._failure_state.clear()
         # Safe to drop only here, where every tunnel is being retired: a probe
         # armed against a live tunnel compares two readings of its own, and
         # resetting under one would read a later refusal as no refusal at all.
@@ -1018,23 +1239,23 @@ class SSHTunnelManager(MutableModel):
             clients = tuple(self._connections.values())
             self._connections.clear()
             self._connection_established_at.clear()
+            self._tunnel_socket_paths.clear()
+            self._tunnel_threads.clear()
+            self._tunnel_stop_events.clear()
+            self._tunnel_connection_established_at.clear()
+            tmpdir = self._tmpdir
+            self._tmpdir = None
         for client in clients:
             try:
                 client.close()
             except (OSError, paramiko.SSHException) as e:
                 logger.trace("Error closing SSH connection during cleanup: {}", e)
 
-        self._tunnel_socket_paths.clear()
-        self._tunnel_threads.clear()
-        self._tunnel_stop_events.clear()
-        self._tunnel_connection_established_at.clear()
-
-        if self._tmpdir is not None:
+        if tmpdir is not None:
             try:
-                self._tmpdir.cleanup()
+                tmpdir.cleanup()
             except OSError as e:
                 logger.trace("Error cleaning up tunnel tmpdir: {}", e)
-            self._tmpdir = None
 
 
 def _is_user_config_host(ssh_info: RemoteSSHInfo) -> bool:
