@@ -44,6 +44,9 @@ from imbue.mngr_gcp.startup_script import generate_gce_startup_script
 from imbue.mngr_gcp.testing import FakeInstancesClient
 from imbue.mngr_gcp.testing import _StubbedGcpVpsClient
 from imbue.mngr_vps.bare_realizer import BareRealizer
+from imbue.mngr_vps.host_setup import MNGR_READY_MARKER_PATH
+from imbue.mngr_vps.host_setup_test import _outer
+from imbue.mngr_vps.host_setup_test import _stub
 from imbue.mngr_vps.host_store import VpsHostConfig
 from imbue.mngr_vps.host_store import VpsHostRecord
 from imbue.mngr_vps.primitives import VPS_HOST_KEY_NAME
@@ -938,3 +941,15 @@ def test_refresh_bootstrap_before_resume_does_not_fail_a_start_when_the_metadata
     provider._refresh_bootstrap_before_resume(host_id, _listing_entry("mngr-host-1", stored_metadata))
 
     assert any("Failed to update the startup-script" in warning for warning in log_warnings)
+
+
+def test_reapply_host_setup_waits_for_the_startup_script_run_and_applies_nothing_over_ssh(
+    temp_mngr_ctx: MngrContext,
+) -> None:
+    """Steps run over SSH would race the boot's own run of the startup-script for the package manager."""
+    provider, _instances = _build_stubbed_provider(temp_mngr_ctx)
+    outer = _outer()
+
+    provider._reapply_host_setup(outer)
+
+    assert _stub(outer).recorded_commands == [f"test -f {MNGR_READY_MARKER_PATH}"]
