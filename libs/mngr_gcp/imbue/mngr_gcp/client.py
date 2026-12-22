@@ -50,14 +50,15 @@ MNGR_PROVIDER_LABEL_KEY: Final[str] = "mngr-provider"
 # tests do not have to constrain host naming: any agent name works.
 GCP_PYTEST_LAUNCHED_LABEL: Final[str] = "mngr-pytest-launched"
 
+# The metadata item the google-guest-agent runs on every boot.
+STARTUP_SCRIPT_METADATA_KEY: Final[str] = "startup-script"
+
 # Instance-metadata keys holding mngr host identity. Stored in metadata, not
 # labels, because GCE labels lowercase and restrict values to ``[a-z0-9_-]`` (so
 # a mixed-case name or an ISO timestamp would be mangled). Offline discovery
 # recovers these from metadata for a STOPPED instance. The only mngr identity
 # that stays a *label* is ``mngr-provider`` (below), because it is a server-side
 # ``instances.list`` filter.
-# The metadata item the google-guest-agent runs on every boot.
-STARTUP_SCRIPT_METADATA_KEY: Final[str] = "startup-script"
 HOST_NAME_METADATA_KEY: Final[str] = "mngr-host-name"
 HOST_ID_METADATA_KEY: Final[str] = "mngr-host-id"
 CREATED_AT_METADATA_KEY: Final[str] = "mngr-created-at"
