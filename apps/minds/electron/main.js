@@ -38,6 +38,7 @@ const {
 } = require('./linux-sandbox');
 const { startRelaunchAfterExit } = require('./linux-relaunch');
 const { createCertificateVerifyProc, loadForwardProxyCa } = require('./forward-proxy-trust');
+const { createWorkspaceRequestFailureRecorder } = require('./workspace-request-failures');
 // Workspace-URL classification lives in ./surface-routing so it can be
 // unit-tested under plain node (main.js can't be required outside Electron).
 const {
@@ -358,6 +359,8 @@ let appMenuInstalled = false;
 
 let backendBaseUrl = null;
 let mngrForwardBaseUrl = null;
+// Every partition's workspace requests that failed without an answer, into electron.log.
+const recordWorkspaceRequestFailure = createWorkspaceRequestFailureRecorder({ write: (line) => console.warn(line) });
 
 // Per-account session partitions (specs/shared-with-me, S10): every window
 // runs in its account's partition, prepared once with the permission policy,
@@ -487,7 +490,13 @@ function installPermissionHandlersOn(ses) {
   });
 }
 
-function installSharedFramePolicyOn(ses) {
+// The port the forward proxy listens on this launch, null until it has reported it.
+function currentForwardPort() {
+  return mngrForwardBaseUrl ? Number(new URL(mngrForwardBaseUrl).port) : null;
+}
+
+// Electron keeps one listener per webRequest event and session, so every use of one is installed here.
+function installWebRequestHandlersOn(ses) {
   const filter = { urls: ['https://*/*'] };
   ses.webRequest.onHeadersReceived(filter, (details, callback) => {
     const policy = sharedFramePolicyFor(details, { sharedDomains, accountsOrigin });
@@ -501,6 +510,7 @@ function installSharedFramePolicyOn(ses) {
     callback(rewritten === null ? {} : { responseHeaders: rewritten });
   });
   ses.webRequest.onErrorOccurred(filter, (details) => {
+    recordWorkspaceRequestFailure(details, currentForwardPort());
     if (!isSharedWorkspaceUrl(details.url)) return;
     relaySharedFrameVerdict(details, sharedFrameVerdictOfLoadFailure(details));
   });
@@ -589,7 +599,7 @@ function preparePartition(partition) {
   const ses = session.fromPartition(partition);
   preparedSessionsByPartition.set(partition, ses);
   installPermissionHandlersOn(ses);
-  installSharedFramePolicyOn(ses);
+  installWebRequestHandlersOn(ses);
   applyForwardProxyTrustTo(ses);
   partitionReadyByName.set(
     partition,
@@ -2479,7 +2489,7 @@ async function runLegacyShellClientIdImportOnce() {
     store: shellClientIds,
     stateDir,
     serviceMapPath: path.join(paths.getMngrHostDir(), 'plugin', 'forward', 'service_map.json'),
-    forwardPort: mngrForwardBaseUrl ? Number(new URL(mngrForwardBaseUrl).port) : null,
+    forwardPort: currentForwardPort(),
     readLegacyShellClientIds: (origins) => readLegacyShellClientIds({ stateDir, origins, timeoutMs: LEGACY_SHELL_CLIENT_ID_IMPORT_TIMEOUT_MS }),
   });
   if (result === null) return;

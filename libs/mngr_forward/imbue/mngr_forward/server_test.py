@@ -5841,6 +5841,53 @@ def test_unresolved_service_origin_logs_a_rate_limited_warning(tmp_path: Path, l
     assert [p["reason"] for p in payloads] == ["UNRESOLVED", "UNRESOLVED", "UNRESOLVED"]
 
 
+@pytest.mark.parametrize(
+    "is_discovery_reported, expected_state",
+    [(False, "discovery has not reported yet"), (True, "discovery does not list it")],
+)
+def test_request_for_an_unknown_agent_logs_a_rate_limited_warning(
+    tmp_path: Path, log_warnings: list[str], is_discovery_reported: bool, expected_state: str
+) -> None:
+    """A request naming an agent discovery does not know leaves one log line per interval, saying why."""
+    preauth = "preauth-unknown-agent-log"
+    app, _auth_store, resolver = _make_forward_app(tmp_path, preauth_cookie_value=preauth)
+    if is_discovery_reported:
+        resolver.update_known_agents(())
+
+    with TestClient(app, base_url=_agent_origin(), follow_redirects=False) as client:
+        for _ in range(3):
+            response = client.get(
+                "/", headers={"cookie": f"{MNGR_FORWARD_SESSION_COOKIE_NAME}={preauth}", "accept": "text/html"}
+            )
+            assert response.status_code == 503
+
+    unknown_warnings = [message for message in log_warnings if "Resolved no agent" in message]
+    assert len(unknown_warnings) == 1
+    assert _TEST_AGENT_ID in unknown_warnings[0]
+    assert expected_state in unknown_warnings[0]
+
+
+def test_websocket_for_an_unknown_agent_logs_a_rate_limited_warning(tmp_path: Path, log_warnings: list[str]) -> None:
+    """A WebSocket naming an agent discovery does not know leaves the same one line per interval as HTTP does."""
+    preauth = "preauth-unknown-agent-ws-log"
+    app, _auth_store, _resolver = _make_forward_app(tmp_path, preauth_cookie_value=preauth)
+
+    with TestClient(app) as client:
+        for _ in range(2):
+            with pytest.raises(WebSocketDisconnect) as exc_info:
+                with client.websocket_connect(
+                    f"{_agent_origin(scheme='ws')}/api/ws",
+                    headers={"cookie": f"{MNGR_FORWARD_SESSION_COOKIE_NAME}={preauth}"},
+                ):
+                    pass
+            assert exc_info.value.code == 1013
+
+    unknown_warnings = [message for message in log_warnings if "Resolved no agent" in message]
+    assert len(unknown_warnings) == 1
+    assert _TEST_AGENT_ID in unknown_warnings[0]
+    assert "closing the WebSocket with 1013" in unknown_warnings[0]
+
+
 def test_unresolved_service_origin_warning_names_the_agents_events_stream_state(
     tmp_path: Path, log_warnings: list[str]
 ) -> None:

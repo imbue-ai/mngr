@@ -1,0 +1,1 @@
+A request whose origin names an agent discovery does not know now leaves a warning in the log, at most once per interval per agent, saying whether discovery has not reported yet or does not list the agent. The 503 loading page it gets over HTTP, or the 1013 close a WebSocket gets, was otherwise the only trace.

@@ -1638,6 +1638,29 @@ def _log_unresolved_origin_rate_limited(
         )
 
 
+def _log_unknown_agent_rate_limited(
+    limiter: ForwardRepeatRateLimiter,
+    coordinate: str,
+    has_completed_initial_discovery: bool,
+    is_websocket: bool,
+) -> None:
+    """Log (rate-limited per coordinate) that a request named an agent discovery does not know.
+
+    The 503 loading page (or, for a WebSocket, the 1013 close) it gets is
+    otherwise silent, and with no agent there is nothing to attribute a failure
+    envelope to, so this line is its only trace.
+    """
+    suppressed_repeats = limiter.suppressed_repeats_if_due(f"unknown-agent|{coordinate}")
+    if suppressed_repeats is None:
+        return
+    repeat_suffix = f" ({suppressed_repeats} earlier occurrences suppressed)" if suppressed_repeats > 0 else ""
+    discovery_state = (
+        "discovery does not list it" if has_completed_initial_discovery else "discovery has not reported yet"
+    )
+    answer = "closing the WebSocket with 1013" if is_websocket else "serving the 503 loading page"
+    logger.warning("Resolved no agent for {}; {} ({}){}", coordinate, answer, discovery_state, repeat_suffix)
+
+
 async def _handle_workspace_forward_http(
     request: Request,
     host_info: ParsedForwardHost,
@@ -1668,10 +1691,15 @@ async def _handle_workspace_forward_http(
     if instance_key is None:
         # No agent to attribute a failure envelope to, so just serve the
         # auto-retrying loader, saying whether discovery has looked yet.
+        has_completed_initial_discovery = resolver.has_completed_initial_discovery()
+        _log_unknown_agent_rate_limited(
+            unresolved_warning_limiter,
+            str(host_info.coordinate),
+            has_completed_initial_discovery,
+            is_websocket=False,
+        )
         reason = (
-            ProxyAnswerReason.UNKNOWN_AGENT
-            if resolver.has_completed_initial_discovery()
-            else ProxyAnswerReason.DISCOVERY_PENDING
+            ProxyAnswerReason.UNKNOWN_AGENT if has_completed_initial_discovery else ProxyAnswerReason.DISCOVERY_PENDING
         )
         return _service_unavailable_response(request, reason)
     # Envelopes and logs carry the bare agent id (the wire contract); resolver
@@ -1853,6 +1881,13 @@ async def _handle_workspace_forward_websocket(
         # cannot be redirected, so the page that opened this one heals by
         # reloading onto the canonical agent origin.
         is_unresolved = instance_key is None
+        if is_unresolved:
+            _log_unknown_agent_rate_limited(
+                unresolved_warning_limiter,
+                str(host_info.coordinate),
+                resolver.has_completed_initial_discovery(),
+                is_websocket=True,
+            )
         await websocket.close(
             code=1013 if is_unresolved else 4004,
             reason="Backend not yet available" if is_unresolved else "Origin moved to its agent-keyed URL",
