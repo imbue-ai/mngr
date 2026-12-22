@@ -21,6 +21,7 @@ from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.errors import HostAuthenticationError
 from imbue.mngr.errors import HostConnectionError
 from imbue.mngr.errors import HostCreationError
+from imbue.mngr.errors import HostKeyMismatchError
 from imbue.mngr.errors import HostNotFoundError
 from imbue.mngr.errors import MngrError
 from imbue.mngr.errors import PublishedPortUnsupportedError
@@ -929,12 +930,13 @@ def test_discovery_leaves_out_a_running_instance_this_machine_holds_no_key_for(t
     assert provider.discover_hosts_and_agents(ConcurrencyGroup(name="test")) == {}
 
 
-def test_discovery_leaves_out_a_running_instance_whose_vps_turns_this_machines_key_down(
-    temp_mngr_ctx: MngrContext,
+@pytest.mark.parametrize("refusal_type", [HostAuthenticationError, HostKeyMismatchError])
+def test_discovery_leaves_out_a_running_instance_whose_vps_refuses_this_machine(
+    temp_mngr_ctx: MngrContext, refusal_type: type[HostConnectionError]
 ) -> None:
-    """A VPS that answers to refuse a key is up, which the refusal cannot tell from healthy."""
+    """A VPS that answers to refuse this machine is up, which the refusal cannot tell from healthy."""
     provider = _ssh_dead_provider_with_mirrored_host(temp_mngr_ctx, HostId.generate(), instance_state="running")
-    provider._connection_error = HostAuthenticationError("Authentication failed when connecting to host")
+    provider._connection_error = refusal_type("Refused when connecting to host")
 
     assert provider.discover_hosts_and_agents(ConcurrencyGroup(name="test")) == {}
 
@@ -1018,18 +1020,19 @@ def test_stop_host_does_not_force_an_instance_it_has_no_grounds_to_call_unreacha
     assert provider._paused_instance_ids == []
 
 
+@pytest.mark.parametrize("refusal_type", [HostAuthenticationError, HostKeyMismatchError])
 @pytest.mark.parametrize("is_record_cached", [False, True])
-def test_stop_host_does_not_force_an_instance_whose_vps_turns_this_machines_key_down(
-    temp_mngr_ctx: MngrContext, is_record_cached: bool
+def test_stop_host_does_not_force_an_instance_whose_vps_refuses_this_machine(
+    temp_mngr_ctx: MngrContext, is_record_cached: bool, refusal_type: type[HostConnectionError]
 ) -> None:
-    """A refused key must never power off a machine that may be serving its owner perfectly well."""
+    """A refusal must never power off a machine that may be serving its owner perfectly well."""
     host_id = HostId.generate()
     provider = _ssh_dead_provider_with_mirrored_host(temp_mngr_ctx, host_id, instance_state="running")
-    provider._connection_error = HostAuthenticationError("Authentication failed when connecting to host")
+    provider._connection_error = refusal_type("Refused when connecting to host")
     if is_record_cached:
         _cache_mirrored_record(provider, host_id)
 
-    with pytest.raises(HostAuthenticationError if is_record_cached else HostNotFoundError):
+    with pytest.raises(refusal_type if is_record_cached else HostNotFoundError):
         provider.stop_host(host_id)
 
     assert provider._paused_instance_ids == []
