@@ -16,8 +16,10 @@ from pydantic import ConfigDict
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
 from imbue.imbue_common.logging import log_span
 from imbue.imbue_common.model_update import to_update
+from imbue.mngr.errors import HostAuthenticationError
 from imbue.mngr.errors import HostConnectionError
 from imbue.mngr.errors import HostCreationError
+from imbue.mngr.errors import HostKeyMismatchError
 from imbue.mngr.errors import HostNotFoundError
 from imbue.mngr.errors import MngrError
 from imbue.mngr.hosts.host import Host
@@ -221,8 +223,9 @@ class OfflineCapableVpsProvider(VpsProvider):
         try:
             self._stop_reachable_host(host, host_id, timeout_seconds, stop_reason)
         except (HostNotFoundError, HostConnectionError) as e:
+            is_access_refused = isinstance(e, (HostAuthenticationError, HostKeyMismatchError))
             instance = self._find_instance_for_host(host_id)
-            if instance is None or not self._is_running_but_unreachable(host_id, instance):
+            if is_access_refused or instance is None or not self._is_running_but_unreachable(host_id, instance):
                 raise
             logger.warning(
                 "Could not reach host {} to stop it cleanly ({}); stopping its instance through the cloud API alone",
@@ -1016,14 +1019,22 @@ class OfflineCapableVpsProvider(VpsProvider):
             return False
         return True
 
-    def _is_running_but_unreachable(self, host_id: HostId, instance: Mapping[str, Any]) -> bool:
-        """Whether the cloud lists a host's instance as up although this machine, holding its key, could not read it.
+    def _is_access_to_host_refused(self, host_id: HostId) -> bool:
+        """Whether this machine cannot open the host's VPS for want of access, however well the VPS answers.
 
-        Asked only about a host the SSH read did not surface. A machine without
-        the host's key (the host was created elsewhere) could never have read it,
-        so its failure says nothing about the instance and does not count.
+        True when it holds no key for the host (the host was created elsewhere),
+        or when the VPS turned its key or its own host key down on this
+        command's read. Either way the failed read says nothing about the
+        instance's health.
         """
-        return not self._is_instance_offline(instance) and self._is_vps_root_key_held(host_id)
+        return host_id in self._access_refused_host_ids or not self._is_vps_root_key_held(host_id)
+
+    def _is_running_but_unreachable(self, host_id: HostId, instance: Mapping[str, Any]) -> bool:
+        """Whether the cloud lists a host's instance as up although this machine, with access to it, could not read it.
+
+        Asked only about a host the SSH read did not surface.
+        """
+        return not self._is_instance_offline(instance) and not self._is_access_to_host_refused(host_id)
 
     def _offline_agent_dicts_for(self, host_id: HostId, instance: Mapping[str, Any] | None = None) -> list[dict]:
         """Return a host's mirrored agent records from the external state store.
@@ -1148,8 +1159,9 @@ class OfflineCapableVpsProvider(VpsProvider):
         appear in ``mngr list`` and resolve for ``mngr start`` and ``mngr stop``:
         a stopped instance as STOPPED, one the cloud lists as up as UNKNOWN. Without
         the second, an error-free listing would omit a live host and a consumer
-        would rightly conclude it was gone. An instance this machine holds no key
-        for is left out: it could never have been read from here.
+        would rightly conclude it was gone. An instance this machine has no access
+        to (it holds no key for the host, or the VPS turned its key down) is left
+        out: the failed read says nothing about the instance.
 
         One bad instance never aborts the sweep: a malformed mngr host identity is
         logged and skipped. This matches the live path, which warn-and-skips a
@@ -1179,12 +1191,12 @@ class OfflineCapableVpsProvider(VpsProvider):
                 continue
             if self._is_instance_offline(instance):
                 unread_host_ref = host_ref
-            elif self._is_vps_root_key_held(host_ref.host_id):
+            elif self._is_access_to_host_refused(host_ref.host_id):
+                continue
+            else:
                 unread_host_ref = host_ref.model_copy_update(
                     to_update(host_ref.field_ref().host_state, HostState.UNKNOWN)
                 )
-            else:
-                continue
             # An external-store provider reads agents from its store here (keyed by
             # host_id); an operational store failure propagates so the api/list
             # discovery wrapper attributes it to this provider and honors the

@@ -17,6 +17,7 @@ from pydantic import PrivateAttr
 
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
 from imbue.mngr.config.data_types import MngrContext
+from imbue.mngr.errors import HostAuthenticationError
 from imbue.mngr.errors import HostConnectionError
 from imbue.mngr.errors import HostCreationError
 from imbue.mngr.errors import HostNotFoundError
@@ -800,7 +801,7 @@ class _InMemoryHostStateStore(HostStateStore):
 
 
 class _SshDeadProvider(_MarkerProvider):
-    """Offline provider whose VPSes never answer over SSH, with its state mirrored in memory.
+    """Offline provider whose VPSes never yield a connection, with its state mirrored in memory.
 
     The outer connection resolves the host's key first, as the real one does, so a
     host this machine holds no key for fails on the key rather than on the wire.
@@ -808,6 +809,9 @@ class _SshDeadProvider(_MarkerProvider):
 
     _store: _InMemoryHostStateStore = PrivateAttr(default_factory=_InMemoryHostStateStore)
     _paused_instance_ids: list[VpsInstanceId] = PrivateAttr(default_factory=list)
+    _connection_error: HostConnectionError = PrivateAttr(
+        default_factory=lambda: HostConnectionError("Failed to connect to host: timed out")
+    )
 
     @property
     def _state_store(self) -> HostStateStore:
@@ -826,7 +830,7 @@ class _SshDeadProvider(_MarkerProvider):
     def _make_outer_for_vps_ip(self, vps_ip: str, host_id: HostId) -> Generator[OuterHostInterface, None, None]:
         self._resolve_vps_ssh_keypair(host_id)
         if vps_ip:
-            raise HostConnectionError(f"Failed to connect to host: {vps_ip} timed out")
+            raise self._connection_error
         yield _LocalFakeOuter(id=HostId.generate(), connector=_make_local_connector())
 
 
@@ -910,6 +914,16 @@ def test_discovery_leaves_out_a_running_instance_this_machine_holds_no_key_for(t
     assert provider.discover_hosts_and_agents(ConcurrencyGroup(name="test")) == {}
 
 
+def test_discovery_leaves_out_a_running_instance_whose_vps_turns_this_machines_key_down(
+    temp_mngr_ctx: MngrContext,
+) -> None:
+    """A VPS that answers to refuse a key is up, which the refusal cannot tell from healthy."""
+    provider = _ssh_dead_provider_with_mirrored_host(temp_mngr_ctx, HostId.generate(), instance_state="running")
+    provider._connection_error = HostAuthenticationError("Authentication failed when connecting to host")
+
+    assert provider.discover_hosts_and_agents(ConcurrencyGroup(name="test")) == {}
+
+
 @pytest.mark.parametrize(
     ("instance_state", "expected_observed_state"),
     [("running", HostState.UNKNOWN), ("stopped", None)],
@@ -986,6 +1000,25 @@ def test_stop_host_does_not_force_an_instance_it_has_no_grounds_to_call_unreacha
     )
 
     with pytest.raises(HostNotFoundError):
+        provider.stop_host(host_id)
+
+    assert provider._paused_instance_ids == []
+
+
+@pytest.mark.parametrize("is_record_cached", [False, True])
+def test_stop_host_does_not_force_an_instance_whose_vps_turns_this_machines_key_down(
+    temp_mngr_ctx: MngrContext, is_record_cached: bool
+) -> None:
+    """A refused key must never power off a machine that may be serving its owner perfectly well."""
+    host_id = HostId.generate()
+    provider = _ssh_dead_provider_with_mirrored_host(temp_mngr_ctx, host_id, instance_state="running")
+    provider._connection_error = HostAuthenticationError("Authentication failed when connecting to host")
+    if is_record_cached:
+        cached_record = provider._store.read_host_record(host_id)
+        assert cached_record is not None
+        provider._host_record_cache[host_id] = cached_record
+
+    with pytest.raises(HostAuthenticationError if is_record_cached else HostNotFoundError):
         provider.stop_host(host_id)
 
     assert provider._paused_instance_ids == []

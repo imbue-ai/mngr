@@ -29,7 +29,9 @@ from imbue.imbue_common.ids import InvalidRandomIdError
 from imbue.imbue_common.logging import log_span
 from imbue.imbue_common.model_update import to_update
 from imbue.imbue_common.primitives import NonEmptyStr
+from imbue.mngr.errors import HostAuthenticationError
 from imbue.mngr.errors import HostConnectionError
+from imbue.mngr.errors import HostKeyMismatchError
 from imbue.mngr.errors import HostNotFoundError
 from imbue.mngr.errors import MngrError
 from imbue.mngr.errors import SnapshotNotFoundError
@@ -406,6 +408,10 @@ class VpsProvider(BaseProviderInstance):
     # them does not read every VPS again: the read that just failed already spent
     # its whole connection budget on it.
     _unread_host_ids: set[HostId] = PrivateAttr(default_factory=set)
+    # Of those, the hosts whose VPS refused this machine instead of failing to
+    # answer: it rejected the key, or presented another host key. Such a read says
+    # the VPS is up, and nothing about whether it would answer its owner.
+    _access_refused_host_ids: set[HostId] = PrivateAttr(default_factory=set)
     _realizer_cache: dict[IsolationMode, HostRealizer] = PrivateAttr(default_factory=dict)
 
     def _realizer_for_isolation(self, isolation: IsolationMode) -> HostRealizer:
@@ -528,6 +534,7 @@ class VpsProvider(BaseProviderInstance):
         self._host_record_cache.clear()
         self._instances_cache = None
         self._unread_host_ids.clear()
+        self._access_refused_host_ids.clear()
 
     def _fetch_provider_instances(self) -> list[dict[str, Any]]:
         """Provider-specific listing hook: return the raw instance dicts from the API.
@@ -2255,6 +2262,7 @@ class VpsProvider(BaseProviderInstance):
             with self._make_outer_for_vps_ip(vps_ip, entry.host_id) as outer:
                 found = realizer.find_host_record(outer)
                 self._unread_host_ids.discard(entry.host_id)
+                self._access_refused_host_ids.discard(entry.host_id)
                 if found is None:
                     logger.debug("No mngr host on VPS {} yet, skipping", vps_ip)
                     return _VpsDiscoveryData()
@@ -2301,6 +2309,10 @@ class VpsProvider(BaseProviderInstance):
             return _VpsDiscoveryData(records=tuple(cached_records))
         except MngrError as e:
             self._unread_host_ids.add(entry.host_id)
+            if isinstance(e, (HostAuthenticationError, HostKeyMismatchError)):
+                self._access_refused_host_ids.add(entry.host_id)
+            else:
+                self._access_refused_host_ids.discard(entry.host_id)
             cached_records = [r for r in self._host_record_cache.values() if r.vps_ip == vps_ip]
             if cached_records:
                 logger.warning(
