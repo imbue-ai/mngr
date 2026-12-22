@@ -1,8 +1,8 @@
 # imbue-mngr-antigravity-usage
 
-Antigravity data provider for `mngr usage`. It records the token usage of mngr's `antigravity` agents
-(`imbue-mngr-antigravity`) and aggregates it for `mngr usage` (see `imbue-mngr-usage`), which shows it as an
-`[antigravity]` section.
+Antigravity data provider for `mngr usage`. It records the token usage and the account quota windows of mngr's
+`antigravity` agents (`imbue-mngr-antigravity`) and aggregates them for `mngr usage` (see `imbue-mngr-usage`), which
+shows them as an `[antigravity]` section.
 
 ## Installation
 
@@ -35,10 +35,18 @@ seconds. Destroying the agent on an online host decodes the transcript and runs 
   also Application Default Credentials (`AGY_ADC_AUTH`).
 - **Clones and adoptions:** an agent records the time it is provisioned and counts only requests made after it, so
   an agent created with `--from` or `--adopt` does not count the conversation history it starts with.
+- **Quota windows:** under a Google sign-in, agy reports the account's 5-hour and weekly quota windows to mngr's
+  statusLine script, and the writer reports them whenever they change. The Gemini-model windows show as `five_hour`
+  and `seven_day` (labelled `gemini 5h` and `gemini 7d`), the keys the Claude and Codex sections use, so a
+  `mngr usage wait` predicate such as `five_hour.used_percentage < 50` reads them too; the third-party-model windows
+  show as `third_party_five_hour` and `third_party_seven_day` (`third-party 5h` and `third-party 7d`). A window agy
+  has not started, reports disabled, or reports as an amount with no fraction is left out, and a Gemini API key has
+  no account quota, so it shows none. An agent that an older mngr created reports them after `mngr upgrade <name>`.
 
 ## Limits
 
-- agy's quota windows (its 5-hour and weekly limits) are not shown.
+- agy reports its quota windows only when an agent changes state, so quota that agy uses outside mngr shows once an
+  antigravity agent next does.
 - agy's statusLine carries no cost under a Google sign-in, and its context-window token total is the size of the
   context rather than what was billed, so neither is used.
 - On a Gemini API key, agy also sends a small title request for each new conversation; its transcript does not record

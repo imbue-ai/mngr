@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Usage writer for antigravity agents: while the agent's state directory exists, checks every POLL_INTERVAL seconds
-# and runs antigravity_usage_emit.py, installed beside this script, when the raw transcript changed since the last
-# pass, logging what a pass writes to stderr.
+# and runs antigravity_usage_emit.py, installed beside this script, when the raw transcript or agy's recorded quota
+# windows changed since the last pass, logging what a pass writes to stderr.
 #
 # Usage: antigravity_usage.sh [--single-pass | --record-baseline]
 #   --single-pass      run one pass, with its stderr and exit status
@@ -15,6 +15,7 @@ set -euo pipefail
 AGENT_DATA_DIR="${MNGR_AGENT_STATE_DIR:?MNGR_AGENT_STATE_DIR must be set}"
 EMITTER="$(dirname "${BASH_SOURCE[0]}")/antigravity_usage_emit.py"
 TRANSCRIPT_FILE="$AGENT_DATA_DIR/logs/antigravity_transcript/events.jsonl"
+QUOTA_FILE="$AGENT_DATA_DIR/antigravity_quota.json"
 PLUGIN_DIR="$AGENT_DATA_DIR/plugin/antigravity"
 PASS_STAMP_FILE="$PLUGIN_DIR/usage_pass_stamp"
 POLL_INTERVAL=5
@@ -56,7 +57,7 @@ mkdir -p "$PLUGIN_DIR"
 log_info "Usage writer started"
 mngr_common_transcript_open_poll_wait
 while [ -d "$AGENT_DATA_DIR" ]; do
-    if [ "$_IS_PASS_FORCED" = true ] || mngr_common_transcript_changed_since "$PASS_STAMP_FILE" "$TRANSCRIPT_FILE"; then
+    if [ "$_IS_PASS_FORCED" = true ] || mngr_common_transcript_changed_since "$PASS_STAMP_FILE" "$TRANSCRIPT_FILE" "$QUOTA_FILE"; then
         _run_logged_pass
     fi
     mngr_common_transcript_poll_wait "$POLL_INTERVAL"

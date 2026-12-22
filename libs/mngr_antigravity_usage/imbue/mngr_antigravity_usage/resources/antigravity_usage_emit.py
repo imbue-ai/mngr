@@ -12,9 +12,22 @@ Each pass reads the complete lines mngr's raw agy transcript (``RAW_TRANSCRIPT_P
 
 A subagent conversation's requests count in the session of its root conversation, followed through the parent each
 record names. The cost mode is ``API_KEY`` while the agent's agy settings (``SETTINGS_PATH``) set
-``modelProvider`` to ``gemini``, and ``SUBSCRIPTION`` otherwise. Nothing is emitted before ``--record-baseline`` writes
-``BASELINE_PATH``, and a request created before the time it holds is skipped. A pass holds an exclusive lock on
-``_LOCK_PATH``.
+``modelProvider`` to ``gemini``, and ``SUBSCRIPTION`` otherwise.
+
+A pass also maps the quota windows mngr's statusLine script records from agy (``QUOTA_PATH``) to ``mngr usage``
+windows and, when they differ from the ones last reported (``REPORTED_WINDOWS_PATH``), appends one event that carries
+only them, timed when the script recorded them, in the session ``QUOTA_SESSION_ID``::
+
+    {"timestamp": "2026-12-18T07:40:02.512000000Z", "type": "cost_snapshot", "event_id": "evt-<hex>",
+     "source": "antigravity/usage", "session_id": "<QUOTA_SESSION_ID>", "cost": null,
+     "rate_limits": {"five_hour": {"used_percentage": 1.767415, "resets_at": 1797596987, "window_seconds": 18000,
+                                   "label": "gemini 5h"}, "seven_day": {...}}}
+
+A window agy reports disabled, as an amount with no ``remaining_fraction``, or with its reset time at the epoch
+(not started), is left out.
+
+Nothing is emitted before ``--record-baseline`` writes ``BASELINE_PATH``, and a request created before the time it
+holds is skipped. A pass holds an exclusive lock on ``_LOCK_PATH``.
 
 Usage: antigravity_usage_emit.py [--record-baseline]
 Standard library only, compatible with Python 3.9.
@@ -54,7 +67,21 @@ EVENTS_PATH: Final = Path("events", "antigravity", "usage", "events.jsonl")
 CURSOR_PATH: Final = _ANTIGRAVITY_PLUGIN_DIR / "usage_cursor.json"
 BASELINE_PATH: Final = _ANTIGRAVITY_PLUGIN_DIR / "usage_baseline.json"
 SETTINGS_PATH: Final = _ANTIGRAVITY_PLUGIN_DIR / "home" / ".gemini" / "antigravity-cli" / "settings.json"
+QUOTA_PATH: Final = Path("antigravity_quota.json")
+REPORTED_WINDOWS_PATH: Final = _ANTIGRAVITY_PLUGIN_DIR / "usage_reported_windows.json"
+QUOTA_SESSION_ID: Final = "antigravity-quota"
 RECORD_BASELINE_FLAG: Final = "--record-baseline"
+_UNSTARTED_WINDOW_RESET_TIME: Final = datetime(1970, 1, 1, tzinfo=timezone.utc)
+_FIVE_HOURS_IN_SECONDS: Final = 5 * 60 * 60
+_SEVEN_DAYS_IN_SECONDS: Final = 7 * 24 * 60 * 60
+
+# Each of agy's quota windows as its ``mngr usage`` window key, label and duration.
+_USAGE_WINDOW_BY_QUOTA_NAME: Final = {
+    "gemini-5h": ("five_hour", "gemini 5h", _FIVE_HOURS_IN_SECONDS),
+    "gemini-weekly": ("seven_day", "gemini 7d", _SEVEN_DAYS_IN_SECONDS),
+    "3p-5h": ("third_party_five_hour", "third-party 5h", _FIVE_HOURS_IN_SECONDS),
+    "3p-weekly": ("third_party_seven_day", "third-party 7d", _SEVEN_DAYS_IN_SECONDS),
+}
 
 
 class UnreadableUsageStateError(ValueError):
@@ -231,6 +258,128 @@ def build_usage_event(
     }
 
 
+def _as_fraction(value: object) -> Optional[float]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 1:
+        return None
+    return float(value)
+
+
+def _build_usage_window(
+    quota_name: str, quota_window: object, label: str, window_seconds: int
+) -> Optional[dict[str, Any]]:
+    """The ``mngr usage`` window for one of agy's quota windows.
+
+    None for one that is disabled, has no ``remaining_fraction``, is not started or is malformed.
+    """
+    if (
+        not isinstance(quota_window, dict)
+        or quota_window.get("disabled") is True
+        or "remaining_fraction" not in quota_window
+    ):
+        return None
+    remaining_fraction = _as_fraction(quota_window.get("remaining_fraction"))
+    reset_time = parse_record_time(quota_window.get("reset_time"))
+    if remaining_fraction is None or reset_time is None:
+        logging.warning("Skipped quota window %s with malformed fields %r", quota_name, quota_window)
+        return None
+    if reset_time <= _UNSTARTED_WINDOW_RESET_TIME:
+        return None
+    return {
+        "used_percentage": round((1 - remaining_fraction) * 100, 6),
+        "resets_at": int(reset_time.timestamp()),
+        "window_seconds": window_seconds,
+        "label": label,
+    }
+
+
+def build_usage_windows(quota: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """The ``mngr usage`` windows, keyed by window key, for the quota windows agy reports that are in use."""
+    usage_windows: dict[str, dict[str, Any]] = {}
+    for quota_name, (window_key, label, window_seconds) in _USAGE_WINDOW_BY_QUOTA_NAME.items():
+        window = _build_usage_window(quota_name, quota.get(quota_name), label, window_seconds)
+        if window is not None:
+            usage_windows[window_key] = window
+    return usage_windows
+
+
+def build_quota_event(usage_windows: Mapping[str, Any], recorded_at: datetime) -> dict[str, Any]:
+    """The event reporting ``usage_windows``, which carries no request."""
+    return {
+        "timestamp": format_event_timestamp(recorded_at),
+        "type": "cost_snapshot",
+        "event_id": "evt-" + uuid.uuid4().hex,
+        "source": _EVENT_SOURCE,
+        "session_id": QUOTA_SESSION_ID,
+        "cost": None,
+        "rate_limits": dict(usage_windows),
+    }
+
+
+def _read_quota(state_dir: Path) -> Optional[tuple[dict[str, Any], datetime]]:
+    """agy's quota windows as last recorded and when they were; None while none are recorded or they are unreadable."""
+    quota_path = state_dir / QUOTA_PATH
+    try:
+        with quota_path.open(encoding="utf-8") as quota_file:
+            recorded_at = datetime.fromtimestamp(os.fstat(quota_file.fileno()).st_mtime, timezone.utc)
+            quota_text = quota_file.read()
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError) as error:
+        logging.warning("Skipped unreadable quota windows %s: %s", quota_path, error)
+        return None
+    try:
+        quota = json.loads(quota_text)
+    except json.JSONDecodeError as error:
+        logging.warning("Skipped unreadable quota windows %s: %s", quota_path, error)
+        return None
+    if not isinstance(quota, dict):
+        logging.warning("Skipped quota windows %s, which are not a JSON object", quota_path)
+        return None
+    return quota, recorded_at
+
+
+def _read_reported_windows(state_dir: Path) -> Optional[dict[str, Any]]:
+    """The ``mngr usage`` windows last reported; None before any are, or when the record of them is unreadable."""
+    reported_windows_path = state_dir / REPORTED_WINDOWS_PATH
+    try:
+        reported_windows_text = reported_windows_path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    try:
+        reported_windows = json.loads(reported_windows_text)
+    except json.JSONDecodeError as error:
+        logging.warning("Reporting the quota windows again after an unreadable %s: %s", reported_windows_path, error)
+        return None
+    return reported_windows if isinstance(reported_windows, dict) else None
+
+
+def _write_reported_windows(state_dir: Path, usage_windows: Mapping[str, Any]) -> None:
+    reported_windows_path = state_dir / REPORTED_WINDOWS_PATH
+    temporary_path = reported_windows_path.with_name(reported_windows_path.name + ".tmp")
+    temporary_path.write_text(json.dumps(usage_windows), encoding="utf-8")
+    os.replace(temporary_path, reported_windows_path)
+
+
+def _append_events(state_dir: Path, events: Sequence[Mapping[str, Any]]) -> None:
+    events_path = state_dir / EVENTS_PATH
+    events_path.parent.mkdir(parents=True, exist_ok=True)
+    with events_path.open("a", encoding="utf-8") as events_file:
+        events_file.write("".join(json.dumps(event, separators=(",", ":")) + "\n" for event in events))
+
+
+def _report_changed_quota(state_dir: Path) -> None:
+    """Append an event for agy's quota windows when the ``mngr usage`` windows they map to changed."""
+    recorded_quota = _read_quota(state_dir)
+    if recorded_quota is None:
+        return
+    quota, recorded_at = recorded_quota
+    usage_windows = build_usage_windows(quota)
+    if not usage_windows or usage_windows == _read_reported_windows(state_dir):
+        return
+    _append_events(state_dir, [build_quota_event(usage_windows, recorded_at)])
+    _write_reported_windows(state_dir, usage_windows)
+
+
 def _read_cursor(state_dir: Path) -> tuple[int, dict[str, str]]:
     """The transcript byte offset already read and the subagent parents learned; from the top when unreadable."""
     cursor_path = state_dir / CURSOR_PATH
@@ -308,33 +457,38 @@ def _read_usage_events(
     return events, read_length
 
 
-def run_pass(state_dir: Path) -> None:
-    """Append an event per model request in the transcript lines gained since the cursor; nothing before a baseline."""
-    baseline = read_baseline(state_dir)
+def _report_new_requests(state_dir: Path, baseline: datetime) -> None:
+    """Append an event per model request in the transcript lines gained since the cursor."""
     transcript_path = state_dir / RAW_TRANSCRIPT_PATH
-    if baseline is None or not transcript_path.is_file():
+    if not transcript_path.is_file():
+        return
+    stored_offset, parent_by_conversation = _read_cursor(state_dir)
+    transcript_size = transcript_path.stat().st_size
+    if transcript_size == stored_offset:
+        return
+    if transcript_size < stored_offset:
+        logging.warning("Reread %s from the top after it shrank below the cursor", transcript_path)
+    offset = 0 if transcript_size < stored_offset else stored_offset
+    cost_mode = read_cost_mode(state_dir)
+    with transcript_path.open("rb") as transcript_file:
+        transcript_file.seek(offset)
+        events, read_length = _read_usage_events(
+            transcript_file, transcript_path, parent_by_conversation, cost_mode, baseline
+        )
+    if events:
+        _append_events(state_dir, events)
+    if offset + read_length != stored_offset:
+        _write_cursor(state_dir, offset + read_length, parent_by_conversation)
+
+
+def run_pass(state_dir: Path) -> None:
+    """Append the events for changed quota windows and for new model requests; nothing before a baseline."""
+    baseline = read_baseline(state_dir)
+    if baseline is None:
         return
     with _held_usage_lock(state_dir):
-        stored_offset, parent_by_conversation = _read_cursor(state_dir)
-        transcript_size = transcript_path.stat().st_size
-        if transcript_size == stored_offset:
-            return
-        if transcript_size < stored_offset:
-            logging.warning("Reread %s from the top after it shrank below the cursor", transcript_path)
-        offset = 0 if transcript_size < stored_offset else stored_offset
-        cost_mode = read_cost_mode(state_dir)
-        with transcript_path.open("rb") as transcript_file:
-            transcript_file.seek(offset)
-            events, read_length = _read_usage_events(
-                transcript_file, transcript_path, parent_by_conversation, cost_mode, baseline
-            )
-        if events:
-            events_path = state_dir / EVENTS_PATH
-            events_path.parent.mkdir(parents=True, exist_ok=True)
-            with events_path.open("a", encoding="utf-8") as events_file:
-                events_file.write("".join(json.dumps(event, separators=(",", ":")) + "\n" for event in events))
-        if offset + read_length != stored_offset:
-            _write_cursor(state_dir, offset + read_length, parent_by_conversation)
+        _report_changed_quota(state_dir)
+        _report_new_requests(state_dir, baseline)
 
 
 def main(arguments: Sequence[str]) -> int:

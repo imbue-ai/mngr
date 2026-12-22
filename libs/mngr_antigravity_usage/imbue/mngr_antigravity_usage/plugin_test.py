@@ -30,12 +30,14 @@ from imbue.mngr_antigravity_usage.plugin import on_after_provisioning
 from imbue.mngr_antigravity_usage.plugin import usage_final_pass_scripts
 from imbue.mngr_antigravity_usage.resources.antigravity_usage_emit import BASELINE_PATH
 from imbue.mngr_antigravity_usage.resources.antigravity_usage_emit import EVENTS_PATH
+from imbue.mngr_antigravity_usage.resources.antigravity_usage_emit import QUOTA_SESSION_ID
 from imbue.mngr_antigravity_usage.resources.antigravity_usage_emit import RAW_TRANSCRIPT_PATH
 from imbue.mngr_antigravity_usage.resources.antigravity_usage_emit import parse_record_time
 from imbue.mngr_antigravity_usage.resources.antigravity_usage_emit import record_baseline
 from imbue.mngr_antigravity_usage.resources.antigravity_usage_emit import run_pass
 from imbue.mngr_antigravity_usage.testing import AGY_RAW_TRANSCRIPT_FIXTURE_CONVERSATION_ID
 from imbue.mngr_antigravity_usage.testing import AGY_RAW_TRANSCRIPT_FIXTURE_PATH
+from imbue.mngr_usage.api import build_source_cel_context
 from imbue.mngr_usage.api import parse_events_from_content
 from imbue.mngr_usage.api import parse_usage_events
 from imbue.mngr_usage.data_types import CostMode
@@ -44,6 +46,8 @@ from imbue.mngr_usage.data_types import EVENTS_DIR_NAME
 from imbue.mngr_usage.data_types import EVENTS_JSONL_FILENAME
 from imbue.mngr_usage.data_types import TokenSnapshot
 from imbue.mngr_usage.data_types import USAGE_DIR_NAME
+from imbue.mngr_usage.data_types import UsageSnapshot
+from imbue.mngr_usage.data_types import WindowSnapshot
 from imbue.mngr_usage.pricing import MODEL_PRICING
 
 _NOW: Final[int] = 2_800_000_000
@@ -231,6 +235,70 @@ def test_a_request_on_a_model_with_no_price_leaves_its_session_with_no_cost() ->
     assert snapshot is not None
     (session,) = snapshot.sessions
     assert (session.cost.total_cost_usd, session.cost_provenance) == (None, CostProvenance.ESTIMATED)
+
+
+def _quota_event(second: int, five_hour_used_percentage: float) -> dict[str, Any]:
+    return {
+        "timestamp": f"2056-01-01T00:00:{second:02d}.000000000Z",
+        "type": "cost_snapshot",
+        "event_id": f"evt-quota-{second}",
+        "source": "antigravity/usage",
+        "session_id": QUOTA_SESSION_ID,
+        "cost": None,
+        "rate_limits": {
+            "five_hour": {
+                "used_percentage": five_hour_used_percentage,
+                "resets_at": _NOW + 3600,
+                "window_seconds": 18000,
+                "label": "gemini 5h",
+            },
+            "seven_day": {"used_percentage": 50.830576, "resets_at": _NOW + 86400, "window_seconds": 604800},
+        },
+    }
+
+
+def _aggregate(events: list[dict[str, Any]]) -> UsageSnapshot:
+    snapshot = aggregate_usage_source(
+        source_name=ANTIGRAVITY_USAGE_SOURCE_NAME,
+        agents_events={"agent": parse_usage_events(events, ANTIGRAVITY_USAGE_SOURCE_NAME)},
+        since_seconds=_SINCE_SECONDS,
+        now=_NOW,
+    )
+    assert snapshot is not None
+    return snapshot
+
+
+def test_quota_events_give_the_source_the_freshest_windows_and_leave_its_sessions_as_they_were() -> None:
+    tokens = {"input": 1000, "output": 100, "cache_read": 4000, "cache_creation": 0}
+    request_events = [
+        _request_event("root:1", 2, "gemini/gemini-4-neon", tokens),
+        _request_event("root:2", 5, "gemini/gemini-4-neon", tokens),
+    ]
+    quota_events = [_quota_event(1, 1.0), _quota_event(7, 9.5), _quota_event(3, 4.0)]
+
+    snapshot = _aggregate(request_events + quota_events)
+
+    assert snapshot.sessions == _aggregate(request_events).sessions
+    assert snapshot.windows["five_hour"] == WindowSnapshot(
+        used_percentage=9.5, resets_at=_NOW + 3600, window_seconds=18000, label="gemini 5h"
+    )
+    assert snapshot.updated_at == _aggregate([_quota_event(7, 9.5)]).updated_at
+
+
+def test_quota_events_alone_give_the_source_windows_and_no_session() -> None:
+    snapshot = _aggregate([_quota_event(1, 1.767415)])
+
+    assert (snapshot.sessions, list(snapshot.windows)) == ((), ["five_hour", "seven_day"])
+
+
+def test_a_usage_wait_predicate_reads_agy_s_gemini_windows_under_the_window_keys_other_harnesses_use() -> None:
+    context = build_source_cel_context(_aggregate([_quota_event(1, 1.767415)]), _NOW)
+
+    assert (context["five_hour"]["used_percentage"], context["seven_day"]["used_percentage"]) == (
+        1.767415,
+        50.830576,
+    )
+    assert (context["five_hour"]["seconds_until_reset"], context["five_hour"]["elapsed_seconds"]) == (3600, 14400)
 
 
 def test_the_reader_declines_other_sources() -> None:

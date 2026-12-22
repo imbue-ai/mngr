@@ -92,6 +92,10 @@ While a turn is open or agy holds a background task or a running subagent, mngr'
 
 `mngr list` reports each antigravity agent's `session_title`: the name agy shows for its conversation, which is agy's generated title or the name set with `/rename`. agy reports it as `conversation_title` in the statusLine payload (agy 1.1.27 and later), and mngr's statusLine script writes it to the agent's `status/session_title` whenever it changes. A stopped agent keeps its last session title. It needs `jq` on the agent's host.
 
+## Quota windows
+
+Under a Google sign-in, agy reports the account's quota windows as `quota` in the statusLine payload (as of agy 1.5.21): its 5-hour and weekly windows for Gemini models (`gemini-5h`, `gemini-weekly`) and for third-party models (`3p-5h`, `3p-weekly`). mngr's statusLine script writes them to the agent's `antigravity_quota.json` whenever they change, leaving out the `reset_in_seconds` countdown agy recomputes on every render, and `imbue-mngr-antigravity-usage` shows them in `mngr usage`. It needs `jq` on the agent's host.
+
 ## Caveats
 
 - **`agy` PATH shadowing**: if the Antigravity 2.0 desktop app is installed, its bundled `agy` shim can shadow the standalone CLI in `PATH`. Remove the desktop app's `bin/agy` or override `command` with an absolute path to the Go binary.
