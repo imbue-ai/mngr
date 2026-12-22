@@ -898,7 +898,7 @@ def test_refresh_bootstrap_before_resume_never_makes_a_host_key_for_a_host_whose
     )
 
     assert instances.set_metadata_calls == []
-    assert not (per_host_key_dir(provider._key_dir(), host_id) / "host_key").exists()
+    assert not (per_host_key_dir(provider._key_dir(), host_id) / VPS_HOST_KEY_NAME).exists()
 
 
 def test_refresh_bootstrap_before_resume_leaves_a_startup_script_that_installs_another_host_key(
