@@ -1010,7 +1010,8 @@ class OfflineCapableVpsProvider(VpsProvider):
         """Whether this machine holds the client key that opens the host's VPS root."""
         try:
             self._resolve_vps_ssh_keypair(host_id)
-        except VpsHostKeyMissingError:
+        except VpsHostKeyMissingError as e:
+            logger.trace("No VPS root key for host {} on this machine: {}", host_id, e)
             return False
         return True
 
