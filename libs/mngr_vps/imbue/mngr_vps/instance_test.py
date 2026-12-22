@@ -1060,6 +1060,20 @@ def test_minimal_vps_provider_never_caps_container_memory(temp_mngr_ctx: MngrCon
     assert stub.call_count == 0
 
 
+def test_a_provider_that_names_no_memory_guard_creates_its_vms_with_the_fixed_reserve(
+    temp_mngr_ctx: MngrContext,
+) -> None:
+    """Only a provider that overrides the guard changes what the shared host setup installs on a new VM."""
+    payload = _minimal_provider(temp_mngr_ctx)._generate_bootstrap_payload(
+        host_private_key="-----BEGIN OPENSSH PRIVATE KEY-----\nkey\n-----END OPENSSH PRIVATE KEY-----",
+        host_public_key="ssh-ed25519 AAAAhost host",
+        authorized_user_public_key="ssh-ed25519 AAAAclient client",
+    )
+
+    assert "cap_mib=$(( total_kib / 1024 - 1024 ))" in payload
+    assert "oom_dump_tasks" not in payload
+
+
 # Host size reporting
 
 

@@ -1239,3 +1239,17 @@ def test_an_offline_capable_provider_expects_the_container_capped_under_the_scal
     provider._apply_container_memory_cap(_outer(probe(scaled_cap_bytes)), "mngr-my-host")
     with pytest.raises(VpsProvisioningError, match=f"expected {scaled_cap_bytes} bytes"):
         provider._apply_container_memory_cap(_outer(probe(fixed_cap_bytes)), "mngr-my-host")
+
+
+def test_an_offline_capable_provider_creates_its_vms_with_the_scaled_memory_guard(temp_mngr_ctx: MngrContext) -> None:
+    """A new VM must get the reconciler whose cap the create then verifies, and the task dump off."""
+    provider = _marker_provider(temp_mngr_ctx, instances=[])
+
+    payload = provider._generate_bootstrap_payload(
+        host_private_key="-----BEGIN OPENSSH PRIVATE KEY-----\nkey\n-----END OPENSSH PRIVATE KEY-----",
+        host_public_key="ssh-ed25519 AAAAhost host",
+        authorized_user_public_key="ssh-ed25519 AAAAclient client",
+    )
+
+    assert "reserve_mib=$(( total_mib / 16 ))" in payload
+    assert "printf 'vm.oom_dump_tasks = 0\\n' > /etc/sysctl.d/90-mngr-oom.conf" in payload
