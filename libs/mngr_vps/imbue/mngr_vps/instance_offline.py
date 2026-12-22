@@ -1148,7 +1148,7 @@ class OfflineCapableVpsProvider(VpsProvider):
         a stopped instance as STOPPED, one the cloud lists as up as UNKNOWN. Without
         the second, an error-free listing would omit a live host and a consumer
         would rightly conclude it was gone. An instance this machine holds no key
-        for is left out, as it always was: it could never have been read from here.
+        for is left out: it could never have been read from here.
 
         One bad instance never aborts the sweep: a malformed mngr host identity is
         logged and skipped. This matches the live path, which warn-and-skips a
