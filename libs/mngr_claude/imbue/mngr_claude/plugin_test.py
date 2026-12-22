@@ -115,8 +115,10 @@ from imbue.mngr_claude.claude_config import get_agent_hook_settings_path
 from imbue.mngr_claude.claude_config import get_managed_settings_path
 from imbue.mngr_claude.dialogs import BypassPermissionsWarning
 from imbue.mngr_claude.dialogs import EmptyShellMode
+from imbue.mngr_claude.dialogs import INPUT_PROMPT_GLYPH
 from imbue.mngr_claude.dialogs import PendingShellCommand
 from imbue.mngr_claude.dialogs import classify
+from imbue.mngr_claude.dialogs import get_pane_text_without_input_row_hints
 from imbue.mngr_claude.dialogs import has_input_prompt_line
 from imbue.mngr_claude.dialogs import is_pending_shell_command
 from imbue.mngr_claude.dialogs import is_stranded_in_empty_shell_mode
@@ -158,10 +160,13 @@ from imbue.mngr_claude.plugin import on_before_create
 from imbue.mngr_claude.plugin import on_before_host_destroy
 from imbue.mngr_claude.plugin import should_trust_work_dir
 from imbue.mngr_claude.testing import BYPASS_PERMISSIONS_WARNING_PANE
+from imbue.mngr_claude.testing import CapturedPanePlatform
 from imbue.mngr_claude.testing import STYLED_EMPTY_SHELL_ROW_WITH_TRY_HINT
 from imbue.mngr_claude.testing import STYLED_TYPED_SHELL_ROW_READING_LIKE_THE_HINT
 from imbue.mngr_claude.testing import build_styled_prompt_pane
 from imbue.mngr_claude.testing import build_styled_shell_mode_pane
+from imbue.mngr_claude.testing import read_agent_list_capture
+from imbue.mngr_claude.testing import show_message_as_a_turn_above_the_input_box
 from imbue.overlay.markers import StaticList
 
 # Test Helpers
@@ -2070,6 +2075,27 @@ def test_detect_preexisting_input_text_reads_bottom_prompt_line(
     assert agent._detect_preexisting_input_text("❯ old submitted message\nresponse text\n❯ ") is None
 
 
+@pytest.mark.parametrize("platform", list(CapturedPanePlatform))
+@pytest.mark.parametrize("screen_name", ["main_view_cursor_on_main", "main_view_cursor_on_subagent"])
+def test_detect_preexisting_input_text_reads_the_input_row_above_the_agent_list_cursor_row(
+    screen_name: str,
+    platform: CapturedPanePlatform,
+    local_provider: LocalProviderInstance,
+    tmp_path: Path,
+    temp_mngr_ctx: MngrContext,
+) -> None:
+    """The agent list's cursor row starts with the prompt glyph below the input row, and is not leftover text."""
+    agent, _ = make_claude_agent(local_provider, tmp_path, temp_mngr_ctx)
+    empty_input_row = f"{INPUT_PROMPT_GLYPH}\xa0"
+    pane_content = read_agent_list_capture(screen_name, platform)
+    pane_with_draft = "\n".join(
+        f"{empty_input_row}a stranded draft" if line == empty_input_row else line for line in pane_content.split("\n")
+    )
+
+    assert agent._detect_preexisting_input_text(pane_content) is None
+    assert agent._detect_preexisting_input_text(pane_with_draft) == "a stranded draft"
+
+
 # Blocking-dialog detection + auto-accept
 
 # The live layout of Claude Code's /model switch confirmation (column-0 command echo, a
@@ -2378,6 +2404,26 @@ _HELD_DURING_HOOKS_PANE = (
 )
 _UNCONFIRMED_MESSAGE = "what is 3+3? reply with just the number"
 _PRE_SEND_PANE = _screen(_EARLIER_TURNS, "")
+# Whether the screen probe may confirm a turn shown above each agent list screen: only in the main conversation.
+_AGENT_LIST_SCREENS_AND_WHETHER_THE_SCREEN_PROBE_CONFIRMS = (
+    ("main_view", True),
+    ("main_view_cursor_on_subagent", True),
+    ("subagent_view", False),
+    ("subagent_view_cursor_on_main", False),
+    ("subagent_view_cursor_on_subagent", False),
+)
+_AGENT_LIST_SCREEN_PROBE_PARAMS = [
+    pytest.param(
+        read_agent_list_capture(screen_name, platform),
+        show_message_as_a_turn_above_the_input_box(
+            read_agent_list_capture(screen_name, platform), _UNCONFIRMED_MESSAGE
+        ),
+        is_taken,
+        id=f"agent-list-{screen_name}-{platform.value.lower()}",
+    )
+    for platform in CapturedPanePlatform
+    for screen_name, is_taken in _AGENT_LIST_SCREENS_AND_WHETHER_THE_SCREEN_PROBE_CONFIRMS
+]
 
 
 @pytest.mark.parametrize(
@@ -2488,6 +2534,20 @@ _PRE_SEND_PANE = _screen(_EARLIER_TURNS, "")
             [],
             id="a-dialog",
         ),
+        *(
+            pytest.param(
+                get_pane_text_without_input_row_hints(read_agent_list_capture("subagent_view", platform, ".ansi")),
+                [
+                    show_message_as_a_turn_above_the_input_box(
+                        read_agent_list_capture("subagent_view", platform, ".ansi"), _UNCONFIRMED_MESSAGE
+                    )
+                ],
+                UnconfirmedSubmissionReading.UNKNOWN,
+                [],
+                id=f"taken-by-a-subagent-conversation-on-screen-{platform.value.lower()}",
+            )
+            for platform in CapturedPanePlatform
+        ),
     ],
 )
 def test_an_unconfirmed_send_is_read_off_the_input_box(
@@ -2542,6 +2602,7 @@ def test_an_unconfirmed_send_is_read_off_the_input_box(
             True,
             id="a-paste",
         ),
+        *_AGENT_LIST_SCREEN_PROBE_PARAMS,
         pytest.param(
             "Resuming the conversation…",
             _screen(f"{_EARLIER_TURNS}\n❯ {_UNCONFIRMED_MESSAGE}", ""),

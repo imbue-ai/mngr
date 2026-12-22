@@ -11,6 +11,7 @@ from collections.abc import Generator
 from collections.abc import Mapping
 from collections.abc import Sequence
 from contextlib import contextmanager
+from enum import auto
 from http.server import BaseHTTPRequestHandler
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -22,6 +23,7 @@ import httpx2
 from pydantic import Field
 from pydantic import PrivateAttr
 
+from imbue.imbue_common.enums import UpperCaseStrEnum
 from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.mutable_model import MutableModel
 from imbue.mngr.agents.agent_release_testing import AgentReleaseContext
@@ -39,6 +41,7 @@ from imbue.mngr.utils.testing import run_git_command
 from imbue.mngr.utils.testing import run_mngr_subprocess
 from imbue.mngr.utils.testing import send_tmux_keys_to_agent
 from imbue.mngr_claude.claude_config import get_agent_claude_config_dir
+from imbue.mngr_claude.dialogs import INPUT_PROMPT_GLYPH
 from imbue.mngr_claude.dialogs import get_pane_text_without_input_row_hints
 from imbue.mngr_claude.dialogs import has_input_prompt_line
 
@@ -51,6 +54,36 @@ STYLED_EMPTY_SHELL_ROW_WITH_TRY_HINT: Final[str] = (
 )
 # A human typed the hint's words.
 STYLED_TYPED_SHELL_ROW_READING_LIKE_THE_HINT: Final[str] = '!\xa0\x1b[39mTry "how do I log an error?"\x1b[7m \x1b[0m'
+
+_TEST_FIXTURES_DIR: Final[Path] = Path(__file__).parent / "resources" / "test_fixtures"
+
+
+class CapturedPanePlatform(UpperCaseStrEnum):
+    """The platform a pane was captured on: Claude draws its filled dot differently on macOS."""
+
+    MACOS = auto()
+    LINUX = auto()
+
+
+def read_agent_list_capture(screen_name: str, platform: CapturedPanePlatform, suffix: str = ".txt") -> str:
+    """A pane captured from claude 2.1.331 with one background subagent running, its header and account lines cut off.
+
+    ``screen_name`` names the conversation on screen and the agent list's cursor (``subagent_view``,
+    ``main_view_cursor_on_main``, ...). ``.txt`` captures are ``capture-pane -p``, the ``.ansi`` ones
+    ``capture-pane -e -p``. The macOS ones are 80 columns wide, the Linux ones a workspace's 200.
+    """
+    return (_TEST_FIXTURES_DIR / f"agent_list_{screen_name}_2_1_331_{platform.value.lower()}{suffix}").read_text()
+
+
+def show_message_as_a_turn_above_the_input_box(pane_content: str, message: str) -> str:
+    """The pane with ``message`` shown as a submitted turn just above its input box's top rule.
+
+    Claude draws a non-breaking space after the input row's glyph and a plain one after a past turn's.
+    """
+    lines = pane_content.split("\n")
+    input_row_idx = next(idx for idx in reversed(range(len(lines))) if f"{INPUT_PROMPT_GLYPH}\xa0" in lines[idx])
+    return "\n".join([*lines[: input_row_idx - 1], f"{INPUT_PROMPT_GLYPH} {message}", *lines[input_row_idx - 1 :]])
+
 
 # Captured from the claude build `CLAUDE_CODE_VERSION` names, started with --dangerously-skip-permissions
 # and no skipDangerousModePermissionPrompt in its settings. Esc on it exits Claude.

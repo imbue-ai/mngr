@@ -56,11 +56,24 @@ CLAUDE_CODE_VERSION: Final[str] = "2.1.355"
 # BEGINS with it (column 0, no leading whitespace) is the input box; the same glyph
 # indented (`  ❯ 1. ...`) marks the highlighted option of a multiple-choice selector.
 INPUT_PROMPT_GLYPH: Final[str] = "❯"
-# A line that begins with the input-prompt glyph at column 0 (the input box, not a selector).
-INPUT_PROMPT_LINE_RE: Final[re.Pattern[str]] = re.compile(rf"^{INPUT_PROMPT_GLYPH}", re.MULTILINE)
 # The highlighted option of a selector: indented, arrow, number, dot -- e.g. "  ❯ 1.".
 # The required leading whitespace is what distinguishes it from the column-0 input prompt.
 SELECTOR_HIGHLIGHTED_OPTION_RE: Final[re.Pattern[str]] = re.compile(r"^[ \t]+❯[ \t]*\d+\.", re.MULTILINE)
+
+# The agent list Claude draws under its input box while it has background agents: one row per
+# conversation, the main one labelled "main", each starting with a dot that is filled for the
+# conversation on screen and hollow for the others. Rows are indented, except the one the list's
+# keyboard cursor is on, which Claude draws behind the input-prompt glyph at column 0. The filled
+# dot is the one Claude draws ahead of its own replies: "⏺" on macOS, "●" everywhere else.
+AGENT_LIST_VIEWED_ROW_GLYPHS: Final[tuple[str, ...]] = ("⏺", "●")
+AGENT_LIST_UNVIEWED_ROW_GLYPH: Final[str] = "◯"
+AGENT_LIST_MAIN_ROW_LABEL: Final[str] = "main"
+_FOCUSED_AGENT_LIST_ROW_RE: Final[re.Pattern[str]] = re.compile(
+    rf"^{INPUT_PROMPT_GLYPH}[ \t]+[{''.join(AGENT_LIST_VIEWED_ROW_GLYPHS)}{AGENT_LIST_UNVIEWED_ROW_GLYPH}][ \t]"
+)
+_UNVIEWED_MAIN_AGENT_LIST_ROW_RE: Final[re.Pattern[str]] = re.compile(
+    rf"^(?:{INPUT_PROMPT_GLYPH})?[ \t]+{AGENT_LIST_UNVIEWED_ROW_GLYPH}[ \t]+{AGENT_LIST_MAIN_ROW_LABEL}[ \t]*$"
+)
 
 # Claude Code's shell (bash) mode: typing `!` at an empty prompt swaps the column-0 `❯`
 # input glyph for `!` and shows the shell-mode footer, and submitting an empty shell line
@@ -177,9 +190,14 @@ def get_input_row(pane_content: str) -> str | None:
 
 @pure
 def _find_input_row_idx(lines: Sequence[str]) -> int | None:
-    """The index of the input row :func:`get_input_row` describes, or None."""
+    """The index of the input row :func:`get_input_row` describes, or None.
+
+    The agent list's row under its keyboard cursor also starts with the prompt glyph, and sits below the input row.
+    """
     non_blank_idxs = [idx for idx, line in enumerate(lines) if line.strip()]
     for idx in reversed(non_blank_idxs[-INPUT_REGION_LINES:]):
+        if _FOCUSED_AGENT_LIST_ROW_RE.match(lines[idx]):
+            continue
         if lines[idx].startswith(INPUT_PROMPT_GLYPH) or lines[idx].startswith(SHELL_MODE_INPUT_GLYPH):
             return idx
     return None
@@ -248,9 +266,28 @@ def has_input_prompt_line(pane_content: str) -> bool:
     Asked of :func:`get_input_region`, not the whole pane. The glyph alone does not identify
     the input box: Claude renders each past user turn the same way, so a whole-pane search
     reports "the box is here" for any conversation with history, however the pane is actually
-    occupied. Position is what distinguishes the live box from its echoes.
+    occupied. Position is what distinguishes the live box from its echoes. The agent list's
+    cursor row starts with the glyph too, and is not the box.
     """
-    return INPUT_PROMPT_LINE_RE.search(get_input_region(pane_content)) is not None
+    return any(
+        line.startswith(INPUT_PROMPT_GLYPH) and not _FOCUSED_AGENT_LIST_ROW_RE.match(line)
+        for line in get_input_region(pane_content).splitlines()
+    )
+
+
+@pure
+def is_another_conversation_in_view(pane_content: str) -> bool:
+    """Whether Claude's agent list shows its main conversation as not the one on screen.
+
+    A subagent's conversation is open in its place, and Claude sends what is typed to the
+    conversation on screen. Only rows under the input row count, since the transcript above
+    it can hold the same words.
+    """
+    lines = pane_content.splitlines()
+    input_row_idx = _find_input_row_idx(lines)
+    if input_row_idx is None:
+        return False
+    return any(_UNVIEWED_MAIN_AGENT_LIST_ROW_RE.match(line) for line in lines[input_row_idx + 1 :])
 
 
 @pure
@@ -701,6 +738,27 @@ class BypassPermissionsWarning(MatchesPattern, Blocking):
         )
 
 
+class SubagentConversationInView(Blocking):
+    """A subagent's conversation is open where the main one should be, so a send would reach the subagent.
+
+    Never switched back by mngr: the view is the user's choice, and keys pressed into it act on
+    the subagent.
+    """
+
+    def get_nickname(self) -> str:
+        return "Subagent conversation in view"
+
+    def get_message(self) -> str:
+        return (
+            "Claude is showing a subagent's conversation, so a message sent now would go to that subagent. "
+            'Switch back to the main conversation in the agent\'s terminal: select the "main" row under the '
+            "input box with the arrow keys and press Enter."
+        )
+
+    def matches(self, pane_content: str) -> bool:
+        return is_another_conversation_in_view(pane_content)
+
+
 # BENIGN -- always handled, never selectable
 
 
@@ -890,9 +948,12 @@ class Unrecognized(Dialog):
 #   3. GenericBenign, the footer catch-all
 # Unrecognized is not listed: it is reached structurally, by the missing input prompt.
 DIALOGS: Final[tuple[Dialog, ...]] = (
-    # Shell mode first. It is not a dialog, but it holds the input the same way and is dealt
-    # with the same way: one self-clears with Backspace, the other needs a human. It leads
-    # because PR #397's flow checked it ahead of any dialog handling, and because its evidence
+    # A subagent's conversation on screen before anything else, so that nothing below presses a
+    # key into it: there, a key acts on the subagent.
+    SubagentConversationInView(),
+    # Shell mode next. It is not a dialog, but it holds the input the same way and is dealt
+    # with the same way: one self-clears with Backspace, the other needs a human. It precedes
+    # the dialogs because PR #397's flow checked it ahead of any dialog handling, and because its evidence
     # is the strongest here -- the shell footer text appears on no ordinary pane (verified
     # against a live agent, both idle and with /config open), whereas the captions below are
     # matched wherever they occur.

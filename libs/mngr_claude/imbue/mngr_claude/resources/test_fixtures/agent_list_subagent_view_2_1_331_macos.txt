@@ -1,0 +1,33 @@
+› From main
+❯ Run in the foreground with a 600000 ms timeout: until [ -f /tmp/svwork3/stop
+  ]; do sleep 1; done . Then reply DONE.
+
+  Running 1 shell command · 24s…
+  ⎿  $ until [ -f /tmp/svwork3/stop ]; do sleep 1; done (23s)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+✻ Pontificating… (26s · ↓ 22.4k tokens)
+  ⎿  Tip: Use /theme to change the color theme
+
+─────────────────────────────────────────────────────────────────────── Waiter ─
+❯ Message @general-purpose…
+────────────────────────────────────────────────────────────────────────────────
+  $0.00 | In: 36.6k Out: 54
+  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to stop · ↓ to manage
+
+  ◯ main
+  ⏺ general-purpose  Waiter                               26s · ↓ 22.4k tokens

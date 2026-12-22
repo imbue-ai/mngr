@@ -1,0 +1,44 @@
+› From main
+❯ Run this command in the foreground with a 600000 ms timeout: until [ -f /var/tmp/subagent-probe/stop ]; do sleep 1; done . Then reply DONE.
+
+  Running 1 shell command · 2m 49s…
+  ⎿  $ until [ -f /var/tmp/subagent-probe/stop ]; do sleep 1; done (2m 47s)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+✶ Scampering… (2m 51s · ↓ 25.6k tokens)
+  ⎿  Tip: Use /btw to ask a side question without interrupting Claude
+
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── Waiter ─
+❯ Message @general-purpose…
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  ↑/↓ to select
+
+  ◯ main
+❯ ● general-purpose  Waiting for stop file                                                                                                                                     2m 51s · ↓ 25.6k tokens

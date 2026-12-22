@@ -5,6 +5,7 @@ import pytest
 
 from imbue.mngr.agents.tui_utils import TUI_READY_TIMEOUT_SECONDS
 from imbue.mngr.config.data_types import MngrContext
+from imbue.mngr.errors import SendFailureKind
 from imbue.mngr.errors import SendMessageError
 from imbue.mngr.providers.local.instance import LocalProviderInstance
 from imbue.mngr.utils.polling import wait_for
@@ -15,6 +16,8 @@ from imbue.mngr_claude.dialogs import is_stranded_in_empty_shell_mode
 from imbue.mngr_claude.plugin import DialogDetectedError
 from imbue.mngr_claude.plugin import INPUT_PROMPT_GLYPH
 from imbue.mngr_claude.plugin_test import make_claude_agent
+from imbue.mngr_claude.testing import CapturedPanePlatform
+from imbue.mngr_claude.testing import read_agent_list_capture
 
 # The fake tmux sessions these tests drive just need to stay alive long enough
 # for the assertions to run; the exact duration is irrelevant. A large value
@@ -169,5 +172,46 @@ def test_input_box_capture_tells_a_real_tmux_panes_hint_from_typed_text(
         assert content is not None
         assert is_stranded_in_empty_shell_mode(content) is is_stranded_expected
         assert is_pending_shell_command(content) is not is_stranded_expected
+    finally:
+        cleanup_tmux_session(session_name)
+
+
+@pytest.mark.witnesses(
+    "message-delivery.subagent-view-blocks",
+    partial="drives a captured pane, not a live Claude; does not assert delivery resumes once the main conversation is back",
+)
+@pytest.mark.tmux
+@pytest.mark.parametrize("platform", list(CapturedPanePlatform))
+def test_send_refuses_a_subagent_conversation_on_screen_without_typing_into_it(
+    platform: CapturedPanePlatform, local_provider: LocalProviderInstance, tmp_path: Path, temp_mngr_ctx: MngrContext
+) -> None:
+    """Claude sends what is typed to the conversation on screen, so a send with a subagent's open must type nothing."""
+    agent, _ = make_claude_agent(local_provider, tmp_path, temp_mngr_ctx)
+    session_name = agent.session_name
+    window_name = agent.mngr_ctx.config.tmux.primary_window_name
+    captured_pane_file = tmp_path / "subagent_view.ansi"
+    captured_pane_file.write_text(read_agent_list_capture("subagent_view", platform, suffix=".ansi"))
+    pane_command = f"cat {shlex.quote(str(captured_pane_file))}; sleep {_KEEP_ALIVE_SLEEP_SECONDS}"
+    captured_lines = read_agent_list_capture("subagent_view", platform).split("\n")
+    pane_width = max(len(line) for line in captured_lines)
+
+    try:
+        agent.host.execute_idempotent_command(
+            f"tmux new-session -d -x {pane_width} -y {len(captured_lines) + 5} -s {shlex.quote(session_name)} -n {shlex.quote(window_name)} "
+            f"{shlex.quote(pane_command)}",
+            timeout_seconds=5.0,
+        )
+        wait_for(
+            lambda: agent._check_pane_contains(agent.tmux_target, "general-purpose"),
+            timeout=5.0,
+            error_message="Agent list not visible in pane",
+        )
+        pane_before_send = agent._capture_input_box_pane_content(agent.tmux_target)
+
+        with pytest.raises(DialogDetectedError, match="showing a subagent's conversation") as exc_info:
+            agent.send_message("hello from the chat")
+
+        assert exc_info.value.kind == SendFailureKind.INPUT_BLOCKED
+        assert agent._capture_input_box_pane_content(agent.tmux_target) == pane_before_send
     finally:
         cleanup_tmux_session(session_name)
