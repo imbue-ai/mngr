@@ -2,8 +2,11 @@ import threading
 from collections.abc import Generator
 from concurrent.futures import Future
 from contextlib import contextmanager
+from datetime import datetime
+from datetime import timezone
 from pathlib import Path
 from typing import Final
+from uuid import uuid4
 
 import pytest
 from pydantic import ConfigDict
@@ -16,12 +19,13 @@ from imbue.imbue_common.primitives import PositiveFloat
 from imbue.mngr.api.discovery_events import AgentDestroyedEvent
 from imbue.mngr.api.discovery_events import AgentDiscoveryEvent
 from imbue.mngr.api.discovery_events import DiscoveryEvent
+from imbue.mngr.api.discovery_events import DiscoveryObserver
 from imbue.mngr.api.discovery_events import HostDiscoveryEvent
 from imbue.mngr.api.discovery_events import HostSSHInfoEvent
 from imbue.mngr.api.discovery_events import ProviderDiscoverySnapshotEvent
 from imbue.mngr.api.discovery_events import get_discovery_events_path
 from imbue.mngr.api.discovery_events import parse_discovery_event_line
-from imbue.mngr.api.provider_discovery_stream import CREDENTIAL_SOURCE_RETRY_INTERVAL_SECONDS
+from imbue.mngr.api.provider_discovery_stream import MISSING_CREDENTIALS_RETRY_INTERVAL_SECONDS
 from imbue.mngr.api.provider_discovery_stream import _ProviderDiscoveryPoller
 from imbue.mngr.api.provider_discovery_stream import _compute_host_read_delta
 from imbue.mngr.api.provider_discovery_stream import _discover_one_provider
@@ -56,7 +60,7 @@ from imbue.mngr.providers.base_provider import BaseProviderInstance
 from imbue.mngr.providers.mock_provider_test import MockProviderInstance
 from imbue.mngr.providers.registry import _backend_registry
 from imbue.mngr.utils.polling import poll_until
-from imbue.mngr.utils.polling import wait_for
+from imbue.mngr.utils.testing import capture_loguru
 from imbue.mngr.utils.testing import get_short_random_string
 from imbue.mngr.utils.thread_cleanup import _MngrExecutor
 from imbue.mngr.utils.thread_cleanup import mngr_executor
@@ -117,6 +121,18 @@ class _ControllableProvider(MockProviderInstance):
 
 
 _CONTROLLABLE_PROVIDER_NAME: Final[ProviderInstanceName] = ProviderInstanceName("controllable")
+
+
+def _observer_polling(*provider_names: ProviderInstanceName) -> DiscoveryObserver:
+    return DiscoveryObserver(started_at=datetime.now(timezone.utc), polled_provider_names=provider_names)
+
+
+def _make_poller(
+    provider_name: ProviderInstanceName, mngr_ctx: MngrContext, config: ProviderInstanceConfig
+) -> _ProviderDiscoveryPoller:
+    return _ProviderDiscoveryPoller(
+        provider_name=provider_name, observer=_observer_polling(provider_name), mngr_ctx=mngr_ctx, config=config
+    )
 
 
 def _make_controllable_provider(
@@ -376,6 +392,25 @@ def _read_host_ssh_info_events(temp_mngr_ctx: MngrContext) -> list[HostSSHInfoEv
     return [event for event in _read_events(temp_mngr_ctx) if isinstance(event, HostSSHInfoEvent)]
 
 
+class _StopAtFirstWaitEvent(threading.Event):
+    """A stop event that records the timeout of the poller's first wait and stops the poller there."""
+
+    first_wait_timeout: float | None = None
+
+    def wait(self, timeout: float | None = None) -> bool:
+        self.first_wait_timeout = timeout
+        self.set()
+        return True
+
+
+def _wait_after_one_check(poller: _ProviderDiscoveryPoller) -> float:
+    """Run the poller through one check, returning how long it then waits for the next."""
+    stop_event = _StopAtFirstWaitEvent()
+    poller.run(stop_event)
+    assert stop_event.first_wait_timeout is not None
+    return stop_event.first_wait_timeout
+
+
 def _make_host(provider_name: ProviderInstanceName, host_state: HostState) -> DiscoveredHost:
     return DiscoveredHost(
         host_id=HostId.generate(),
@@ -420,9 +455,7 @@ def test_a_provider_that_cannot_be_built_keeps_its_poller_and_recovers(
     that can build the provider produces a normal snapshot from the same poller.
     """
     with _registered_backend(_UnavailableAtConstructionBackend) as provider_name:
-        poller = _ProviderDiscoveryPoller(
-            provider_name=provider_name, mngr_ctx=temp_mngr_ctx, config=_generous_config()
-        )
+        poller = _make_poller(provider_name, temp_mngr_ctx, _generous_config())
         with mngr_executor(parent_cg=temp_mngr_ctx.concurrency_group, name="test-discover", max_workers=1) as executor:
             poller.poll_and_emit(lambda provider: _submit_discovery(executor, provider, temp_mngr_ctx, poller))
             poller.poll_and_emit(lambda provider: _submit_discovery(executor, provider, temp_mngr_ctx, poller))
@@ -479,7 +512,7 @@ def test_a_provider_whose_backend_is_missing_still_reports_every_poll(temp_mngr_
         backend=ProviderBackendName(str(provider_name)),
         discovery_poll_interval_seconds=PositiveFloat(60.0),
     )
-    poller = _ProviderDiscoveryPoller(provider_name=provider_name, mngr_ctx=temp_mngr_ctx, config=config)
+    poller = _make_poller(provider_name, temp_mngr_ctx, config)
 
     with mngr_executor(parent_cg=temp_mngr_ctx.concurrency_group, name="test-discover", max_workers=1) as executor:
         poller.poll_and_emit(lambda provider: _submit_discovery(executor, provider, temp_mngr_ctx, poller))
@@ -509,9 +542,7 @@ def test_an_empty_provider_emits_clean_snapshots_until_it_has_something(
     spends, and would pay for it in how long the user waits for discovery to notice.
     """
     with _registered_backend(_EmptyAtConstructionBackend) as provider_name:
-        poller = _ProviderDiscoveryPoller(
-            provider_name=provider_name, mngr_ctx=temp_mngr_ctx, config=_generous_config()
-        )
+        poller = _make_poller(provider_name, temp_mngr_ctx, _generous_config())
 
         with mngr_executor(parent_cg=temp_mngr_ctx.concurrency_group, name="test-discover", max_workers=1) as executor:
 
@@ -552,31 +583,42 @@ def test_an_empty_provider_emits_clean_snapshots_until_it_has_something(
 
 
 @pytest.mark.allow_warnings(match="not authorized")
-def test_an_unauthorized_provider_ends_only_its_own_poller(temp_mngr_ctx: MngrContext) -> None:
-    """Missing credentials end one poller cleanly -- they must not read as a crashed poller.
+def test_an_unauthorized_provider_keeps_its_poller_and_re_emits_its_snapshot_on_each_check(
+    temp_mngr_ctx: MngrContext,
+) -> None:
+    """Missing credentials keep reporting: a reader attaching after the events file rotated still sees them.
 
-    Credentials change through a user action that restarts this process, so retrying
-    would just re-report the same thing every poll forever. But the poller has to end by
-    *returning* rather than by raising: one provider's missing API key must not take
-    down the thread, and so the discovery, of every other provider.
+    The poller stays alive on the slow re-check cadence, rather than ending after one
+    snapshot or re-checking every poll, and each check writes the snapshot again.
     """
-    stop_event = threading.Event()
     with _registered_backend(_UnauthorizedAtConstructionBackend) as provider_name:
-        poller = _ProviderDiscoveryPoller(
-            provider_name=provider_name, mngr_ctx=temp_mngr_ctx, config=_generous_config()
-        )
-
-        # Returns on its own: the poll interval is 60s, so anything that waits hangs here.
-        poller.run(stop_event)
-
-    assert not stop_event.is_set()
+        poller = _make_poller(provider_name, temp_mngr_ctx, _generous_config())
+        assert _wait_after_one_check(poller) == MISSING_CREDENTIALS_RETRY_INTERVAL_SECONDS
+        assert _wait_after_one_check(poller) == MISSING_CREDENTIALS_RETRY_INTERVAL_SECONDS
 
     snapshots = _read_snapshots(temp_mngr_ctx)
-    assert len(snapshots) == 1
-    assert snapshots[0].provider_name == provider_name
-    assert snapshots[0].error is not None
-    assert snapshots[0].error.type_name == "ProviderNotAuthorizedError"
-    assert snapshots[0].provider is not None
+    assert len(snapshots) == 2
+    for snapshot in snapshots:
+        assert snapshot.provider_name == provider_name
+        assert snapshot.error is not None
+        assert snapshot.error.type_name == "ProviderNotAuthorizedError"
+        assert snapshot.provider is not None
+
+
+@pytest.mark.allow_warnings(match="not authorized|could not be built")
+def test_a_construction_failure_after_missing_credentials_warns_again(temp_mngr_ctx: MngrContext) -> None:
+    """A provider that lacked credentials and now fails another way warns, rather than logging a quiet repeat."""
+    with _registered_backend(_UnavailableAtConstructionBackend) as provider_name:
+        poller = _make_poller(provider_name, temp_mngr_ctx, _generous_config())
+        _wait_after_one_check(poller)
+        # The same provider, now missing its credentials, then unreachable again.
+        _backend_registry[_UNAVAILABLE_BACKEND_NAME] = _UnauthorizedAtConstructionBackend
+        _wait_after_one_check(poller)
+        _backend_registry[_UNAVAILABLE_BACKEND_NAME] = _UnavailableAtConstructionBackend
+        with capture_loguru(level="WARNING") as log_output:
+            _wait_after_one_check(poller)
+
+    assert "could not be built" in log_output.getvalue()
 
 
 @pytest.mark.allow_warnings(match="credential source")
@@ -589,22 +631,9 @@ def test_a_provider_awaiting_its_credential_source_keeps_polling_slowly_and_name
     ``modal token new``) with nothing restarting this process, so the poller must
     stay alive to notice it; and the snapshot carries the command that fixes it.
     """
-    stop_event = threading.Event()
     with _registered_backend(_CredentialSourceMissingAtConstructionBackend) as provider_name:
-        poller = _ProviderDiscoveryPoller(
-            provider_name=provider_name, mngr_ctx=temp_mngr_ctx, config=_generous_config()
-        )
-        runner = threading.Thread(target=poller.run, args=(stop_event,), daemon=True)
-        runner.start()
-        try:
-            wait_for(lambda: len(_read_snapshots(temp_mngr_ctx)) >= 1, timeout=10.0)
-            # Unlike missing pasted keys, the poller is still waiting for its next check.
-            assert runner.is_alive()
-            assert CREDENTIAL_SOURCE_RETRY_INTERVAL_SECONDS >= _generous_config().discovery_poll_interval_seconds
-        finally:
-            stop_event.set()
-            runner.join(timeout=10.0)
-        assert not runner.is_alive()
+        poller = _make_poller(provider_name, temp_mngr_ctx, _generous_config())
+        assert _wait_after_one_check(poller) == MISSING_CREDENTIALS_RETRY_INTERVAL_SECONDS
 
     (snapshot,) = _read_snapshots(temp_mngr_ctx)
     assert snapshot.provider_name == provider_name
@@ -627,7 +656,7 @@ def test_poller_emits_host_ssh_info_events_from_discovery_result(
     provider.result_agents_by_host = {host: [agent]}
     provider.result_host_ssh_infos = [(host.host_id, ssh_info)]
 
-    poller = _ProviderDiscoveryPoller(provider_name=provider.name, mngr_ctx=temp_mngr_ctx, config=_generous_config())
+    poller = _make_poller(provider.name, temp_mngr_ctx, _generous_config())
     with mngr_executor(parent_cg=temp_mngr_ctx.concurrency_group, name="test-discover", max_workers=1) as executor:
         poller.poll_and_emit(lambda resolved: _submit_discovery(executor, resolved, temp_mngr_ctx, poller))
 
@@ -643,7 +672,7 @@ def test_poller_emits_no_host_ssh_info_when_result_has_none(temp_host_dir: Path,
     host = _make_host(provider.name, HostState.RUNNING)
     provider.result_agents_by_host = {host: []}
 
-    poller = _ProviderDiscoveryPoller(provider_name=provider.name, mngr_ctx=temp_mngr_ctx, config=_generous_config())
+    poller = _make_poller(provider.name, temp_mngr_ctx, _generous_config())
     with mngr_executor(parent_cg=temp_mngr_ctx.concurrency_group, name="test-discover", max_workers=1) as executor:
         poller.poll_and_emit(lambda resolved: _submit_discovery(executor, resolved, temp_mngr_ctx, poller))
 
@@ -667,7 +696,7 @@ def test_poller_emits_success_snapshot(temp_host_dir: Path, temp_mngr_ctx: MngrC
     )
     provider.result_agents_by_host = {host: [agent]}
 
-    poller = _ProviderDiscoveryPoller(provider_name=provider.name, mngr_ctx=temp_mngr_ctx, config=_generous_config())
+    poller = _make_poller(provider.name, temp_mngr_ctx, _generous_config())
     with mngr_executor(parent_cg=temp_mngr_ctx.concurrency_group, name="test-discover", max_workers=1) as executor:
         poller.poll_and_emit(lambda resolved: _submit_discovery(executor, resolved, temp_mngr_ctx, poller))
 
@@ -681,11 +710,39 @@ def test_poller_emits_success_snapshot(temp_host_dir: Path, temp_mngr_ctx: MngrC
     assert snapshot.discovery_finished_at >= snapshot.discovery_started_at
 
 
+@pytest.mark.parametrize("is_discovery_released", [True, False])
+@pytest.mark.allow_warnings(match=r"discovery is slow|discovery timed out")
+def test_every_snapshot_names_its_observer_run(
+    temp_host_dir: Path, temp_mngr_ctx: MngrContext, is_discovery_released: bool
+) -> None:
+    """A reader learns whose snapshots to expect from any one of them, whether its read finished or timed out."""
+    provider = _make_controllable_provider(temp_host_dir, temp_mngr_ctx, is_released=is_discovery_released)
+    observer = _observer_polling(provider.name, ProviderInstanceName(f"other-{uuid4().hex}"))
+    poller = _ProviderDiscoveryPoller(
+        provider_name=provider.name,
+        observer=observer,
+        mngr_ctx=temp_mngr_ctx,
+        config=_generous_config() if is_discovery_released else _tiny_timeout_config(),
+    )
+
+    with mngr_executor(parent_cg=temp_mngr_ctx.concurrency_group, name="test-discover", max_workers=1) as executor:
+        try:
+            poller.poll_and_emit(lambda resolved: _submit_discovery(executor, resolved, temp_mngr_ctx, poller))
+            snapshots = _read_snapshots(temp_mngr_ctx)
+        finally:
+            # A timed-out discovery is still blocked; free it so the executor can shut down.
+            provider.release()
+
+    assert len(snapshots) == 1
+    assert (snapshots[0].error is None) is is_discovery_released
+    assert snapshots[0].observer == observer
+
+
 def test_poller_emits_error_snapshot_on_exception(temp_host_dir: Path, temp_mngr_ctx: MngrContext) -> None:
     provider = _make_controllable_provider(temp_host_dir, temp_mngr_ctx, is_released=True)
     provider.should_raise = True
 
-    poller = _ProviderDiscoveryPoller(provider_name=provider.name, mngr_ctx=temp_mngr_ctx, config=_generous_config())
+    poller = _make_poller(provider.name, temp_mngr_ctx, _generous_config())
     with mngr_executor(parent_cg=temp_mngr_ctx.concurrency_group, name="test-discover", max_workers=1) as executor:
         poller.poll_and_emit(lambda resolved: _submit_discovery(executor, resolved, temp_mngr_ctx, poller))
 
@@ -715,9 +772,7 @@ def test_poller_timeout_emits_error_then_accepts_late_result(temp_host_dir: Path
         host_state=HostState.RUNNING,
     )
     provider.result_agents_by_host = {host: []}
-    poller = _ProviderDiscoveryPoller(
-        provider_name=provider.name, mngr_ctx=temp_mngr_ctx, config=_tiny_timeout_config()
-    )
+    poller = _make_poller(provider.name, temp_mngr_ctx, _tiny_timeout_config())
 
     try:
         with mngr_executor(parent_cg=temp_mngr_ctx.concurrency_group, name="test-discover", max_workers=1) as executor:
@@ -881,7 +936,7 @@ def test_reread_emits_only_what_changed_since_the_host_was_last_read(
     host = _make_host(provider.name, HostState.RUNNING)
     services_agent = _make_agent(host)
     provider.result_agents_by_host = {host: [services_agent]}
-    poller = _ProviderDiscoveryPoller(provider_name=provider.name, mngr_ctx=temp_mngr_ctx, config=_reread_config(0.05))
+    poller = _make_poller(provider.name, temp_mngr_ctx, _reread_config(0.05))
     _full_poll(poller, temp_mngr_ctx)
     event_count_after_poll = len(_read_events(temp_mngr_ctx))
 
@@ -918,7 +973,7 @@ def test_reread_emits_the_host_when_its_listing_changed(temp_host_dir: Path, tem
     provider = _make_controllable_provider(temp_host_dir, temp_mngr_ctx, is_released=True)
     host = _make_host(provider.name, HostState.RUNNING)
     provider.result_agents_by_host = {host: []}
-    poller = _ProviderDiscoveryPoller(provider_name=provider.name, mngr_ctx=temp_mngr_ctx, config=_reread_config(0.05))
+    poller = _make_poller(provider.name, temp_mngr_ctx, _reread_config(0.05))
     _full_poll(poller, temp_mngr_ctx)
     event_count_after_poll = len(_read_events(temp_mngr_ctx))
 
@@ -943,7 +998,7 @@ def test_reread_covers_only_the_hosts_the_full_poll_listed_as_running(
     stopped_host = _make_host(provider.name, HostState.STOPPED)
     provider.result_agents_by_host = {running_host: [], stopped_host: []}
     provider.reread_by_host_id[running_host.host_id] = BoundedHostRead(host=running_host, agents=(), ssh_info=None)
-    poller = _ProviderDiscoveryPoller(provider_name=provider.name, mngr_ctx=temp_mngr_ctx, config=_reread_config(0.05))
+    poller = _make_poller(provider.name, temp_mngr_ctx, _reread_config(0.05))
     _full_poll(poller, temp_mngr_ctx)
 
     poller.reread_known_hosts_and_emit()
@@ -959,7 +1014,7 @@ def test_reread_is_skipped_for_a_provider_that_reads_its_hosts_in_one_batch(
     provider.is_reread_supported = False
     host = _make_host(provider.name, HostState.RUNNING)
     provider.result_agents_by_host = {host: []}
-    poller = _ProviderDiscoveryPoller(provider_name=provider.name, mngr_ctx=temp_mngr_ctx, config=_reread_config(0.05))
+    poller = _make_poller(provider.name, temp_mngr_ctx, _reread_config(0.05))
     _full_poll(poller, temp_mngr_ctx)
 
     poller.reread_known_hosts_and_emit()
@@ -969,7 +1024,7 @@ def test_reread_is_skipped_for_a_provider_that_reads_its_hosts_in_one_batch(
 
 def test_reread_is_skipped_before_the_first_full_poll(temp_host_dir: Path, temp_mngr_ctx: MngrContext) -> None:
     provider = _make_controllable_provider(temp_host_dir, temp_mngr_ctx, is_released=True)
-    poller = _ProviderDiscoveryPoller(provider_name=provider.name, mngr_ctx=temp_mngr_ctx, config=_reread_config(0.05))
+    poller = _make_poller(provider.name, temp_mngr_ctx, _reread_config(0.05))
 
     poller.reread_known_hosts_and_emit()
 
@@ -985,9 +1040,7 @@ def test_reread_is_skipped_while_the_full_poll_is_still_in_flight(
     host = _make_host(provider.name, HostState.RUNNING)
     provider.result_agents_by_host = {host: []}
     provider.reread_by_host_id[host.host_id] = BoundedHostRead(host=host, agents=(), ssh_info=None)
-    poller = _ProviderDiscoveryPoller(
-        provider_name=provider.name, mngr_ctx=temp_mngr_ctx, config=_tiny_timeout_config()
-    )
+    poller = _make_poller(provider.name, temp_mngr_ctx, _tiny_timeout_config())
     with mngr_executor(parent_cg=temp_mngr_ctx.concurrency_group, name="test-discover", max_workers=1) as executor:
         try:
             poller.poll_and_emit(lambda resolved: _submit_discovery(executor, resolved, temp_mngr_ctx, poller))
@@ -1011,7 +1064,7 @@ def test_a_failed_reread_emits_nothing_and_leaves_the_host_to_the_next_full_poll
     host = _make_host(provider.name, HostState.RUNNING)
     provider.result_agents_by_host = {host: [_make_agent(host)]}
     provider.reread_error_by_host_id[host.host_id] = ProviderUnavailableError(provider.name, "outer SSH unreachable")
-    poller = _ProviderDiscoveryPoller(provider_name=provider.name, mngr_ctx=temp_mngr_ctx, config=_reread_config(0.05))
+    poller = _make_poller(provider.name, temp_mngr_ctx, _reread_config(0.05))
     _full_poll(poller, temp_mngr_ctx)
     event_count_after_poll = len(_read_events(temp_mngr_ctx))
 
@@ -1034,7 +1087,7 @@ def test_reread_never_reads_a_host_whose_read_is_still_in_flight(
     provider = _make_controllable_provider(temp_host_dir, temp_mngr_ctx, is_released=True)
     host = _make_host(provider.name, HostState.RUNNING)
     provider.result_agents_by_host = {host: []}
-    poller = _ProviderDiscoveryPoller(provider_name=provider.name, mngr_ctx=temp_mngr_ctx, config=_reread_config(0.05))
+    poller = _make_poller(provider.name, temp_mngr_ctx, _reread_config(0.05))
     _full_poll(poller, temp_mngr_ctx)
     event_count_after_poll = len(_read_events(temp_mngr_ctx))
     appeared_agent = _make_agent(host)
@@ -1079,7 +1132,7 @@ def test_run_rereads_known_hosts_between_full_polls(temp_host_dir: Path, temp_mn
     host = _make_host(provider.name, HostState.RUNNING)
     provider.result_agents_by_host = {host: []}
     provider.reread_by_host_id[host.host_id] = BoundedHostRead(host=host, agents=(), ssh_info=None)
-    poller = _ProviderDiscoveryPoller(provider_name=provider.name, mngr_ctx=temp_mngr_ctx, config=_reread_config(0.02))
+    poller = _make_poller(provider.name, temp_mngr_ctx, _reread_config(0.02))
     stop_event = threading.Event()
     thread = threading.Thread(target=poller.run, args=(stop_event,), daemon=True)
     thread.start()
@@ -1112,7 +1165,7 @@ def test_run_does_not_reread_when_the_reread_interval_is_not_below_the_poll_inte
     config = _tiny_timeout_config().model_copy_update(
         to_update(_tiny_timeout_config().field_ref().host_discovery_poll_interval_seconds, PositiveFloat(0.05))
     )
-    poller = _ProviderDiscoveryPoller(provider_name=provider.name, mngr_ctx=temp_mngr_ctx, config=config)
+    poller = _make_poller(provider.name, temp_mngr_ctx, config)
     stop_event = threading.Event()
     thread = threading.Thread(target=poller.run, args=(stop_event,), daemon=True)
     thread.start()

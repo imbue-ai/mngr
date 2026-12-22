@@ -5843,7 +5843,7 @@ def test_unresolved_service_origin_logs_a_rate_limited_warning(tmp_path: Path, l
 
 @pytest.mark.parametrize(
     "is_discovery_reported, expected_state",
-    [(False, "discovery has not reported yet"), (True, "discovery does not list it")],
+    [(False, "not every provider has reported to discovery yet"), (True, "discovery does not list it")],
 )
 def test_request_for_an_unknown_agent_logs_a_rate_limited_warning(
     tmp_path: Path, log_warnings: list[str], is_discovery_reported: bool, expected_state: str
@@ -5852,7 +5852,7 @@ def test_request_for_an_unknown_agent_logs_a_rate_limited_warning(
     preauth = "preauth-unknown-agent-log"
     app, _auth_store, resolver = _make_forward_app(tmp_path, preauth_cookie_value=preauth)
     if is_discovery_reported:
-        resolver.update_known_agents(())
+        resolver.set_discovery_complete(True)
 
     with TestClient(app, base_url=_agent_origin(), follow_redirects=False) as client:
         for _ in range(3):
@@ -6402,7 +6402,7 @@ def test_unroutable_request_is_marked_with_why_and_as_never_sent(
         tmp_path, preauth_cookie_value=preauth, is_stream_manager_attached=is_stream_manager_attached
     )
     if is_discovery_reported:
-        resolver.update_known_agents(())
+        resolver.set_discovery_complete(True)
     if is_agent_known:
         _register_default_service(resolver, "http://stub-default-service")
     with TestClient(app, base_url=_agent_origin(*origin_labels), follow_redirects=False) as client:

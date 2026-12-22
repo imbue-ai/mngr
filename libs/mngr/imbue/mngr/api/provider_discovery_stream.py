@@ -19,6 +19,7 @@ from imbue.imbue_common.pure import pure
 from imbue.imbue_common.tracebacks import format_exception_traceback
 from imbue.mngr.api.discovery_events import DiscoveredProvider
 from imbue.mngr.api.discovery_events import DiscoveryError
+from imbue.mngr.api.discovery_events import DiscoveryObserver
 from imbue.mngr.api.discovery_events import PROVIDER_DISCOVERY_TIMEOUT_ERROR_TYPE_NAME
 from imbue.mngr.api.discovery_events import emit_agent_destroyed
 from imbue.mngr.api.discovery_events import emit_agent_discovered
@@ -61,12 +62,14 @@ from imbue.mngr.utils.thread_cleanup import start_mngr_thread
 # short value would only burn idle wakeups (which cost ~3x under gVisor).
 _SHUTDOWN_CHECK_INTERVAL_SECONDS: Final[float] = 3600.0
 
-# How often a provider whose credential source is missing on this machine (an AWS
-# profile, an Azure CLI login, a Modal profile the block names) is re-checked. The
-# user sets the login up outside mngr, so nothing restarts the process when it
-# appears; a check is one construction attempt, so this stays well above the
-# ordinary poll cadence without making the wait after `aws configure` feel long.
-CREDENTIAL_SOURCE_RETRY_INTERVAL_SECONDS: Final[float] = 120.0
+# How often a provider missing its credentials is re-checked, re-emitting its
+# snapshot. A login the block names (an AWS profile, an Azure CLI login, a Modal
+# profile) is set up outside mngr, so nothing restarts the process when it appears;
+# and a reader that attaches to the events file after it rotated past the last
+# snapshot still learns the provider has reported. A check is one construction
+# attempt, so this stays well above the ordinary poll cadence without making the
+# wait after `aws configure` feel long.
+MISSING_CREDENTIALS_RETRY_INTERVAL_SECONDS: Final[float] = 120.0
 
 
 def _utc_now() -> datetime:
@@ -224,6 +227,8 @@ class _ProviderDiscoveryPoller(MutableModel):
     """
 
     provider_name: ProviderInstanceName = Field(frozen=True)
+    # The observer run this poller belongs to, written on each of its snapshots.
+    observer: DiscoveryObserver = Field(frozen=True)
     mngr_ctx: MngrContext = Field(frozen=True)
     config: ProviderInstanceConfig = Field(frozen=True)
     include_destroyed: bool = Field(default=True, frozen=True)
@@ -241,15 +246,18 @@ class _ProviderDiscoveryPoller(MutableModel):
     # Whether the last poll's construction failed, so a repeat of the same failure logs
     # quietly. Cleared as soon as the provider builds.
     _is_construction_failing: bool = PrivateAttr(default=False)
-    # Set when the provider reports missing credentials, which no retry can fix.
-    _is_ended_pending_credentials: bool = PrivateAttr(default=False)
-    # Set while the provider's named credential source is absent from this machine;
-    # the poller then re-checks on the slow CREDENTIAL_SOURCE_RETRY_INTERVAL_SECONDS cadence.
-    _is_awaiting_credential_source: bool = PrivateAttr(default=False)
+    # Set while the provider lacks its credentials; the poller then re-checks on the
+    # slow MISSING_CREDENTIALS_RETRY_INTERVAL_SECONDS cadence.
+    _is_awaiting_credentials: bool = PrivateAttr(default=False)
 
     @property
     def _discovered_provider(self) -> DiscoveredProvider:
         return make_discovered_provider(self.provider_name, self.config)
+
+    @property
+    def _missing_credentials_retry_interval_seconds(self) -> float:
+        # The slow cadence never shortens an already slower poll interval.
+        return max(MISSING_CREDENTIALS_RETRY_INTERVAL_SECONDS, self.config.discovery_poll_interval_seconds)
 
     def poll_and_emit(
         self,
@@ -337,62 +345,58 @@ class _ProviderDiscoveryPoller(MutableModel):
         thing that matters -- the provider keeps reporting, instead of dropping out of
         the stream while every other provider keeps writing to it.
 
-        ``ProviderNotAuthorizedError`` is the one exception. It *is* a
-        ``ProviderUnavailableError`` subclass, but credentials only change through a
-        user action that restarts this process anyway, so retrying it just re-reports
-        the same thing forever. Its snapshot is emitted once and this poller ends --
-        by returning, never by raising: ``run``'s exit reads a live exception as a
-        crashed poller and would take the whole process down over one provider's
-        missing API key.
-
-        ``ProviderCredentialSourceMissingError`` is the exception to that exception:
-        the block names a login this machine does not have yet (an AWS profile, an
-        Azure CLI login, a Modal profile), and the user installs it outside mngr with
-        nothing restarting this process. Its snapshot is emitted and the poller keeps
-        checking, on the slow ``CREDENTIAL_SOURCE_RETRY_INTERVAL_SECONDS`` cadence,
-        so the provider recovers on its own once the login exists.
+        ``ProviderNotAuthorizedError`` (missing credentials) is the one exception. It
+        *is* a ``ProviderUnavailableError`` subclass, but retrying it every poll would
+        just re-report the same thing, so its snapshot is re-emitted on the slow
+        ``MISSING_CREDENTIALS_RETRY_INTERVAL_SECONDS`` cadence instead. The poller stays
+        alive rather than ending: a block naming a login this machine lacks
+        (``ProviderCredentialSourceMissingError``) recovers on its own once the user
+        sets that login up, and a reader attaching to the events file after it rotated
+        past the provider's last snapshot still sees it report.
         """
         try:
             provider = get_provider_instance(self.provider_name, self.mngr_ctx)
-        except ProviderCredentialSourceMissingError as e:
-            if self._is_awaiting_credential_source:
-                logger.debug(
-                    "Provider {} still awaits its credential source; re-emitting its snapshot: {}",
-                    self.provider_name,
-                    e,
-                )
-            else:
-                logger.warning(
-                    "Provider {} names a credential source this machine does not have ({}); "
-                    "emitting its snapshot and re-checking every {:.0f}s",
-                    self.provider_name,
-                    e,
-                    CREDENTIAL_SOURCE_RETRY_INTERVAL_SECONDS,
-                )
-            self._emit_construction_skip_snapshot(started_at, e, is_empty=False)
-            self._is_awaiting_credential_source = True
-            return None
         except ProviderNotAuthorizedError as e:
-            logger.warning(
-                "Provider {} is not authorized ({}); emitting its snapshot and ending its discovery poller",
-                self.provider_name,
-                e,
-            )
+            self._log_missing_credentials(e)
             self._emit_construction_skip_snapshot(started_at, e, is_empty=False)
-            self._is_ended_pending_credentials = True
+            self._is_awaiting_credentials = True
+            # Whatever fails after the credentials turn up is a new condition, so it warns.
+            self._is_construction_failing = False
             return None
         except (ProviderEmptyError, ProviderUnavailableError, OSError, MngrError) as e:
             is_empty = isinstance(e, ProviderEmptyError)
             self._log_construction_skip(e, is_empty=is_empty)
             self._emit_construction_skip_snapshot(started_at, e, is_empty=is_empty)
             self._is_construction_failing = True
-            # Whatever failed now, it is no longer the missing login, so the ordinary
+            # Whatever failed now, it is no longer missing credentials, so the ordinary
             # poll cadence applies again.
-            self._is_awaiting_credential_source = False
+            self._is_awaiting_credentials = False
             return None
         self._is_construction_failing = False
-        self._is_awaiting_credential_source = False
+        self._is_awaiting_credentials = False
         return provider
+
+    def _log_missing_credentials(self, exc: ProviderNotAuthorizedError) -> None:
+        """Log missing credentials at warning the first time, and quietly on each re-check after."""
+        if self._is_awaiting_credentials:
+            logger.debug(
+                "Provider {} still lacks its credentials; re-emitting its snapshot: {}", self.provider_name, exc
+            )
+        elif isinstance(exc, ProviderCredentialSourceMissingError):
+            logger.warning(
+                "Provider {} names a credential source this machine does not have ({}); "
+                "emitting its snapshot and re-checking every {:.0f}s",
+                self.provider_name,
+                exc,
+                self._missing_credentials_retry_interval_seconds,
+            )
+        else:
+            logger.warning(
+                "Provider {} is not authorized ({}); emitting its snapshot and re-checking every {:.0f}s",
+                self.provider_name,
+                exc,
+                self._missing_credentials_retry_interval_seconds,
+            )
 
     def _log_construction_skip(self, exc: BaseException, is_empty: bool) -> None:
         """Log a retryable construction failure, at warning only the first time it happens.
@@ -438,6 +442,7 @@ class _ProviderDiscoveryPoller(MutableModel):
         write_provider_discovery_snapshot(
             self.mngr_ctx.config,
             provider_name=self.provider_name,
+            observer=self.observer,
             agents=(),
             hosts=(),
             discovery_started_at=started_at,
@@ -464,6 +469,7 @@ class _ProviderDiscoveryPoller(MutableModel):
         write_provider_discovery_snapshot(
             self.mngr_ctx.config,
             provider_name=self.provider_name,
+            observer=self.observer,
             agents=result.agents,
             hosts=result.hosts,
             discovery_started_at=started_at,
@@ -500,6 +506,7 @@ class _ProviderDiscoveryPoller(MutableModel):
         write_provider_discovery_snapshot(
             self.mngr_ctx.config,
             provider_name=self.provider_name,
+            observer=self.observer,
             agents=(),
             hosts=(),
             discovery_started_at=started_at,
@@ -538,6 +545,7 @@ class _ProviderDiscoveryPoller(MutableModel):
         write_provider_discovery_snapshot(
             self.mngr_ctx.config,
             provider_name=self.provider_name,
+            observer=self.observer,
             agents=(),
             hosts=(),
             discovery_started_at=started_at,
@@ -633,13 +641,9 @@ class _ProviderDiscoveryPoller(MutableModel):
         a poll never submits while a prior discovery is still in flight, so the abandoned
         (timed-out) discovery is never blocked by a new one.
 
-        Returns normally when the provider turns out to need credentials the user
-        has not supplied. That is the one condition polling cannot resolve, and it
-        belongs to one provider, so it ends one poller and leaves every other
-        provider (and this process) running. A block naming a login this machine
-        lacks (``ProviderCredentialSourceMissingError``) is the exception: the user
-        installs that login outside mngr, so the poller stays alive and re-checks on
-        the slow ``CREDENTIAL_SOURCE_RETRY_INTERVAL_SECONDS`` cadence instead.
+        A provider missing its credentials is re-checked, and its snapshot re-emitted,
+        on the slow ``MISSING_CREDENTIALS_RETRY_INTERVAL_SECONDS`` cadence instead of
+        the poll interval.
         """
         with mngr_executor(
             parent_cg=self.mngr_ctx.concurrency_group,
@@ -664,16 +668,9 @@ class _ProviderDiscoveryPoller(MutableModel):
                         )
                 except (OSError, MngrError) as e:
                     logger.warning("Provider {} discovery poll failed (continuing): {}", self.provider_name, e)
-                if self._is_ended_pending_credentials:
-                    return
-                if self._is_awaiting_credential_source:
-                    # No provider was built, so there is nothing to re-read meanwhile; the
-                    # slow cadence never shortens an already slower poll interval.
-                    stop_event.wait(
-                        timeout=max(
-                            CREDENTIAL_SOURCE_RETRY_INTERVAL_SECONDS, self.config.discovery_poll_interval_seconds
-                        )
-                    )
+                if self._is_awaiting_credentials:
+                    # No provider was built, so there is nothing to re-read meanwhile.
+                    stop_event.wait(timeout=self._missing_credentials_retry_interval_seconds)
                     continue
                 self._wait_for_next_poll_rereading_known_hosts(stop_event)
 
@@ -716,12 +713,14 @@ def _wait_for_future(future: Future[BoundedProviderDiscoveryResult], timeout_sec
 
 def _start_poller_thread(
     provider_name: ProviderInstanceName,
+    observer: DiscoveryObserver,
     mngr_ctx: MngrContext,
     stop_event: threading.Event,
 ) -> ObservableThread:
     """Start one provider's poll loop on its own thread."""
     poller = _ProviderDiscoveryPoller(
         provider_name=provider_name,
+        observer=observer,
         mngr_ctx=mngr_ctx,
         config=_resolve_provider_config(provider_name, mngr_ctx),
     )
@@ -779,8 +778,13 @@ def run_per_provider_discovery_stream(
     # Names, not instances: each poller builds its own provider, so nothing here is
     # skipped for failing to construct, and no provider's first poll waits behind
     # another's slow construction.
-    provider_names = list_provider_names_to_load(mngr_ctx)
-    poller_threads = [_start_poller_thread(provider_name, mngr_ctx, stop_event) for provider_name in provider_names]
+    observer = DiscoveryObserver(
+        started_at=_utc_now(), polled_provider_names=tuple(list_provider_names_to_load(mngr_ctx))
+    )
+    poller_threads = [
+        _start_poller_thread(provider_name, observer, mngr_ctx, stop_event)
+        for provider_name in observer.polled_provider_names
+    ]
 
     try:
         # Each poller drives itself, so there is nothing to do here but wait for shutdown.

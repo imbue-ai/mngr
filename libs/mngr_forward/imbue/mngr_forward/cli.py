@@ -931,6 +931,8 @@ def _seed_resolver_from_snapshot(
             logger.warning("Skipping snapshot agent {} with no host id; it cannot be routed", entry.agent_id)
     instance_keys = tuple(AgentInstanceKey.build(entry.agent_id, HostId(entry.host_id)) for entry in entries_with_host)
     resolver.update_known_agents(instance_keys)
+    # One ``mngr list`` covers every provider.
+    resolver.set_discovery_complete(True)
     for entry, instance_key in zip(entries_with_host, instance_keys, strict=True):
         if entry.ssh_info is not None:
             resolver.update_ssh_info(instance_key, entry.ssh_info)

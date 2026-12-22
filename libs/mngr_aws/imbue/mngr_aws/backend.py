@@ -403,7 +403,7 @@ def _aws_credential_source_missing_error(
     """The error for a block whose profile login this machine lacks (no such profile, or no current SSO login).
 
     Both resolve outside mngr (``aws configure``, ``aws sso login``) and restart
-    nothing, so discovery keeps re-checking the provider rather than ending its poller.
+    nothing; discovery's periodic re-check picks the login up once it exists.
     """
     return ProviderCredentialSourceMissingError(
         name,

@@ -226,6 +226,20 @@ class FullDiscoverySnapshotEvent(EventEnvelope):
     )
 
 
+class DiscoveryObserver(FrozenModel):
+    """A discovery observer run: when it started and every provider it polls."""
+
+    # Parsed from persisted discovery event streams that newer program versions
+    # also write, so unknown (future, additive) fields are ignored rather than
+    # rejected -- see EventEnvelope for the full rationale.
+    model_config = ConfigDict(extra="ignore")
+
+    started_at: datetime = Field(description="When the observer started")
+    polled_provider_names: tuple[ProviderInstanceName, ...] = Field(
+        description="Every provider the observer polls; each writes at least one snapshot per run"
+    )
+
+
 class ProviderDiscoverySnapshotEvent(EventEnvelope):
     """A snapshot of one provider's agents and hosts from a single discovery poll.
 
@@ -274,6 +288,14 @@ class ProviderDiscoverySnapshotEvent(EventEnvelope):
     )
     discovery_started_at: datetime = Field(description="When this provider's discovery poll began")
     discovery_finished_at: datetime = Field(description="When this provider's discovery poll completed")
+    observer: DiscoveryObserver | None = Field(
+        default=None,
+        description=(
+            "The discovery observer that wrote this snapshot, so a reader knows whose snapshots to expect "
+            "and can tell this run's reads from an earlier run's; None from a writer that does not poll a "
+            "fixed set of providers (e.g. `mngr list`)"
+        ),
+    )
 
 
 class HostSSHInfoEvent(EventEnvelope):
@@ -441,6 +463,7 @@ def make_provider_discovery_snapshot_event(
     error: DiscoveryError | None = None,
     unknown_host_ids: Sequence[HostId] = (),
     unknown_agent_ids: Sequence[AgentId] = (),
+    observer: DiscoveryObserver | None = None,
 ) -> ProviderDiscoverySnapshotEvent:
     """Build a per-provider discovery snapshot event."""
     timestamp, event_id = _make_envelope_fields()
@@ -457,6 +480,7 @@ def make_provider_discovery_snapshot_event(
         unknown_agent_ids=tuple(unknown_agent_ids),
         discovery_started_at=discovery_started_at,
         discovery_finished_at=discovery_finished_at,
+        observer=observer,
     )
 
 
@@ -679,6 +703,7 @@ def write_provider_discovery_snapshot(
     error: DiscoveryError | None = None,
     unknown_host_ids: Sequence[HostId] = (),
     unknown_agent_ids: Sequence[AgentId] = (),
+    observer: DiscoveryObserver | None = None,
 ) -> ProviderDiscoverySnapshotEvent:
     """Build and append a per-provider discovery snapshot event. Returns the event."""
     event = make_provider_discovery_snapshot_event(
@@ -691,6 +716,7 @@ def write_provider_discovery_snapshot(
         error=error,
         unknown_host_ids=unknown_host_ids,
         unknown_agent_ids=unknown_agent_ids,
+        observer=observer,
     )
     append_discovery_event(config, event)
     logger.trace(
@@ -1628,6 +1654,9 @@ def tail_discovery_events_file(
     events_path: Path,
     stop_event: threading.Event,
     on_line: Callable[[str], None],
+    # Called once, after the attach replay and before the first tailed line: what
+    # follows was written after this reader attached.
+    on_replay_finished: Callable[[], None],
 ) -> None:
     """Emit the latest cached discovery snapshot(s), then tail the file for appended events.
 
@@ -1665,6 +1694,7 @@ def tail_discovery_events_file(
         snapshot_filter.log_skipped()
     else:
         initial_offset = 0
+    on_replay_finished()
     tail_discovery_events_from_offset(
         events_path, initial_offset, stop_event, emitted_event_ids, emit_lock, warner, on_line
     )

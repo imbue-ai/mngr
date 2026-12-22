@@ -897,10 +897,10 @@ def test_build_provider_instance_reports_a_login_missing_here_as_a_missing_crede
     expected_remediation: str,
     expected_short_reason: str,
 ) -> None:
-    """A block naming a login this machine lacks is the retryable auth error, with the fix attached.
+    """A block naming a login this machine lacks is a missing credential source, with the fix attached.
 
     Both a missing profile and a missing or expired SSO login are fixed outside
-    mngr, so discovery must keep re-checking rather than end the poller.
+    mngr, by the command the error names.
     """
     clear_aws_env(monkeypatch)
     monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")

@@ -6,6 +6,7 @@ from datetime import timedelta
 from datetime import timezone
 from pathlib import Path
 from threading import Lock
+from typing import Final
 from typing import cast
 
 import pytest
@@ -1891,9 +1892,13 @@ def test_discovery_stream_tail_preserves_partial_writes(tmp_path: Path) -> None:
     assert parsed_ids == {str(event_1.event_id), str(event_2.event_id)}
 
 
+_REPLAY_FINISHED: Final[str] = "<replay finished>"
+
+
 def test_tail_discovery_events_file_emits_cached_snapshot_then_tails(temp_config: MngrConfig) -> None:
-    """tail_discovery_events_file emits the latest cached snapshot on attach, then
-    picks up events appended by another writer -- a pure consumer that never polls."""
+    """tail_discovery_events_file emits the latest cached snapshot on attach, says the
+    replay is over, then picks up events appended by another writer -- a pure consumer
+    that never polls."""
     events_path = get_discovery_events_path(temp_config)
     cached_agent = make_test_discovered_agent()
     _write_provider_snapshots(temp_config, [cached_agent], [])
@@ -1902,13 +1907,15 @@ def test_tail_discovery_events_file_emits_cached_snapshot_then_tails(temp_config
     stop_event = threading.Event()
     tail = threading.Thread(
         target=tail_discovery_events_file,
-        args=(events_path, stop_event, captured_lines.append),
+        args=(events_path, stop_event, captured_lines.append, lambda: captured_lines.append(_REPLAY_FINISHED)),
         daemon=True,
     )
     tail.start()
     try:
-        # The cached per-provider snapshot is emitted immediately on attach.
-        poll_until(lambda: len(captured_lines) >= 1, timeout=5.0)
+        # The cached per-provider snapshot is emitted immediately on attach, and then
+        # the replay is reported finished.
+        assert poll_until(lambda: _REPLAY_FINISHED in captured_lines, timeout=5.0)
+        assert captured_lines.index(_REPLAY_FINISHED) == 1
         snapshot = parse_discovery_event_line(captured_lines[0])
         assert isinstance(snapshot, ProviderDiscoverySnapshotEvent)
         assert any(agent.agent_id == cached_agent.agent_id for agent in snapshot.agents)
@@ -1916,7 +1923,7 @@ def test_tail_discovery_events_file_emits_cached_snapshot_then_tails(temp_config
         # An event appended by another writer afterwards is tailed.
         appended_agent = make_test_discovered_agent()
         emit_agent_discovered(temp_config, appended_agent)
-        poll_until(lambda: len(captured_lines) >= 2, timeout=5.0)
+        assert poll_until(lambda: len(captured_lines) >= 3, timeout=5.0)
     finally:
         stop_event.set()
         tail.join(timeout=5.0)
@@ -1927,8 +1934,8 @@ def test_tail_discovery_events_file_emits_cached_snapshot_then_tails(temp_config
 
 
 def test_tail_discovery_events_file_waits_for_absent_file(temp_config: MngrConfig) -> None:
-    """If the events file does not exist yet, the tailer waits for it rather than
-    failing, then emits events once a writer creates it (the minds startup race)."""
+    """If the events file does not exist yet, the tailer says the (empty) replay is over
+    rather than failing, then emits events once a writer creates it (the minds startup race)."""
     events_path = get_discovery_events_path(temp_config)
     assert not events_path.exists()
 
@@ -1936,20 +1943,20 @@ def test_tail_discovery_events_file_waits_for_absent_file(temp_config: MngrConfi
     stop_event = threading.Event()
     tail = threading.Thread(
         target=tail_discovery_events_file,
-        args=(events_path, stop_event, captured_lines.append),
+        args=(events_path, stop_event, captured_lines.append, lambda: captured_lines.append(_REPLAY_FINISHED)),
         daemon=True,
     )
     tail.start()
     try:
-        # Create the file (with a snapshot) only after the tailer is already running.
+        assert poll_until(lambda: _REPLAY_FINISHED in captured_lines, timeout=5.0)
         _write_provider_snapshots(temp_config, [make_test_discovered_agent()], [])
-        poll_until(lambda: len(captured_lines) >= 1, timeout=5.0)
+        assert poll_until(lambda: len(captured_lines) >= 2, timeout=5.0)
     finally:
         stop_event.set()
         tail.join(timeout=5.0)
 
-    assert len(captured_lines) >= 1
-    assert isinstance(parse_discovery_event_line(captured_lines[0]), ProviderDiscoverySnapshotEvent)
+    assert captured_lines[0] == _REPLAY_FINISHED
+    assert isinstance(parse_discovery_event_line(captured_lines[1]), ProviderDiscoverySnapshotEvent)
 
 
 def _fold_into_aggregator(lines: Sequence[str]) -> DiscoveryStateAggregator:
@@ -2036,7 +2043,7 @@ def test_tail_attach_skips_superseded_provider_snapshots(temp_config: MngrConfig
     stop_event = threading.Event()
     tail = threading.Thread(
         target=tail_discovery_events_file,
-        args=(events_path, stop_event, captured_lines.append),
+        args=(events_path, stop_event, captured_lines.append, lambda: None),
         daemon=True,
     )
     with capture_loguru(level="INFO") as log_output:
@@ -2122,7 +2129,7 @@ def test_tail_attach_keeps_latest_snapshot_carrying_provider_config(temp_config:
     stop_event = threading.Event()
     tail = threading.Thread(
         target=tail_discovery_events_file,
-        args=(events_path, stop_event, captured_lines.append),
+        args=(events_path, stop_event, captured_lines.append, lambda: None),
         daemon=True,
     )
     tail.start()

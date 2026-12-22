@@ -1,0 +1,1 @@
+The README says discovery keeps re-checking a provider whose Modal profile is missing on this machine, instead of contrasting it with a provider whose discovery poller ends: since `mngr observe` keeps every missing-credentials provider polling, none ends.

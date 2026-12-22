@@ -88,7 +88,7 @@ class ForwardResolver(MutableModel):
     _label_to_name_by_instance: dict[str, dict[str, str]] = PrivateAttr(default_factory=dict)
     _ssh_by_instance: dict[str, RemoteSSHInfo] = PrivateAttr(default_factory=dict)
     _known_agent_instances: set[str] = PrivateAttr(default_factory=set)
-    _initial_discovery_done: bool = PrivateAttr(default=False)
+    _is_discovery_complete: bool = PrivateAttr(default=False)
 
     def _snapshot_maps_locked(self) -> PersistedServiceMap:
         """Return a deep copy of the per-instance services + label maps for persistence.
@@ -124,7 +124,6 @@ class ForwardResolver(MutableModel):
                     maps_changed = True
                 self._ssh_by_instance.pop(instance_str, None)
             self._known_agent_instances = new_set
-            self._initial_discovery_done = True
             if maps_changed:
                 snapshot = self._snapshot_maps_locked()
         if snapshot is not None:
@@ -134,7 +133,6 @@ class ForwardResolver(MutableModel):
         """Mark a single agent instance as known (incremental discovery)."""
         with self._lock:
             self._known_agent_instances.add(str(instance_key))
-            self._initial_discovery_done = True
 
     def remove_known_agent(self, instance_key: AgentInstanceKey) -> None:
         """Mark a single agent instance as no longer known (incremental destruction).
@@ -330,9 +328,14 @@ class ForwardResolver(MutableModel):
         with self._lock:
             return tuple(AgentInstanceKey(instance_str) for instance_str in sorted(self._known_agent_instances))
 
-    def has_completed_initial_discovery(self) -> bool:
+    def set_discovery_complete(self, is_complete: bool) -> None:
+        """Record whether every provider discovery polls has reported, so an agent it does not hold is unknown."""
         with self._lock:
-            return self._initial_discovery_done
+            self._is_discovery_complete = is_complete
+
+    def is_discovery_complete(self) -> bool:
+        with self._lock:
+            return self._is_discovery_complete
 
     def get_ssh_info(self, instance_key: AgentInstanceKey) -> RemoteSSHInfo | None:
         with self._lock:

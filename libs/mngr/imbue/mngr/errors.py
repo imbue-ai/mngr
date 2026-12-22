@@ -664,8 +664,8 @@ class ProviderCredentialSourceMissingError(ProviderNotAuthorizedError):
     AWS named profile, an Azure CLI login, a Modal profile) that this machine
     does not have. Unlike pasted keys, that condition ends through an action
     outside mngr (``aws configure``, ``az login``, ``modal token new``) that
-    restarts nothing, so discovery keeps re-checking the provider rather than
-    writing it off, and ``short_remediation`` names the command that resolves it.
+    restarts nothing; discovery's periodic re-check picks the login up once it
+    exists, and ``short_remediation`` names the command that resolves it.
     """
 
 

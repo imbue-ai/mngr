@@ -99,10 +99,12 @@ class ProxyAnswerReason(UpperCaseStrEnum):
     and on the page served to a browser, so a client can tell the conditions
     apart (and tell the proxy's own answer from a backend's).
 
-    - ``DISCOVERY_PENDING``: discovery has not reported yet, so no agent is
-      known for any origin.
-    - ``UNKNOWN_AGENT``: discovery has reported and holds no agent for the
-      origin.
+    - ``DISCOVERY_PENDING``: no agent is known for the origin, and some
+      provider the discovery observer polls has not reported since it started,
+      so the agent may still turn up. With ``--observe-via-file``, also until a
+      snapshot that observer writes after the forward attached arrives.
+    - ``UNKNOWN_AGENT``: every provider the discovery observer polls has
+      reported since it started, and none holds an agent for the origin.
     - ``NO_ROUTE``: the agent is known but the origin has no backend route,
       and no stopped events stream explains it: the agent's events stream
       (which delivers routes) is running, or the proxy observes none

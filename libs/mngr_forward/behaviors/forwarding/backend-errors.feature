@@ -31,11 +31,11 @@ Feature: When the backend cannot answer
     And its X-Mngr-Forward-Reason header is "<reason>"
 
     Examples:
-      | condition                                                            | reason                  |
-      | discovery has not reported yet                                       | DISCOVERY_PENDING       |
-      | discovery has reported and holds no agent for the origin             | UNKNOWN_AGENT           |
-      | the origin has no route and no stopped events stream explains it     | NO_ROUTE                |
-      | the origin has no route and the agent's events stream is not running | NO_ROUTE_EVENTS_STOPPED |
+      | condition                                                                                                 | reason                  |
+      | no agent is known for the origin and some provider has not reported since discovery started               | DISCOVERY_PENDING       |
+      | every provider has reported since discovery started, an errored report included, and none holds the agent | UNKNOWN_AGENT           |
+      | the origin has no route and no stopped events stream explains it                                          | NO_ROUTE                |
+      | the origin has no route and the agent's events stream is not running                                      | NO_ROUTE_EVENTS_STOPPED |
 
   @request-sent-mark
   Scenario Outline: The proxy's own gateway answers say whether the request reached the backend

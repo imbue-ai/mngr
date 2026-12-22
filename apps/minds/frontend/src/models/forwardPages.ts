@@ -289,9 +289,9 @@ export function forwardPageNotice(report: ForwardPageReport, context: ForwardPag
   // re-attempting, so it loads on its own once the network lets it through.
   // That includes a listed workspace discovery holds no agent for: its host
   // is read over the same SSH, so the read times out and the host's agents go
-  // unreported. Discovery's first report, a workspace the list does not hold,
-  // and a failure of this device's own end of the connection are not about
-  // the network.
+  // unreported. A wait for a provider still to report, a workspace the list
+  // does not hold, and a failure of this device's own end of the connection
+  // are not about the network.
   const isWaitOnTheNetwork =
     !NOT_ON_THE_NETWORK_REASONS.has(report.reason) &&
     (report.reason !== "UNKNOWN_AGENT" || context.isWorkspaceListed);
@@ -300,12 +300,19 @@ export function forwardPageNotice(report: ForwardPageReport, context: ForwardPag
   }
   switch (report.reason) {
     case "DISCOVERY_PENDING":
-      return notice({ isWaiting: true, heading });
+      // A provider has yet to report, which a stuck one takes until its
+      // discovery times out, so past the spinner-only seconds the user gets a
+      // way out while the page keeps re-attempting.
+      return notice({
+        isWaiting: true,
+        heading,
+        sentence: "Imbue Studio is still looking for this workspace.",
+        actions: [BACK_TO_WORKSPACES],
+      });
     case "UNKNOWN_AGENT":
-      // Discovery only has to have reported once, from any provider, so a
-      // workspace on a provider that has not reported yet reads this way for a
-      // moment, as does any workspace before the list has loaded: both get the
-      // spinner-only seconds. Past them nothing says the wait will end, so the
+      // Every provider has reported and none holds the workspace. Before the
+      // list has loaded any workspace looks unlisted, so both kinds get the
+      // spinner-only seconds; past them nothing says the wait will end, so the
       // user gets a way out while the page keeps re-attempting.
       return context.isWorkspaceListed
         ? notice({

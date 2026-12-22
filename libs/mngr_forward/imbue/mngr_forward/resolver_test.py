@@ -283,11 +283,18 @@ def test_update_known_agents_does_not_persist_when_it_dropped_no_services(tmp_pa
     assert not cache_path.exists()
 
 
-def test_initial_discovery_flag() -> None:
+def test_discovery_completeness_is_set_explicitly_not_by_agents_arriving() -> None:
+    """Agents arriving from one provider say nothing of the others, so only the stream manager's verdict counts."""
     resolver = ForwardResolver(strategy=ForwardServiceStrategy(service_name="system_interface"))
-    assert resolver.has_completed_initial_discovery() is False
-    resolver.update_known_agents(())
-    assert resolver.has_completed_initial_discovery() is True
+    resolver.update_known_agents((TEST_INSTANCE_1,))
+    resolver.add_known_agent(TEST_INSTANCE_2)
+    assert resolver.is_discovery_complete() is False
+
+    resolver.set_discovery_complete(True)
+    assert resolver.is_discovery_complete() is True
+
+    resolver.set_discovery_complete(False)
+    assert resolver.is_discovery_complete() is False
 
 
 def test_seeded_entry_not_served_until_agent_is_known() -> None:

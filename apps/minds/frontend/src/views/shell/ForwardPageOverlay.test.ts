@@ -150,7 +150,7 @@ describe("ForwardPageOverlay", () => {
 
   it("waits out the spinner-only seconds for a listed workspace discovery does not know, then offers the way back", () => {
     const report = { reason: "UNKNOWN_AGENT", status: 503 };
-    // A provider that has not reported yet leaves its workspaces unknown for a moment.
+    // A workspace created since its provider last reported is unknown for a moment.
     expect(mountForMessage(report, DESKTOP, EARLY_MS).root.textContent?.trim()).toBe("Loading workspace");
 
     const { root, actions } = mountForMessage(report, DESKTOP, LATER_MS);
@@ -196,9 +196,10 @@ describe("ForwardPageOverlay", () => {
     expect(buttonLabelled(root, "Open in Studio on the web")).toBeDefined();
   });
 
-  it("leaves discovery's first report, and a workspace the list does not hold, to their own copy on a blocked network", () => {
+  it("leaves a wait for a provider still to report, and a workspace the list does not hold, to their own copy on a blocked network", () => {
     const pending = mountForMessage({ reason: "DISCOVERY_PENDING", status: 503 }, SSH_BLOCKED_WITH_WEB, LATER_MS);
-    expect(pending.root.textContent?.trim()).toBe("Loading workspace");
+    expect(pending.root.textContent).toContain("Imbue Studio is still looking for this workspace.");
+    expect(pending.root.textContent).not.toContain("This network is blocking Imbue Studio");
 
     const unlisted = mountForMessage(
       { reason: "UNKNOWN_AGENT", status: 503 },
@@ -220,11 +221,17 @@ describe("ForwardPageOverlay", () => {
     expect(actions).toEqual(["restart-app"]);
   });
 
-  it("never explains a wait for discovery's first report, however long it lasts", () => {
-    const { root } = mountForMessage({ reason: "DISCOVERY_PENDING", status: 503 }, DESKTOP, LATER_MS);
+  it("waits out the spinner-only seconds while a provider has yet to report, then says it is still looking and offers the way back", () => {
+    const report = { reason: "DISCOVERY_PENDING", status: 503 };
+    expect(mountForMessage(report, DESKTOP, EARLY_MS).root.textContent?.trim()).toBe("Loading workspace");
 
+    const { root, actions } = mountForMessage(report, DESKTOP, LATER_MS);
     expect(root.querySelector(".spinner")).not.toBeNull();
-    expect(root.textContent?.trim()).toBe("Loading workspace");
+    expect(root.textContent).toContain("Imbue Studio is still looking for this workspace.");
+    expect(root.textContent).not.toContain("can't find");
+    expect(root.querySelector("#forward-page-error")).toBeNull();
+    buttonLabelled(root, "Back to workspaces").click();
+    expect(actions).toEqual(["back-to-workspaces"]);
   });
 });
 

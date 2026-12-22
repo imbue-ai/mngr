@@ -31,6 +31,7 @@ import time
 from collections import deque
 from collections.abc import Callable
 from collections.abc import Sequence
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from typing import Final
@@ -51,6 +52,7 @@ from imbue.mngr.api.discovery_events import AgentDestroyedEvent
 from imbue.mngr.api.discovery_events import AgentDiscoveryEvent
 from imbue.mngr.api.discovery_events import DiscoveryErrorEvent
 from imbue.mngr.api.discovery_events import DiscoveryEvent
+from imbue.mngr.api.discovery_events import DiscoveryObserver
 from imbue.mngr.api.discovery_events import DiscoverySchemaMismatchWarner
 from imbue.mngr.api.discovery_events import HostDestroyedEvent
 from imbue.mngr.api.discovery_events import HostDiscoveryEvent
@@ -224,6 +226,18 @@ class ForwardStreamManager(MutableModel):
     _compiled_event_includes: list[Any] = PrivateAttr(default_factory=list)
     _compiled_event_excludes: list[Any] = PrivateAttr(default_factory=list)
     _filtered_event_sources: tuple[str, ...] = PrivateAttr(default=())
+    # The latest-started discovery observer run a live snapshot has named (None until
+    # one does). Until each provider it polls has reported since it started (an
+    # errored report counts), an agent discovery does not hold may be on one still to
+    # report, so it is not yet unknown. Earlier reports are an earlier run's, replayed
+    # from the events file, not reads of the present. A run is followed only once a
+    # snapshot of it arrives live: the replay alone cannot tell a finished run from
+    # the current one, which may not have written anything yet.
+    _observer: DiscoveryObserver | None = PrivateAttr(default=None)
+    # Whether the events-file replay is over, so what arrives now is live. A spawned
+    # ``mngr observe`` replays nothing (it streams only what is appended once it
+    # starts), so without an events file everything is live from the outset.
+    _is_replay_finished: bool = PrivateAttr(default=False)
 
     def model_post_init(self, __context: Any) -> None:
         compiled_includes, compiled_excludes = compile_cel_filters(
@@ -242,6 +256,7 @@ class ForwardStreamManager(MutableModel):
         # static (just the strings in ``event_sources``), so we don't need to
         # re-evaluate the CEL programs per spawn.
         self._filtered_event_sources = self._resolve_event_sources()
+        self._is_replay_finished = self.discovery_events_path is None
 
     def _resolve_event_sources(self) -> tuple[str, ...]:
         """Apply ``--event-include`` / ``--event-exclude`` to ``event_sources``.
@@ -353,7 +368,12 @@ class ForwardStreamManager(MutableModel):
             events_path=self.discovery_events_path,
             stop_event=self._tail_stop_event,
             on_line=self._process_observe_line,
+            on_replay_finished=self._record_replay_finished,
         )
+
+    def _record_replay_finished(self) -> None:
+        with self._lock:
+            self._is_replay_finished = True
 
     def _all_managed_processes(self) -> list[RunningProcess]:
         result: list[RunningProcess] = []
@@ -440,6 +460,14 @@ class ForwardStreamManager(MutableModel):
         filtered_agents = tuple(agent for agent in event.agents if self._agent_passes_filter(agent))
         filtered_event = event.model_copy_update(to_update(event.field_ref().agents, filtered_agents))
         self._apply_event_and_reconcile(filtered_event)
+        with self._lock:
+            if (
+                self._is_replay_finished
+                and event.observer is not None
+                and (self._observer is None or event.observer.started_at >= self._observer.started_at)
+            ):
+                self._observer = event.observer
+            self._update_discovery_completeness_locked()
         # A per-agent events stream can die (e.g. its host rebooted and broke the
         # long-lived --follow connection). Nothing respawns it on its own, so the
         # periodic snapshot drives the retry: re-start it for every agent the
@@ -453,6 +481,20 @@ class ForwardStreamManager(MutableModel):
         for agent in filtered_agents:
             if agent.instance_key in present_agent_instances:
                 self._start_events_stream(agent)
+
+    def _update_discovery_completeness_locked(self) -> None:
+        # Publishing under the lock keeps a verdict from an older observer run (on a
+        # reader still draining after a bounce) from landing after a newer one.
+        observer = self._observer
+        is_complete = observer is not None and all(
+            self._is_reported_since(provider_name, observer.started_at)
+            for provider_name in observer.polled_provider_names
+        )
+        self.resolver.set_discovery_complete(is_complete)
+
+    def _is_reported_since(self, provider_name: ProviderInstanceName, since: datetime) -> bool:
+        last_snapshot_at = self._aggregator.get_last_snapshot_at_for_provider(provider_name)
+        return last_snapshot_at is not None and last_snapshot_at >= since
 
     def _apply_event_and_reconcile(self, event: DiscoveryEvent) -> None:
         """Fold one discovery event into the aggregator and apply the resulting membership delta."""

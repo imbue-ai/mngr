@@ -12,6 +12,7 @@ import threading
 import time
 from collections.abc import Callable
 from datetime import datetime
+from datetime import timedelta
 from datetime import timezone
 from pathlib import Path
 
@@ -24,6 +25,7 @@ from imbue.imbue_common.event_envelope import IsoTimestamp
 from imbue.mngr.api.discovery_events import AgentDestroyedEvent
 from imbue.mngr.api.discovery_events import AgentDiscoveryEvent
 from imbue.mngr.api.discovery_events import DiscoveryError
+from imbue.mngr.api.discovery_events import DiscoveryObserver
 from imbue.mngr.api.discovery_events import HostDiscoveryEvent
 from imbue.mngr.api.discovery_events import HostSSHInfoEvent
 from imbue.mngr.api.discovery_events import make_provider_discovery_snapshot_event
@@ -110,6 +112,12 @@ def _provider_snapshot_line(
     return _serialize(event)
 
 
+def _discovery_error(provider_name: str) -> DiscoveryError:
+    return DiscoveryError(
+        type_name="RuntimeError", message="discovery failed", provider_name=ProviderInstanceName(provider_name)
+    )
+
+
 def _provider_snapshot_line_with_error(
     agents: tuple[DiscoveredAgent, ...],
     errored_provider_name: str,
@@ -122,11 +130,7 @@ def _provider_snapshot_line_with_error(
         hosts=(),
         discovery_started_at=_DISCOVERY_STARTED_AT,
         discovery_finished_at=_DISCOVERY_FINISHED_AT,
-        error=DiscoveryError(
-            type_name="RuntimeError",
-            message="discovery failed",
-            provider_name=ProviderInstanceName(errored_provider_name),
-        ),
+        error=_discovery_error(errored_provider_name),
     )
     return _serialize(event)
 
@@ -240,6 +244,146 @@ def test_provider_snapshot_retains_agent_whose_provider_errored_then_drops_on_cl
     _feed_observe(manager, _provider_snapshot_line((_agent(TEST_AGENT_ID_1),), counter))
     assert set(resolver.list_known_agent_instances()) == {_INSTANCE_1}
     assert destroyed == [TEST_AGENT_ID_2]
+
+
+def _observer_run(started_at: datetime, *provider_names: str) -> DiscoveryObserver:
+    return DiscoveryObserver(
+        started_at=started_at, polled_provider_names=tuple(ProviderInstanceName(name) for name in provider_names)
+    )
+
+
+def _report_line(
+    provider_name: str,
+    observer: DiscoveryObserver | None,
+    agents: tuple[DiscoveredAgent, ...] = (),
+    is_errored: bool = False,
+    finished_at: datetime | None = None,
+) -> str:
+    """One provider's snapshot from ``observer``'s run, finished now unless ``finished_at`` says otherwise."""
+    read_at = datetime.now(timezone.utc) if finished_at is None else finished_at
+    event = make_provider_discovery_snapshot_event(
+        provider_name=ProviderInstanceName(provider_name),
+        agents=agents,
+        hosts=(),
+        discovery_started_at=read_at,
+        discovery_finished_at=read_at,
+        error=_discovery_error(provider_name) if is_errored else None,
+        observer=observer,
+    )
+    return _serialize(event)
+
+
+def _seconds_ago(seconds: float) -> datetime:
+    return datetime.now(timezone.utc) - timedelta(seconds=seconds)
+
+
+def _file_tailing_manager(events_path: Path) -> tuple[ForwardStreamManager, ForwardResolver]:
+    """A manager driving discovery by tailing ``events_path`` (``--observe-via-file``).
+
+    ``event_sources=()`` so a discovered agent does not spawn a real per-agent
+    ``mngr event`` subprocess.
+    """
+    resolver = ForwardResolver(strategy=ForwardServiceStrategy(service_name="system_interface"))
+    manager = ForwardStreamManager(
+        resolver=resolver,
+        envelope_writer=EnvelopeWriter(output=io.StringIO()),
+        discovery_events_path=events_path,
+        event_sources=(),
+    )
+    return manager, resolver
+
+
+@pytest.mark.parametrize("is_last_report_errored", [False, True])
+def test_discovery_completes_once_every_polled_provider_has_reported(
+    setup: tuple[ForwardStreamManager, ForwardResolver, io.StringIO, list[int]],
+    is_last_report_errored: bool,
+) -> None:
+    """Until the last polled provider reports, errored or not, an agent discovery does not hold may yet turn up."""
+    manager, resolver, _buf, _counter = setup
+    observer = _observer_run(_seconds_ago(1), "modal", "docker")
+    _feed_observe(manager, _report_line("modal", observer, agents=(_agent(TEST_AGENT_ID_1),)))
+    _feed_observe(manager, _report_line("lima", observer))
+
+    assert resolver.resolve_instance_for_coordinate(str(TEST_AGENT_ID_1)) == _INSTANCE_1
+    assert resolver.is_discovery_complete() is False
+
+    _feed_observe(manager, _report_line("docker", observer, is_errored=is_last_report_errored))
+
+    assert resolver.is_discovery_complete() is True
+
+
+def test_discovery_is_never_complete_before_a_report_names_its_observer(
+    setup: tuple[ForwardStreamManager, ForwardResolver, io.StringIO, list[int]],
+) -> None:
+    manager, resolver, _buf, _counter = setup
+    _feed_observe(manager, _report_line("modal", None))
+    _feed_observe(manager, _report_line("docker", None))
+
+    assert resolver.is_discovery_complete() is False
+
+    _feed_observe(manager, _report_line("modal", _observer_run(_seconds_ago(1), "modal", "docker")))
+
+    assert resolver.is_discovery_complete() is True
+
+
+def test_a_later_observer_run_replaces_which_providers_discovery_waits_for(
+    setup: tuple[ForwardStreamManager, ForwardResolver, io.StringIO, list[int]],
+) -> None:
+    """A restarted observer's list drops a provider it no longer polls, and adds one still to report."""
+    manager, resolver, _buf, _counter = setup
+    _feed_observe(manager, _report_line("modal", _observer_run(_seconds_ago(3), "modal", "docker")))
+    assert resolver.is_discovery_complete() is False
+
+    _feed_observe(manager, _report_line("modal", _observer_run(_seconds_ago(2), "modal")))
+    assert resolver.is_discovery_complete() is True
+
+    _feed_observe(manager, _report_line("modal", _observer_run(_seconds_ago(1), "modal", "gcp")))
+    assert resolver.is_discovery_complete() is False
+
+
+def test_an_earlier_observer_runs_late_report_does_not_replace_the_later_run(
+    setup: tuple[ForwardStreamManager, ForwardResolver, io.StringIO, list[int]],
+) -> None:
+    """A reader still draining the previous observer after a bounce must not put its provider list back."""
+    manager, resolver, _buf, _counter = setup
+    earlier_run = _observer_run(_seconds_ago(2), "modal", "docker")
+    _feed_observe(manager, _report_line("modal", _observer_run(_seconds_ago(1), "modal")))
+    assert resolver.is_discovery_complete() is True
+
+    _feed_observe(manager, _report_line("modal", earlier_run))
+
+    assert resolver.is_discovery_complete() is True
+
+
+def test_reports_from_before_the_current_observer_started_do_not_count(
+    setup: tuple[ForwardStreamManager, ForwardResolver, io.StringIO, list[int]],
+) -> None:
+    """An earlier run's reports, replayed from the events file, say nothing of what the providers hold now."""
+    manager, resolver, _buf, _counter = setup
+    earlier_run = _observer_run(_seconds_ago(60), "modal", "docker")
+    for provider_name in ("modal", "docker"):
+        _feed_observe(manager, _report_line(provider_name, earlier_run, finished_at=_seconds_ago(59)))
+    current_run = _observer_run(_seconds_ago(1), "modal", "docker")
+    _feed_observe(manager, _report_line("modal", current_run))
+
+    assert resolver.is_discovery_complete() is False
+
+    _feed_observe(manager, _report_line("docker", current_run))
+
+    assert resolver.is_discovery_complete() is True
+
+
+def test_a_report_the_current_observer_made_before_the_forward_started_counts(
+    setup: tuple[ForwardStreamManager, ForwardResolver, io.StringIO, list[int]],
+) -> None:
+    """A provider on the slow re-check cadence (missing credentials) may last report before the forward is up."""
+    manager, resolver, _buf, _counter = setup
+    observer = _observer_run(_seconds_ago(10), "modal", "docker")
+
+    _feed_observe(manager, _report_line("docker", observer, is_errored=True, finished_at=_seconds_ago(9)))
+    _feed_observe(manager, _report_line("modal", observer))
+
+    assert resolver.is_discovery_complete() is True
 
 
 def test_agent_destroyed_clears_resolver_and_fires_callback(
@@ -630,17 +774,8 @@ def test_events_stream_logs_how_long_each_child_took_to_deliver_its_first_line(
 def test_observe_via_file_tails_discovery_log_without_spawning_observe(tmp_path: Path) -> None:
     """With ``discovery_events_path`` set (``--observe-via-file``), the manager drives
     discovery by tailing a file written by another process and spawns no ``mngr observe``."""
-    resolver = ForwardResolver(strategy=ForwardServiceStrategy(service_name="system_interface"))
-    writer = EnvelopeWriter(output=io.StringIO())
     events_path = tmp_path / "events.jsonl"
-    # event_sources=() so a discovered agent does not spawn a real per-agent
-    # `mngr event` subprocess; this test only exercises the discovery tail path.
-    manager = ForwardStreamManager(
-        resolver=resolver,
-        envelope_writer=writer,
-        discovery_events_path=events_path,
-        event_sources=(),
-    )
+    manager, _resolver = _file_tailing_manager(events_path)
     counter = [0]
     discovered: list[AgentId] = []
     manager.add_on_agent_discovered_callback(lambda agent_id, _ssh, _prov: discovered.append(agent_id))
@@ -652,6 +787,64 @@ def test_observe_via_file_tails_discovery_log_without_spawning_observe(tmp_path:
         poll_until(lambda: TEST_AGENT_ID_1 in discovered, timeout=5.0)
         # Discovery came purely from the file tail -- no observe subprocess was spawned.
         assert manager._observe_process is None  # noqa: SLF001 - asserts internal state
+    finally:
+        manager.stop()
+
+
+def test_observe_via_file_completes_discovery_only_from_the_current_observer_runs_reports(tmp_path: Path) -> None:
+    """The events file's earlier run resolves known agents at once, but only the current run completes discovery."""
+    earlier_run = _observer_run(_seconds_ago(60), "modal", "docker")
+    current_run = _observer_run(_seconds_ago(1), "modal", "docker")
+    events_path = tmp_path / "events.jsonl"
+    events_path.write_text(
+        _report_line("modal", earlier_run, finished_at=_seconds_ago(59))
+        + "\n"
+        + _report_line("docker", earlier_run, agents=(_agent(TEST_AGENT_ID_1),), finished_at=_seconds_ago(59))
+        + "\n"
+        + _report_line("modal", current_run)
+        + "\n"
+    )
+    manager, resolver = _file_tailing_manager(events_path)
+
+    manager.start()
+    try:
+        assert poll_until(lambda: resolver.resolve_instance_for_coordinate(str(TEST_AGENT_ID_1)) is not None)
+        assert resolver.is_discovery_complete() is False
+
+        with events_path.open("a") as events_file:
+            events_file.write(_report_line("docker", current_run, agents=(_agent(TEST_AGENT_ID_1),)) + "\n")
+        assert poll_until(resolver.is_discovery_complete, timeout=5.0)
+    finally:
+        manager.stop()
+
+
+def test_observe_via_file_does_not_complete_discovery_from_a_finished_runs_replay_alone(tmp_path: Path) -> None:
+    """At a relaunch the new observer may not have written yet; the previous run's reports must not stand in for it."""
+    previous_run = _observer_run(_seconds_ago(60), "modal", "docker")
+    events_path = tmp_path / "events.jsonl"
+    events_path.write_text(
+        _report_line("modal", previous_run, finished_at=_seconds_ago(59))
+        + "\n"
+        + _report_line("docker", previous_run, agents=(_agent(TEST_AGENT_ID_1),), finished_at=_seconds_ago(59))
+        + "\n"
+        # An observer-less snapshot names no run, so it cannot change the verdict; its agent
+        # resolving proves every earlier replayed line, verdict included, was handled.
+        + _report_line("lima", None, agents=(_agent(TEST_AGENT_ID_2),), finished_at=_seconds_ago(59))
+        + "\n"
+    )
+    manager, resolver = _file_tailing_manager(events_path)
+
+    manager.start()
+    try:
+        assert poll_until(lambda: resolver.resolve_instance_for_coordinate(str(TEST_AGENT_ID_2)) is not None)
+        assert resolver.resolve_instance_for_coordinate(str(TEST_AGENT_ID_1)) is not None
+        assert resolver.is_discovery_complete() is False
+
+        new_run = _observer_run(_seconds_ago(1), "modal", "docker")
+        with events_path.open("a") as events_file:
+            events_file.write(_report_line("modal", new_run) + "\n")
+            events_file.write(_report_line("docker", new_run, agents=(_agent(TEST_AGENT_ID_1),)) + "\n")
+        assert poll_until(resolver.is_discovery_complete, timeout=5.0)
     finally:
         manager.stop()
 

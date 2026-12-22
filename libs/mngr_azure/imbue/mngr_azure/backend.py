@@ -636,8 +636,7 @@ class AzureProviderBackend(ProviderBackendInterface):
         except AzureError as e:
             if isinstance(e, CredentialUnavailableError) and config.use_azure_cli_login:
                 # The block names this machine's az login and there is none (or no `az`):
-                # the one auth failure that resolves outside mngr, so discovery keeps
-                # re-checking it rather than ending the provider's poller.
+                # an auth failure the user resolves outside mngr, by the command named here.
                 raise ProviderCredentialSourceMissingError(
                     name,
                     reason=f"this machine has no Azure CLI login for the block's tenant ({e})",

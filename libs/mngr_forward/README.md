@@ -182,12 +182,18 @@ A backend that itself answers with one of these statuses is forwarded
 unchanged; only the proxy's own answers carry these two headers:
 
 - `X-Mngr-Forward-Reason`: why the proxy answered, one of `DISCOVERY_PENDING`
-  (discovery has not reported yet), `UNKNOWN_AGENT` (discovery has reported and
-  knows no agent for the origin), `NO_ROUTE`, `NO_ROUTE_EVENTS_STOPPED` (no
-  route while the agent's events stream, which delivers routes, is not
-  running), `LOCAL_CONNECTION_FAILED` (this device could not build its end of
-  the connection), `UNREACHABLE`, `NOT_LISTENING` (the agent's host refused the
-  backend's port), `NOT_ANSWERING`, `CONNECTION_LOST`, `TIMED_OUT`,
+  (no agent is known for the origin and some provider has not reported since
+  the discovery observer started, so it may still turn up; with
+  `--observe-via-file`, also until a snapshot that observer writes after the
+  forward attached arrives, since the file alone cannot tell whether its last
+  writer is still running), `UNKNOWN_AGENT`
+  (every provider has reported since then, an errored report included, and none
+  knows an agent for the origin), `NO_ROUTE`,
+  `NO_ROUTE_EVENTS_STOPPED` (no route while the agent's events stream, which
+  delivers routes, is not running), `LOCAL_CONNECTION_FAILED` (this device
+  could not build its end of the connection), `UNREACHABLE`, `NOT_LISTENING`
+  (the agent's host refused the backend's port), `NOT_ANSWERING`,
+  `CONNECTION_LOST`, `TIMED_OUT`,
   `POOL_EXHAUSTED`, `LOCAL_TUNNEL_REFUSED` (this device's end of the connection
   refused the request, as macOS does when too many connections wait at once;
   retrying shortly works).
