@@ -1,0 +1,1 @@
+The Agent SDK's approximate `total_cost_usd` prices Claude Opus 5.6, what Claude Code 2.1.355's `opus` alias resolves to, at the Opus 5.5 rates ($4/$20 per MTok) rather than the older Opus rates ($5/$25). Claude Sonnet 5.6, what its `sonnet` alias resolves to, and Sonnet 5.5 have their cache reads priced at $0.10 per MTok rather than Sonnet 5's $0.20.

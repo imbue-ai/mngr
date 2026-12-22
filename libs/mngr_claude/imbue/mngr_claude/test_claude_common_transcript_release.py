@@ -344,9 +344,9 @@ _THINKING_PROMPT: Final[str] = (
 
 
 class _ThinkingClaudeReleaseProfile(ClaudeReleaseProfile):
-    """Opus 5.5, the model the chat runs, where progress updates are written; Haiku 5.5 writes none."""
+    """Opus 5.6, the model the chat runs; Haiku 5.5 writes no progress updates."""
 
-    model = "claude-opus-5-5"
+    model = "claude-opus-5-6"
 
 
 @pytest.mark.release

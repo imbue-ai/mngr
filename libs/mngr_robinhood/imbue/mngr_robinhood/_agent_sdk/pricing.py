@@ -53,12 +53,19 @@ _SONNET_PRICING: Final[ModelPricing] = ModelPricing(
     cache_write_usd_per_million=Decimal("3.75"),
     cache_read_usd_per_million=Decimal("0.30"),
 )
-# The Sonnet 5 generation (Sonnet 5 and Sonnet 5.5) undercuts the Sonnet 4 rates above.
+# Sonnet 5 undercuts the Sonnet 4 rates above.
 _SONNET_5_PRICING: Final[ModelPricing] = ModelPricing(
     input_usd_per_million=Decimal("2.00"),
     output_usd_per_million=Decimal("10.00"),
     cache_write_usd_per_million=Decimal("2.50"),
     cache_read_usd_per_million=Decimal("0.20"),
+)
+# Sonnet 5.5 and Sonnet 5.6 share Sonnet 5's rates but read the cache at 0.05x input, not 0.1x.
+_SONNET_5_5_PRICING: Final[ModelPricing] = ModelPricing(
+    input_usd_per_million=Decimal("2.00"),
+    output_usd_per_million=Decimal("10.00"),
+    cache_write_usd_per_million=Decimal("2.50"),
+    cache_read_usd_per_million=Decimal("0.10"),
 )
 _OPUS_PRICING: Final[ModelPricing] = ModelPricing(
     input_usd_per_million=Decimal("5.00"),
@@ -66,7 +73,7 @@ _OPUS_PRICING: Final[ModelPricing] = ModelPricing(
     cache_write_usd_per_million=Decimal("6.25"),
     cache_read_usd_per_million=Decimal("0.50"),
 )
-# Opus 5.5 undercuts the rest of the Opus family and reads the cache at 0.05x input, not 0.1x.
+# Opus 5.5 and Opus 5.6 undercut the rest of the Opus family and read the cache at 0.05x input, not 0.1x.
 _OPUS_5_5_PRICING: Final[ModelPricing] = ModelPricing(
     input_usd_per_million=Decimal("4.00"),
     output_usd_per_million=Decimal("20.00"),
@@ -101,8 +108,11 @@ _PRICING_BY_FAMILY_SUBSTRING: Final[Sequence[tuple[str, ModelPricing]]] = (
     # A newer generation or point release goes before the family substring that would otherwise claim it.
     ("haiku-5-5", _HAIKU_5_5_PRICING),
     ("haiku", _HAIKU_PRICING),
+    ("sonnet-5-6", _SONNET_5_5_PRICING),
+    ("sonnet-5-5", _SONNET_5_5_PRICING),
     ("sonnet-5", _SONNET_5_PRICING),
     ("sonnet", _SONNET_PRICING),
+    ("opus-5-6", _OPUS_5_5_PRICING),
     ("opus-5-5", _OPUS_5_5_PRICING),
     ("opus", _OPUS_PRICING),
     ("fable-5-2", _FABLE_5_2_PRICING),

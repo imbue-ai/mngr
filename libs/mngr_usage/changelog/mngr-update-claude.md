@@ -1,0 +1,1 @@
+Added: Pricing for `anthropic/claude-opus-5-6` ($4/$20 per MTok, the Opus 5.5 rates) and `anthropic/claude-sonnet-5-6` ($2/$10), the models Claude Code 2.1.355's `opus` and `sonnet` aliases resolve to, so token-only usage on them is priced. Neither offers fast mode, so a fast-mode request on either stays unpriced.

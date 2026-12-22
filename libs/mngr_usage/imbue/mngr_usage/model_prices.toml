@@ -32,6 +32,13 @@ output_cost_per_token = 5e-05
 cache_read_input_token_cost = 1e-06
 cache_creation_input_token_cost = 1.25e-05
 
+# Opus 5.6 bills at Opus 5.5's rates, but has no fast mode.
+["anthropic/claude-opus-5-6"]
+input_cost_per_token = 4e-06
+output_cost_per_token = 2e-05
+cache_read_input_token_cost = 2e-07
+cache_creation_input_token_cost = 5e-06
+
 # Opus 5.5 is cheaper than the Opus 5 generation it leads ($4/$20 per MTok against
 # $5/$25), and cuts the cache read to 0.05x the input rate rather than the 0.1x the
 # rest of the family charges.
@@ -83,6 +90,12 @@ input_cost_per_token = 1.5e-05
 output_cost_per_token = 7.5e-05
 cache_read_input_token_cost = 1.5e-06
 cache_creation_input_token_cost = 1.875e-05
+
+["anthropic/claude-sonnet-5-6"]
+input_cost_per_token = 2e-06
+output_cost_per_token = 1e-05
+cache_read_input_token_cost = 1e-07
+cache_creation_input_token_cost = 2.5e-06
 
 ["anthropic/claude-sonnet-5-5"]
 input_cost_per_token = 2e-06

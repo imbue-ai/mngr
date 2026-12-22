@@ -106,6 +106,21 @@ def test_fast_mode_on_a_model_that_cannot_serve_it_is_unpriced() -> None:
     assert compute_cost("anthropic/claude-sonnet-4-6", tokens) is not None
 
 
+@pytest.mark.parametrize(
+    "model, expected_cost",
+    [
+        # 4 (input) + 20 (output) + 0.2 (cache_read) + 5 (cache_creation).
+        ("anthropic/claude-opus-5-6", 29.2),
+        # 2 (input) + 10 (output) + 0.1 (cache_read) + 2.5 (cache_creation).
+        ("anthropic/claude-sonnet-5-6", 14.6),
+    ],
+)
+def test_opus_5_6_and_sonnet_5_6_are_priced_without_fast_mode(model: str, expected_cost: float) -> None:
+    one_million = TokenSnapshot(input=1_000_000, output=1_000_000, cache_read=1_000_000, cache_creation=1_000_000)
+    assert compute_cost(model, one_million) == pytest.approx(expected_cost)
+    assert compute_cost(model, one_million, is_fast_mode=True) is None
+
+
 def test_every_fast_mode_model_is_also_priced_at_standard_rates() -> None:
     # A model that can serve fast mode also serves standard requests, so a fast-only entry would
     # leave its ordinary traffic unpriced.
