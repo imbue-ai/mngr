@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-21
+
+- Changed: The Bugsink runbook's "Seer's forwarding-only tunnel" section ends by handing an instance to Seer: its `BUGSINK_*` variables in both Seer Modal secrets, `rsc` as the only swept project, and `ci-*` excluded on the dev instance.
+
 ## 2026-12-20
 
 The desktop app bundles latchkey-curl-shims v0.9.0 (was v0.8.1), matching the release the machine's gateway installs. Its `curl-impersonate` (still upstream v2.3.3, curl 8.23.0) carries curl 8.24.0's fixes for the nine published vulnerabilities in code it compiles, and its curl router updates `serde_json` past three published advisories.
