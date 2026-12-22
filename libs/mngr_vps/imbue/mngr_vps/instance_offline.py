@@ -1229,8 +1229,10 @@ class OfflineCapableVpsProvider(VpsProvider):
             record = self._state_store.read_host_record(host_id)
             if record is None:
                 raise
-            instance = self._find_instance_for_host(host_id)
-            is_unreachable = instance is not None and self._is_running_but_unreachable(host_id, instance)
+            # The listing the failed read above just used: asking the cloud again
+            # would only add a call for a host whose instance is gone.
+            instances = self._instances_matching_host_id(host_id)
+            is_unreachable = len(instances) == 1 and self._is_running_but_unreachable(host_id, instances[0])
             return self._create_offline_host(record, observed_state=HostState.UNKNOWN if is_unreachable else None)
 
     def list_snapshots(self, host: HostInterface | HostId) -> list[SnapshotInfo]:

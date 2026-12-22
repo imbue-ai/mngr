@@ -989,9 +989,7 @@ class AzureVpsClient(VpsClientInterface):
         if not poller.done():
             raise VpsProvisioningError(f"Azure operation did not finish within {timeout_seconds}s: {description}")
 
-    def deallocate_instance(
-        self, instance_id: VpsInstanceId, timeout_seconds: float = 300.0, is_forced: bool = False
-    ) -> None:
+    def deallocate_instance(self, instance_id: VpsInstanceId, timeout_seconds: float = 300.0) -> None:
         """Deallocate (not delete) an Azure VM, halting compute billing; the OS disk persists.
 
         Critically distinct from an OS-level shutdown, which only powers the VM
@@ -1001,16 +999,11 @@ class AzureVpsClient(VpsClientInterface):
         long-running operation is bounded by ``timeout_seconds`` (re-raised as ``VpsProvisioningError`` on
         exceedance, matching the AWS/GCP clients' wait contract). Idempotent.
 
-        ``is_forced`` sends Azure's ``forceDeallocate``, for a VM whose OS no
-        longer answers a shutdown request.
-
         Widens ``AzureVpsClient`` beyond the shared ``VpsClientInterface`` (which
         has no stop/start); ``AzureProvider`` reaches it via ``self.azure_client``.
         """
         with self._translate_azure_errors():
-            poller = self._compute().virtual_machines.begin_deallocate(
-                self.resource_group, str(instance_id), force_deallocate=True if is_forced else None
-            )
+            poller = self._compute().virtual_machines.begin_deallocate(self.resource_group, str(instance_id))
             self._await_long_running_operation(poller, timeout_seconds, f"deallocate VM {instance_id}")
         logger.info("Deallocated Azure VM {} (compute billing halted; OS disk preserved)", instance_id)
 

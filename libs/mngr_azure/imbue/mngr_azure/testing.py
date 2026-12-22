@@ -163,7 +163,6 @@ class FakeVirtualMachinesOperations:
         self.created: list[tuple[str, Any]] = []
         self.deleted: list[str] = []
         self.deallocated: list[str] = []
-        self.force_deallocated: list[str] = []
         self.started: list[str] = []
         self.create_error: Exception | None = None
         self.delete_error: Exception | None = None
@@ -197,12 +196,10 @@ class FakeVirtualMachinesOperations:
         self.deleted.append(vm_name)
         return FakePoller()
 
-    def begin_deallocate(self, resource_group: str, vm_name: str, force_deallocate: bool | None = None) -> FakePoller:
+    def begin_deallocate(self, resource_group: str, vm_name: str) -> FakePoller:
         if self.deallocate_error is not None:
             return FakePoller(error=self.deallocate_error)
         self.deallocated.append(vm_name)
-        if force_deallocate:
-            self.force_deallocated.append(vm_name)
         return FakePoller(completes=self.deallocate_completes)
 
     def begin_start(self, resource_group: str, vm_name: str) -> FakePoller:

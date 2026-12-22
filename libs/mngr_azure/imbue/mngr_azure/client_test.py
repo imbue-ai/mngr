@@ -643,15 +643,6 @@ def test_deallocate_instance_records_the_deallocate() -> None:
     client = _make_client(compute=compute)
     client.deallocate_instance(VpsInstanceId("vm1"))
     assert compute.virtual_machines.deallocated == ["vm1"]
-    assert compute.virtual_machines.force_deallocated == []
-
-
-def test_deallocate_instance_forced_asks_azure_to_force_the_deallocate() -> None:
-    """A forced deallocate sends ``forceDeallocate``, for a VM whose OS no longer answers a shutdown."""
-    compute = FakeComputeClient()
-    client = _make_client(compute=compute)
-    client.deallocate_instance(VpsInstanceId("vm1"), is_forced=True)
-    assert compute.virtual_machines.force_deallocated == ["vm1"]
 
 
 def test_start_instance_returns_preserved_public_ip_and_records_start() -> None:
