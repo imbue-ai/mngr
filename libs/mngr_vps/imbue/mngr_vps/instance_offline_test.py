@@ -10,6 +10,7 @@ from datetime import timezone
 from pathlib import Path
 from typing import Any
 from typing import Final
+from typing import TypeVar
 from typing import cast
 
 import pytest
@@ -156,6 +157,46 @@ class _ResumeMirrorProvider(OfflineCapableVpsProvider):
         raise AssertionError("not exercised by this test")
 
 
+_ResumeProviderT = TypeVar("_ResumeProviderT", bound=_ResumeMirrorProvider)
+
+_ADDRESS_BEFORE_THE_STOP: Final[str] = "10.0.0.1"
+
+
+def _stopped_host_record(
+    host_id: HostId, *, published_ports: tuple[PublishedPortDeclaration, ...] = ()
+) -> VpsHostRecord:
+    """The on-volume record of a stopped host, as a resume finds it."""
+    return VpsHostRecord(
+        certified_host_data=CertifiedHostData(
+            host_id=str(host_id),
+            host_name="resumed-host",
+            created_at=datetime.now(timezone.utc),
+            updated_at=datetime.now(timezone.utc),
+            stop_reason=HostState.STOPPED.value,
+            published_endpoints=tuple(vps_published_endpoints(_ADDRESS_BEFORE_THE_STOP, published_ports)),
+        ),
+        vps_ip=None,
+        config=VpsHostConfig(
+            vps_instance_id=VpsInstanceId("i-resume"), region="r", plan="p", published_ports=published_ports
+        ),
+    )
+
+
+def _resume_provider(
+    provider_class: type[_ResumeProviderT], temp_mngr_ctx: MngrContext, store: _CapturingHostStore
+) -> _ResumeProviderT:
+    """A provider of ``provider_class`` whose resume reads and writes the host record through ``store``."""
+    provider = provider_class(
+        name=ProviderInstanceName("offline-test"),
+        host_dir=temp_mngr_ctx.config.default_host_dir,
+        mngr_ctx=temp_mngr_ctx,
+        config=VpsProviderConfig(backend=ProviderBackendName("offline-test")),
+        vps_client=ExternallyManagedVpsClient(),
+    )
+    provider._realizer_cache = {IsolationMode.CONTAINER: cast(HostRealizer, _FakeRealizer(cast(VpsHostStore, store)))}
+    return provider
+
+
 def test_offline_resume_mirrors_record_with_cleared_stop_reason(temp_mngr_ctx: MngrContext) -> None:
     """The shared ``OfflineCapableVpsProvider.start_host`` mirrors the resumed record externally.
 
@@ -168,23 +209,8 @@ def test_offline_resume_mirrors_record_with_cleared_stop_reason(temp_mngr_ctx: M
     mirror can no longer be dropped from one provider's copy.
     """
     host_id = HostId.generate()
-    config = VpsHostConfig(vps_instance_id=VpsInstanceId("i-resume"), region="r", plan="p")
-    certified = CertifiedHostData(
-        host_id=str(host_id),
-        host_name="resumed-host",
-        created_at=datetime.now(timezone.utc),
-        updated_at=datetime.now(timezone.utc),
-        stop_reason=HostState.STOPPED.value,
-    )
-    store = _CapturingHostStore(VpsHostRecord(certified_host_data=certified, vps_ip=None, config=config))
-    provider = _ResumeMirrorProvider(
-        name=ProviderInstanceName("offline-test"),
-        host_dir=temp_mngr_ctx.config.default_host_dir,
-        mngr_ctx=temp_mngr_ctx,
-        config=VpsProviderConfig(backend=ProviderBackendName("offline-test")),
-        vps_client=ExternallyManagedVpsClient(),
-    )
-    provider._realizer_cache = {IsolationMode.CONTAINER: cast(HostRealizer, _FakeRealizer(cast(VpsHostStore, store)))}
+    store = _CapturingHostStore(_stopped_host_record(host_id))
+    provider = _resume_provider(_ResumeMirrorProvider, temp_mngr_ctx, store)
 
     with pytest.raises(_MirrorCalled):
         provider.start_host(host_id)
@@ -202,26 +228,8 @@ def test_offline_resume_moves_published_endpoints_to_the_fresh_address(temp_mngr
     at the VM's address, so the resumed record names the new one beside ``vps_ip``."""
     host_id = HostId.generate()
     declaration = PublishedPortDeclaration(guest_port=59000, protocol=PortProtocol.UDP)
-    config = VpsHostConfig(
-        vps_instance_id=VpsInstanceId("i-resume"), region="r", plan="p", published_ports=(declaration,)
-    )
-    certified = CertifiedHostData(
-        host_id=str(host_id),
-        host_name="resumed-host",
-        created_at=datetime.now(timezone.utc),
-        updated_at=datetime.now(timezone.utc),
-        stop_reason=HostState.STOPPED.value,
-        published_endpoints=tuple(vps_published_endpoints("10.0.0.1", (declaration,))),
-    )
-    store = _CapturingHostStore(VpsHostRecord(certified_host_data=certified, vps_ip=None, config=config))
-    provider = _ResumeMirrorProvider(
-        name=ProviderInstanceName("offline-test"),
-        host_dir=temp_mngr_ctx.config.default_host_dir,
-        mngr_ctx=temp_mngr_ctx,
-        config=VpsProviderConfig(backend=ProviderBackendName("offline-test")),
-        vps_client=ExternallyManagedVpsClient(),
-    )
-    provider._realizer_cache = {IsolationMode.CONTAINER: cast(HostRealizer, _FakeRealizer(cast(VpsHostStore, store)))}
+    store = _CapturingHostStore(_stopped_host_record(host_id, published_ports=(declaration,)))
+    provider = _resume_provider(_ResumeMirrorProvider, temp_mngr_ctx, store)
 
     with pytest.raises(_MirrorCalled):
         provider.start_host(host_id)
@@ -266,23 +274,8 @@ def test_offline_resume_waits_for_expected_host_key_before_connecting(temp_mngr_
     backends inherit the no-op default, so they return on the first poll.
     """
     host_id = HostId.generate()
-    config = VpsHostConfig(vps_instance_id=VpsInstanceId("i-resume"), region="r", plan="p")
-    certified = CertifiedHostData(
-        host_id=str(host_id),
-        host_name="resumed-host",
-        created_at=datetime.now(timezone.utc),
-        updated_at=datetime.now(timezone.utc),
-        stop_reason=HostState.STOPPED.value,
-    )
-    store = _CapturingHostStore(VpsHostRecord(certified_host_data=certified, vps_ip=None, config=config))
-    provider = _HostKeyWaitProvider(
-        name=ProviderInstanceName("offline-test"),
-        host_dir=temp_mngr_ctx.config.default_host_dir,
-        mngr_ctx=temp_mngr_ctx,
-        config=VpsProviderConfig(backend=ProviderBackendName("offline-test")),
-        vps_client=ExternallyManagedVpsClient(),
-    )
-    provider._realizer_cache = {IsolationMode.CONTAINER: cast(HostRealizer, _FakeRealizer(cast(VpsHostStore, store)))}
+    store = _CapturingHostStore(_stopped_host_record(host_id))
+    provider = _resume_provider(_HostKeyWaitProvider, temp_mngr_ctx, store)
     # Materialize this host's per-host VPS host key, as create would have, so resume
     # has a key to wait for (resume reads the per-host key for this host_id).
     expected_vps_host_key = provider._get_vps_host_keypair(host_id)[1]
@@ -1106,23 +1099,8 @@ def test_offline_resume_refreshes_the_bootstrap_before_the_boot_and_the_host_set
 ) -> None:
     """A stored payload must be current before the boot that runs it, and the setup must never delay the record."""
     host_id = HostId.generate()
-    config = VpsHostConfig(vps_instance_id=VpsInstanceId("i-resume"), region="r", plan="p")
-    certified = CertifiedHostData(
-        host_id=str(host_id),
-        host_name="resumed-host",
-        created_at=datetime.now(timezone.utc),
-        updated_at=datetime.now(timezone.utc),
-        stop_reason=HostState.STOPPED.value,
-    )
-    store = _CapturingHostStore(VpsHostRecord(certified_host_data=certified, vps_ip=None, config=config))
-    provider = _ResumeOrderProvider(
-        name=ProviderInstanceName("offline-test"),
-        host_dir=temp_mngr_ctx.config.default_host_dir,
-        mngr_ctx=temp_mngr_ctx,
-        config=VpsProviderConfig(backend=ProviderBackendName("offline-test")),
-        vps_client=ExternallyManagedVpsClient(),
-    )
-    provider._realizer_cache = {IsolationMode.CONTAINER: cast(HostRealizer, _FakeRealizer(cast(VpsHostStore, store)))}
+    store = _CapturingHostStore(_stopped_host_record(host_id))
+    provider = _resume_provider(_ResumeOrderProvider, temp_mngr_ctx, store)
 
     with pytest.raises(_SetupReached):
         provider.start_host(host_id)
