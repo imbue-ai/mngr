@@ -11,6 +11,7 @@ import pytest
 from flask.testing import FlaskClient
 from pydantic import AnyUrl
 
+from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
 from imbue.minds.config.data_types import InstallationPaths
 from imbue.minds.desktop_client.api_transport import LOCAL_TRUSTED_ENVIRON_KEY
 from imbue.minds.desktop_client.conftest import FakeImbueCloudCli
@@ -22,12 +23,15 @@ from imbue.minds.desktop_client.conftest import make_session_store_for_test
 from imbue.minds.desktop_client.conftest import make_store_listing_the_shared_test_workspace
 from imbue.minds.desktop_client.connector_http import ConnectorHttpRoute
 from imbue.minds.desktop_client.cookie_manager import SESSION_COOKIE_NAME
+from imbue.minds.desktop_client.environment_signals import EnvironmentBlock
 from imbue.minds.desktop_client.shared_with_me_gate import NOT_OWNED_ERROR_CODE
 from imbue.minds.desktop_client.testing import FAKE_FORWARD_PORT
 from imbue.minds.desktop_client.testing import ForwardHandler
 from imbue.minds.desktop_client.testing import PASSTHROUGH_REQUEST_HEADERS
 from imbue.minds.desktop_client.testing import answering_forward
 from imbue.minds.desktop_client.testing import assert_passthrough_own_answer
+from imbue.minds.desktop_client.testing import build_resolver_with_provider_backend
+from imbue.minds.desktop_client.testing import build_stub_connectivity_detector
 from imbue.minds.desktop_client.testing import make_fake_access_token
 from imbue.minds.desktop_client.testing import make_fake_workspace_routes_client
 from imbue.minds.desktop_client.testing import make_fake_workspace_service_forward_route
@@ -48,6 +52,7 @@ from imbue.minds.desktop_client.workspace_service_route import WorkspaceServiceF
 from imbue.minds.utils.mngr_caller import MngrCallResult
 from imbue.minds.utils.testing import HookedMngrCaller
 from imbue.minds.utils.testing import RecordingMngrCaller
+from imbue.mngr.primitives import AgentId
 from imbue.mngr.utils.testing import capture_loguru
 from imbue.mngr_imbue_cloud.connector.client import CLIENT_ID_HEADER
 
@@ -891,3 +896,50 @@ def test_the_status_read_of_a_workspace_that_is_too_new_is_passed_on_and_answere
     assert response.headers[PASSTHROUGH_UPSTREAM_HEADER] == "1"
     assert workspace_route_requests(requests) == []
     assert [request.headers["Host"] for request in requests] == [f"system_interface.{_AGENT_ID}.localhost"]
+
+
+def _workspace_client_on_an_ssh_blocking_network(
+    tmp_path: Path, handler: ForwardHandler, concurrency_group: ConcurrencyGroup, backend: str
+) -> FlaskClient:
+    """The app on a device whose network blocks SSH, in front of a workspace on a provider running ``backend``."""
+    detector, _prober = build_stub_connectivity_detector(concurrency_group, is_internet_up=True, is_ssh_up=False)
+    assert detector.probe_now().environment_block is EnvironmentBlock.SSH_BLOCKED
+    client, _app, _auth_store = build_desktop_client_for_test(
+        tmp_path,
+        is_authenticated=True,
+        backend_resolver=build_resolver_with_provider_backend(AgentId(_AGENT_ID), "the-provider", backend),
+        workspace_service_route=make_fake_workspace_service_forward_route(handler),
+        workspace_routes_client=make_fake_workspace_routes_client(routing_workspace_forward({})[1]),
+        connectivity_detector=detector,
+    )
+    return client
+
+
+def test_a_remote_workspace_is_sent_nothing_while_this_device_cannot_reach_it(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup
+) -> None:
+    """Sent anyway, each request holds one of the window's few connections to the backend for the forward's
+    whole timeout, and every other request of the window queues behind it."""
+    requests, handler = answering_forward(_OK)
+    client = _workspace_client_on_an_ssh_blocking_network(tmp_path, handler, root_concurrency_group, "imbue_cloud")
+
+    response = client.get(
+        f"{_WORKSPACE_ROUTE_PREFIX}/system_interface/api/workspace/status", headers=PASSTHROUGH_REQUEST_HEADERS
+    )
+
+    assert_passthrough_own_answer(response, PassthroughErrorCode.UPSTREAM_UNREACHABLE, 502)
+    assert requests == []
+
+
+def test_a_workspace_on_this_device_is_still_passed_requests_on_a_network_that_blocks_ssh(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup
+) -> None:
+    requests, handler = answering_forward(_OK)
+    client = _workspace_client_on_an_ssh_blocking_network(tmp_path, handler, root_concurrency_group, "docker")
+
+    response = client.get(
+        f"{_WORKSPACE_ROUTE_PREFIX}/system_interface/api/workspace/status", headers=PASSTHROUGH_REQUEST_HEADERS
+    )
+
+    assert response.status_code == 200
+    assert len(requests) == 1

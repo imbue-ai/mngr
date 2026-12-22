@@ -860,6 +860,47 @@ def test_the_public_quorum_decides_when_the_check_host_answers_on_neither_port(
     assert reading.environment_block is EnvironmentBlock.NONE
 
 
+def test_a_lone_public_ssh_banner_does_not_lift_a_standing_ssh_blocked_reading(
+    root_concurrency_group: ConcurrencyGroup,
+) -> None:
+    """A network that blocks SSH can let port 22 through now and then while never passing the workspace ports.
+
+    One public banner says nothing about whether the workspaces can be
+    reached, so only the check host's workspace port ends the watch.
+    """
+    detector, prober, recoveries = _make_detector(root_concurrency_group, is_internet_up=True)
+    assert detector.probe_now().environment_block is EnvironmentBlock.SSH_BLOCKED
+
+    prober.ssh_endpoints = {PUBLIC_SSH_ENDPOINTS[0]}
+    leaked_reading = detector.probe_now()
+
+    assert leaked_reading.environment_block is EnvironmentBlock.SSH_BLOCKED
+    assert detector.is_watching_for_recovery()
+    assert recoveries == []
+
+    prober.ssh_endpoints = {STUB_SSH_CHECK_WORKSPACE_PORT_ENDPOINT}
+    recovered_reading = detector.probe_now()
+
+    assert recovered_reading.environment_block is EnvironmentBlock.NONE
+    assert not detector.is_watching_for_recovery()
+    assert recoveries == [1]
+
+
+def test_a_lone_public_ssh_banner_as_the_internet_returns_reads_ssh_blocked(
+    root_concurrency_group: ConcurrencyGroup,
+) -> None:
+    """Signing in to a captive portal ends an OFFLINE reading; a port-22 leak on the first round must not read as fine."""
+    detector, prober, recoveries = _make_detector(root_concurrency_group)
+    assert detector.probe_now().environment_block is EnvironmentBlock.OFFLINE
+
+    prober.reachable_hosts = set(STUB_CONNECTIVITY_HOSTS)
+    prober.ssh_endpoints = {PUBLIC_SSH_ENDPOINTS[0]}
+    reading = detector.probe_now()
+
+    assert reading.environment_block is EnvironmentBlock.SSH_BLOCKED
+    assert recoveries == []
+
+
 @pytest.mark.parametrize(
     ("is_workspace_port_answering", "is_control_port_answering", "is_public_ssh_answering", "expected_tie_break"),
     [

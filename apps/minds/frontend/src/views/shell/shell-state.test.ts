@@ -2864,6 +2864,21 @@ describe("ShellState.isWorkspaceFrameOn", () => {
   });
 });
 
+describe("ShellState.isSshBlockedFor", () => {
+  it("blames a network that blocks SSH for the account's own remote workspace, never for one shared with it", () => {
+    const shell = makeShell();
+    const share = sharedWorkspaceEntry({ status: "accepted" });
+    const own = { ...workspacesMessage().workspaces[0], is_network_dependent: true };
+    shell.stores.workspaces.applyWorkspacesMessage(workspacesMessage({ workspaces: [own, share] }));
+    shell.stores.health.applyEnvironmentMessage({ type: "environment", state: "SSH_BLOCKED" });
+
+    expect(shell.isSshBlockedFor(own.id)).toBe(true);
+    // A share loads from its relay over HTTPS, which the network lets through.
+    expect(shell.isSshBlockedFor(share.id)).toBe(false);
+    expect(shell.webWorkspaceUrlFor(share.id)).toBeNull();
+  });
+});
+
 describe("recovery card openness", () => {
   let shell: ShellState;
 

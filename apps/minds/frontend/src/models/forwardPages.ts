@@ -129,7 +129,8 @@ export type ForwardPageActionKind =
   | "try-again"
   | "restart-app"
   | "back-to-workspaces"
-  | "start-workspace";
+  | "start-workspace"
+  | "open-on-web";
 
 export interface ForwardPageAction {
   kind: ForwardPageActionKind;
@@ -158,6 +159,10 @@ export interface ForwardPageContext {
   isRestartAppAvailable: boolean;
   /** The workspace the frame is for is in this window's workspaces list. */
   isWorkspaceListed: boolean;
+  /** This device's network blocks the SSH the workspace is reached over. */
+  isSshBlocked: boolean;
+  /** Where Imbue Studio on the web opens the workspace; null when it cannot. */
+  webWorkspaceUrl: string | null;
 }
 
 const TRY_AGAIN: ForwardPageAction = { kind: "try-again", label: "Try again" };
@@ -173,6 +178,24 @@ const START_WORKSPACE: ForwardPageAction = {
   kind: "start-workspace",
   label: "Start workspace",
 };
+/** The label of the action that opens a workspace in Imbue Studio on the web,
+ * shared with the recovery card. */
+export const OPEN_ON_WEB_LABEL = "Open in Studio on the web";
+const OPEN_ON_WEB: ForwardPageAction = {
+  kind: "open-on-web",
+  label: OPEN_ON_WEB_LABEL,
+};
+
+/** What to say of a network that blocks the SSH workspaces are reached over.
+ * The user's browser works, so it concedes that web pages still load; the
+ * remedy is the web when the workspace can be opened there, and a different
+ * network otherwise. */
+export function sshBlockedSentence(isOpenableOnWeb: boolean): string {
+  const remedy = isOpenableOnWeb
+    ? "*This workspace has web access enabled, so open it in Studio on the web instead.*"
+    : "*Try a different network, such as a phone hotspot.*";
+  return `This network blocks the connection Imbue Studio uses (SSH), even though web pages still load. ${remedy}`;
+}
 
 /** The sentence for each wait the page re-attempts on its own. */
 const WAITING_SENTENCES: Partial<Record<ForwardPageReason, string>> = {
@@ -182,6 +205,13 @@ const WAITING_SENTENCES: Partial<Record<ForwardPageReason, string>> = {
   NOT_LISTENING: "This workspace isn't answering right now.",
   NOT_ANSWERING: "This workspace isn't answering right now.",
 };
+
+/** The waits a network that blocks SSH does not explain. */
+const NOT_ON_THE_NETWORK_REASONS: ReadonlySet<ForwardPageReason> = new Set([
+  "DISCOVERY_PENDING",
+  "LOCAL_CONNECTION_FAILED",
+  "LOCAL_TUNNEL_REFUSED",
+]);
 
 /** The proxy's own account of the page, for See details and a bug report. */
 function proxyDetails(report: ForwardPageReport): string {
@@ -224,6 +254,20 @@ export function isNoticeSpinnerOnly(notice: ForwardPageNotice, msUntilExplained:
   return notice.isWaiting && !notice.isExplainedAtOnce && msUntilExplained > 0;
 }
 
+/** What the frame shows while this device's network blocks the SSH the
+ * workspace is reached over. It keeps its spinner: the frame goes on
+ * re-attempting, and loads on its own once the network lets it through.
+ * `details` is the proxy's own account of its page. */
+function sshBlockedNotice(webWorkspaceUrl: string | null, details: string): ForwardPageNotice {
+  return notice({
+    isWaiting: true,
+    isExplainedAtOnce: true,
+    heading: "This network is blocking Imbue Studio",
+    error: { message: sshBlockedSentence(webWorkspaceUrl !== null), details },
+    actions: webWorkspaceUrl === null ? [] : [OPEN_ON_WEB],
+  });
+}
+
 /** What the frame shows for `report`. */
 export function forwardPageNotice(report: ForwardPageReport, context: ForwardPageContext): ForwardPageNotice {
   const heading = LOADING_HEADING;
@@ -239,6 +283,20 @@ export function forwardPageNotice(report: ForwardPageReport, context: ForwardPag
         ? [RESTART_APP, TRY_AGAIN]
         : [TRY_AGAIN],
     });
+  }
+  // A wait to reach the workspace is this one while the network blocks SSH,
+  // and only this one names something the user can change. The page keeps
+  // re-attempting, so it loads on its own once the network lets it through.
+  // That includes a listed workspace discovery holds no agent for: its host
+  // is read over the same SSH, so the read times out and the host's agents go
+  // unreported. Discovery's first report, a workspace the list does not hold,
+  // and a failure of this device's own end of the connection are not about
+  // the network.
+  const isWaitOnTheNetwork =
+    !NOT_ON_THE_NETWORK_REASONS.has(report.reason) &&
+    (report.reason !== "UNKNOWN_AGENT" || context.isWorkspaceListed);
+  if (context.isSshBlocked && isWaitOnTheNetwork) {
+    return sshBlockedNotice(context.webWorkspaceUrl, proxyDetails(report));
   }
   switch (report.reason) {
     case "DISCOVERY_PENDING":

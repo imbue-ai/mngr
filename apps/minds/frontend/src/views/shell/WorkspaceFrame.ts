@@ -909,6 +909,11 @@ export function WorkspaceFrame(): m.Component<WorkspaceFrameAttrs> {
         if (entry !== null) shell.enterWorkspaceOrRecover(entry, entry.liveness ?? "");
         return;
       }
+      case "open-on-web": {
+        const url = shell.webWorkspaceUrlFor(workspaceAnyId);
+        if (url !== null) electronBridge.openExternalLink(url);
+        return;
+      }
     }
   }
 
@@ -920,6 +925,8 @@ export function WorkspaceFrame(): m.Component<WorkspaceFrameAttrs> {
     const notice = forwardPageNotice(report, {
       isRestartAppAvailable: electronBridge.isDesktop,
       isWorkspaceListed: shell.stores.workspaces.entryByAnyId(workspaceAnyId) !== null,
+      isSshBlocked: shell.isSshBlockedFor(workspaceAnyId),
+      webWorkspaceUrl: shell.webWorkspaceUrlFor(workspaceAnyId),
     });
     return m(ForwardPageOverlay, {
       notice,

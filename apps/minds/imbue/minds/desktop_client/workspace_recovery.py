@@ -219,9 +219,8 @@ class WorkspaceSshEndpointSource(MutableModel):
     reported cannot answer whatever the network is doing, so sampling it spends
     part of a bounded sample on a question it cannot resolve -- and every
     sampled endpoint failing is what sends the facet to a tie-break round,
-    which costs another round of connections and, whenever Imbue's SSH check
-    host cannot be reached, leaves the verdict to a public port-22 check that
-    cannot tell a network filtering the workspace ports from dead machines. Ordering
+    which costs another round of connections and leans on Imbue's SSH check
+    host to tell a network filtering the workspace ports from dead machines. Ordering
     rather than filtering: on a dead network discovery goes stale too, so a
     reading taken when nothing is known to be running must still be able to ask
     about something.
@@ -694,10 +693,8 @@ def _report_recovery_step_failure(
     error level is what reaches error reporting, and there is nothing there to
     report: the command was always going to fail, nobody can act on it, and the
     report's own log upload would be making the same doomed network call. The
-    reading is read here rather than passed in, so it is the latest the detector
-    has rather than whatever was known when the recovery began -- but it is the
-    *cached* reading, not a fresh probe, so a network that dropped since the
-    last probe still reads clear and the failure is reported as any other.
+    device is measured afresh here (see
+    :func:`_measure_environment_block_for_failed_recovery`).
     """
     display_info = backend_resolver.get_agent_display_info(workspace_agent_id)
     provider_name = display_info.provider_name if display_info is not None else None
@@ -714,7 +711,9 @@ def _report_recovery_step_failure(
             cause = RecoveryFailureCause.PROVIDER_UNREACHABLE
     else:
         pass
-    device_block = read_environment_block(connectivity_detector, backend_resolver, workspace_agent_id)
+    device_block = _measure_environment_block_for_failed_recovery(
+        connectivity_detector, backend_resolver, workspace_agent_id
+    )
     is_blocked_by_device = device_block is not EnvironmentBlock.NONE
     if is_blocked_by_device:
         verdict = f"this device is {device_block.value}"
@@ -883,16 +882,54 @@ def read_environment_block(
     is reachable with the wifi off, so a dead network explains nothing about it
     and must not soften how its failures are reported.
 
-    Reads the cached reading rather than probing. No caller is in a position to
-    block for seconds -- they are reporting a failure, or answering a UI poll,
-    or have just probed on the gate -- and an ``UNKNOWN`` cache answers NONE,
-    which is the no-op.
+    Reads the cached reading rather than probing, for callers that cannot block
+    for a probe, and an ``UNKNOWN`` cache answers NONE, which is the no-op. A
+    recovery that has just failed measures the device afresh instead (see
+    :func:`_measure_environment_block_for_failed_recovery`).
     """
     if connectivity_detector is None:
         return EnvironmentBlock.NONE
     if not is_network_dependent_workspace(backend_resolver, workspace_agent_id):
         return EnvironmentBlock.NONE
     return connectivity_detector.get_reading().environment_block
+
+
+def _measure_environment_block_for_failed_recovery(
+    connectivity_detector: ConnectivityDetector | None,
+    backend_resolver: BackendResolverInterface,
+    workspace_agent_id: AgentId,
+) -> EnvironmentBlock:
+    """:func:`read_environment_block` from a fresh probe, for a recovery that has just failed.
+
+    The cached reading can be the very one that let the recovery run, and
+    nothing probes again once a reading clears. A failure is evidence that it
+    may have been wrong, so it is measured again before the failure is filed.
+    A bad answer also turns the detector's watch back on, so the surfaces name
+    the network rather than offer a restart that would fail the same way.
+    Blocks for seconds, which the recovery's own worker thread can afford.
+    """
+    if connectivity_detector is None:
+        return EnvironmentBlock.NONE
+    if not is_network_dependent_workspace(backend_resolver, workspace_agent_id):
+        return EnvironmentBlock.NONE
+    try:
+        reading = connectivity_detector.probe_now(max_reuse_age_seconds=_GATE_READING_REUSE_SECONDS)
+    except (
+        MindError,
+        MngrError,
+        OSError,
+        RuntimeError,
+        ValueError,
+        ConcurrencyGroupError,
+        ConcurrencyExceptionGroup,
+    ) as exc:
+        logger.opt(exception=exc).warning(
+            "Could not re-measure this device for the failed recovery of {}; using the last reading: {}",
+            workspace_agent_id,
+            exc,
+        )
+        return connectivity_detector.get_reading().environment_block
+    return reading.environment_block
 
 
 def read_environment_condition(
@@ -1880,7 +1917,7 @@ def run_host_recovery_sequence(
         # the wait is given a full cold-boot budget -- and so the likelier
         # place a recovery already in flight when the wifi dropped ends up.
         is_blocked_by_device = (
-            read_environment_block(connectivity_detector, backend_resolver, workspace_agent_id)
+            _measure_environment_block_for_failed_recovery(connectivity_detector, backend_resolver, workspace_agent_id)
             is not EnvironmentBlock.NONE
         )
         logger.log(

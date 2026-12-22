@@ -24,6 +24,8 @@ export interface RecoveryModalAttrs {
    * auto-raised card leaves on its own when the machine comes back (the shell
    * drops it); a card the user opened stays until they close it. */
   isAutoRaised: boolean;
+  /** Where Imbue Studio on the web opens the machine; null when it cannot. */
+  webWorkspaceUrl: string | null;
 }
 
 export function RecoveryModal(): m.Component<RecoveryModalAttrs> {
@@ -58,7 +60,7 @@ export function RecoveryModal(): m.Component<RecoveryModalAttrs> {
     },
     view(vnode) {
       if (model === null) return null;
-      const { onClose, isAutoRaised } = vnode.attrs;
+      const { onClose, isAutoRaised, webWorkspaceUrl } = vnode.attrs;
       return m(
         "div#recovery-modal-backdrop",
         {
@@ -102,6 +104,7 @@ export function RecoveryModal(): m.Component<RecoveryModalAttrs> {
                 model,
                 onClose,
                 isSelfDismissing: isAutoRaised,
+                webWorkspaceUrl,
               }),
       );
     },

@@ -428,6 +428,33 @@ describe("RecoveryCardBody", () => {
     expect(text).not.toContain("Restart workspace");
   });
 
+  it("offers the workspace on the web over an SSH-blocking network, only where the web can open it", () => {
+    const openExternalLink = vi.fn();
+    vi.stubGlobal("window", { mindsNative: { openExternalLink } });
+    const blocked: RecoveryInfo = {
+      ...UNRESPONSIVE,
+      health: "stuck",
+      device_environment: "SSH_BLOCKED",
+    };
+    const url = "https://studio.example/web/workspace/agent-ab12";
+
+    const rendered = renderDeep(
+      renderRoot(RecoveryCardBody, {
+        model: modelShowing(blocked),
+        webWorkspaceUrl: url,
+      }),
+    ) as m.Vnode;
+    clickButtonLabeled(rendered, "Open in Studio on the web");
+
+    expect(openExternalLink).toHaveBeenCalledWith(url);
+    // The remedy the card names is the one it offers.
+    expect(renderedText(rendered)).toContain("This workspace has web access enabled, so open it in Studio on the web instead.");
+    expect(renderedText(rendered)).not.toContain("Try a different network");
+    const withoutWeb = renderCard(blocked);
+    expect(withoutWeb).not.toContain("Open in Studio on the web");
+    expect(withoutWeb).toContain("Try a different network, such as a phone hotspot.");
+  });
+
   it("blames this device before it blames the backend behind it", () => {
     // A laptop with no network cannot reach the provider either, so the
     // provider's error is a symptom of the same condition rather than a second

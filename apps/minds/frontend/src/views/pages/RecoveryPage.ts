@@ -247,6 +247,7 @@ function recoveryPageContent(state: RecoveryState): RecoveryPageContent {
       onEnterMachine: isMachineAnswering(model)
         ? () => leaveForMachine(state)
         : null,
+      webWorkspaceUrl: model.info === null ? null : getAppContext().shell.webWorkspaceUrlFor(model.info.agent_id),
     }),
   );
   return { body, isCardShown: true };

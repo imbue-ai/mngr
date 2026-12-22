@@ -1116,6 +1116,7 @@ describe("Shell notice band wiring", () => {
         },
         isRecoveryModalOpenFor: () => true,
         isRecoveryModalAutoRaised: () => false,
+        webWorkspaceUrlFor: () => null,
       } as unknown as Partial<ShellState>);
       const root = renderShell(state, `/workspace/${WORKSPACE_ID}`, m("div#content"));
       expect(collectVnodes(root).some((vnode) => vnode.tag === RecoveryModal)).toBe(true);
@@ -1674,6 +1675,7 @@ describe("Shell auto-update prompt", () => {
       autoUpdatePrompt: model,
       isRecoveryModalOpenFor: () => isRecoveryOpen,
       isRecoveryModalAutoRaised: () => false,
+      webWorkspaceUrlFor: () => null,
     } as unknown as Partial<ShellState>);
     const path = `/workspace/${WORKSPACE_ID}`;
     expect(hasPrompt(renderShell(state, path, m("div#surface")))).toBe(false);

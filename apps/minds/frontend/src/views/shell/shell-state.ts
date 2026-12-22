@@ -44,6 +44,7 @@ import type {
 } from "../../platform/feed/messages";
 import type { PopoutReattachAsk, TearOutReport } from "../../electron-bridge";
 import { electronBridge } from "../../electron-bridge";
+import { WebWorkspaceLinks } from "../../models/webWorkspaceLinks";
 import { dismissOpenColorPicker } from "../components/ColorHexField";
 import { dismissTopmostModal, isAnyModalOpen } from "../components/Modal";
 import { dismissSignInHelpDialog } from "./SignInLayer";
@@ -225,6 +226,9 @@ export class ShellState {
    * with the prompt that asks for it, kept in this window's account where it
    * keeps answers. */
   readonly workspaceMicrophone: WorkspaceMicrophone;
+  /** Each workspace's address on Imbue Studio on the web, offered where this
+   * device's network blocks the way the app reaches the workspace. */
+  readonly webWorkspaceLinks: WebWorkspaceLinks;
   feed: StateFeed | null = null;
   /** The notification arrival controller (toasts, badge relay, OS hint),
    * installed by index.ts like the feed; null only before boot wiring. */
@@ -381,6 +385,28 @@ export class ShellState {
    * request was in. */
   private waitingRequestList: WaitingRequestList | null = null;
 
+  /** Whether this device's network blocks the SSH the workspace is reached
+   * over. A workspace on this device answers over loopback whatever the
+   * network does, a share loads from its relay over HTTPS, and one with no
+   * entry keeps the conservative default. */
+  isSshBlockedFor(workspaceAnyId: string): boolean {
+    const entry = this.stores.workspaces.entryByAnyId(workspaceAnyId);
+    if (entry !== null && isSharedEntry(entry)) return false;
+    return this.stores.health.appEnvironmentCondition() === "SSH_BLOCKED" && (entry?.is_network_dependent ?? true);
+  }
+
+  /** Where Imbue Studio on the web opens the workspace while this device's
+   * network blocks it; null otherwise, and when the web cannot open it either. */
+  webWorkspaceUrlFor(workspaceAnyId: string): string | null {
+    const entry = this.stores.workspaces.entryByAnyId(workspaceAnyId);
+    if (entry === null || !this.isSshBlockedFor(workspaceAnyId)) return null;
+    return this.webWorkspaceLinks.urlFor({
+      agentId: entry.id,
+      hostId: entry.host_id ?? "",
+      accountUserId: entry.account_user_id ?? "",
+    });
+  }
+
   constructor(
     stores: AppStores,
     webLoginModel: WebLoginModel = webLogin,
@@ -398,6 +424,14 @@ export class ShellState {
     this.reportingChoice = reportingChoice;
     this.errorDialogs = errorDialogQueue;
     this.clientPermissionPrompt = clientPermissionPromptModel;
+    this.webWorkspaceLinks = new WebWorkspaceLinks({
+      // Only the desktop app has a way to the workspace other than the web.
+      isOffered: electronBridge.isDesktop,
+      shareStatusFor: (accountId) => this.platform.connector(accountId)?.shareStatus ?? null,
+      redraw: () => m.redraw(),
+      retryAfterMs: 30_000,
+      refreshAfterMs: 10 * 60_000,
+    });
     this.workspaceMicrophone = new WorkspaceMicrophone({
       store: () => {
         const permissions = this.platform.connector(this.accountId)?.clientPermissions ?? null;

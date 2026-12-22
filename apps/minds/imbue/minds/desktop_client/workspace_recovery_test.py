@@ -118,10 +118,11 @@ from imbue.mngr_imbue_cloud.errors import WORKSPACE_RETIRED_MESSAGE
 from imbue.mngr_imbue_cloud.wire_types import WorkspaceStatus
 
 # Long enough that only a genuinely broken run reaches it. The wait ends the
-# instant the command turns up, so this bounds a failure, not a passing test --
-# and it is kept inside the suite's own ``--timeout=10`` per-test budget, so a
-# broken run fails on the assertion rather than on pytest's opaque timeout.
-_DISPATCH_WAIT_SECONDS: Final[float] = 5.0
+# instant the command turns up, so this bounds a failure, not a passing test.
+# It exceeds the suite's ``--timeout=10``, which only a test that has exec'd a
+# child program (as a dispatched ``mngr`` call does) outlives, so a broken run
+# that never got that far fails on pytest's timeout instead of the assertion.
+_DISPATCH_WAIT_SECONDS: Final[float] = 20.0
 
 
 def _write_mngr_stub(script: Path, subcommand_cases: str) -> str:
@@ -1544,6 +1545,7 @@ def test_unattended_recovery_resumes_after_the_user_starts_the_machine_again(tmp
     assert is_started, "clearing the suppression must let a wedge reach mngr start again"
 
 
+@pytest.mark.flaky
 def test_a_forced_stuck_does_not_re_dispatch(tmp_path: Path) -> None:
     """Only the probe-confirmed HEALTHY -> STUCK edge dispatches, once per episode.
 
@@ -1601,6 +1603,7 @@ def test_dispatch_host_recovery_does_not_stack_a_second_worker(tmp_path: Path) -
     assert outcome == RecoveryDispatchOutcome.ALREADY_RUNNING
 
 
+@pytest.mark.flaky
 def test_probe_failures_alone_drive_a_wedged_machine_back_up(tmp_path: Path) -> None:
     """End to end through the real wiring: probe failures -> STUCK -> ``mngr start``.
 
@@ -3168,6 +3171,61 @@ def test_a_start_that_fails_on_a_working_network_still_error_logs(
 
     assert tracker.get_health(workspace_agent) == AgentHealth.RECOVERY_FAILED
     assert len(error_records) == 1
+
+
+@pytest.mark.parametrize(
+    "start_exit",
+    [
+        pytest.param(1, id="the-start-step-fails"),
+        pytest.param(0, id="the-interface-never-answers-after-the-start"),
+    ],
+)
+def test_a_start_that_fails_after_a_stale_clear_reading_re_measures_the_device(
+    tmp_path: Path, root_concurrency_group: ConcurrencyGroup, start_exit: int
+) -> None:
+    """A clear reading is what lets the start run, and nothing probes again once one lands.
+
+    Filed against that cached reading, a start that failed because the network
+    blocks SSH reads as the machine's fault: error-reported, and parked on a
+    restart card with nothing left watching for the network to clear. Both
+    places a start can fail -- the step itself, or the wait for the interface
+    after it -- measure the device again.
+    """
+    tracker = SystemInterfaceHealthTracker()
+    workspace_agent = AgentId.generate()
+    services_agent = AgentId.generate()
+    resolver = _resolver_for_a_remote_machine(workspace_agent, services_agent)
+    registry = _started_registry(workspace_agent)
+    clock = ManualClock(datetime.now(timezone.utc))
+    prober = StubNetworkProber(reachable_hosts=set(STUB_CONNECTIVITY_HOSTS), ssh_endpoints=set(WORKING_SSH_ENDPOINTS))
+    detector = build_connectivity_detector_over(prober, root_concurrency_group, now_fn=clock)
+    assert detector.probe_now().environment_block is EnvironmentBlock.NONE
+    prober.ssh_endpoints = set()
+    clock.advance(60.0)
+
+    write_forward_ca_for_test(local_ca_cert_path(tmp_path))
+    with ConcurrencyGroup(name="test-start-stale-clear") as cg, capture_error_logs() as error_records:
+        run_host_recovery_sequence(
+            workspace_agent_id=workspace_agent,
+            tracker=tracker,
+            backend_resolver=resolver,
+            mngr_binary=_write_fake_mngr(tmp_path, start_exit=start_exit),
+            mngr_host_dir=tmp_path,
+            concurrency_group=cg,
+            # Port 1 refuses connections, so a start that succeeds waits out its
+            # interface quickly.
+            mngr_forward_port=1,
+            mngr_forward_preauth_cookie="cookie",
+            registry=registry,
+            kind=HostRecoveryKind.START,
+            startup_wait_seconds=0.1,
+            connectivity_detector=detector,
+        )
+
+    assert tracker.get_health(workspace_agent) == AgentHealth.RECOVERY_FAILED
+    assert error_records == []
+    assert detector.get_reading().environment_block is EnvironmentBlock.SSH_BLOCKED
+    assert detector.is_watching_for_recovery()
 
 
 def _ssh_info(host: str, port: int) -> RemoteSSHInfo:

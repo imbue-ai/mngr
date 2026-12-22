@@ -1,0 +1,7 @@
+- On a network that blocks SSH but lets the odd port-22 connection through, such as plane Wi-Fi, Studio keeps saying the network is blocking it. One such connection used to read as the network working, so Studio started the workspaces over it, the start failed, and the workspace was parked on "isn't responding" with a Restart that could not work. While a blocked or offline reading stands, only Imbue's SSH check host answering on a workspace port, or a workspace itself answering, now clears it.
+
+- When a workspace start or restart fails, Studio checks the network again before deciding why. A failure caused by a network that blocks SSH now shows the network as the cause instead of a Restart button, and is no longer sent as an error report with its logs over that network.
+
+- While the network blocks SSH, a workspace's page reads "This network is blocking Imbue Studio" with the reason, in place of "Loading workspace", and still loads by itself once the network lets it through. If the workspace has an address on the web, that page and the recovery card say so and offer "Open in Studio on the web" in place of suggesting a different network.
+
+- While this device is offline or its network blocks SSH, Studio no longer sends its background requests to remote workspaces (status and update reads, for one) and answers them as unreachable at once. Each used to wait up to a minute, and a handful of them held every connection the window has to Studio, so unrelated requests, such as the recovery card's, sat loading behind them.

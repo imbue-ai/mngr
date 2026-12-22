@@ -56,6 +56,7 @@ from imbue.minds.desktop_client.connector_http import ConnectorSessionRejectedEr
 from imbue.minds.desktop_client.connector_http import ConnectorSessionUnavailableError
 from imbue.minds.desktop_client.connector_http import connector_request_headers
 from imbue.minds.desktop_client.connector_http import load_connector_session_with_live_token
+from imbue.minds.desktop_client.environment_signals import EnvironmentBlock
 from imbue.minds.desktop_client.latchkey.local_doorway import DOORWAY_HOST_HEADER as DOORWAY_HOST_HEADER
 from imbue.minds.desktop_client.latchkey.local_doorway import LOCAL_DOORWAY_URL_BASE
 from imbue.minds.desktop_client.latchkey.local_doorway import LocalDoorway
@@ -70,6 +71,7 @@ from imbue.minds.desktop_client.responses import make_newer_workspace_response
 from imbue.minds.desktop_client.state import get_state
 from imbue.minds.desktop_client.ui_auth import PassthroughAdmission
 from imbue.minds.desktop_client.ui_auth import check_passthrough_request
+from imbue.minds.desktop_client.workspace_recovery import read_environment_block
 from imbue.minds.desktop_client.workspace_routes import SYSTEM_INTERFACE_SERVICE_NAME
 from imbue.minds.desktop_client.workspace_routes import WORKSPACE_STATUS_PATH
 from imbue.minds.desktop_client.workspace_routes import is_workspace_too_new
@@ -375,6 +377,16 @@ def _handle_workspace_passthrough(agent_id: str, service_name: str, upstream_pat
     ):
         return make_newer_workspace_response()
     upstream = _workspace_upstream(service_label, workspace_agent_id)
+    # Sent while this device cannot reach the workspace, the request would hold one of the window's
+    # few connections to this backend for the forward's whole timeout, and the window's other
+    # requests would queue behind it.
+    device_block = read_environment_block(state.connectivity_detector, state.backend_resolver, workspace_agent_id)
+    if device_block is not EnvironmentBlock.NONE:
+        return _own_answer(
+            PassthroughErrorCode.UPSTREAM_UNREACHABLE,
+            upstream.unreachable_message,
+            detail=f"this device is {device_block.value.lower()}, so the request was not sent",
+        )
     try:
         client = route.make_client()
     except OSError as e:

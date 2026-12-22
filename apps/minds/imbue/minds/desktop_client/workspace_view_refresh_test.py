@@ -22,6 +22,7 @@ from imbue.minds.desktop_client.environment_signals import ConnectivityDetector
 from imbue.minds.desktop_client.environment_signals import ConnectivityReading
 from imbue.minds.desktop_client.environment_signals import EnvironmentBlock
 from imbue.minds.desktop_client.testing import STUB_CONNECTIVITY_HOSTS
+from imbue.minds.desktop_client.testing import STUB_SSH_CHECK_HOST
 from imbue.minds.desktop_client.testing import bring_stub_network_back
 from imbue.minds.desktop_client.testing import bring_stub_network_up
 from imbue.minds.desktop_client.testing import build_resolver_with_provider_backend
@@ -502,6 +503,7 @@ def test_a_refresh_that_joins_the_held_set_after_its_settle_drained_is_not_stran
     detector = _RecoveringMidCallDetector(
         prober=prober,
         probe_hosts=STUB_CONNECTIVITY_HOSTS,
+        ssh_check_host=STUB_SSH_CHECK_HOST,
         poll_interval_seconds=0.02,
         workspace_ssh_endpoints_fn=lambda: (),
         concurrency_group=root_concurrency_group,

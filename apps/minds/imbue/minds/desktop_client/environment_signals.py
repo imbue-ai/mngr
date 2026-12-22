@@ -63,7 +63,9 @@ Imbue's own SSH check host breaks the tie. It is asked on a port inside that
 range and on 22: a banner on the high port says it was the machines, and a
 banner on 22 alone says the network filters the ports workspaces are reached
 on. Public SSH is asked alongside it, and decides only when the check host
-answers on neither port.
+answers on neither port and no bad reading is outstanding: a network that
+blocks SSH can let the odd port-22 connection through, so a public banner
+alone never lifts one.
 """
 
 import socket
@@ -448,7 +450,8 @@ class ConnectivityReading(FrozenModel):
             "Whether this device can open the SSH connections Imbue Studio needs: whether any of the "
             "endpoints it dials served a banner, or failing that what Imbue's SSH check host serves on "
             "its two ports, with the public quorum on port 22 deciding only when the check host answers "
-            "on neither. UNKNOWN while the internet facet is down, which leaves SSH untested."
+            "on neither and no bad reading is outstanding. UNKNOWN while the internet facet is down, "
+            "which leaves SSH untested."
         )
     )
     observed_at: datetime | None = Field(description="When this reading was taken; None if none has been taken")
@@ -1046,14 +1049,26 @@ class ConnectivityDetector(MutableModel):
             is_check_host_answering_on_control_port=check_host_control_port in answering_endpoints,
             is_public_ssh_answering=not answering_endpoints.isdisjoint(public_endpoints),
         )
-        return self._log_and_settle_ssh_tie_break(tie_break=tie_break, sampled_endpoint_count=len(endpoints))
+        return self._log_and_settle_ssh_tie_break(
+            tie_break=tie_break,
+            sampled_endpoint_count=len(endpoints),
+            is_bad_reading_outstanding=self.is_watching_for_recovery(),
+        )
 
-    def _log_and_settle_ssh_tie_break(self, tie_break: SshTieBreak, sampled_endpoint_count: int) -> ConnectivityFacet:
+    def _log_and_settle_ssh_tie_break(
+        self, tie_break: SshTieBreak, sampled_endpoint_count: int, is_bad_reading_outstanding: bool
+    ) -> ConnectivityFacet:
         """The SSH facet a tie-break settles on, logged with its reason.
 
-        The two OFFLINE readings log at debug: the background loop re-probes
-        every few seconds while one is outstanding, and the move to it is
-        already logged once by :meth:`_store_reading`.
+        Public SSH alone never lifts an outstanding bad reading. A network that
+        blocks SSH can let the odd port-22 connection through to any host while
+        never passing the high ports workspaces use, so one public banner says
+        nothing about whether the workspaces can be reached. Only the check
+        host's workspace port, or a workspace's own endpoint, can end the watch.
+
+        The OFFLINE readings log at debug: the background loop re-probes every
+        few seconds while one is outstanding, and the move to it is already
+        logged once by :meth:`_store_reading`.
         """
         match tie_break:
             case SshTieBreak.NETWORK_PASSES_WORKSPACE_PORTS:
@@ -1076,14 +1091,24 @@ class ConnectivityDetector(MutableModel):
                 )
                 return ConnectivityFacet.OFFLINE
             case SshTieBreak.CHECK_HOST_UNREACHABLE:
-                logger.warning(
-                    "Fell back on public SSH to read the machines as unreachable: {} served no SSH banner on port "
-                    "{} or {}, so a network that filters the ports workspaces use would read the same",
-                    self.ssh_check_host,
-                    SSH_CHECK_WORKSPACE_PORT,
-                    SSH_CHECK_CONTROL_PORT,
-                )
-                return ConnectivityFacet.ONLINE
+                if is_bad_reading_outstanding:
+                    logger.debug(
+                        "Read this network as blocking SSH while a bad reading stands: only public SSH answered, "
+                        "and {} served no SSH banner on port {} or {}",
+                        self.ssh_check_host,
+                        SSH_CHECK_WORKSPACE_PORT,
+                        SSH_CHECK_CONTROL_PORT,
+                    )
+                    return ConnectivityFacet.OFFLINE
+                else:
+                    logger.warning(
+                        "Fell back on public SSH to read the machines as unreachable: {} served no SSH banner on "
+                        "port {} or {}, so a network that filters the ports workspaces use would read the same",
+                        self.ssh_check_host,
+                        SSH_CHECK_WORKSPACE_PORT,
+                        SSH_CHECK_CONTROL_PORT,
+                    )
+                    return ConnectivityFacet.ONLINE
             case SshTieBreak.NETWORK_BLOCKS_SSH:
                 logger.debug(
                     "Read this network as blocking SSH: neither {} nor any public host served a banner",

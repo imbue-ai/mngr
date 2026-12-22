@@ -17,8 +17,18 @@ import {
 import { buttonLabelled, mountInBody, primaryButtonLabels } from "../../testing";
 import { ForwardPageOverlay } from "./ForwardPageOverlay";
 
-const DESKTOP: ForwardPageContext = { isRestartAppAvailable: true, isWorkspaceListed: true };
-const BROWSER: ForwardPageContext = { isRestartAppAvailable: false, isWorkspaceListed: true };
+const DESKTOP: ForwardPageContext = {
+  isRestartAppAvailable: true,
+  isWorkspaceListed: true,
+  isSshBlocked: false,
+  webWorkspaceUrl: null,
+};
+const BROWSER: ForwardPageContext = { ...DESKTOP, isRestartAppAvailable: false };
+const SSH_BLOCKED_WITH_WEB: ForwardPageContext = {
+  ...DESKTOP,
+  isSshBlocked: true,
+  webWorkspaceUrl: "https://studio.example/web/workspace/agent-ab12",
+};
 
 /** Within a page's spinner-only seconds, and after them. */
 const EARLY_MS = FORWARD_PAGE_SPINNER_ONLY_MS / 2;
@@ -126,7 +136,7 @@ describe("ForwardPageOverlay", () => {
   });
 
   it("waits out the spinner-only seconds for an unlisted workspace discovery does not know, then offers the way back", () => {
-    const unlisted: ForwardPageContext = { isRestartAppAvailable: true, isWorkspaceListed: false };
+    const unlisted: ForwardPageContext = { ...DESKTOP, isWorkspaceListed: false };
     const report = { reason: "UNKNOWN_AGENT", status: 503 };
     // Before the list loads, a real workspace looks unlisted.
     expect(mountForMessage(report, unlisted, EARLY_MS).root.textContent?.trim()).toBe("Loading workspace");
@@ -150,6 +160,64 @@ describe("ForwardPageOverlay", () => {
     buttonLabelled(notice, "Back to workspaces").click();
     expect(actions).toEqual(["back-to-workspaces"]);
     expect(buttonLabelled(notice, "Report a bug")).toBeDefined();
+  });
+
+  it("names a network that blocks SSH at once, still re-attempting, and offers the workspace on the web", () => {
+    const { root, actions } = mountForMessage({ reason: "UNREACHABLE", status: 503 }, SSH_BLOCKED_WITH_WEB, EARLY_MS);
+
+    expect(root.querySelector(".spinner")).not.toBeNull();
+    expect(root.textContent).toContain("This network is blocking Imbue Studio");
+    expect(root.textContent).not.toContain("Loading workspace");
+    const notice = root.querySelector("#forward-page-error") as HTMLElement;
+    expect(notice.textContent).toContain("This network blocks the connection Imbue Studio uses (SSH)");
+    expect(notice.textContent).toContain("This workspace has web access enabled, so open it in Studio on the web instead.");
+    expect(notice.textContent).not.toContain("Try a different network");
+    buttonLabelled(notice, "Open in Studio on the web").click();
+    expect(actions).toEqual(["open-on-web"]);
+  });
+
+  it("offers no web link over a blocked network when the web cannot open the workspace either", () => {
+    const { root } = mountForMessage(
+      { reason: "NOT_ANSWERING", status: 503 },
+      { ...SSH_BLOCKED_WITH_WEB, webWorkspaceUrl: null },
+      EARLY_MS,
+    );
+
+    expect(root.textContent).toContain("This network is blocking Imbue Studio");
+    expect(root.textContent).toContain("Try a different network, such as a phone hotspot.");
+    expect(() => buttonLabelled(root, "Open in Studio on the web")).toThrow();
+  });
+
+  it("names the network for a listed workspace discovery could not read over it", () => {
+    const { root } = mountForMessage({ reason: "UNKNOWN_AGENT", status: 503 }, SSH_BLOCKED_WITH_WEB, EARLY_MS);
+
+    expect(root.textContent).toContain("This network is blocking Imbue Studio");
+    expect(root.textContent).not.toContain("Imbue Studio can't find this workspace right now.");
+    expect(buttonLabelled(root, "Open in Studio on the web")).toBeDefined();
+  });
+
+  it("leaves discovery's first report, and a workspace the list does not hold, to their own copy on a blocked network", () => {
+    const pending = mountForMessage({ reason: "DISCOVERY_PENDING", status: 503 }, SSH_BLOCKED_WITH_WEB, LATER_MS);
+    expect(pending.root.textContent?.trim()).toBe("Loading workspace");
+
+    const unlisted = mountForMessage(
+      { reason: "UNKNOWN_AGENT", status: 503 },
+      { ...SSH_BLOCKED_WITH_WEB, isWorkspaceListed: false },
+      LATER_MS,
+    );
+    expect(unlisted.root.textContent).toContain("This workspace isn't in your workspaces list.");
+  });
+
+  it("keeps a connection this device could not build on its own restart notice on a blocked network", () => {
+    const { root, actions } = mountForMessage(
+      { reason: "LOCAL_CONNECTION_FAILED", status: 503 },
+      SSH_BLOCKED_WITH_WEB,
+      EARLY_MS,
+    );
+
+    expect(root.textContent).not.toContain("This network is blocking Imbue Studio");
+    buttonLabelled(root, "Restart Imbue Studio").click();
+    expect(actions).toEqual(["restart-app"]);
   });
 
   it("never explains a wait for discovery's first report, however long it lasts", () => {

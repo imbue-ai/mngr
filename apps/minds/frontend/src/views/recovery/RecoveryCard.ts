@@ -31,6 +31,7 @@ import type { RecoveryInfo, RecoveryModel } from "../../models/backups";
 import { recoveryFailureSentence } from "../../models/backups";
 import type { ErrorAction, UserFacingError } from "../../models/errors";
 import type { EnvironmentCondition, RecoveryKind } from "../../models/health";
+import { OPEN_ON_WEB_LABEL, sshBlockedSentence } from "../../models/forwardPages";
 import { electronBridge } from "../../electron-bridge";
 import {
   ErrorDetailsToggle,
@@ -149,9 +150,6 @@ export function recoverySubheading(
  * the user can see is fine; the protocol it blocks is behind "See details".
  */
 const OFFLINE_EXPLANATION = "This device has no network connection.";
-const SSH_BLOCKED_SENTENCE =
-  "This network blocks the connection Imbue Studio uses (SSH), even though web pages still load. " +
-  "*Try a different network, such as a phone hotspot.*";
 
 /**
  * What a connection this device could not make means, and what fixes it.
@@ -203,6 +201,10 @@ export interface RecoveryCardAttrs {
    * only because the machine would not load, so it has nowhere of its own to
    * send anyone, and its titlebar is never covered. */
   onClose?: () => void;
+  /** Where Imbue Studio on the web opens the machine, offered while this
+   * device's network blocks the way it reaches the machine itself; null when
+   * the web cannot open it either. */
+  webWorkspaceUrl?: string | null;
 }
 
 /** A heading over a condition Imbue Studio waits out on its own: the spinner
@@ -333,6 +335,7 @@ export function RecoveryCardBody(): m.Component<RecoveryCardAttrs> {
         isSelfDismissing = false,
         onEnterMachine = null,
         onClose,
+        webWorkspaceUrl = null,
       } = vnode.attrs;
       const info = model.info;
       if (info === null) return null;
@@ -355,7 +358,16 @@ export function RecoveryCardBody(): m.Component<RecoveryCardAttrs> {
           environment === "SSH_BLOCKED"
             ? m(ErrorNotice, {
                 id: "recovery-environment-error",
-                error: { message: SSH_BLOCKED_SENTENCE, details: "" },
+                error: { message: sshBlockedSentence(webWorkspaceUrl !== null), details: "" },
+                actions:
+                  webWorkspaceUrl === null
+                    ? []
+                    : [
+                        {
+                          label: OPEN_ON_WEB_LABEL,
+                          onclick: () => electronBridge.openExternalLink(webWorkspaceUrl),
+                        },
+                      ],
                 workspaceAgentId: info.agent_id,
               })
             : m(

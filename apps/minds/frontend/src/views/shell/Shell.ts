@@ -503,6 +503,7 @@ export function Shell(): m.Component<ShellAttrs> {
               workspaceAnyId: workspaceParam,
               isAutoRaised: shell.isRecoveryModalAutoRaised(agentScoped),
               onClose: () => shell.closeRecoveryModal(),
+              webWorkspaceUrl: shell.webWorkspaceUrlFor(agentScoped),
             })
           : null,
         isApplyCovering && workspaceParam !== null
