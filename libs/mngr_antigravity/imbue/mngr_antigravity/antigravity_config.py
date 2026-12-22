@@ -333,6 +333,10 @@ READY_MARKER_FILENAME: Final[str] = "antigravity_ready"
 # ``statusline.sh`` hardcodes this literal.
 PERMISSIONS_WAITING_FILENAME: Final[str] = "permissions_waiting"
 
+# File (in ``$MNGR_AGENT_STATE_DIR``) holding the quota windows of agy's last statusLine payload that had any;
+# ``statusline.sh`` hardcodes this literal.
+QUOTA_FILENAME: Final[str] = "antigravity_quota.json"
+
 # Per-agent file (in ``$MNGR_AGENT_STATE_DIR``) recording every agy conversation
 # ID this agent has touched -- the root agent's and its subagents' -- one per
 # line, appended the first time each is seen (see ``capture_conversation_id.sh``).

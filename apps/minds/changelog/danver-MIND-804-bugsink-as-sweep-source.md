@@ -1,1 +1,0 @@
-- Changed: The Bugsink runbook's "Seer's forwarding-only tunnel" section ends by handing an instance to Seer: its `BUGSINK_*` variables in both Seer Modal secrets, `rsc` as the only swept project, and `ci-*` excluded on the dev instance.

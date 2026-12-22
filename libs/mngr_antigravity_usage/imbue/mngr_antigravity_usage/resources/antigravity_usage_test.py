@@ -18,9 +18,11 @@ from imbue.mngr.utils.testing import assert_poll_loop_stays_idle
 from imbue.mngr.utils.testing import read_spawned_commands
 from imbue.mngr.utils.testing import running_in_own_process_group
 from imbue.mngr.utils.testing import write_spawn_logging_path
+from imbue.mngr_antigravity.resources.testing import AGY_STATUSLINE_QUOTA
 from imbue.mngr_antigravity_usage.resources.antigravity_usage_emit import BASELINE_PATH
 from imbue.mngr_antigravity_usage.resources.antigravity_usage_emit import CURSOR_PATH
 from imbue.mngr_antigravity_usage.resources.antigravity_usage_emit import EVENTS_PATH
+from imbue.mngr_antigravity_usage.resources.antigravity_usage_emit import QUOTA_PATH
 from imbue.mngr_antigravity_usage.resources.antigravity_usage_emit import RAW_TRANSCRIPT_PATH
 from imbue.mngr_antigravity_usage.testing import AGY_RAW_TRANSCRIPT_FIXTURE_PATH
 
@@ -166,6 +168,28 @@ def test_an_idle_writer_starts_no_process_until_the_transcript_grows(tmp_path: P
         assert poll_until(lambda: len(_read_events(state_dir)) == 4, timeout=10.0), "the writer never read the append"
 
     assert "python3" in read_spawned_commands(spawn_log)[spawned_while_idle:]
+
+
+@pytest.mark.timeout(30)
+def test_an_idle_writer_reports_quota_windows_recorded_while_the_transcript_stays_unchanged(tmp_path: Path) -> None:
+    state_dir = _make_state_dir(tmp_path)
+    _write_baseline_before_the_fixture(state_dir)
+    transcript_path = state_dir / RAW_TRANSCRIPT_PATH
+    transcript_path.write_text(AGY_RAW_TRANSCRIPT_FIXTURE_PATH.read_text())
+    an_hour_ago = time.time() - 3600
+    os.utime(transcript_path, (an_hour_ago, an_hour_ago))
+
+    with running_in_own_process_group(["bash", str(_WRITER_PATH)], _writer_env(state_dir), subprocess.DEVNULL):
+        is_first_pass_done = poll_until(
+            lambda: len(_read_events(state_dir)) == 4 and (state_dir / CURSOR_PATH).exists(), timeout=10.0
+        )
+        assert is_first_pass_done, "the writer never reported the requests already in the transcript"
+        (state_dir / QUOTA_PATH).write_text(json.dumps(AGY_STATUSLINE_QUOTA))
+        is_quota_reported = poll_until(
+            lambda: any("rate_limits" in event for event in _read_events(state_dir)), timeout=10.0
+        )
+
+    assert is_quota_reported, "the writer never reported quota windows recorded after its first pass"
 
 
 def test_a_failed_pass_is_retried_without_a_transcript_write(tmp_path: Path) -> None:

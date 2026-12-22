@@ -6,6 +6,12 @@ For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
 ## 2026-12-21
 
+Added: `[plugins.kanpan.pr_colors]` sets the `PRS` column's colors, keyed by `OPEN`, `DRAFT` (an open draft PR), `MERGED` and `CLOSED`, in the forms `state_colors` takes. Your table merges key by key over the default settings' one, and an unknown key or a color urwid cannot draw stops kanpan at startup with a one-line error.
+
+Changed: PRs take GitHub-like colors by default: an open PR `h71` (green), a merged one `h135` (purple, was `light magenta`) and a closed one `h167` (red, was `dark gray`), while a draft stays in the default text color. Every PR in the cell is drawn in its own state's color, the first one included, so a row's recorded PR is colored too. `--format json` prints the same colors, and each `fields.pr.additional_prs` entry gains `is_draft`.
+
+## 2026-12-21
+
 The board has a `SESSION TITLE` column, after `NAME` by default, showing each agent's `session_title` from `mngr list`: the session title its harness reports, such as the title Claude generated for the conversation or the name you set with `/rename`. `/` search matches it, `--format json` prints it in each entry's `fields.session_title.value`, and `[plugins.kanpan.data_sources.session_title] enabled = false` hides it. A `column_order` you set lists the columns exactly, so add `session_title` to it to see the column.
 
 ## 2026-12-18

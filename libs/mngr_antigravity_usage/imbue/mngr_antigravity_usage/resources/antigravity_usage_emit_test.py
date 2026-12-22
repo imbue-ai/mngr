@@ -1,5 +1,6 @@
 import ast
 import json
+import os
 import re
 import sys
 from datetime import datetime
@@ -10,16 +11,22 @@ from typing import Final
 
 import pytest
 
+from imbue.mngr_antigravity.resources.testing import AGY_STATUSLINE_QUOTA
+from imbue.mngr_antigravity.resources.testing import STATUSLINE_QUOTA_WINDOW_KEYS
 from imbue.mngr_antigravity.resources.testing import planner_response_event
 from imbue.mngr_antigravity.resources.testing import user_input_event
 from imbue.mngr_antigravity_usage.resources import antigravity_usage_emit
 from imbue.mngr_antigravity_usage.resources.antigravity_usage_emit import BASELINE_PATH
 from imbue.mngr_antigravity_usage.resources.antigravity_usage_emit import CURSOR_PATH
 from imbue.mngr_antigravity_usage.resources.antigravity_usage_emit import EVENTS_PATH
+from imbue.mngr_antigravity_usage.resources.antigravity_usage_emit import QUOTA_PATH
+from imbue.mngr_antigravity_usage.resources.antigravity_usage_emit import QUOTA_SESSION_ID
 from imbue.mngr_antigravity_usage.resources.antigravity_usage_emit import RAW_TRANSCRIPT_PATH
 from imbue.mngr_antigravity_usage.resources.antigravity_usage_emit import RECORD_BASELINE_FLAG
+from imbue.mngr_antigravity_usage.resources.antigravity_usage_emit import REPORTED_WINDOWS_PATH
 from imbue.mngr_antigravity_usage.resources.antigravity_usage_emit import SETTINGS_PATH
 from imbue.mngr_antigravity_usage.resources.antigravity_usage_emit import UnreadableUsageStateError
+from imbue.mngr_antigravity_usage.resources.antigravity_usage_emit import build_usage_windows
 from imbue.mngr_antigravity_usage.resources.antigravity_usage_emit import parse_record_time
 from imbue.mngr_antigravity_usage.resources.antigravity_usage_emit import record_baseline
 from imbue.mngr_antigravity_usage.resources.antigravity_usage_emit import run_pass
@@ -422,6 +429,225 @@ def test_a_planner_record_without_usage_is_not_a_request(tmp_path: Path) -> None
 
     assert _read_events(state_dir) == []
     assert _read_cursor_offset(state_dir) == (state_dir / RAW_TRANSCRIPT_PATH).stat().st_size
+
+
+_QUOTA_RECORDED_AT_SECONDS: Final[float] = datetime(2026, 12, 18, 7, 40, 2, 512000, tzinfo=timezone.utc).timestamp()
+# The gemini windows of AGY_STATUSLINE_QUOTA; its third-party windows have not started.
+_GEMINI_USAGE_WINDOWS: Final[dict[str, dict[str, Any]]] = {
+    "five_hour": {"used_percentage": 1.767415, "resets_at": 1797596987, "window_seconds": 18000, "label": "gemini 5h"},
+    "seven_day": {
+        "used_percentage": 50.830576,
+        "resets_at": 1797717269,
+        "window_seconds": 604800,
+        "label": "gemini 7d",
+    },
+}
+
+
+def _write_quota(state_dir: Path, quota: Any) -> None:
+    (state_dir / QUOTA_PATH).write_text(json.dumps(quota))
+    os.utime(state_dir / QUOTA_PATH, (_QUOTA_RECORDED_AT_SECONDS, _QUOTA_RECORDED_AT_SECONDS))
+
+
+def _quota_events(state_dir: Path) -> list[dict[str, Any]]:
+    return [event for event in _read_events(state_dir) if "rate_limits" in event]
+
+
+def _window(
+    remaining_fraction: object, reset_time: object = "2026-12-18T10:00:00Z", **fields: object
+) -> dict[str, object]:
+    return {"remaining_fraction": remaining_fraction, "reset_time": reset_time, **fields}
+
+
+def test_agy_s_quota_windows_in_use_become_one_event_timed_when_they_were_recorded(tmp_path: Path) -> None:
+    state_dir = _make_state_dir(tmp_path)
+    _record_baseline_at(state_dir, _BEFORE_THE_FIXTURE)
+    _write_quota(state_dir, AGY_STATUSLINE_QUOTA)
+
+    run_pass(state_dir)
+
+    (event,) = _read_events(state_dir)
+    assert re.fullmatch(r"evt-[0-9a-f]{32}", event.pop("event_id"))
+    assert event == {
+        "timestamp": "2026-12-18T07:40:02.512000000Z",
+        "type": "cost_snapshot",
+        "source": "antigravity/usage",
+        "session_id": QUOTA_SESSION_ID,
+        "cost": None,
+        "rate_limits": _GEMINI_USAGE_WINDOWS,
+    }
+
+
+@pytest.mark.parametrize(
+    ("quota_name", "expected_window_key", "expected_label", "expected_window_seconds"),
+    [
+        ("gemini-5h", "five_hour", "gemini 5h", 18000),
+        ("gemini-weekly", "seven_day", "gemini 7d", 604800),
+        ("3p-5h", "third_party_five_hour", "third-party 5h", 18000),
+        ("3p-weekly", "third_party_seven_day", "third-party 7d", 604800),
+    ],
+)
+def test_each_quota_window_agy_reports_maps_to_its_usage_window(
+    quota_name: str, expected_window_key: str, expected_label: str, expected_window_seconds: int
+) -> None:
+    usage_windows = build_usage_windows({quota_name: _window(0.25, remaining_amount=40)})
+
+    assert usage_windows == {
+        expected_window_key: {
+            "used_percentage": 75.0,
+            "resets_at": 1797588000,
+            "window_seconds": expected_window_seconds,
+            "label": expected_label,
+        }
+    }
+
+
+def test_the_usage_windows_keep_their_order_whatever_order_agy_reports_them_in() -> None:
+    quota = {name: _window(0.5) for name in ("3p-weekly", "gemini-weekly", "3p-5h", "gemini-5h")}
+
+    assert list(build_usage_windows(quota)) == [
+        "five_hour",
+        "seven_day",
+        "third_party_five_hour",
+        "third_party_seven_day",
+    ]
+
+
+@pytest.mark.parametrize(
+    "quota_window",
+    [
+        pytest.param(_window(1, "1970-01-01T00:00:00Z", reset_in_seconds=0), id="not_started"),
+        pytest.param(_window(0.4, disabled=True), id="disabled"),
+        pytest.param({"remaining_amount": 40, "reset_time": "2026-12-18T10:00:00Z"}, id="amount_only"),
+        pytest.param("0.4", id="not_a_window"),
+    ],
+)
+def test_a_quota_window_not_in_use_is_left_out(quota_window: object, caplog: pytest.LogCaptureFixture) -> None:
+    assert build_usage_windows({"gemini-5h": quota_window, "gemini-weekly": _window(0.5)}) == {
+        "seven_day": {"used_percentage": 50.0, "resets_at": 1797588000, "window_seconds": 604800, "label": "gemini 7d"}
+    }
+    assert caplog.text == ""
+
+
+@pytest.mark.parametrize(
+    "quota_window",
+    [
+        pytest.param(_window("0.4"), id="fraction_not_a_number"),
+        pytest.param(_window(True), id="fraction_a_boolean"),
+        pytest.param(_window(1.5), id="fraction_above_one"),
+        pytest.param(_window(-0.1), id="fraction_below_zero"),
+        pytest.param({"remaining_fraction": 0.4}, id="no_reset_time"),
+        pytest.param(_window(0.4, "tomorrow"), id="reset_time_not_a_time"),
+    ],
+)
+def test_a_malformed_quota_window_is_left_out_with_a_warning(
+    quota_window: object, caplog: pytest.LogCaptureFixture
+) -> None:
+    assert build_usage_windows({"gemini-5h": quota_window}) == {}
+    assert "Skipped quota window gemini-5h" in caplog.text
+
+
+def test_a_quota_window_mngr_does_not_know_is_left_out() -> None:
+    assert build_usage_windows({"gemini-daily": _window(0.5)}) == {}
+
+
+@pytest.mark.parametrize(
+    "quota",
+    [
+        pytest.param({}, id="empty"),
+        pytest.param({name: _window(1, "1970-01-01T00:00:00Z") for name in AGY_STATUSLINE_QUOTA}, id="none_started"),
+    ],
+)
+def test_quota_with_no_window_in_use_reports_nothing(tmp_path: Path, quota: dict[str, Any]) -> None:
+    state_dir = _make_state_dir(tmp_path)
+    _record_baseline_at(state_dir, _BEFORE_THE_FIXTURE)
+    _write_quota(state_dir, quota)
+
+    run_pass(state_dir)
+
+    assert _read_events(state_dir) == []
+    assert not (state_dir / REPORTED_WINDOWS_PATH).exists()
+
+
+def test_unchanged_usage_windows_are_reported_once_and_changed_ones_again(tmp_path: Path) -> None:
+    state_dir = _make_state_dir(tmp_path)
+    _record_baseline_at(state_dir, _BEFORE_THE_FIXTURE)
+    _write_quota(state_dir, AGY_STATUSLINE_QUOTA)
+    run_pass(state_dir)
+    gemini_5h = AGY_STATUSLINE_QUOTA["gemini-5h"]
+    _write_quota(state_dir, {**AGY_STATUSLINE_QUOTA, "gemini-5h": {**gemini_5h, "reset_in_seconds": 17000}})
+    run_pass(state_dir)
+    _write_quota(state_dir, {**AGY_STATUSLINE_QUOTA, "gemini-5h": {**gemini_5h, "remaining_amount": 7}})
+    run_pass(state_dir)
+
+    _write_quota(state_dir, {**AGY_STATUSLINE_QUOTA, "gemini-5h": {**gemini_5h, "remaining_fraction": 0.9}})
+    run_pass(state_dir)
+    run_pass(state_dir)
+
+    assert [event["rate_limits"]["five_hour"]["used_percentage"] for event in _quota_events(state_dir)] == [
+        1.767415,
+        10.0,
+    ]
+
+
+def test_an_unreadable_record_of_the_reported_windows_reports_them_again(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    state_dir = _make_state_dir(tmp_path)
+    _record_baseline_at(state_dir, _BEFORE_THE_FIXTURE)
+    _write_quota(state_dir, AGY_STATUSLINE_QUOTA)
+    run_pass(state_dir)
+    (state_dir / REPORTED_WINDOWS_PATH).write_text("{")
+
+    run_pass(state_dir)
+
+    assert [event["rate_limits"] for event in _quota_events(state_dir)] == [_GEMINI_USAGE_WINDOWS] * 2
+    assert "usage_reported_windows.json" in caplog.text
+
+
+def test_quota_windows_are_reported_before_any_request_reaches_the_transcript(tmp_path: Path) -> None:
+    state_dir = tmp_path / "agent"
+    state_dir.mkdir()
+    _record_baseline_at(state_dir, _BEFORE_THE_FIXTURE)
+    _write_quota(state_dir, AGY_STATUSLINE_QUOTA)
+
+    run_pass(state_dir)
+
+    assert [event["rate_limits"] for event in _quota_events(state_dir)] == [_GEMINI_USAGE_WINDOWS]
+
+
+def test_no_quota_windows_are_reported_before_a_baseline_is_recorded(tmp_path: Path) -> None:
+    state_dir = _make_state_dir(tmp_path)
+    _write_quota(state_dir, AGY_STATUSLINE_QUOTA)
+
+    run_pass(state_dir)
+
+    assert _read_events(state_dir) == []
+
+
+@pytest.mark.parametrize("quota_text", ["{", "[]"])
+def test_unreadable_quota_windows_are_skipped_with_a_warning_and_the_requests_still_reported(
+    tmp_path: Path, quota_text: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    state_dir = _make_state_dir(tmp_path)
+    _record_baseline_at(state_dir, _BEFORE_THE_FIXTURE)
+    (state_dir / QUOTA_PATH).write_text(quota_text)
+    _append_records(state_dir, [_planner_record(_ROOT_CONVERSATION_ID, 1)])
+
+    run_pass(state_dir)
+
+    assert [event.get("message_id") for event in _read_events(state_dir)] == [f"{_ROOT_CONVERSATION_ID}:1"]
+    assert "quota windows" in caplog.text
+
+
+def test_every_quota_window_key_the_emitter_reads_is_pinned() -> None:
+    emitter_source = Path(antigravity_usage_emit.__file__).read_text()
+    keys_read = set(re.findall(r'quota_window\.get\("(\w+)"\)', emitter_source))
+
+    assert keys_read and keys_read <= STATUSLINE_QUOTA_WINDOW_KEYS, (
+        f"the emitter reads quota window keys {sorted(keys_read)}, not all listed in STATUSLINE_QUOTA_WINDOW_KEYS; "
+        "the release test that checks the agy binary pins only the listed keys"
+    )
 
 
 def test_main_records_the_baseline_and_then_reports_the_requests_after_it(
