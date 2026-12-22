@@ -38,6 +38,7 @@ from typing import Literal
 from typing import assert_never
 
 import httpx2
+import psutil
 from loguru import logger
 from playwright.sync_api import Browser
 from playwright.sync_api import Dialog
@@ -531,6 +532,7 @@ def _stream_electron_output(process: subprocess.Popen[bytes], output_tail: _Elec
 _ELECTRON_SIGTERM_GRACE_SECONDS: Final[int] = 30
 # How long what Electron spawned (its backend, its renderers) gets to follow it out before being killed.
 _PROCESS_GROUP_EXIT_GRACE_SECONDS: Final[float] = 5.0
+_ELECTRON_CHILD_PROCESS_GROUP_POLL_SECONDS: Final[float] = 0.5
 
 
 def _signal_process_group(process_group_id: int, sig: int) -> None:
@@ -554,7 +556,7 @@ def _is_process_group_alive(process_group_id: int) -> bool:
 def _kill_what_outlived_electron(
     process_group_id: int, grace_seconds: float = _PROCESS_GROUP_EXIT_GRACE_SECONDS
 ) -> None:
-    """SIGKILL the members of Electron's group that are still there once Electron itself has exited.
+    """SIGKILL the members of a group Electron's tree ran in that are still there once Electron itself has exited.
 
     The backend can outlive the Electron that spawned it, and one still answering on the app's socket makes the
     next launch refuse to start a second.
@@ -562,27 +564,101 @@ def _kill_what_outlived_electron(
     if poll_until(lambda: not _is_process_group_alive(process_group_id), timeout=grace_seconds):
         return
     logger.warning(
-        "Electron's process group {} outlived it by {}s; sending SIGKILL to the group", process_group_id, grace_seconds
+        "Sending SIGKILL to process group {}, which outlived Electron by {}s", process_group_id, grace_seconds
     )
     _signal_process_group(process_group_id, signal.SIGKILL)
     if not poll_until(lambda: not _is_process_group_alive(process_group_id), timeout=grace_seconds):
         # A member nothing has reaped yet still counts as there, and holds nothing.
-        logger.warning("Electron's process group {} is still listed after SIGKILL", process_group_id)
+        logger.warning("Found process group {} still listed after SIGKILL", process_group_id)
+
+
+def _process_groups_led_by_children_of(process: psutil.Process) -> tuple[int, ...]:
+    """The process groups led by direct children of ``process``: Electron's backend leads one of its own."""
+    try:
+        children = process.children()
+    except psutil.NoSuchProcess:
+        logger.debug("Skipped noting the children of process {}: it has exited", process.pid)
+        return ()
+    process_group_ids: list[int] = []
+    for child in children:
+        try:
+            process_group_id = os.getpgid(child.pid)
+        except ProcessLookupError:
+            logger.debug("Skipped child {} of process {}: it exited before its group was read", child.pid, process.pid)
+            continue
+        if process_group_id == child.pid:
+            process_group_ids.append(process_group_id)
+    return tuple(process_group_ids)
+
+
+class _ElectronChildProcessGroups(MutableModel):
+    """The process groups that Electron's direct children have led during one launch.
+
+    Electron's backend leads a process group of its own, and once Electron has died the reparented backend has
+    nothing linking it back to this launch, so its group has to be noted while Electron still runs. A thread notes
+    the groups as they appear, and the teardown of a still-running Electron notes them once more before reading them.
+    """
+
+    electron_pid: int = Field(description="The pid of the Electron main process whose children are watched")
+    _electron: psutil.Process = PrivateAttr()
+    _lock: threading.Lock = PrivateAttr(default_factory=threading.Lock)
+    _process_group_ids: set[int] = PrivateAttr(default_factory=set)
+    _is_stopped: threading.Event = PrivateAttr(default_factory=threading.Event)
+
+    def model_post_init(self, __context: object) -> None:
+        self._electron = psutil.Process(self.electron_pid)
+
+    def note(self) -> None:
+        process_group_ids = _process_groups_led_by_children_of(self._electron)
+        with self._lock:
+            # A group seen gone can only come back as an unrelated process reusing its id.
+            self._process_group_ids = {
+                process_group_id
+                for process_group_id in self._process_group_ids
+                if _is_process_group_alive(process_group_id)
+            }
+            self._process_group_ids.update(process_group_ids)
+
+    def note_until_stopped(self) -> None:
+        while not self._is_stopped.wait(timeout=_ELECTRON_CHILD_PROCESS_GROUP_POLL_SECONDS):
+            self.note()
+
+    def stop(self) -> None:
+        self._is_stopped.set()
+
+    def get_process_group_ids(self) -> tuple[int, ...]:
+        with self._lock:
+            return tuple(sorted(self._process_group_ids))
+
+
+def _start_noting_electron_child_process_groups(process: subprocess.Popen[bytes]) -> _ElectronChildProcessGroups:
+    child_process_groups = _ElectronChildProcessGroups(electron_pid=process.pid)
+    thread = threading.Thread(target=child_process_groups.note_until_stopped, daemon=True)
+    thread.start()
+    return child_process_groups
 
 
 def _terminate_electron_process_tree(
-    process: subprocess.Popen[bytes], sigterm_grace_seconds: float = _ELECTRON_SIGTERM_GRACE_SECONDS
+    process: subprocess.Popen[bytes],
+    child_process_groups: _ElectronChildProcessGroups,
+    sigterm_grace_seconds: float,
+    outlived_group_grace_seconds: float,
 ) -> None:
     """SIGTERM (then SIGKILL) the Electron process group, so no child survives.
 
     Electron is launched as a session leader (``start_new_session=True``), so
-    its renderer/GPU/utility children and the backend it spawns share its
-    process group. Signalling the group -- rather than just ``process.pid`` --
-    reaches the whole tree; a leftover child would otherwise keep the profile's
-    single-instance lock held and wedge the next relaunch. Electron exiting
-    does not mean its children have, so whatever is left of the group once it
-    has is killed, whether it exited under this teardown or before it.
+    its renderer/GPU/utility children share its process group. Signalling the
+    group -- rather than just ``process.pid`` -- reaches them all; a leftover
+    child would otherwise keep the profile's single-instance lock held and wedge
+    the next relaunch. The backend leads a process group of its own, noted in
+    ``child_process_groups`` while Electron ran. Electron's quit stops it, and
+    an Electron that died on its own leaves it to the backend's grandparent
+    watcher; whatever is left of it once Electron has exited is killed. Electron
+    exiting does not mean its children have either, so whatever is left of its
+    own group once it has is killed, whether it exited under this teardown or
+    before it.
     """
+    child_process_groups.stop()
     # Whether Electron was still alive when teardown began, and how it exited,
     # separates "the app was killed mid-teardown" from "the app had already died
     # on its own" (e.g. a browser-process abort that made the CDP attach fail).
@@ -595,11 +671,14 @@ def _terminate_electron_process_tree(
         # Electron that died on its own stopped nothing it spawned, so the group is asked to exit first.
         _signal_process_group(process.pid, signal.SIGTERM)
         _kill_what_outlived_electron(process.pid, grace_seconds=sigterm_grace_seconds)
+        for child_process_group_id in child_process_groups.get_process_group_ids():
+            _kill_what_outlived_electron(child_process_group_id, grace_seconds=sigterm_grace_seconds)
         return
     try:
         process_group_id = os.getpgid(process.pid)
     except ProcessLookupError:
         return
+    child_process_groups.note()
 
     logger.info("Electron (pid {}) still running at teardown; sending SIGTERM to process group", process.pid)
     _signal_process_group(process_group_id, signal.SIGTERM)
@@ -617,7 +696,9 @@ def _terminate_electron_process_tree(
             logger.info("Electron (pid {}) exited after SIGKILL (returncode={})", process.pid, returncode)
         except subprocess.TimeoutExpired:
             logger.warning("Electron process group did not exit within 5s of SIGKILL")
-    _kill_what_outlived_electron(process_group_id)
+    _kill_what_outlived_electron(process_group_id, grace_seconds=outlived_group_grace_seconds)
+    for child_process_group_id in child_process_groups.get_process_group_ids():
+        _kill_what_outlived_electron(child_process_group_id, grace_seconds=outlived_group_grace_seconds)
 
 
 @contextmanager
@@ -659,12 +740,13 @@ def _launched_electron(
     SIGTERM with a ``_ELECTRON_SIGTERM_GRACE_SECONDS`` grace, then
     SIGKILL -- delivered to the whole process group (Electron is launched
     as a session leader via ``start_new_session=True``), not just the main
-    PID. The Electron main process owns the backend subprocess and the
-    renderer/GPU children; signalling the group ensures they all die
-    instead of being orphaned. That matters for the retry path: a SIGKILL
-    that left renderer/GPU children alive would keep them holding the
-    profile's single-instance lock, so the next relaunch would bind its
-    debug port, fail ``requestSingleInstanceLock()``, and quit immediately
+    PID, and then to what is left of the backend's own group. The Electron
+    main process owns the backend subprocess and the renderer/GPU children;
+    signalling the groups ensures they all die instead of being orphaned.
+    That matters for the retry path: a SIGKILL that left renderer/GPU
+    children alive would keep them holding the profile's single-instance
+    lock, so the next relaunch would bind its debug port, fail
+    ``requestSingleInstanceLock()``, and quit immediately
     (the CDP port then refusing every connection). The grace window is
     intentionally generous (30s) because the Imbue Studio backend that Electron
     spawns needs a few seconds to drain mngr_forward streams cleanly --
@@ -724,10 +806,16 @@ def _launched_electron(
         )
         output_tail = _ElectronOutputTail()
         _stream_electron_output(process, output_tail)
+        child_process_groups = _start_noting_electron_child_process_groups(process)
         try:
             yield output_tail
         finally:
-            _terminate_electron_process_tree(process)
+            _terminate_electron_process_tree(
+                process,
+                child_process_groups,
+                sigterm_grace_seconds=_ELECTRON_SIGTERM_GRACE_SECONDS,
+                outlived_group_grace_seconds=_PROCESS_GROUP_EXIT_GRACE_SECONDS,
+            )
 
 
 def _wait_for_cdp(debug_port: int, timeout_seconds: int) -> None:

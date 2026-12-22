@@ -15,6 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Final
 
+import psutil
 from loguru import logger
 from pydantic import Field
 
@@ -27,6 +28,10 @@ APP_RECORD_FILENAME: Final[str] = "app.json"
 # The Electron shell hands the backend the command that launches this install in
 # background mode, as a JSON array of strings; a bare ``minds run`` has none.
 APP_LAUNCH_ARGV_ENV_VAR: Final[str] = "MINDS_APP_LAUNCH_ARGV"
+
+# How far a process's creation time can read past the wall clock at its start: on Linux psutil adds the process's
+# start ticks to the kernel's boot time, which moves forward when the system clock is stepped forward.
+_CREATION_TIME_SLACK_SECONDS: Final[float] = 2.0
 
 
 class AppLaunchCommandError(MindError, ValueError):
@@ -111,3 +116,39 @@ def build_app_record(
         http_url=http_url,
         launch=launch,
     )
+
+
+def find_launched_backend_process_group(record_path: Path, launched_at: float) -> int | None:
+    """The process group of the backend the record names, or None when no backend that a launch started is there.
+
+    ``launched_at`` is when the launching process was created, as ``psutil`` reads creation times. A backend
+    created before the launching process was started some other way, and a process created after the record was
+    written holds the pid of a backend that died without removing its record.
+    """
+    try:
+        record = read_app_record(record_path)
+    except FileNotFoundError:
+        logger.debug("No backend is recorded at {}", record_path)
+        return None
+    try:
+        created_at = psutil.Process(record.pid).create_time()
+    except psutil.NoSuchProcess:
+        logger.debug("Skipped the backend {} recorded at {}: it has exited", record.pid, record_path)
+        return None
+    if not launched_at <= created_at <= record.started_at.timestamp() + _CREATION_TIME_SLACK_SECONDS:
+        logger.debug(
+            "Skipped process {} recorded at {}: created at {}, outside the launch at {} and the record at {}",
+            record.pid,
+            record_path,
+            created_at,
+            launched_at,
+            record.started_at.timestamp(),
+        )
+        return None
+    try:
+        return os.getpgid(record.pid)
+    except ProcessLookupError:
+        logger.debug(
+            "Skipped the backend {} recorded at {}: it exited before its group was read", record.pid, record_path
+        )
+        return None

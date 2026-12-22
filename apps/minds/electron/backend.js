@@ -21,6 +21,7 @@ const {
   formatSpawnFailureDetails,
 } = require('./backend-exit-diagnostics');
 const { redactStdoutLineForLog } = require('./backend-stdout-redaction');
+const { backendSpawnOptions, stopBackendProcessTree } = require('./backend-stop');
 
 // A failed write to the main process's own stdout/stderr -- EPIPE from a dev
 // launch piped through `head`, ENOSPC from stderr redirected to a file on a
@@ -481,6 +482,7 @@ function startBackend(
         env,
         cwd,
         stdio: ['ignore', 'pipe', 'pipe'],
+        ...backendSpawnOptions(),
       });
 
       backendProcess = child;
@@ -659,52 +661,15 @@ function startBackend(
 const BACKEND_SHUTDOWN_GRACE_MS = 10000;
 
 /**
- * Shut down the backend process gracefully (SIGTERM, then SIGKILL after BACKEND_SHUTDOWN_GRACE_MS).
+ * Shut down the backend process tree (SIGTERM, then SIGKILL to its process group after BACKEND_SHUTDOWN_GRACE_MS).
  */
-function shutdown() {
-  return new Promise((resolve) => {
-    if (!backendProcess) {
-      console.log('[shutdown] No backend process to shut down');
-      resolve();
-      return;
-    }
-
-    const child = backendProcess;
-    let isExited = false;
-    const startTime = Date.now();
-
-    child.on('exit', (code, signal) => {
-      const elapsed = Date.now() - startTime;
-      console.log(`[shutdown] Backend exited after ${elapsed}ms (code=${code}, signal=${signal})`);
-      isExited = true;
-      backendProcess = null;
-      resolve();
-    });
-
-    console.log(`[shutdown] Sending SIGTERM to backend (PID ${child.pid})`);
-    child.kill('SIGTERM');
-
-    setTimeout(() => {
-      if (!isExited) {
-        const elapsed = Date.now() - startTime;
-        console.log(`[shutdown] Backend still alive after ${elapsed}ms, sending SIGKILL`);
-        try {
-          child.kill('SIGKILL');
-        } catch {
-          // Process may have already exited
-        }
-      }
-      // Resolve after SIGKILL attempt regardless
-      setTimeout(() => {
-        if (!isExited) {
-          const elapsed = Date.now() - startTime;
-          console.log(`[shutdown] Backend did not exit after SIGKILL (${elapsed}ms), giving up`);
-          backendProcess = null;
-          resolve();
-        }
-      }, 500);
-    }, BACKEND_SHUTDOWN_GRACE_MS);
-  });
+async function shutdown() {
+  if (!backendProcess) {
+    console.log('[shutdown] No backend process to shut down');
+    return;
+  }
+  await stopBackendProcessTree(backendProcess, { graceMs: BACKEND_SHUTDOWN_GRACE_MS, log: console.log });
+  backendProcess = null;
 }
 
 /**

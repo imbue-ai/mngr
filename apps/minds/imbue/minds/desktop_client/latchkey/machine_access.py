@@ -242,7 +242,9 @@ class MachineAccess(MutableModel):
         frozen=True,
         description=(
             "Owns whatever long-lived resources the provider plugins register (an ``mngr`` command hands "
-            "its own here); the app's root group, so they live exactly as long as the app does."
+            "its own here), and is the group of every machine opened: shutting it down makes an SSH connect "
+            "in flight to a machine give up, and every later one fail at once. A child of the app's root "
+            "group, which the app shuts down first when it quits."
         ),
     )
     backend_resolver: BackendResolverInterface = Field(

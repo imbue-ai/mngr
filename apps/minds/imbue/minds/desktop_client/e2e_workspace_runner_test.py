@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from collections.abc import Sequence
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Final
 from typing import cast
 
 import pytest
@@ -36,6 +37,7 @@ from imbue.minds.desktop_client.e2e_workspace_runner import _ELECTRON_OUTPUT_MAX
 from imbue.minds.desktop_client.e2e_workspace_runner import _ELECTRON_RECENT_OUTPUT_MAX_CHARACTER_COUNT
 from imbue.minds.desktop_client.e2e_workspace_runner import _ELECTRON_RECENT_OUTPUT_MAX_LINE_COUNT
 from imbue.minds.desktop_client.e2e_workspace_runner import _ELECTRON_STARTUP_OUTPUT_MAX_LINE_COUNT
+from imbue.minds.desktop_client.e2e_workspace_runner import _ElectronChildProcessGroups
 from imbue.minds.desktop_client.e2e_workspace_runner import _ElectronConnectError
 from imbue.minds.desktop_client.e2e_workspace_runner import _ElectronOutputTail
 from imbue.minds.desktop_client.e2e_workspace_runner import _LAUNCHER_INPUT_SELECTOR
@@ -50,6 +52,7 @@ from imbue.minds.desktop_client.e2e_workspace_runner import _drain_byte_stream_t
 from imbue.minds.desktop_client.e2e_workspace_runner import _kill_what_outlived_electron
 from imbue.minds.desktop_client.e2e_workspace_runner import _read_failure_message
 from imbue.minds.desktop_client.e2e_workspace_runner import _signal_process_group
+from imbue.minds.desktop_client.e2e_workspace_runner import _start_noting_electron_child_process_groups
 from imbue.minds.desktop_client.e2e_workspace_runner import _terminate_electron_process_tree
 from imbue.minds.desktop_client.e2e_workspace_runner import chat_frame
 from imbue.minds.desktop_client.e2e_workspace_runner import complete_first_run
@@ -1345,29 +1348,120 @@ subprocess.Popen([sys.executable, "-c", sys.argv[2], sys.argv[1]])
 
 
 @contextmanager
-def _exited_leader_and_the_port_its_child_listens_on() -> Generator[tuple[subprocess.Popen[bytes], int], None, None]:
+def _exited_leader_and_the_port_its_child_listens_on() -> Generator[
+    tuple[subprocess.Popen[bytes], _ElectronChildProcessGroups, int], None, None
+]:
     port = find_free_port()
     leader = subprocess.Popen(
         [sys.executable, "-c", _LEADER_LEAVING_A_LISTENER_SCRIPT, str(port), _LISTENER_IGNORING_SIGTERM_SCRIPT],
         start_new_session=True,
     )
+    child_process_groups = _start_noting_electron_child_process_groups(leader)
     try:
         assert leader.wait(timeout=30) == 0
         assert poll_until(lambda: is_port_open(port), timeout=30)
-        yield leader, port
+        yield leader, child_process_groups, port
     finally:
+        child_process_groups.stop()
         _signal_process_group(leader.pid, signal.SIGKILL)
 
 
 def test_what_electron_left_running_is_killed_once_it_has_exited() -> None:
-    with _exited_leader_and_the_port_its_child_listens_on() as (leader, port):
+    with _exited_leader_and_the_port_its_child_listens_on() as (leader, _, port):
         _kill_what_outlived_electron(leader.pid, grace_seconds=0.5)
 
         assert poll_until(lambda: not is_port_open(port), timeout=10)
 
 
 def test_the_teardown_of_an_electron_that_had_already_exited_kills_what_it_left_running() -> None:
-    with _exited_leader_and_the_port_its_child_listens_on() as (leader, port):
-        _terminate_electron_process_tree(leader, sigterm_grace_seconds=0.5)
+    with _exited_leader_and_the_port_its_child_listens_on() as (leader, child_process_groups, port):
+        _terminate_electron_process_tree(
+            leader, child_process_groups, sigterm_grace_seconds=0.5, outlived_group_grace_seconds=0.5
+        )
 
         assert poll_until(lambda: not is_port_open(port), timeout=10)
+
+
+# A group leader that runs, in a process group of its own, a child which ignores SIGTERM and listens on the port
+# named, writes that child's pid to the file named, and exits on SIGTERM itself: the shape of a running Electron
+# whose backend leads its own group.
+_LEADER_OF_A_LISTENER_IN_ITS_OWN_GROUP_SCRIPT: Final[str] = """
+import pathlib, signal, subprocess, sys, threading
+listener = subprocess.Popen([sys.executable, "-c", sys.argv[2], sys.argv[1]], start_new_session=True)
+pathlib.Path(sys.argv[3]).write_text(str(listener.pid))
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+threading.Event().wait()
+"""
+
+
+@contextmanager
+def _running_leader_whose_child_leads_a_listening_group(
+    tmp_path: Path,
+) -> Generator[tuple[subprocess.Popen[bytes], _ElectronChildProcessGroups, int, int], None, None]:
+    port = find_free_port()
+    listener_pid_path = tmp_path / "listener.pid"
+    leader = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            _LEADER_OF_A_LISTENER_IN_ITS_OWN_GROUP_SCRIPT,
+            str(port),
+            _LISTENER_IGNORING_SIGTERM_SCRIPT,
+            str(listener_pid_path),
+        ],
+        start_new_session=True,
+    )
+    child_process_groups = _start_noting_electron_child_process_groups(leader)
+    assert poll_until(lambda: listener_pid_path.exists() and listener_pid_path.read_text() != "", timeout=30)
+    listener_pid = int(listener_pid_path.read_text())
+    try:
+        assert poll_until(lambda: is_port_open(port), timeout=30)
+        yield leader, child_process_groups, listener_pid, port
+    finally:
+        child_process_groups.stop()
+        _signal_process_group(leader.pid, signal.SIGKILL)
+        _signal_process_group(listener_pid, signal.SIGKILL)
+
+
+def test_the_teardown_of_a_running_electron_kills_what_its_backend_group_left_running(tmp_path: Path) -> None:
+    with _running_leader_whose_child_leads_a_listening_group(tmp_path) as (leader, child_process_groups, _, port):
+        _terminate_electron_process_tree(
+            leader, child_process_groups, sigterm_grace_seconds=5, outlived_group_grace_seconds=0.5
+        )
+
+        assert poll_until(lambda: not is_port_open(port), timeout=10)
+
+
+def test_the_teardown_of_an_electron_that_died_after_starting_its_backend_kills_the_backend_s_group(
+    tmp_path: Path,
+) -> None:
+    with _running_leader_whose_child_leads_a_listening_group(tmp_path) as (
+        leader,
+        child_process_groups,
+        listener_pid,
+        port,
+    ):
+        assert poll_until(lambda: listener_pid in child_process_groups.get_process_group_ids(), timeout=10)
+        leader.kill()
+        leader.wait(timeout=10)
+
+        _terminate_electron_process_tree(
+            leader, child_process_groups, sigterm_grace_seconds=0.5, outlived_group_grace_seconds=0.5
+        )
+
+        assert poll_until(lambda: not is_port_open(port), timeout=10)
+
+
+def test_a_noted_backend_group_that_has_since_exited_is_forgotten(tmp_path: Path) -> None:
+    with _running_leader_whose_child_leads_a_listening_group(tmp_path) as (
+        leader,
+        child_process_groups,
+        listener_pid,
+        _,
+    ):
+        assert poll_until(lambda: listener_pid in child_process_groups.get_process_group_ids(), timeout=10)
+        _signal_process_group(listener_pid, signal.SIGKILL)
+        leader.kill()
+        leader.wait(timeout=10)
+
+        assert poll_until(lambda: listener_pid not in child_process_groups.get_process_group_ids(), timeout=10)

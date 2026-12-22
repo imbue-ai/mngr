@@ -140,6 +140,10 @@ class LocalFileDescriptorsExhaustedError(HostConnectionError):
     """Raised when a host connection fails because this process has used up its file descriptors, which retrying does not fix."""
 
 
+class HostConnectAbandonedError(HostConnectionError):
+    """Raised when a host connection is given up because the concurrency group it runs under is shutting down."""
+
+
 class PyinfraConnectorUnavailableError(HostError, KeyError):
     """Raised when pyinfra cannot find the connector needed to build a host object.
 

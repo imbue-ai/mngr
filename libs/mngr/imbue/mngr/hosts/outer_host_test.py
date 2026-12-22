@@ -5,6 +5,8 @@ import os
 import shlex
 import stat
 import subprocess
+import threading
+import time
 from importlib import metadata as importlib_metadata
 from pathlib import Path
 from typing import Any
@@ -28,10 +30,12 @@ from pyinfra.api.host import Host as PyinfraHost
 from pyinfra.connectors.ssh_util import raise_connect_error
 from pyinfra.connectors.util import CommandOutput
 
+from imbue.concurrency_group.event_utils import ShutdownEvent
 from imbue.imbue_common.profiling import drain_events
 from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.errors import CommandStartError
 from imbue.mngr.errors import HostAuthenticationError
+from imbue.mngr.errors import HostConnectAbandonedError
 from imbue.mngr.errors import HostConnectionError
 from imbue.mngr.errors import LocalFileDescriptorsExhaustedError
 from imbue.mngr.errors import MngrError
@@ -607,6 +611,34 @@ class _FakePyinfraHostFailingThenRefusing(_FakePyinfraHostRecoveringOnConnect):
         raise ConnectError("Could not connect (Connection refused)")
 
 
+class _FakePyinfraHostUnderShutdownEvent(_FakePyinfraHostRecoveringOnConnect):
+    """Pyinfra-host stand-in whose connect can set the shutdown event its retries run under."""
+
+    def __init__(self, shutdown_event: ShutdownEvent) -> None:
+        super().__init__(failure_count=0, message="")
+        self._shutdown_event = shutdown_event
+
+
+class _FakePyinfraHostShuttingDownOnSecondAttempt(_FakePyinfraHostUnderShutdownEvent):
+    """Pyinfra-host stand-in whose handshake keeps failing transiently, with shutdown requested during its second attempt."""
+
+    def connect(self, raise_exceptions: bool = False) -> None:
+        self.connect_call_count += 1
+        if self.connect_call_count == 2:
+            self._shutdown_event.set()
+        raise ConnectError("SSH error (No existing session)")
+
+
+class _FakePyinfraHostShuttingDownDuringBackoff(_FakePyinfraHostUnderShutdownEvent):
+    """Pyinfra-host stand-in whose handshake fails transiently, with shutdown requested shortly after its first attempt."""
+
+    def connect(self, raise_exceptions: bool = False) -> None:
+        self.connect_call_count += 1
+        if self.connect_call_count == 1:
+            threading.Timer(0.1, self._shutdown_event.set).start()
+        raise ConnectError("SSH error (No existing session)")
+
+
 class _FakePyinfraHostFailingOnCommand:
     """Pyinfra-host stand-in whose first ``run_shell_command`` raises a given error.
 
@@ -758,6 +790,7 @@ def test_banner_read_retry_recovers_after_more_than_three_consecutive_failures()
         cast(PyinfraHost, fake),
         deadline_seconds=5.0,
         backoff_seconds=0.0,
+        shutdown_event=ShutdownEvent.build_root(),
     )
 
     assert fake.connected is True
@@ -782,6 +815,7 @@ def test_banner_read_retry_gives_up_after_the_deadline_elapses() -> None:
             cast(PyinfraHost, fake),
             deadline_seconds=0.2,
             backoff_seconds=0.01,
+            shutdown_event=ShutdownEvent.build_root(),
         )
 
     # The deadline, not a fixed attempt count, bounds the retry, so it makes many attempts.
@@ -806,6 +840,7 @@ def test_banner_read_retry_logs_how_long_it_rode_out_the_failure_when_it_gives_u
                 cast(PyinfraHost, fake),
                 deadline_seconds=0.2,
                 backoff_seconds=0.01,
+                shutdown_event=ShutdownEvent.build_root(),
             )
 
     logged = log_output.getvalue()
@@ -826,6 +861,7 @@ def test_the_give_up_warning_says_when_a_non_retried_failure_ended_the_retry() -
                 cast(PyinfraHost, fake),
                 deadline_seconds=5.0,
                 backoff_seconds=0.0,
+                shutdown_event=ShutdownEvent.build_root(),
             )
 
     assert "Gave up connecting to the host after 2 attempts" in log_output.getvalue()
@@ -845,10 +881,53 @@ def test_a_connect_failure_that_was_never_retried_logs_nothing() -> None:
                 cast(PyinfraHost, fake),
                 deadline_seconds=5.0,
                 backoff_seconds=0.0,
+                shutdown_event=ShutdownEvent.build_root(),
             )
 
     assert fake.connect_call_count == 1
     assert "Gave up connecting" not in log_output.getvalue()
+
+
+def test_a_connect_under_a_group_already_shutting_down_is_never_attempted() -> None:
+    fake = _FakePyinfraHostRecoveringOnConnect(failure_count=0, message="")
+    shutdown_event = ShutdownEvent.build_root()
+    shutdown_event.set()
+
+    with pytest.raises(HostConnectAbandonedError, match="shutting down"):
+        _connect_pyinfra_host_retrying_transient_handshake_failures(
+            cast(PyinfraHost, fake), deadline_seconds=5.0, backoff_seconds=0.0, shutdown_event=shutdown_event
+        )
+
+    assert fake.connect_call_count == 0
+
+
+def test_shutdown_during_handshake_retries_ends_them_as_an_abandoned_connect() -> None:
+    """A shutdown stops the retries at the attempt it lands in, well before the deadline, with no give-up warning."""
+    shutdown_event = ShutdownEvent.build_root()
+    fake = _FakePyinfraHostShuttingDownOnSecondAttempt(shutdown_event)
+
+    with capture_loguru(level="WARNING") as log_output:
+        with pytest.raises(HostConnectAbandonedError, match="shutting down"):
+            _connect_pyinfra_host_retrying_transient_handshake_failures(
+                cast(PyinfraHost, fake), deadline_seconds=5.0, backoff_seconds=0.0, shutdown_event=shutdown_event
+            )
+
+    assert fake.connect_call_count == 2
+    assert "Gave up connecting" not in log_output.getvalue()
+
+
+def test_shutdown_during_the_backoff_between_attempts_starts_no_further_attempt() -> None:
+    shutdown_event = ShutdownEvent.build_root()
+    fake = _FakePyinfraHostShuttingDownDuringBackoff(shutdown_event)
+    started_at = time.monotonic()
+
+    with pytest.raises(HostConnectAbandonedError, match="shutting down"):
+        _connect_pyinfra_host_retrying_transient_handshake_failures(
+            cast(PyinfraHost, fake), deadline_seconds=30.0, backoff_seconds=10.0, shutdown_event=shutdown_event
+        )
+
+    assert fake.connect_call_count == 1
+    assert time.monotonic() - started_at < 5.0
 
 
 def test_ensure_connected_does_not_retry_non_transient_connect_failures(temp_mngr_ctx: MngrContext) -> None:

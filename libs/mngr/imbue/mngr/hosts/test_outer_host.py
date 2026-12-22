@@ -9,6 +9,7 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Final
+from uuid import uuid4
 
 import paramiko
 import psutil
@@ -16,7 +17,10 @@ import pytest
 from pyinfra.api import State as PyinfraState
 from pyinfra.api.inventory import Inventory
 
+from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
+from imbue.imbue_common.model_update import to_update
 from imbue.mngr.config.data_types import MngrContext
+from imbue.mngr.errors import HostConnectAbandonedError
 from imbue.mngr.errors import HostConnectionError
 from imbue.mngr.errors import HostKeyMismatchError
 from imbue.mngr.errors import LocalFileDescriptorsExhaustedError
@@ -220,6 +224,60 @@ def test_a_connect_made_after_this_process_ran_out_of_descriptors_fails_at_once_
         elapsed_seconds = time.monotonic() - started_at
 
     assert elapsed_seconds < SSH_CONNECT_HANDSHAKE_RETRY_DEADLINE_SECONDS
+
+
+def _connect_recording_its_error(outer: OuterHost, errors: list[Exception]) -> None:
+    try:
+        outer.connect()
+    except HostConnectionError as e:
+        errors.append(e)
+
+
+def _is_running_with_marker_in_its_command(process: psutil.Process, marker: str) -> bool:
+    try:
+        return marker in " ".join(process.cmdline())
+    except psutil.NoSuchProcess:
+        # Exited since it was listed, or (on macOS) a zombie not yet reaped.
+        return False
+
+
+def _proxy_command_children(marker: str) -> list[psutil.Process]:
+    return [
+        child
+        for child in psutil.Process().children(recursive=True)
+        if _is_running_with_marker_in_its_command(child, marker)
+    ]
+
+
+@pytest.mark.timeout(60)
+def test_a_connect_waiting_on_an_ssh_banner_gives_up_as_soon_as_its_concurrency_group_shuts_down(
+    temp_mngr_ctx: MngrContext, tmp_path: Path
+) -> None:
+    """The in-flight handshake is closed rather than ridden out (banner timeout, then retries until the deadline).
+
+    The shape of a quit on a network that lets TCP through to a workspace but never brings back its SSH banner.
+    """
+    marker = "52818"
+    ssh_config_path = _write_ssh_config_with_proxy_command(tmp_path, shlex.join(["sh", "-c", f"exec sleep {marker}"]))
+    errors: list[Exception] = []
+    with ConcurrencyGroup(name=f"connect-under-shutdown-{uuid4().hex}") as concurrency_group:
+        mngr_ctx = temp_mngr_ctx.model_copy_update(
+            to_update(temp_mngr_ctx.field_ref().concurrency_group, concurrency_group)
+        )
+        outer = _make_outer_host_from_ssh_config(ssh_config_path, tmp_path / "known_hosts", mngr_ctx)
+        connect_thread = threading.Thread(target=_connect_recording_its_error, args=(outer, errors), daemon=True)
+        connect_thread.start()
+        assert poll_until(lambda: len(_proxy_command_children(marker)) == 1, timeout=10)
+
+        shutdown_started_at = time.monotonic()
+        concurrency_group.shutdown()
+        connect_thread.join(timeout=SSH_CONNECT_HANDSHAKE_RETRY_DEADLINE_SECONDS)
+        elapsed_seconds = time.monotonic() - shutdown_started_at
+
+    assert not connect_thread.is_alive()
+    assert elapsed_seconds < 2.0
+    assert len(errors) == 1 and isinstance(errors[0], HostConnectAbandonedError)
+    assert poll_until(lambda: _proxy_command_children(marker) == [], timeout=_RELEASE_SETTLE_TIMEOUT_SECONDS)
 
 
 def _connect_outer_host_expecting_an_incompatible_banner(

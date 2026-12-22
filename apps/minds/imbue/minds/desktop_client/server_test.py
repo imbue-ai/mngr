@@ -22,6 +22,7 @@ import httpx2
 from pydantic import PrivateAttr
 
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
+from imbue.concurrency_group.concurrency_group import ConcurrencyGroupState
 from imbue.concurrency_group.subprocess_utils import DEFAULT_SIGTERM_GRACE_SECONDS
 from imbue.minds.config.data_types import InstallationPaths
 from imbue.minds.desktop_client.api_socket import create_local_socket_server
@@ -30,6 +31,9 @@ from imbue.minds.desktop_client.auth import FileAuthStore
 from imbue.minds.desktop_client.backend_resolver import MngrCliBackendResolver
 from imbue.minds.desktop_client.forward_cli import EnvelopeStreamConsumer
 from imbue.minds.desktop_client.latchkey.local_doorway import LocalDoorway
+from imbue.minds.desktop_client.latchkey.machine_access import MachineAccess
+from imbue.minds.desktop_client.latchkey.machine_operations import MachineOperator
+from imbue.minds.desktop_client.latchkey.testing import FakeAccountsLatchkey
 from imbue.minds.desktop_client.latchkey.testing import build_local_doorway_for_test
 from imbue.minds.desktop_client.latchkey.testing import is_doorway_program_running
 from imbue.minds.desktop_client.latchkey.testing import write_stand_in_doorway
@@ -45,6 +49,7 @@ from imbue.minds.desktop_client.server import _shutdown_desktop_client
 from imbue.minds.desktop_client.server import desktop_client_runtime
 from imbue.minds.desktop_client.state import DesktopClientState
 from imbue.minds.desktop_client.state import get_state
+from imbue.minds.desktop_client.testing import device_id_for_test
 from imbue.minds.desktop_client.testing import serve_wsgi_server_in_thread
 from imbue.minds.desktop_client.ws_gateway import create_websocket_aware_wsgi_server
 from imbue.mngr.primitives import AgentId
@@ -114,6 +119,46 @@ def test_shutdown_triggers_root_concurrency_group_so_watcher_strands_exit(tmp_pa
     # and the teardown must complete far below the group's 5s exit timeout.
     assert is_strand_finished.is_set()
     assert teardown_elapsed_seconds < 4.0
+
+
+def test_shutdown_makes_a_connect_to_a_machine_give_up_before_the_rest_of_the_teardown(tmp_path: Path) -> None:
+    """A connect in flight to a workspace's machine is told to give up first, not when the root group shuts down last.
+
+    The steps in between wait on loops and requests whose pass may be that connect, and on a network
+    that does not answer SSH it would otherwise ride out its 30s handshake deadline while they wait.
+    """
+    root_concurrency_group = ConcurrencyGroup(name=f"test-root-{uuid4().hex}")
+    root_concurrency_group.__enter__()
+    machine_access_concurrency_group = root_concurrency_group.make_concurrency_group(name="machine-access")
+    machine_access_concurrency_group.__enter__()
+    latchkey_directory = tmp_path / "latchkey"
+    latchkey_directory.mkdir()
+    state = DesktopClientState(
+        auth_store=FileAuthStore(data_directory=tmp_path / "auth"),
+        backend_resolver=MngrCliBackendResolver(),
+        root_concurrency_group=root_concurrency_group,
+        machine_operator=MachineOperator(
+            access=MachineAccess(
+                latchkey=FakeAccountsLatchkey(latchkey_directory=latchkey_directory, latchkey_binary="/nonexistent"),
+                device_id=device_id_for_test("teardown"),
+                concurrency_group=machine_access_concurrency_group,
+                backend_resolver=MngrCliBackendResolver(),
+            )
+        ),
+    )
+    # Ended by a step of the teardown that comes before those waits.
+    sign_in_ending = state.sign_ins.begin("agent-" + "5b" * 16)
+    was_sign_in_ended_when_told: list[bool] = []
+
+    # The hook an SSH connect in flight registers to have its handshake closed.
+    with machine_access_concurrency_group.shutdown_event.call_on_set(
+        lambda: was_sign_in_ended_when_told.append(sign_in_ending.is_set())
+    ):
+        _shutdown_desktop_client(state, is_externally_managed_client=True)
+
+    assert was_sign_in_ended_when_told == [False]
+    assert sign_in_ending.is_set()
+    assert machine_access_concurrency_group.state == ConcurrencyGroupState.EXITED
 
 
 def test_shutdown_ends_every_running_browser_sign_in(tmp_path: Path) -> None:

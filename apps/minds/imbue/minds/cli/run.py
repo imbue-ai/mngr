@@ -643,11 +643,15 @@ def run(
     mngr_caller = get_default_mngr_caller()
     mngr_caller.initialize(root_concurrency_group)
     mngr_message_sender = MngrMessageSender(mngr_caller=mngr_caller, concurrency_group=root_concurrency_group)
+    # Its own group, which the teardown shuts down before anything else, so a
+    # connect to a machine still in flight at quit gives up at once.
+    machine_access_concurrency_group = root_concurrency_group.make_concurrency_group(name="machine-access")
+    machine_access_concurrency_group.__enter__()
     machine_operator = MachineOperator(
         access=MachineAccess(
             latchkey=latchkey,
             device_id=device_id,
-            concurrency_group=root_concurrency_group,
+            concurrency_group=machine_access_concurrency_group,
             # The resolver itself, not a lookup through the app state: machine
             # operations also run on background threads (an auto-registration
             # push), where ``get_state()``'s ``current_app`` is unbound.

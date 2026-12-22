@@ -173,6 +173,14 @@ def _shutdown_desktop_client(state: DesktopClientState, is_externally_managed_cl
     # Signal SSE handlers to exit (idempotent: the signal handler set this first).
     state.shutdown_event.set()
     _wake_sse_handlers(state)
+    # Before any step below waits on work that may be connecting to a machine:
+    # each SSH connect in flight then gives up at once, rather than riding out
+    # its handshake deadline on a network that does not answer SSH.
+    machine_access_concurrency_group = (
+        state.machine_operator.access.concurrency_group if state.machine_operator is not None else None
+    )
+    if machine_access_concurrency_group is not None:
+        machine_access_concurrency_group.shutdown()
     # Stop the channel publisher strand and evict any /ui/ws handlers that
     # connected after the signal-path shutdown (both calls are idempotent).
     if state.ui_publisher is not None:
@@ -252,6 +260,11 @@ def _shutdown_desktop_client(state: DesktopClientState, is_externally_managed_cl
     # Terminate the idle pre-warmed mngr process so it doesn't wait out the
     # full shutdown timeout blocked reading its socket for the next request.
     get_default_mngr_caller().stop()
+    if machine_access_concurrency_group is not None:
+        try:
+            machine_access_concurrency_group.__exit__(None, None, None)
+        except ConcurrencyExceptionGroup as exc:
+            logger.warning("Got errors exiting the machine-access concurrency group: {}", exc)
     # Exit the root ConcurrencyGroup, waiting up to its shutdown timeout for any
     # still-in-flight strands (e.g. a detached tunnel-setup task) to finish.
     root_concurrency_group: ConcurrencyGroup | None = state.root_concurrency_group

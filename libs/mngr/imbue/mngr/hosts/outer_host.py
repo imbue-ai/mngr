@@ -71,6 +71,7 @@ from tenacity import wait_chain
 from tenacity import wait_fixed
 
 from imbue.concurrency_group.errors import ProcessSetupError
+from imbue.concurrency_group.event_utils import ShutdownEvent
 from imbue.concurrency_group.subprocess_utils import FinishedProcess
 from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.mutable_model import MutableModel
@@ -79,6 +80,7 @@ from imbue.imbue_common.pure import pure
 from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.errors import CommandStartError
 from imbue.mngr.errors import HostAuthenticationError
+from imbue.mngr.errors import HostConnectAbandonedError
 from imbue.mngr.errors import HostConnectionError
 from imbue.mngr.errors import HostKeyMismatchError
 from imbue.mngr.errors import LocalFileDescriptorsExhaustedError
@@ -475,22 +477,38 @@ def _connect_pyinfra_host_retrying_transient_handshake_failures(
     pyinfra_host: PyinfraHost,
     deadline_seconds: float,
     backoff_seconds: float,
+    shutdown_event: ShutdownEvent,
 ) -> None:
-    """Connect a pyinfra host, retrying transient handshake failures until it answers or the deadline passes.
+    """Connect a pyinfra host, retrying transient handshake failures until it answers, the deadline passes, or shutdown.
 
     A connect that was retried and still failed logs how long it was ridden out
     and how it last failed, so a host whose handshake stays flaky for longer than
     ``deadline_seconds`` can be told apart from one that refused outright.
+
+    Setting ``shutdown_event`` closes the attempt in flight, whose handshake then
+    fails within a tenth of a second, and stops the retries, including during
+    the backoff between two attempts. An attempt still opening its TCP
+    connection when the event is set has no transport to close yet, so it runs
+    to the end of its own timeouts, handshake included; no attempt follows it.
+
+    Raises:
+        HostConnectAbandonedError: when ``shutdown_event`` is set before the
+            connect succeeds.
     """
+    _raise_if_connect_abandoned(shutdown_event)
     retrying = Retrying(
         retry=retry_if_exception(_is_transient_ssh_connect_error),
         stop=stop_after_delay(deadline_seconds),
         wait=wait_fixed(backoff_seconds),
+        sleep=lambda seconds: _sleep_for_backoff_or_until_connect_abandoned(shutdown_event, seconds),
         reraise=True,
     )
     try:
-        retrying(lambda: _connect_pyinfra_host_releasing_replaced_clients(pyinfra_host))
+        with shutdown_event.call_on_set(lambda: _close_ssh_transport_of_connect_in_flight(pyinfra_host)):
+            retrying(lambda: _connect_pyinfra_host_unless_abandoned(pyinfra_host, shutdown_event))
     except ConnectError as e:
+        if shutdown_event.is_set():
+            raise HostConnectAbandonedError(f"Gave up connecting to the host: shutting down ({e})") from e
         attempt_count = retrying.statistics["attempt_number"]
         if attempt_count > 1:
             underlying = _underlying_connect_error(e)
@@ -504,6 +522,37 @@ def _connect_pyinfra_host_retrying_transient_handshake_failures(
                 None if underlying is None else type(underlying).__name__,
             )
         raise
+
+
+def _raise_if_connect_abandoned(shutdown_event: ShutdownEvent) -> None:
+    if shutdown_event.is_set():
+        raise HostConnectAbandonedError("Gave up connecting to the host: shutting down")
+
+
+def _sleep_for_backoff_or_until_connect_abandoned(shutdown_event: ShutdownEvent, seconds: float) -> None:
+    """Sleep for ``seconds``, waking early once ``shutdown_event`` is set."""
+    shutdown_event.wait(seconds)
+
+
+def _connect_pyinfra_host_unless_abandoned(pyinfra_host: PyinfraHost, shutdown_event: ShutdownEvent) -> None:
+    """One connect attempt, refused once shutdown is set: tenacity starts an attempt after its backoff unchecked."""
+    _raise_if_connect_abandoned(shutdown_event)
+    _connect_pyinfra_host_releasing_replaced_clients(pyinfra_host)
+
+
+def _close_ssh_transport_of_connect_in_flight(pyinfra_host: PyinfraHost) -> None:
+    """Close the transport of a connect in flight, so its handshake fails at once; called from another thread.
+
+    Only the transport, which closes without blocking: the connecting thread
+    releases the client, and any ProxyCommand it holds, once its attempt fails.
+    """
+    transport = _get_ssh_transport(pyinfra_host)
+    if transport is None:
+        return
+    try:
+        transport.close()
+    except (OSError, SSHException) as e:
+        logger.debug("Ignored error closing the transport of a connect in flight: {}", e)
 
 
 def _get_paramiko_client(pyinfra_host: Any) -> SSHClient | None:
@@ -981,9 +1030,10 @@ class OuterHost(OuterHostInterface):
             return
         try:
             _connect_pyinfra_host_retrying_transient_handshake_failures(
-                self.connector.host,
-                SSH_CONNECT_HANDSHAKE_RETRY_DEADLINE_SECONDS,
-                SSH_CONNECT_HANDSHAKE_RETRY_BACKOFF_SECONDS,
+                pyinfra_host=self.connector.host,
+                deadline_seconds=SSH_CONNECT_HANDSHAKE_RETRY_DEADLINE_SECONDS,
+                backoff_seconds=SSH_CONNECT_HANDSHAKE_RETRY_BACKOFF_SECONDS,
+                shutdown_event=self.mngr_ctx.concurrency_group.shutdown_event,
             )
         except ConnectError as e:
             if isinstance(_underlying_connect_error(e), BadHostKeyException):
