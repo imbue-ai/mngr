@@ -47,6 +47,7 @@ from imbue.mngr.hosts.offline_host import derive_offline_host_state
 from imbue.mngr.hosts.offline_host import make_readable_offline_host
 from imbue.mngr.hosts.offline_host import validate_and_create_discovered_agent
 from imbue.mngr.hosts.outer_host import OuterHost
+from imbue.mngr.hosts.outer_host import is_ssh_auth_timeout
 from imbue.mngr.interfaces.agent import AgentInterface
 from imbue.mngr.interfaces.cleanup_failures import CleanupFailedGroup
 from imbue.mngr.interfaces.cleanup_failures import collect_cleanup_failures
@@ -297,6 +298,20 @@ def is_vps_resource_already_gone(error: MngrError) -> bool:
     status and is recorded.
     """
     return isinstance(error, VpsApiError) and error.status_code in _VPS_RESOURCE_ALREADY_GONE_STATUS_CODES
+
+
+def is_vps_access_refusal(error: BaseException) -> bool:
+    """Whether a failed connection to a VPS is the VPS turning this machine away, as opposed to not answering.
+
+    A rejected key and an unexpected host key both come from an sshd that
+    answered, so they say nothing about the machine behind it. An sshd that
+    never answered authentication in time is reported as the same
+    ``HostAuthenticationError`` and is the opposite case: a VPS that is not
+    answering.
+    """
+    if isinstance(error, HostKeyMismatchError):
+        return True
+    return isinstance(error, HostAuthenticationError) and not is_ssh_auth_timeout(error)
 
 
 def attempt_cloud_resource_teardown(
@@ -2309,7 +2324,7 @@ class VpsProvider(BaseProviderInstance):
             return _VpsDiscoveryData(records=tuple(cached_records))
         except MngrError as e:
             self._unread_host_ids.add(entry.host_id)
-            if isinstance(e, (HostAuthenticationError, HostKeyMismatchError)):
+            if is_vps_access_refusal(e):
                 self._access_refused_host_ids.add(entry.host_id)
             else:
                 self._access_refused_host_ids.discard(entry.host_id)

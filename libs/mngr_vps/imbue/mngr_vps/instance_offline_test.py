@@ -13,6 +13,7 @@ from typing import Final
 from typing import cast
 
 import pytest
+from paramiko import AuthenticationException
 from pydantic import PrivateAttr
 
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
@@ -879,6 +880,20 @@ def _ssh_dead_provider_with_mirrored_host(
     return provider
 
 
+def _cache_mirrored_record(provider: _SshDeadProvider, host_id: HostId) -> None:
+    """Leave the host's record cached, as a read made while its VPS still answered does."""
+    mirrored_record = provider._store.read_host_record(host_id)
+    assert mirrored_record is not None
+    provider._host_record_cache[host_id] = mirrored_record
+
+
+def _authentication_timeout_error() -> HostAuthenticationError:
+    """The error for an sshd that took the connection and then never answered authentication."""
+    error = HostAuthenticationError("Authentication failed when connecting to host")
+    error.__cause__ = AuthenticationException("Authentication timeout.")
+    return error
+
+
 def test_discovery_lists_a_running_instance_that_does_not_answer_as_unknown_with_its_agents(
     temp_mngr_ctx: MngrContext,
 ) -> None:
@@ -980,9 +995,7 @@ def test_stop_host_pauses_through_the_cloud_api_when_the_connection_fails_after_
     """A record cached while the host still answered does not stand in for reaching it now."""
     host_id = HostId.generate()
     provider = _ssh_dead_provider_with_mirrored_host(temp_mngr_ctx, host_id, instance_state="running")
-    cached_record = provider._store.read_host_record(host_id)
-    assert cached_record is not None
-    provider._host_record_cache[host_id] = cached_record
+    _cache_mirrored_record(provider, host_id)
 
     provider.stop_host(host_id)
 
@@ -1014,11 +1027,37 @@ def test_stop_host_does_not_force_an_instance_whose_vps_turns_this_machines_key_
     provider = _ssh_dead_provider_with_mirrored_host(temp_mngr_ctx, host_id, instance_state="running")
     provider._connection_error = HostAuthenticationError("Authentication failed when connecting to host")
     if is_record_cached:
-        cached_record = provider._store.read_host_record(host_id)
-        assert cached_record is not None
-        provider._host_record_cache[host_id] = cached_record
+        _cache_mirrored_record(provider, host_id)
 
     with pytest.raises(HostAuthenticationError if is_record_cached else HostNotFoundError):
         provider.stop_host(host_id)
 
     assert provider._paused_instance_ids == []
+
+
+def test_discovery_lists_a_running_instance_whose_sshd_never_answers_authentication_as_unknown(
+    temp_mngr_ctx: MngrContext,
+) -> None:
+    """An sshd that stalls in authentication is not answering, though it is reported as an authentication failure."""
+    host_id = HostId.generate()
+    provider = _ssh_dead_provider_with_mirrored_host(temp_mngr_ctx, host_id, instance_state="running")
+    provider._connection_error = _authentication_timeout_error()
+
+    discovered = provider.discover_hosts_and_agents(ConcurrencyGroup(name="test"))
+
+    assert [(ref.host_id, ref.host_state) for ref in discovered] == [(host_id, HostState.UNKNOWN)]
+
+
+@pytest.mark.parametrize("is_record_cached", [False, True])
+def test_stop_host_pauses_an_instance_whose_sshd_never_answers_authentication(
+    temp_mngr_ctx: MngrContext, is_record_cached: bool
+) -> None:
+    host_id = HostId.generate()
+    provider = _ssh_dead_provider_with_mirrored_host(temp_mngr_ctx, host_id, instance_state="running")
+    provider._connection_error = _authentication_timeout_error()
+    if is_record_cached:
+        _cache_mirrored_record(provider, host_id)
+
+    provider.stop_host(host_id)
+
+    assert provider._paused_instance_ids == [_MIRRORED_INSTANCE_ID]

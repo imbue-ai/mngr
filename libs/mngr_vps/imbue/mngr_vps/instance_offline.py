@@ -16,10 +16,8 @@ from pydantic import ConfigDict
 from imbue.concurrency_group.concurrency_group import ConcurrencyGroup
 from imbue.imbue_common.logging import log_span
 from imbue.imbue_common.model_update import to_update
-from imbue.mngr.errors import HostAuthenticationError
 from imbue.mngr.errors import HostConnectionError
 from imbue.mngr.errors import HostCreationError
-from imbue.mngr.errors import HostKeyMismatchError
 from imbue.mngr.errors import HostNotFoundError
 from imbue.mngr.errors import MngrError
 from imbue.mngr.hosts.host import Host
@@ -57,6 +55,7 @@ from imbue.mngr_vps.host_state_store import missing_state_bucket_error
 from imbue.mngr_vps.host_store import VpsHostRecord
 from imbue.mngr_vps.instance import VpsProvider
 from imbue.mngr_vps.instance import attempt_cloud_resource_teardown
+from imbue.mngr_vps.instance import is_vps_access_refusal
 from imbue.mngr_vps.instance import listing_entry_from_host_id_marker
 from imbue.mngr_vps.instance import normalized_tags_to_dict
 from imbue.mngr_vps.interfaces import HostRealizer
@@ -223,9 +222,10 @@ class OfflineCapableVpsProvider(VpsProvider):
         try:
             self._stop_reachable_host(host, host_id, timeout_seconds, stop_reason)
         except (HostNotFoundError, HostConnectionError) as e:
-            is_access_refused = isinstance(e, (HostAuthenticationError, HostKeyMismatchError))
+            if is_vps_access_refusal(e):
+                raise
             instance = self._find_instance_for_host(host_id)
-            if is_access_refused or instance is None or not self._is_running_but_unreachable(host_id, instance):
+            if instance is None or not self._is_running_but_unreachable(host_id, instance):
                 raise
             logger.warning(
                 "Could not reach host {} to stop it cleanly ({}); stopping its instance through the cloud API alone",
@@ -1023,9 +1023,9 @@ class OfflineCapableVpsProvider(VpsProvider):
         """Whether this machine cannot open the host's VPS for want of access, however well the VPS answers.
 
         True when it holds no key for the host (the host was created elsewhere),
-        or when the VPS turned its key or its own host key down on this
-        command's read. Either way the failed read says nothing about the
-        instance's health.
+        or when the VPS refused it on this command's read (see
+        ``is_vps_access_refusal``). Either way the failed read says nothing
+        about the instance's health.
         """
         return host_id in self._access_refused_host_ids or not self._is_vps_root_key_held(host_id)
 
