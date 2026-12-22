@@ -378,9 +378,8 @@ rm -rf "$MNGR_BOUNDS_STAGE"
 CONTAINER_MEMORY_RESERVE_MIB: Final[int] = 1024
 # The share of a VM's RAM the scaled reserve holds back: 2 GiB of a 32 GiB VM.
 # A sandbox that large costs the VM more of its own memory (page tables, kernel
-# objects, a bigger page cache to keep alive), and on a 32 GiB VM whose
-# container had run away the fixed 1 GiB left the VM itself out of memory before
-# the container's cap was ever reached (December 2026).
+# objects, a bigger page cache to keep alive), so under the fixed 1 GiB the VM
+# itself can run out of memory before the container's cap is ever reached.
 _SCALED_RESERVE_RAM_DIVISOR: Final[int] = 16
 
 
@@ -518,10 +517,9 @@ rm -rf "$MNGR_MEMORY_STAGE\""""
 
 
 # With the dump on, the kernel prints one line per task to the console before
-# it kills anything. On a VM whose sandbox had run away to 8,000 processes that
-# put a minute between the container reaching its cap and the kill, in which the
-# VM itself ran short; with it off the kill came within a second. The line that
-# names the victim is still logged.
+# it kills anything: about a minute for a sandbox of 8,000 processes, in which
+# the VM itself keeps running short. With it off the kill follows the decision
+# within a second, and the line that names the victim is still logged.
 _OOM_TASK_DUMP_SYSCTL_PATH: Final[str] = "/etc/sysctl.d/90-mngr-oom.conf"
 _OOM_TASK_DUMP_SCRIPT: Final[str] = f"""set -e
 printf 'vm.oom_dump_tasks = 0\\n' > {_OOM_TASK_DUMP_SYSCTL_PATH}
