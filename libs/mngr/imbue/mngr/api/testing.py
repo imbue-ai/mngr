@@ -202,7 +202,14 @@ class FakeHost(MutableModel):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding=encoding)
 
-    def write_file(self, path: Path, content: bytes, mode: str | None = None, is_atomic: bool = True) -> None:
+    def write_file(
+        self,
+        path: Path,
+        content: bytes,
+        mode: str | None = None,
+        is_atomic: bool = True,
+        is_durable: bool = False,
+    ) -> None:
         """Write a binary file to the local filesystem."""
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)

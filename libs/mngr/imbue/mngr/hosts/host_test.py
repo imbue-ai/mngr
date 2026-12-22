@@ -63,6 +63,7 @@ from imbue.mngr.config.data_types import WorkDirExtraPathMode
 from imbue.mngr.errors import AgentError
 from imbue.mngr.errors import AgentStartError
 from imbue.mngr.errors import CommandTimeoutError
+from imbue.mngr.errors import CorruptedAgentDataError
 from imbue.mngr.errors import HostConnectionError
 from imbue.mngr.errors import HostDataSchemaError
 from imbue.mngr.errors import HostError
@@ -4662,6 +4663,73 @@ def test_load_agents_from_refs_reads_data_json_for_a_ref_without_its_record(
     assert [(loaded.id, loaded.name, loaded.agent_type) for loaded in agents] == [
         (agent.id, agent.name, agent.agent_type)
     ]
+
+
+# An empty record, which a crash can leave, and one missing the fields every agent has.
+_UNREADABLE_AGENT_RECORD_CONTENTS = pytest.mark.parametrize(
+    "unreadable_contents", ["", "{}"], ids=["empty", "no-fields"]
+)
+
+
+@_UNREADABLE_AGENT_RECORD_CONTENTS
+@pytest.mark.allow_warnings(match=r"^Skipped an unreadable agent record on host")
+def test_get_agents_leaves_out_an_unreadable_record_and_reports_it_separately(
+    local_host: Host,
+    temp_host_dir: Path,
+    temp_work_dir: Path,
+    unreadable_contents: str,
+) -> None:
+    healthy_agent = _create_generic_agent_state(local_host, temp_work_dir)
+    unreadable_agent = _create_generic_agent_state(local_host, temp_work_dir)
+    unreadable_data_path = get_agent_state_dir_path(temp_host_dir, unreadable_agent.id) / "data.json"
+    unreadable_data_path.write_text(unreadable_contents)
+
+    agents_on_host = local_host.get_agents_and_unreadable_records()
+
+    assert [agent.id for agent in local_host.get_agents()] == [healthy_agent.id]
+    assert [agent.id for agent in agents_on_host.agents] == [healthy_agent.id]
+    assert [record.data_path for record in agents_on_host.unreadable_records] == [unreadable_data_path]
+
+
+@_UNREADABLE_AGENT_RECORD_CONTENTS
+def test_get_agent_by_id_reports_its_own_unreadable_record(
+    local_host: Host,
+    temp_host_dir: Path,
+    temp_work_dir: Path,
+    unreadable_contents: str,
+) -> None:
+    unreadable_agent = _create_generic_agent_state(local_host, temp_work_dir)
+    unreadable_data_path = get_agent_state_dir_path(temp_host_dir, unreadable_agent.id) / "data.json"
+    unreadable_data_path.write_text(unreadable_contents)
+
+    with pytest.raises(CorruptedAgentDataError) as exc_info:
+        local_host._get_agent_by_id(unreadable_agent.id)
+
+    assert exc_info.value.data_path == unreadable_data_path
+
+
+@pytest.mark.allow_warnings(match=r"^Skipped an unreadable agent record on host")
+def test_load_agents_from_refs_leaves_out_a_ref_whose_record_is_unreadable(
+    local_host: Host,
+    temp_host_dir: Path,
+    temp_work_dir: Path,
+) -> None:
+    healthy_agent = _create_generic_agent_state(local_host, temp_work_dir)
+    unreadable_agent = _create_generic_agent_state(local_host, temp_work_dir)
+    (get_agent_state_dir_path(temp_host_dir, unreadable_agent.id) / "data.json").write_text("")
+    stub_refs = [
+        DiscoveredAgent(
+            host_id=local_host.id,
+            agent_id=agent.id,
+            agent_name=agent.name,
+            provider_name=ProviderInstanceName("local"),
+        )
+        for agent in (unreadable_agent, healthy_agent)
+    ]
+
+    agents = local_host.load_agents_from_refs(stub_refs)
+
+    assert [agent.id for agent in agents] == [healthy_agent.id]
 
 
 def test_load_agents_from_refs_rejects_a_ref_to_another_host(local_host: Host) -> None:

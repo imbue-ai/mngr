@@ -1,0 +1,1 @@
+A lease now flushes its patch of the pre-baked agent's `data.json` to disk, directory entry included, so a crash of the leased VM right after the lease cannot leave that record empty. The slice host's `write_file` passes on the new `is_durable` option.

@@ -25,6 +25,7 @@ from loguru import logger
 from paramiko import Channel
 from paramiko import SSHException
 from paramiko import Transport
+from pydantic import ConfigDict
 from pydantic import Field
 from pydantic import ValidationError
 from pyinfra.api.command import StringCommand
@@ -34,6 +35,7 @@ from imbue.concurrency_group.errors import ProcessError
 from imbue.concurrency_group.errors import ProcessTimeoutError
 from imbue.concurrency_group.subprocess_utils import FinishedProcess
 from imbue.concurrency_group.thread_utils import ObservableThread
+from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.logging import info_span
 from imbue.imbue_common.logging import log_span
 from imbue.imbue_common.logging import trace_span
@@ -50,6 +52,7 @@ from imbue.mngr.config.data_types import WorkDirExtraPathMode
 from imbue.mngr.errors import AgentNotFoundOnHostError
 from imbue.mngr.errors import AgentStartError
 from imbue.mngr.errors import CommandTimeoutError
+from imbue.mngr.errors import CorruptedAgentDataError
 from imbue.mngr.errors import HostConnectionError
 from imbue.mngr.errors import HostDataSchemaError
 from imbue.mngr.errors import HostError
@@ -98,6 +101,7 @@ from imbue.mngr.interfaces.data_types import FileTransferSpec
 from imbue.mngr.interfaces.data_types import HostBootInfo
 from imbue.mngr.interfaces.data_types import HostLifecycleSnapshot
 from imbue.mngr.interfaces.host import AgentTmuxOptions
+from imbue.mngr.interfaces.host import AgentsOnHost
 from imbue.mngr.interfaces.host import CreateAgentOptions
 from imbue.mngr.interfaces.host import CreateWorkDirResult
 from imbue.mngr.interfaces.host import HostInterface
@@ -105,6 +109,7 @@ from imbue.mngr.interfaces.host import NamedCommand
 from imbue.mngr.interfaces.host import OnlineHostInterface
 from imbue.mngr.interfaces.host import OuterHostInterface
 from imbue.mngr.interfaces.host import PROVISIONING_FIELD_MAP
+from imbue.mngr.interfaces.host import UnreadableAgentRecord
 from imbue.mngr.interfaces.provider_instance import ProviderInstanceInterface
 from imbue.mngr.primitives import ActivitySource
 from imbue.mngr.primitives import AgentId
@@ -663,7 +668,19 @@ def parse_agent_data_files_output(stdout: str) -> dict[str, str] | None:
     return {name: "\n".join(lines).strip() for name, lines in lines_by_agent_dir_name.items()}
 
 
-_AGENT_RECORD_KEYS_FOR_LOADING: Final[tuple[str, ...]] = ("id", "name", "type", "work_dir", "create_time")
+class _RequiredAgentRecordFields(FrozenModel):
+    """The fields of an agent's data.json that an agent is built from; the record's other fields are not checked."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: AgentId = Field(description="The agent's id")
+    name: AgentName = Field(description="The agent's name")
+    type: AgentTypeName = Field(description="The agent's type")
+    work_dir: Path = Field(description="The agent's work directory")
+    create_time: datetime = Field(description="When the agent was created")
+
+
+_AGENT_RECORD_KEYS_FOR_LOADING: Final[tuple[str, ...]] = tuple(_RequiredAgentRecordFields.model_fields)
 
 
 @pure
@@ -1454,7 +1471,13 @@ class Host(OuterHost, BaseHost, OnlineHostInterface):
                 concurrency_group=concurrency_group,
                 # must write atomically, otherwise we can get in trouble
                 target=self.write_file,
-                kwargs=dict(path=data_path, content=serialized_data.encode("utf-8"), mode=None, is_atomic=True),
+                kwargs=dict(
+                    path=data_path,
+                    content=serialized_data.encode("utf-8"),
+                    mode=None,
+                    is_atomic=True,
+                    is_durable=True,
+                ),
                 name="write_certified_data",
             )
             # Notify the provider so it can update any external storage (e.g., Modal volume)
@@ -1674,19 +1697,27 @@ class Host(OuterHost, BaseHost, OnlineHostInterface):
         self.provider_instance.remove_persisted_agent_data(self.id, agent_id)
 
     def get_agents(self) -> list[AgentInterface]:
-        """Get all agents on this host."""
+        return list(self.get_agents_and_unreadable_records().agents)
+
+    def get_agents_and_unreadable_records(self) -> AgentsOnHost:
         agents_dir = get_agents_root_dir(self.host_dir)
         content_by_agent_dir_name = self._read_agent_data_files(timeout_seconds=None, agent_ids=None)
         if content_by_agent_dir_name is None:
             logger.trace("Failed to find agents directory for host {}", self.id)
-            return []
+            return AgentsOnHost(agents=(), unreadable_records=())
 
-        agents = [
-            self._load_agent_from_data(agents_dir / agent_dir_name, content)
-            for agent_dir_name, content in content_by_agent_dir_name.items()
-        ]
+        agents: list[AgentInterface] = []
+        unreadable_records: list[UnreadableAgentRecord] = []
+        for agent_dir_name, content in content_by_agent_dir_name.items():
+            try:
+                agent = self._load_agent_from_data(agents_dir / agent_dir_name, content)
+            except CorruptedAgentDataError as e:
+                logger.warning("Skipped an unreadable agent record on host {}: {}", self.id, e)
+                unreadable_records.append(UnreadableAgentRecord(data_path=e.data_path, reason=str(e.parse_error)))
+                continue
+            agents.append(agent)
         logger.trace("Loaded {} agent(s) from host {}", len(agents), self.id)
-        return agents
+        return AgentsOnHost(agents=tuple(agents), unreadable_records=tuple(unreadable_records))
 
     def read_lifecycle_snapshot(self) -> HostLifecycleSnapshot | None:
         # Two reads, each with its own timeout, so a slow or failing ps leaves the panes readable.
@@ -1732,7 +1763,12 @@ class Host(OuterHost, BaseHost, OnlineHostInterface):
             if _has_full_agent_record(agent_ref):
                 agents.append(self._build_agent_from_data(agent_ref.certified_data))
             elif read_content is not None:
-                agents.append(self._load_agent_from_data(agents_dir / str(agent_ref.agent_id), read_content))
+                try:
+                    agent = self._load_agent_from_data(agents_dir / str(agent_ref.agent_id), read_content)
+                except CorruptedAgentDataError as e:
+                    logger.warning("Skipped an unreadable agent record on host {}: {}", self.id, e)
+                    continue
+                agents.append(agent)
             else:
                 logger.trace("Skipped agent {} on host {}: it has no data.json", agent_ref.agent_id, self.id)
         logger.trace(
@@ -1801,9 +1837,20 @@ class Host(OuterHost, BaseHost, OnlineHostInterface):
         return parse_agent_data_files_output(result.stdout)
 
     def _load_agent_from_data(self, agent_dir: Path, content: str) -> AgentInterface:
-        """Load an agent from the contents of the ``data.json`` in its state directory."""
-        data = json.loads(content)
-        logger.trace("Loaded agent {} from {}", data.get("name"), agent_dir)
+        """Load an agent from the contents of the ``data.json`` in its state directory.
+
+        Raises ``CorruptedAgentDataError`` when the contents are not a record with the fields every agent has.
+        """
+        data_path = agent_dir / "data.json"
+        try:
+            data = json.loads(content)
+        except json.JSONDecodeError as e:
+            raise CorruptedAgentDataError(agent_dir.name, data_path, e) from e
+        try:
+            _RequiredAgentRecordFields.model_validate(data)
+        except ValidationError as e:
+            raise CorruptedAgentDataError(agent_dir.name, data_path, e) from e
+        logger.trace("Loaded agent {} from {}", data["name"], agent_dir)
         return self._build_agent_from_data(data)
 
     def _build_agent_from_data(self, data: Mapping[str, Any]) -> AgentInterface:
@@ -2950,8 +2997,14 @@ class Host(OuterHost, BaseHost, OnlineHostInterface):
                 threads.append(
                     start_mngr_thread(
                         concurrency_group=concurrency_group,
-                        target=self.write_text_file,
-                        args=(state_dir / "data.json", json.dumps(data, indent=2)),
+                        target=self.write_file,
+                        kwargs=dict(
+                            path=state_dir / "data.json",
+                            content=json.dumps(data, indent=2).encode("utf-8"),
+                            mode=None,
+                            is_atomic=True,
+                            is_durable=True,
+                        ),
                     )
                 )
 
@@ -3347,7 +3400,7 @@ class Host(OuterHost, BaseHost, OnlineHostInterface):
             content = self.read_text_file(data_path)
             data = json.loads(content)
             updated = apply_rename_to_agent_data(data, new_name, labels_to_merge)
-            self.write_file(data_path, json.dumps(updated, indent=2).encode(), is_atomic=True)
+            self.write_file(data_path, json.dumps(updated, indent=2).encode(), is_atomic=True, is_durable=True)
             self.save_agent_data(agent_id, updated)
 
             return DiscoveredAgent(

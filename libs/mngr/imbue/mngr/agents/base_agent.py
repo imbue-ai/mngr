@@ -240,7 +240,9 @@ class BaseAgent(AgentInterface[AgentConfigT]):
 
     def _write_data(self, data: dict[str, Any]) -> None:
         """Write the agent's data.json file and persist to external storage."""
-        self.host.write_file(self._get_data_path(), json.dumps(data, indent=2).encode(), is_atomic=True)
+        self.host.write_file(
+            self._get_data_path(), json.dumps(data, indent=2).encode(), is_atomic=True, is_durable=True
+        )
 
         # Persist agent data to external storage (e.g., Modal volume)
         self.host.save_agent_data(self.id, data)

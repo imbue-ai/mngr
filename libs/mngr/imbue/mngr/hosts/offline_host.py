@@ -487,7 +487,14 @@ class OfflineHostWithVolume(OfflineHost, HostFileReadInterface, HostFileWriteInt
         """Read a file from the host volume and decode it."""
         return self.read_file(path).decode(encoding)
 
-    def write_file(self, path: Path, content: bytes, mode: str | None = None, is_atomic: bool = True) -> None:
+    def write_file(
+        self,
+        path: Path,
+        content: bytes,
+        mode: str | None = None,
+        is_atomic: bool = True,
+        is_durable: bool = False,
+    ) -> None:
         """Write bytes to a file on the host volume.
 
         The volume API has no way to set a file mode and no atomic-rename primitive,

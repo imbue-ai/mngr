@@ -181,10 +181,10 @@ class VpsHostStore(MutableModel):
 
         Atomic (temp file + rename) so a concurrent reader -- e.g. a discovery
         pass on another mngr client -- never observes a torn (empty / partial)
-        record.
+        record, and durable so a crash of the VM cannot leave it empty either.
         """
         data = host_record.model_dump_json(indent=2)
-        self.outer.write_file(self._host_state_path, data.encode("utf-8"), is_atomic=True)
+        self.outer.write_file(self._host_state_path, data.encode("utf-8"), is_atomic=True, is_durable=True)
         logger.trace("Wrote host record at {}", self._host_state_path)
 
     @retry(
@@ -259,7 +259,7 @@ class VpsHostStore(MutableModel):
     def persist_agent_data(self, agent_data: Mapping[str, object]) -> None:
         """Write agent data for offline listing.
 
-        Atomic for the same reason as :meth:`write_host_record`.
+        Atomic and durable for the same reasons as :meth:`write_host_record`.
         """
         agent_id_value = agent_data.get("id")
         if not agent_id_value:
@@ -268,7 +268,7 @@ class VpsHostStore(MutableModel):
 
         path = self._agent_data_path(AgentId(str(agent_id_value)))
         data = json.dumps(dict(agent_data), indent=2)
-        self.outer.write_file(path, data.encode("utf-8"), is_atomic=True)
+        self.outer.write_file(path, data.encode("utf-8"), is_atomic=True, is_durable=True)
         logger.trace("Persisted agent data at {}", path)
 
     def list_persisted_agent_data(self) -> list[dict[str, Any]]:

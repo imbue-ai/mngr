@@ -1203,6 +1203,20 @@ def test_atomic_write_file_replaces_the_destination_and_leaves_no_staged_file(
     assert [entry.name for entry in config_dir.iterdir()] == [destination.name]
 
 
+@pytest.mark.parametrize("is_atomic", [True, False], ids=["atomic", "in-place"])
+def test_durable_write_file_creates_a_file_in_a_new_directory_with_its_content_and_mode(
+    local_outer_host: OuterHost, tmp_path: Path, is_atomic: bool
+) -> None:
+    agent_dir = tmp_path / "agents" / "agent-durable"
+    destination = agent_dir / "data.json"
+
+    local_outer_host.write_file(destination, b'{"id": "durable"}', mode="0640", is_atomic=is_atomic, is_durable=True)
+
+    assert destination.read_bytes() == b'{"id": "durable"}'
+    assert stat.S_IMODE(destination.stat().st_mode) == 0o640
+    assert [entry.name for entry in agent_dir.iterdir()] == [destination.name]
+
+
 def test_atomic_write_file_applies_the_mode_to_the_file_it_publishes(
     local_outer_host: OuterHost, tmp_path: Path
 ) -> None:
@@ -1380,6 +1394,32 @@ def test_exec_write_command_lands_binary_bytes_with_their_mode_and_name(tmp_path
     assert destination.read_bytes() == content
     assert stat.S_IMODE(destination.stat().st_mode) == 0o600
     assert [entry.name for entry in destination.parent.iterdir()] == [destination.name]
+
+
+def test_durable_exec_write_command_syncs_the_staged_file_then_its_directory_falling_back_to_a_full_sync(
+    tmp_path: Path,
+) -> None:
+    """A ``sync`` that rejects operands, as one without file support may, still gets a full sync and the write lands."""
+    stub_bin = tmp_path / "bin"
+    stub_bin.mkdir()
+    sync_log = tmp_path / "sync.log"
+    stub_sync = stub_bin / "sync"
+    stub_sync.write_text(f'#!/bin/sh\necho "sync:$*" >> {shlex.quote(str(sync_log))}\n[ $# -eq 0 ]\n')
+    stub_sync.chmod(0o755)
+    destination = tmp_path / "agents" / "data.json"
+    staged = destination.parent / ".data.json.tmp"
+    command = _build_exec_write_command(str(staged), None, str(destination), is_durable=True)
+
+    result = subprocess.run(
+        ["sh", "-c", command],
+        input=b'{"id": "agent-1"}',
+        capture_output=True,
+        env={**os.environ, "PATH": f"{stub_bin}:{os.environ['PATH']}"},
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert destination.read_bytes() == b'{"id": "agent-1"}'
+    assert sync_log.read_text().splitlines() == [f"sync:{staged}", "sync:", f"sync:{destination.parent}", "sync:"]
 
 
 def test_exec_write_command_keeps_a_file_that_names_a_mode_to_its_owner_while_its_bytes_arrive(tmp_path: Path) -> None:

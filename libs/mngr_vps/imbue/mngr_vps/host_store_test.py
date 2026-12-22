@@ -224,7 +224,14 @@ class _LocalFakeOuter(OuterHostInterface):
             content=content[start_byte : None if max_byte_count is None else start_byte + max_byte_count],
         )
 
-    def write_file(self, path: Path, content: bytes, mode: str | None = None, is_atomic: bool = True) -> None:
+    def write_file(
+        self,
+        path: Path,
+        content: bytes,
+        mode: str | None = None,
+        is_atomic: bool = True,
+        is_durable: bool = False,
+    ) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
 

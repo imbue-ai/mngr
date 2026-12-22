@@ -217,3 +217,33 @@ def test_start_waits_for_each_agent_and_reports_only_the_one_that_is_not_ready_a
             ]
             assert tmux_session_exists(ready_session_name)
             assert tmux_session_exists(not_ready_session_name)
+
+
+@pytest.mark.tmux
+@pytest.mark.allow_warnings(match=r"^Skipped an unreadable agent record on host")
+def test_start_starts_an_agent_beside_another_agent_whose_record_a_crash_left_empty(
+    cli_runner: CliRunner,
+    plugin_manager: pluggy.PluginManager,
+    create_test_agent: Callable[..., str],
+    mngr_test_prefix: str,
+    local_host: Host,
+) -> None:
+    """One agent's unreadable data.json must not stop the other agents on its host from starting."""
+    create_test_agent("survives-empty-neighbor-41873", "sleep 418731")
+    create_test_agent("emptied-by-crash-41874", "sleep 418741")
+    (get_state_dir_of_agent_named(local_host, "emptied-by-crash-41874") / "data.json").write_text("")
+    stop_result = cli_runner.invoke(
+        stop, ["survives-empty-neighbor-41873"], obj=plugin_manager, catch_exceptions=False
+    )
+    assert stop_result.exit_code == 0, stop_result.output
+
+    result = cli_runner.invoke(
+        start,
+        ["survives-empty-neighbor-41873", "--format", "json"],
+        obj=plugin_manager,
+        catch_exceptions=False,
+    )
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout.strip())["started_agents"] == ["survives-empty-neighbor-41873"]
+    assert tmux_session_exists(f"{mngr_test_prefix}survives-empty-neighbor-41873")

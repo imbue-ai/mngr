@@ -95,6 +95,7 @@ from imbue.mngr.interfaces.data_types import VolumeFile
 from imbue.mngr.interfaces.host import OuterHostInterface
 from imbue.mngr.utils.command_logging import loggable_command
 from imbue.mngr.utils.command_logging import withheld_command_label
+from imbue.mngr.utils.file_utils import fsync_path
 from imbue.mngr.utils.file_utils import write_bytes_with_mode
 from imbue.mngr.utils.read_deadline import remaining_read_timeout
 from imbue.mngr.utils.ssh_transport import SSH_CONNECT_HANDSHAKE_RETRY_BACKOFF_SECONDS
@@ -848,7 +849,9 @@ def _write_bytes_with_mode(write_path: Path, content: bytes, mode: int | None) -
     write_bytes_with_mode(write_path, content, mode)
 
 
-def _build_exec_write_command(write_path: str, mode: int | None, rename_onto: str | None) -> str:
+def _build_exec_write_command(
+    write_path: str, mode: int | None, rename_onto: str | None, *, is_durable: bool = False
+) -> str:
     """Build the one shell command that lands a file from stdin, with its mode and final name.
 
     Everything a remote write needs is chained into a single command so that the
@@ -865,22 +868,32 @@ def _build_exec_write_command(write_path: str, mode: int | None, rename_onto: st
     POSIX one (fish has no ``{ }`` grouping; csh reads ``>&2`` as a file name), so
     the chain is handed to ``sh -c`` explicitly, as pyinfra does for every command
     ``execute_idempotent_command`` runs.
+
+    ``is_durable`` syncs the staged file before the rename and its directory after,
+    as the local write does. ``sync FILE`` fsyncs just that file under GNU coreutils
+    (8.24 and later) and BusyBox; a ``sync`` that takes no operands (BSD) or rejects
+    one syncs every filesystem instead.
     """
     staged = shlex.quote(write_path)
+    directory = shlex.quote(str(Path(write_path).parent))
     # A file that names a mode may hold a secret, so it is created readable by its owner alone: under the
     # login shell's umask it would be readable by every user of the host until the chmod below.
     land_bytes = f"cat > {staged}" if mode is None else f"(umask 077 && cat > {staged})"
     parts = [
-        f"mkdir -p {shlex.quote(str(Path(write_path).parent))}",
+        f"mkdir -p {directory}",
         land_bytes,
     ]
     if mode is not None:
         parts.append(f"chmod {mode:04o} {staged}")
+    if is_durable:
+        parts.append(f"{{ sync {staged} || sync; }}")
     if rename_onto is not None:
         destination = shlex.quote(rename_onto)
         failure_message = shlex.quote(f"{rename_onto}: Is a directory")
         parts.append(f"{{ [ ! -d {destination} ] || {{ echo {failure_message} >&2; rm -f {staged}; exit 1; }}; }}")
         parts.append(f"mv -f {staged} {destination}")
+    if is_durable:
+        parts.append(f"{{ sync {directory} || sync; }}")
     return f"sh -c {shlex.quote(' && '.join(parts))}"
 
 
@@ -1866,7 +1879,14 @@ class OuterHost(OuterHostInterface):
                     buffer += chunk
             return FileTailRead(file_size=file_size, content=bytes(buffer))
 
-    def write_file(self, path: Path, content: bytes, mode: str | None = None, is_atomic: bool = True) -> None:
+    def write_file(
+        self,
+        path: Path,
+        content: bytes,
+        mode: str | None = None,
+        is_atomic: bool = True,
+        is_durable: bool = False,
+    ) -> None:
         """Write bytes content to a file, creating parent directories as needed.
 
         ``mode`` is an octal string (e.g. ``"0755"``) applied to the final path. With
@@ -1881,11 +1901,13 @@ class OuterHost(OuterHostInterface):
             write_path = path
 
         if self.is_local:
-            self._write_file_local(path, write_path, content, parsed_mode)
+            self._write_file_local(path, write_path, content, parsed_mode, is_durable)
         else:
-            self._write_file_remote(path, write_path, content, parsed_mode)
+            self._write_file_remote(path, write_path, content, parsed_mode, is_durable)
 
-    def _write_file_local(self, path: Path, write_path: Path, content: bytes, mode: int | None) -> None:
+    def _write_file_local(
+        self, path: Path, write_path: Path, content: bytes, mode: int | None, is_durable: bool
+    ) -> None:
         """Write, chmod, and rename straight through the local filesystem.
 
         Every step the remote path delegates to a shell command is a direct filesystem
@@ -1897,23 +1919,31 @@ class OuterHost(OuterHostInterface):
         except FileNotFoundError:
             write_path.parent.mkdir(parents=True, exist_ok=True)
             _write_bytes_with_mode(write_path, content, mode)
+        if is_durable:
+            # A rename can reach the disk before the bytes it publishes, so a crash could leave the file empty.
+            fsync_path(write_path)
         if write_path == path:
             if mode is not None:
                 write_path.chmod(mode)
-            return
-        try:
-            if mode is not None:
-                write_path.chmod(mode)
-            # The temp file is a sibling of its destination, so this is a same-filesystem
-            # rename: atomic, and it replaces any existing file.
-            os.replace(write_path, path)
-        except OSError:
-            # A staged file that cannot be published (the destination is a directory)
-            # must not be left behind next to it, as the remote command also ensures.
-            write_path.unlink(missing_ok=True)
-            raise
+        else:
+            try:
+                if mode is not None:
+                    write_path.chmod(mode)
+                # The temp file is a sibling of its destination, so this is a same-filesystem
+                # rename: atomic, and it replaces any existing file.
+                os.replace(write_path, path)
+            except OSError:
+                # A staged file that cannot be published (the destination is a directory)
+                # must not be left behind next to it, as the remote command also ensures.
+                write_path.unlink(missing_ok=True)
+                raise
+        if is_durable:
+            # The file's entry in its directory, new or renamed over, is on disk only once the directory is.
+            fsync_path(path.parent)
 
-    def _write_file_remote(self, path: Path, write_path: Path, content: bytes, mode: int | None) -> None:
+    def _write_file_remote(
+        self, path: Path, write_path: Path, content: bytes, mode: int | None, is_durable: bool
+    ) -> None:
         """Write, chmod, and rename over the connection as a single exec channel.
 
         The bytes go out on the channel's stdin behind the exec request, so after
@@ -1922,7 +1952,7 @@ class OuterHost(OuterHostInterface):
         subsystem to negotiate and no second command for the mode or the rename.
         """
         rename_onto = str(path) if write_path != path else None
-        command = _build_exec_write_command(str(write_path), mode, rename_onto)
+        command = _build_exec_write_command(str(write_path), mode, rename_onto, is_durable=is_durable)
         with (
             self._notify_on_connection_error(),
             self._translate_ssh_errors(

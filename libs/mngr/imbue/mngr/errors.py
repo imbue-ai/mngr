@@ -155,13 +155,15 @@ class PyinfraConnectorUnavailableError(HostError, KeyError):
 
 
 class CorruptedAgentDataError(HostError):
-    """Raised when an agent's data.json is unreadable after retries.
+    """Raised when an agent's data.json cannot be read as an agent record.
 
     FIXME: this should result in a new CORRUPTED agent state so the UI can
     surface the problem instead of silently dropping the agent from listings.
     """
 
     def __init__(self, agent_id: object, data_path: Path, parse_error: Exception) -> None:
+        self.data_path = data_path
+        self.parse_error = parse_error
         super().__init__("Agent {} has corrupted data at {}: {}".format(agent_id, data_path, parse_error))
 
 

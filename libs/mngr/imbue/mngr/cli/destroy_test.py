@@ -2,6 +2,9 @@
 
 import json
 import threading
+from datetime import datetime
+from datetime import timezone
+from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 
@@ -10,6 +13,7 @@ import pytest
 from click.testing import CliRunner
 
 from imbue.mngr.api.find import AgentMatch
+from imbue.mngr.api.providers import _instance_cache
 from imbue.mngr.cli.destroy import DestroyCliOptions
 from imbue.mngr.cli.destroy import _DestroyTargets
 from imbue.mngr.cli.destroy import _OfflineHostToDestroy
@@ -19,6 +23,7 @@ from imbue.mngr.cli.destroy import _drop_targets_covered_by_explicit_hosts
 from imbue.mngr.cli.destroy import _emit_dry_run_entries
 from imbue.mngr.cli.destroy import _output_result
 from imbue.mngr.cli.destroy import _provider_names_for_host_discovery
+from imbue.mngr.cli.destroy import _resolve_host_for_partition
 from imbue.mngr.cli.destroy import _warn_on_multi_instance_id_addresses
 from imbue.mngr.cli.destroy import destroy
 from imbue.mngr.cli.destroy import get_agent_name_from_session
@@ -26,20 +31,32 @@ from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.config.data_types import OutputOptions
 from imbue.mngr.errors import HostConnectionError
 from imbue.mngr.errors import MngrError
+from imbue.mngr.hosts.common import get_agent_state_dir_path
+from imbue.mngr.hosts.host import Host
 from imbue.mngr.interfaces.agent import AgentInterface
 from imbue.mngr.interfaces.cleanup_failures import CleanupFailedGroup
+from imbue.mngr.interfaces.data_types import CertifiedHostData
 from imbue.mngr.interfaces.data_types import CleanupFailure
 from imbue.mngr.interfaces.data_types import CleanupFailureCategory
+from imbue.mngr.interfaces.data_types import PyinfraConnector
+from imbue.mngr.interfaces.host import AgentsOnHost
+from imbue.mngr.interfaces.host import CreateAgentOptions
 from imbue.mngr.interfaces.host import OnlineHostInterface
+from imbue.mngr.interfaces.host import UnreadableAgentRecord
 from imbue.mngr.interfaces.provider_instance import ProviderInstanceInterface
 from imbue.mngr.primitives import AgentAddress
 from imbue.mngr.primitives import AgentId
 from imbue.mngr.primitives import AgentName
+from imbue.mngr.primitives import AgentTypeName
+from imbue.mngr.primitives import CommandString
 from imbue.mngr.primitives import HostAddress
 from imbue.mngr.primitives import HostId
 from imbue.mngr.primitives import HostName
 from imbue.mngr.primitives import OutputFormat
 from imbue.mngr.primitives import ProviderInstanceName
+from imbue.mngr.providers.local.instance import LocalProviderInstance
+from imbue.mngr.providers.mock_provider_test import MockProviderInstance
+from imbue.mngr.providers.mock_provider_test import make_offline_host
 from imbue.mngr.utils.testing import capture_loguru
 
 
@@ -155,9 +172,7 @@ def test_destroy_session_cannot_combine_with_agent_names(
     assert "Cannot specify --session with agent or host names" in result.output
 
 
-# =============================================================================
 # Output helper function tests
-# =============================================================================
 
 
 def test_destroy_output_result_human_with_agents(capsys: pytest.CaptureFixture[str]) -> None:
@@ -225,9 +240,7 @@ def test_destroy_output_result_json_reports_failures(capsys: pytest.CaptureFixtu
     assert data["exit_code"] == 5
 
 
-# =============================================================================
 # Agent address support in destroy
-# =============================================================================
 
 
 def test_destroy_accepts_address_syntax(
@@ -284,9 +297,7 @@ def test_destroy_plain_name_still_works(
     assert result.exit_code == 0
 
 
-# =============================================================================
 # stdin '-' placeholder tests
-# =============================================================================
 
 
 def test_destroy_dash_reads_agent_names(
@@ -351,20 +362,18 @@ def test_destroy_dash_strips_whitespace(
     assert result.exit_code == 0
 
 
-# =============================================================================
 # _destroy_emptied_hosts -- the "destroy host when its last agent was
 # destroyed" post-loop sweep. Asserts the documented destroy-CLI contract
 # fires immediately for young hosts (not deferred to gc_machines' min-age
 # check, which is what was leaking imbue_cloud leases until the 7-day
 # destroyed-host grace period expired).
-# =============================================================================
 
 
 class _StubOnlineHost:
     """Duck-typed stand-in for ``OnlineHostInterface``.
 
-    Implements ``id``, ``get_name``, ``get_agents`` (what the sweep itself
-    reads) plus ``discover_agents`` returning an empty list -- needed so
+    Implements ``id``, ``get_name`` and the agent listings the sweep itself
+    reads, plus ``discover_agents`` returning an empty list -- needed so
     plugin hooks like ``mngr_claude``'s ``on_before_host_destroy`` (which
     iterates ``host.discover_agents()``) short-circuit harmlessly. The
     sweep's own logic doesn't call ``discover_agents``.
@@ -375,10 +384,12 @@ class _StubOnlineHost:
         host_id: HostId | None = None,
         remaining_agents: list[object] | None = None,
         raise_on_get_agents: Exception | None = None,
+        unreadable_records: list[UnreadableAgentRecord] | None = None,
     ) -> None:
         self.id = host_id if host_id is not None else HostId.generate()
         self._remaining_agents = list(remaining_agents) if remaining_agents else []
         self._raise_on_get_agents = raise_on_get_agents
+        self._unreadable_records = tuple(unreadable_records) if unreadable_records else ()
 
     def get_name(self) -> HostName:
         return HostName(f"stub-host-{self.id}")
@@ -387,6 +398,12 @@ class _StubOnlineHost:
         if self._raise_on_get_agents is not None:
             raise self._raise_on_get_agents
         return list(self._remaining_agents)
+
+    def get_agents_and_unreadable_records(self) -> AgentsOnHost:
+        # The stub's agents are duck-typed, so the model is built without validating them.
+        return AgentsOnHost.model_construct(
+            agents=tuple(self.get_agents()), unreadable_records=self._unreadable_records
+        )
 
     def discover_agents(self, timeout_seconds: float | None = None) -> list[object]:
         # Plugin-hook short-circuit: an empty discover list means the hook
@@ -463,6 +480,105 @@ def test_destroy_emptied_hosts_skips_host_with_remaining_agents(temp_mngr_ctx: M
         "Host with remaining live agents must NOT be destroyed -- the destroy CLI's "
         "'destroy host when last agent gone' contract only fires when the host is empty."
     )
+
+
+@pytest.mark.allow_warnings(match="still has")
+def test_destroy_emptied_hosts_keeps_a_host_whose_only_remaining_record_is_unreadable(
+    temp_mngr_ctx: MngrContext, tmp_path: Path
+) -> None:
+    """An agent record that cannot be read is still that agent's files, so the host holding it is not destroyed."""
+    unreadable_record = UnreadableAgentRecord(
+        data_path=tmp_path / "agents" / str(AgentId.generate()) / "data.json",
+        reason="Expecting value: line 1 column 1 (char 0)",
+    )
+    host = _StubOnlineHost(remaining_agents=[], unreadable_records=[unreadable_record])
+    provider = _RecordingProvider()
+
+    _destroy_emptied_hosts(
+        online_hosts_with_provider=[_pair_for_emptied(host, provider)],
+        mngr_ctx=temp_mngr_ctx,
+        output_opts=OutputOptions(output_format=OutputFormat.HUMAN),
+        results_lock=threading.Lock(),
+        failures=[],
+    )
+
+    assert provider.destroyed_hosts == []
+
+
+@pytest.mark.allow_warnings(match=r"^(Skipped an unreadable agent record|Not destroying host)")
+@pytest.mark.parametrize(
+    "is_unreadable_agent_targeted", [False, True], ids=["agent-not-on-host", "agent-whose-record-is-unreadable"]
+)
+def test_resolve_host_for_partition_queues_a_host_holding_an_unreadable_record_only_when_its_agent_is_targeted(
+    local_provider: LocalProviderInstance,
+    temp_mngr_ctx: MngrContext,
+    temp_host_dir: Path,
+    tmp_path: Path,
+    is_unreadable_agent_targeted: bool,
+) -> None:
+    """Destroying the whole host destroys the agent whose record is unreadable, so it is done only when that agent is targeted.
+
+    A provider that discovers agents from its own copy of their records still matches that agent.
+    """
+    provider = MockProviderInstance(
+        name=ProviderInstanceName("partition-test"), host_dir=temp_host_dir, mngr_ctx=temp_mngr_ctx
+    )
+    host = Host(
+        id=HostId.generate(),
+        host_name=HostName("partition-test-host"),
+        connector=PyinfraConnector(local_provider._create_local_pyinfra_host()),
+        provider_instance=provider,
+        mngr_ctx=temp_mngr_ctx,
+    )
+    unreadable_agent = host.create_agent_state(
+        tmp_path,
+        CreateAgentOptions(
+            name=AgentName("emptied-by-crash-52719"),
+            agent_type=AgentTypeName("generic"),
+            command=CommandString("sleep 52719"),
+        ),
+    )
+    (get_agent_state_dir_path(temp_host_dir, unreadable_agent.id) / "data.json").write_text("")
+    # A provider without an external copy of the record, so the host's offline view lists no agents.
+    provider.mock_agent_data.clear()
+    provider.mock_hosts.append(host)
+    now = datetime.now(timezone.utc)
+    provider.mock_offline_hosts[str(host.id)] = make_offline_host(
+        CertifiedHostData(host_id=str(host.id), host_name="partition-test-host", created_at=now, updated_at=now),
+        provider,
+        temp_mngr_ctx,
+    )
+    match = AgentMatch(
+        agent_id=unreadable_agent.id if is_unreadable_agent_targeted else AgentId.generate(),
+        agent_name=unreadable_agent.name if is_unreadable_agent_targeted else AgentName("already-gone-52720"),
+        host_id=host.id,
+        host_name=host.get_name(),
+        provider_name=provider.name,
+    )
+    online_agents: list[tuple[AgentInterface, OnlineHostInterface]] = []
+    offline_hosts: list[_OfflineHostToDestroy] = []
+    online_hosts_with_provider: list[tuple[OnlineHostInterface, ProviderInstanceInterface]] = []
+    cache_key = (provider.name, id(temp_mngr_ctx))
+    _instance_cache[cache_key] = provider
+    try:
+        _resolve_host_for_partition(
+            str(host.id),
+            {match.agent_id},
+            [match],
+            temp_mngr_ctx,
+            threading.Lock(),
+            online_agents,
+            offline_hosts,
+            online_hosts_with_provider,
+        )
+    finally:
+        _instance_cache.pop(cache_key, None)
+
+    assert [offline_host.host.id for offline_host in offline_hosts] == (
+        [host.id] if is_unreadable_agent_targeted else []
+    )
+    assert online_agents == []
+    assert online_hosts_with_provider == []
 
 
 @pytest.mark.allow_warnings(match="Cannot re-check host")
@@ -564,9 +680,7 @@ def test_destroy_emptied_hosts_does_nothing_for_empty_input(temp_mngr_ctx: MngrC
     # No assertions on side effects; we're just verifying it doesn't crash.
 
 
-# =============================================================================
 # --dry-run: preview targets without destroying anything.
-# =============================================================================
 
 
 def test_destroy_dry_run_output_human_lists_agents_and_marks_offline(capsys: pytest.CaptureFixture[str]) -> None:
@@ -622,9 +736,7 @@ def test_destroy_dry_run_empty_input_is_noop(
     assert result.exit_code == 0
 
 
-# =============================================================================
 # Host-address targeting: `mngr destroy @HOST[.PROVIDER]` / `host-<id>`.
-# =============================================================================
 
 
 def test_destroy_host_address_not_found_errors_without_force(

@@ -7,6 +7,7 @@ from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
 from pathlib import Path
+from uuid import uuid4
 
 import pluggy
 import pytest
@@ -47,6 +48,7 @@ from imbue.mngr.errors import HostConnectionError
 from imbue.mngr.errors import HostOfflineError
 from imbue.mngr.errors import MngrError
 from imbue.mngr.errors import ProviderUnavailableError
+from imbue.mngr.hosts.common import get_agent_state_dir_path
 from imbue.mngr.hosts.host import Host
 from imbue.mngr.hosts.offline_host import OfflineHost
 from imbue.mngr.interfaces.cleanup_failures import CleanupFailedGroup
@@ -57,9 +59,15 @@ from imbue.mngr.interfaces.data_types import ProviderResourceInfo
 from imbue.mngr.interfaces.data_types import PyinfraConnector
 from imbue.mngr.interfaces.data_types import SnapshotInfo
 from imbue.mngr.interfaces.data_types import VolumeInfo
+from imbue.mngr.interfaces.host import AgentsOnHost
+from imbue.mngr.interfaces.host import CreateAgentOptions
 from imbue.mngr.interfaces.host import HostInterface
+from imbue.mngr.interfaces.host import UnreadableAgentRecord
 from imbue.mngr.primitives import ActivitySource
 from imbue.mngr.primitives import AgentId
+from imbue.mngr.primitives import AgentName
+from imbue.mngr.primitives import AgentTypeName
+from imbue.mngr.primitives import CommandString
 from imbue.mngr.primitives import DiscoveredAgent
 from imbue.mngr.primitives import DiscoveredHost
 from imbue.mngr.primitives import ErrorBehavior
@@ -100,9 +108,7 @@ def test_gc_machines_skips_local_hosts(local_provider: LocalProviderInstance, te
     assert len(result.errors) == 0
 
 
-# =========================================================================
 # gc_machines offline host deletion tests
-# =========================================================================
 
 
 def _make_offline_host(
@@ -292,9 +298,7 @@ def test_gc_machines_records_leaked_resource_but_continues_when_delete_host_rais
     assert result.failures[0].host_id == host.id
 
 
-# =========================================================================
 # _handle_error tests
-# =========================================================================
 
 
 def test_handle_error_abort_raises_provided_exception() -> None:
@@ -318,9 +322,7 @@ def test_handle_error_continue_does_not_raise() -> None:
     _handle_error("some message", ErrorBehavior.CONTINUE, exc=None)
 
 
-# =========================================================================
 # gc_logs tests
-# =========================================================================
 
 
 def _make_old(path: Path, days: int) -> None:
@@ -517,9 +519,7 @@ def test_is_rotated_log_file_rejects_other_files() -> None:
     assert _is_rotated_log_file(Path("noextension")) is False
 
 
-# =========================================================================
 # gc_build_cache tests
-# =========================================================================
 
 
 def test_gc_build_cache_finds_and_deletes_cache_entries(
@@ -643,9 +643,7 @@ def test_gc_build_cache_populates_build_cache_info(
     assert entry_info[0].created_at is not None
 
 
-# =========================================================================
 # gc() main function tests
-# =========================================================================
 
 
 def test_gc_with_only_logs_flag(temp_mngr_ctx: MngrContext, local_provider: LocalProviderInstance) -> None:
@@ -743,9 +741,7 @@ def test_gc_with_multiple_flags(temp_mngr_ctx: MngrContext, local_provider: Loca
     assert len(result.build_cache_destroyed) >= 1
 
 
-# =========================================================================
 # gc_work_dirs tests
-# =========================================================================
 
 
 def test_gc_work_dirs_no_orphans_on_fresh_provider(
@@ -763,9 +759,7 @@ def test_gc_work_dirs_no_orphans_on_fresh_provider(
     assert len(result.work_dirs_destroyed) == 0
 
 
-# =========================================================================
 # gc_snapshots tests
-# =========================================================================
 
 
 def test_gc_snapshots_skips_provider_without_snapshot_support(
@@ -952,9 +946,7 @@ def test_gc_snapshots_respects_custom_snapshot_age(
     assert provider.deleted_snapshots == [(host.id, snapshot.id)]
 
 
-# =========================================================================
 # gc_volumes tests
-# =========================================================================
 
 
 def test_gc_volumes_skips_provider_without_volume_support(
@@ -1029,9 +1021,7 @@ def test_gc_volumes_does_not_delete_when_no_hosts_discovered(
     assert provider.deleted_volumes == []
 
 
-# =========================================================================
 # gc() with work_dirs, snapshots, volumes flags
-# =========================================================================
 
 
 def test_gc_with_work_dirs_flag(temp_mngr_ctx: MngrContext, local_provider: LocalProviderInstance) -> None:
@@ -1086,9 +1076,7 @@ def test_gc_with_machines_flag(temp_mngr_ctx: MngrContext, local_provider: Local
     assert len(result.machines_destroyed) == 0
 
 
-# =========================================================================
 # _discover_hosts_for_gc error handling tests
-# =========================================================================
 
 
 class _DiscoveryErrorProvider(MockProviderInstance):
@@ -1150,9 +1138,7 @@ def test_discover_hosts_for_gc_continues_after_one_provider_fails(
     assert result[0][0] is ok_provider
 
 
-# =========================================================================
 # gc_work_dirs: DESTROYED host skip test
-# =========================================================================
 
 
 def test_gc_work_dirs_skips_destroyed_hosts(
@@ -1175,9 +1161,7 @@ def test_gc_work_dirs_skips_destroyed_hosts(
     assert len(result.errors) == 0
 
 
-# =========================================================================
 # _get_orphaned_work_dirs tests using local host
-# =========================================================================
 
 
 def test_get_orphaned_work_dirs_returns_empty_when_no_generated_dirs(
@@ -1210,6 +1194,38 @@ def test_get_orphaned_work_dirs_reports_dir_with_no_active_agent(
     assert orphaned[0].provider_name == local_provider.name
 
 
+def _create_agent_whose_record_a_crash_left_empty(host: Host, host_dir: Path, work_dir: Path) -> None:
+    agent = host.create_agent_state(
+        work_dir,
+        CreateAgentOptions(
+            name=AgentName(f"agent-{uuid4().hex}"),
+            agent_type=AgentTypeName("generic"),
+            command=CommandString("sleep 61537"),
+        ),
+    )
+    (get_agent_state_dir_path(host_dir, agent.id) / "data.json").write_text("")
+
+
+@pytest.mark.allow_warnings(match=r"^(Skipped an unreadable agent record|Skipped garbage-collecting work directories)")
+def test_get_orphaned_work_dirs_collects_nothing_while_an_agent_record_is_unreadable(
+    local_host: Host, local_provider: LocalProviderInstance, temp_host_dir: Path, tmp_path: Path
+) -> None:
+    """The work dir of an agent whose data.json cannot be read looks orphaned, so no work dir may be collected."""
+    unreadable_agents_work_dir = tmp_path / "unreadable_agents_work_dir"
+    unreadable_agents_work_dir.mkdir()
+    certified = local_host.get_certified_data()
+    local_host.set_certified_data(
+        certified.model_copy_update(
+            to_update(certified.field_ref().generated_work_dirs, (str(unreadable_agents_work_dir),)),
+        )
+    )
+    _create_agent_whose_record_a_crash_left_empty(local_host, temp_host_dir, unreadable_agents_work_dir)
+
+    orphaned = _get_orphaned_work_dirs(host=local_host, provider_name=local_provider.name)
+
+    assert orphaned == []
+
+
 def test_get_orphaned_work_dirs_handles_size_command_failure(
     local_host: Host, local_provider: LocalProviderInstance, tmp_path: Path
 ) -> None:
@@ -1230,9 +1246,7 @@ def test_get_orphaned_work_dirs_handles_size_command_failure(
     assert orphaned[0].size_bytes == 0
 
 
-# =========================================================================
 # _is_git_worktree tests
-# =========================================================================
 
 
 def test_is_git_worktree_returns_true_for_worktree(local_host: Host, temp_git_repo: Path, tmp_path: Path) -> None:
@@ -1260,9 +1274,7 @@ def test_is_git_worktree_returns_false_for_git_directory(local_host: Host, temp_
     assert _is_git_worktree(local_host, temp_git_repo) is False
 
 
-# =========================================================================
 # _remove_directory tests
-# =========================================================================
 
 
 def test_remove_directory_removes_existing_directory(local_host: Host, tmp_path: Path) -> None:
@@ -1284,9 +1296,7 @@ def test_remove_directory_is_noop_for_nonexistent_path(local_host: Host, tmp_pat
     _remove_directory(local_host, nonexistent)
 
 
-# =========================================================================
 # _remove_work_dir_from_certified_data tests
-# =========================================================================
 
 
 def test_remove_work_dir_from_certified_data_removes_entry(local_host: Host, tmp_path: Path) -> None:
@@ -1317,9 +1327,7 @@ def test_remove_work_dir_from_certified_data_is_idempotent(local_host: Host, tmp
     assert str(work_dir) not in certified.generated_work_dirs
 
 
-# =========================================================================
 # _clean_work_dir tests
-# =========================================================================
 
 
 def test_clean_work_dir_removes_plain_directory(local_host: Host, tmp_path: Path) -> None:
@@ -1384,9 +1392,7 @@ def test_clean_work_dir_removes_git_worktree(local_host: Host, temp_git_repo: Pa
     assert str(wt_path) not in new_certified.generated_work_dirs
 
 
-# =========================================================================
 # _remove_git_worktree tests
-# =========================================================================
 
 
 @pytest.mark.allow_warnings(
@@ -1426,9 +1432,7 @@ def test_remove_git_worktree_falls_back_to_rm_when_git_not_in_main_repo(local_ho
     assert not work_dir.exists()
 
 
-# =========================================================================
 # gc_work_dirs: real work dir cleanup on local host
-# =========================================================================
 
 
 def test_gc_work_dirs_destroys_orphaned_dir_on_local_host(
@@ -1491,9 +1495,7 @@ def test_gc_work_dirs_dry_run_reports_but_does_not_delete(
     assert work_dir.exists()
 
 
-# =========================================================================
 # _gc_single_host_work_dir error path tests
-# =========================================================================
 
 
 class _HostOfflineErrorProvider(MockProviderInstance):
@@ -1704,9 +1706,7 @@ def test_gc_single_host_work_dir_raises_for_an_unreachable_host_under_abort(
         _gc_single_host_work_dir(host_ref, provider, ErrorBehavior.ABORT, False, result)
 
 
-# =========================================================================
 # gc_machines: outer MngrError handler test
-# =========================================================================
 
 
 class _GetHostErrorProvider(MockProviderInstance):
@@ -1779,9 +1779,7 @@ def test_gc_machines_handles_mngr_error_with_abort(temp_host_dir: Path, temp_mng
         )
 
 
-# =========================================================================
 # gc_snapshots: inner MngrError path
-# =========================================================================
 
 
 class _ListSnapshotsErrorProvider(MockProviderInstance):
@@ -1859,9 +1857,7 @@ def test_gc_snapshots_handles_inner_mngr_error_with_abort(temp_host_dir: Path, t
         )
 
 
-# =========================================================================
 # gc_volumes: additional coverage tests
-# =========================================================================
 
 
 def test_gc_volumes_skips_destroyed_host_volumes(temp_host_dir: Path, temp_mngr_ctx: MngrContext) -> None:
@@ -2160,9 +2156,7 @@ def test_gc_volumes_handles_list_volumes_mngr_error_with_abort(
         )
 
 
-# =========================================================================
 # gc_provider_resources tests
-# =========================================================================
 
 
 def _provider_resource(name: str, kind: str = "network_interface") -> ProviderResourceInfo:
@@ -2245,9 +2239,7 @@ def test_gc_provider_resources_reraises_with_abort(temp_host_dir: Path, temp_mng
         gc_provider_resources(providers=[provider], dry_run=False, error_behavior=ErrorBehavior.ABORT, result=result)
 
 
-# =========================================================================
 # gc_logs: absolute log_dir path
-# =========================================================================
 
 
 def test_gc_logs_with_absolute_log_dir(
@@ -2294,9 +2286,7 @@ def test_gc_logs_with_absolute_log_dir(
     assert not rotated.exists()
 
 
-# =========================================================================
 # gc_build_cache: non-directory entry skip
-# =========================================================================
 
 
 def test_gc_build_cache_skips_non_directory_provider_entries(
@@ -2324,9 +2314,7 @@ def test_gc_build_cache_skips_non_directory_provider_entries(
     assert len(result.build_cache_destroyed) == 0
 
 
-# =========================================================================
 # Additional coverage: on_resource_type_start callback
-# =========================================================================
 
 
 def test_gc_calls_on_resource_type_start_for_each_enabled_resource_type(
@@ -2361,9 +2349,7 @@ def test_gc_calls_on_resource_type_start_for_each_enabled_resource_type(
     assert len(calls) == 6
 
 
-# =========================================================================
 # Additional coverage: offline host in gc_work_dirs
-# =========================================================================
 
 
 def test_gc_work_dirs_skips_offline_host_not_online_interface(
@@ -2386,9 +2372,7 @@ def test_gc_work_dirs_skips_offline_host_not_online_interface(
     assert len(result.errors) == 0
 
 
-# =========================================================================
 # Additional coverage: _remove_git_worktree when .git file not found
-# =========================================================================
 
 
 @pytest.mark.allow_warnings(
@@ -2410,9 +2394,7 @@ def test_remove_git_worktree_falls_back_when_git_file_absent(local_host: Host, t
     assert not work_dir.exists()
 
 
-# =========================================================================
 # Source dir GC tests (mngr-managed clones from --source <git-url>)
-# =========================================================================
 
 
 def _make_clone_with_remote(
@@ -2483,6 +2465,24 @@ def test_get_orphaned_source_dirs_keeps_clone_with_unpushed_branch(
     assert [info.path for info in kept] == [clone]
 
 
+@pytest.mark.allow_warnings(
+    match=r"^(Skipped an unreadable agent record|Skipped garbage-collecting source directories)"
+)
+def test_get_orphaned_source_dirs_collects_nothing_while_an_agent_record_is_unreadable(
+    local_host: Host, local_provider: LocalProviderInstance, temp_host_dir: Path, temp_git_repo: Path, tmp_path: Path
+) -> None:
+    """A clean clone an agent works in looks orphaned once that agent's data.json cannot be read, so none is collected."""
+    clone = tmp_path / "clone"
+    _make_clone_with_remote(temp_git_repo, clone)
+    register_generated_source_dir(local_host, clone)
+    _create_agent_whose_record_a_crash_left_empty(local_host, temp_host_dir, clone)
+
+    deletable, kept = _get_orphaned_source_dirs(host=local_host, provider_name=local_provider.name)
+
+    assert deletable == []
+    assert kept == []
+
+
 # (?s) so .* spans git's multi-line stderr (the "not a git repository" message can
 # wrap onto a "Stopping at filesystem boundary" second line on separate-mount temp dirs).
 @pytest.mark.allow_warnings(match=r"(?s)Failed to list local branches in .*; treating as possibly-unpushed")
@@ -2497,9 +2497,7 @@ def test_local_branches_not_on_any_remote_treats_failure_as_unpushed(local_host:
     assert result, "failure must be treated as possibly-unpushed so the caller keeps the repo"
 
 
-# =========================================================================
 # gc_machines: online host minimum age and auth error tests
-# =========================================================================
 
 
 class _RemoteHost(Host):
@@ -2508,6 +2506,7 @@ class _RemoteHost(Host):
     mock_certified_data: CertifiedHostData | None = None
     mock_last_activity_time: datetime | None = None
     mock_state: HostState | None = None
+    mock_unreadable_records: tuple[UnreadableAgentRecord, ...] = ()
 
     @property
     def is_local(self) -> bool:
@@ -2515,6 +2514,9 @@ class _RemoteHost(Host):
 
     def discover_agents(self, timeout_seconds: float | None = None) -> list[DiscoveredAgent]:
         return []
+
+    def get_agents_and_unreadable_records(self) -> AgentsOnHost:
+        return AgentsOnHost(agents=(), unreadable_records=self.mock_unreadable_records)
 
     def get_certified_data(self) -> CertifiedHostData:
         if self.mock_certified_data is not None:
@@ -2678,6 +2680,29 @@ def test_gc_machines_destroys_old_online_host_with_no_agents(
 
     assert len(result.machines_destroyed) == 1
     assert provider.destroyed_hosts == [host.id]
+
+
+@pytest.mark.allow_warnings(match=r"^Not destroying host")
+def test_gc_machines_keeps_old_online_host_whose_only_agent_record_is_unreadable(
+    local_provider: LocalProviderInstance,
+    temp_mngr_ctx: MngrContext,
+    temp_host_dir: Path,
+) -> None:
+    """Discovery leaves out a record a crash left empty, so the host looks agent-less, but destroying it destroys that agent."""
+    host = _make_remote_host(local_provider, last_activity_seconds_ago=_DEFAULT_MIN_ONLINE_HOST_AGE_SECONDS + 60)
+    host.mock_unreadable_records = (
+        UnreadableAgentRecord(
+            data_path=get_agent_state_dir_path(host.host_dir, AgentId.generate()) / "data.json",
+            reason="Expecting value: line 1 column 1 (char 0)",
+        ),
+    )
+
+    provider, result = _run_gc_on_remote_host(
+        host, temp_host_dir=temp_host_dir, temp_mngr_ctx=temp_mngr_ctx, provider_name="test-remote-unreadable"
+    )
+
+    assert result.machines_destroyed == []
+    assert provider.destroyed_hosts == []
 
 
 def test_gc_machines_records_leaked_resource_but_continues_when_destroy_host_raises(

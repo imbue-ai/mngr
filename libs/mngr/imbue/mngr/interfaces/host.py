@@ -313,7 +313,14 @@ class HostFileWriteInterface(MutableModel, ABC):
     """
 
     @abstractmethod
-    def write_file(self, path: Path, content: bytes, mode: str | None = None, is_atomic: bool = True) -> None:
+    def write_file(
+        self,
+        path: Path,
+        content: bytes,
+        mode: str | None = None,
+        is_atomic: bool = True,
+        is_durable: bool = False,
+    ) -> None:
         """Write bytes content to a file, creating parent directories as needed.
 
         ``mode`` is an octal string such as ``"0755"``. With ``is_atomic`` (the default)
@@ -323,6 +330,12 @@ class HostFileWriteInterface(MutableModel, ABC):
         result carries the umask default. Pass ``is_atomic=False`` to write through
         ``path`` in place, e.g. to keep a symlink rather than replace it, or to keep an
         existing file's mode and owner.
+
+        With ``is_durable``, the file is flushed to disk, its directory entry included,
+        before this returns, so a crash right after it cannot leave the file empty. A
+        parent directory the write creates is not flushed into its own parent. A write to
+        an offline host's volume goes through the provider's volume API, which decides its
+        own durability.
         """
         ...
 
@@ -678,7 +691,16 @@ class OnlineHostInterface(HostInterface, OuterHostInterface, ABC):
 
     @abstractmethod
     def get_agents(self) -> list[AgentInterface]:
-        """Return a list of all agents running on this host."""
+        """Return a list of all agents on this host, leaving out any whose record cannot be read."""
+        ...
+
+    @abstractmethod
+    def get_agents_and_unreadable_records(self) -> AgentsOnHost:
+        """Return every agent on this host, plus the agent records that could not be read.
+
+        For callers deciding what nothing on the host uses any more, which must count an
+        unreadable record as an agent that is still there.
+        """
         ...
 
     @abstractmethod
@@ -1045,6 +1067,22 @@ class NamedCommand(FrozenModel):
 
         # No name prefix or equals sign, just a plain command
         return cls(command=CommandString(s), window_name=None)
+
+
+class UnreadableAgentRecord(FrozenModel):
+    """An agent's state directory whose data.json could not be read as an agent record."""
+
+    data_path: Path = Field(description="The unreadable data.json")
+    reason: str = Field(description="Why it could not be read")
+
+
+class AgentsOnHost(FrozenModel):
+    """The agents a host's records describe, and the records that could not be read."""
+
+    agents: tuple[AgentInterface, ...] = Field(description="Agents whose records were read")
+    unreadable_records: tuple[UnreadableAgentRecord, ...] = Field(
+        description="Records left out of the agents because they could not be read"
+    )
 
 
 class AgentDataOptions(FrozenModel):

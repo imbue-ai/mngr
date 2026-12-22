@@ -252,9 +252,16 @@ class ImbueCloudHost(Host):
         self._remember_sole_writer_content(path, content)
         return content
 
-    def write_file(self, path: Path, content: bytes, mode: str | None = None, is_atomic: bool = True) -> None:
+    def write_file(
+        self,
+        path: Path,
+        content: bytes,
+        mode: str | None = None,
+        is_atomic: bool = True,
+        is_durable: bool = False,
+    ) -> None:
         self._sole_writer_content_by_path.pop(path, None)
-        super().write_file(path, content, mode=mode, is_atomic=is_atomic)
+        super().write_file(path, content, mode=mode, is_atomic=is_atomic, is_durable=is_durable)
         self._remember_sole_writer_content(path, content)
 
     def _read_agent_data_files(
@@ -472,7 +479,12 @@ class ImbueCloudHost(Host):
         if checked_out_branch_name is not None:
             patched["checked_out_branch_name"] = checked_out_branch_name
 
-        self.write_text_file(self._pre_baked_data_path(self.pre_baked_agent_id), _json.dumps(patched, indent=2))
+        self.write_file(
+            self._pre_baked_data_path(self.pre_baked_agent_id),
+            _json.dumps(patched, indent=2).encode("utf-8"),
+            is_atomic=True,
+            is_durable=True,
+        )
         return agent
 
     def provision_agent(

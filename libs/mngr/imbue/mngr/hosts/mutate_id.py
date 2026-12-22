@@ -103,7 +103,11 @@ def mutate_agent_id(
     if stored_id != str(new_agent_id):
         stored_data["id"] = str(new_agent_id)
         host.write_file(
-            new_dir / "data.json", json.dumps(stored_data, indent=2).encode("utf-8"), mode=None, is_atomic=True
+            new_dir / "data.json",
+            json.dumps(stored_data, indent=2).encode("utf-8"),
+            mode=None,
+            is_atomic=True,
+            is_durable=True,
         )
     # Re-key the externally persisted copy (a no-op for providers without an
     # external agent store): persist under the new id first, then drop the old
@@ -136,7 +140,9 @@ def mutate_host_id(host: OnlineHostInterface, new_host_id: HostId) -> None:
     if old_host_id == str(new_host_id):
         return
     host_data["host_id"] = str(new_host_id)
-    host.write_file(data_path, json.dumps(host_data, indent=2).encode("utf-8"), mode=None, is_atomic=True)
+    host.write_file(
+        data_path, json.dumps(host_data, indent=2).encode("utf-8"), mode=None, is_atomic=True, is_durable=True
+    )
     logger.debug("Re-stamped host data.json {} -> {} at {}", old_host_id, new_host_id, data_path)
 
 

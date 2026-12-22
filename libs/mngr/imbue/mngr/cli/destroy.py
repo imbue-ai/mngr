@@ -633,7 +633,7 @@ def _resolve_host_for_partition(
     match host_interface:
         case OnlineHostInterface() as online_host:
             try:
-                agents = online_host.get_agents()
+                agents_on_host = online_host.get_agents_and_unreadable_records()
             except HostConnectionError as e:
                 logger.warning(
                     "Failed to connect to host {} to verify agent status. Treating host as offline: {}",
@@ -659,8 +659,24 @@ def _resolve_host_for_partition(
             # ghosts get the existing silent-drop behaviour; the per-host
             # auto-destroy in the main destroy loop covers the empty case
             # if the live destroys leave the host empty).
+            agents = agents_on_host.agents
             live_agent_ids = {a.id for a in agents}
             if matched_ids and matched_ids.isdisjoint(live_agent_ids):
+                # Destroying the host would also destroy every agent whose record cannot be read, so each of them
+                # must be targeted too. An agent's state dir is named by its id.
+                matched_id_strs = {str(agent_id) for agent_id in matched_ids}
+                untargeted_unreadable_records = [
+                    record
+                    for record in agents_on_host.unreadable_records
+                    if record.data_path.parent.name not in matched_id_strs
+                ]
+                if untargeted_unreadable_records:
+                    logger.warning(
+                        "Not destroying host {} for agents not on it: it holds unreadable records of other agents ({})",
+                        host_id_str,
+                        ", ".join(str(record.data_path) for record in untargeted_unreadable_records),
+                    )
+                    return
                 offline_host_interface = online_host.to_offline_host()
                 _check_all_agents_targeted_on_offline_host(
                     offline_host_interface, matched_ids, host_id_str, offline_hosts, provider, results_lock
@@ -1006,10 +1022,11 @@ def _destroy_emptied_hosts(
     Delivers the destroy CLI's documented "when the last agent on a host is
     destroyed, the host itself is destroyed" contract for all hosts -- not
     just those past ``gc_machines``'s ``min_online_host_age_seconds`` filter.
-    Each host is re-checked via ``host.get_agents()`` after the per-agent
-    destroy loop completed; only hosts that now have zero agents are
-    destroyed. Hosts that retained one or more agents (e.g. only some of
-    the host's agents were targeted) are left alone.
+    Each host is re-checked via ``host.get_agents_and_unreadable_records()``
+    after the per-agent destroy loop completed; only hosts that now have zero
+    agents and no unreadable agent records are destroyed. Hosts that retained
+    one or more agents (e.g. only some of the host's agents were targeted) are
+    left alone.
 
     Caller has already deduplicated by host id in
     ``_resolve_host_for_partition``, so one (host, provider) entry per host
@@ -1029,7 +1046,7 @@ def _destroy_emptied_hosts(
     for host, provider in online_hosts_with_provider:
         host_name = host.get_name()
         try:
-            remaining = host.get_agents()
+            remaining = host.get_agents_and_unreadable_records()
         except (HostConnectionError, HostAuthenticationError) as exc:
             logger.warning(
                 "Cannot re-check host {} for emptiness after destroying its agents (skipping host destroy): {}",
@@ -1037,15 +1054,19 @@ def _destroy_emptied_hosts(
                 exc,
             )
             continue
-        if remaining:
+        # An unreadable record is still an agent's files on the host, so it keeps the host up too.
+        remaining_descriptions = [f"{agent.name} ({agent.id})" for agent in remaining.agents] + [
+            f"unreadable record {record.data_path}" for record in remaining.unreadable_records
+        ]
+        if remaining_descriptions:
             # In a partial-teardown incident this line is the clearest signal that a
             # destroy left the host (and its billing resources) alive, so it must be
             # loud and name exactly which agents kept the host up.
             logger.warning(
                 "Host {} still has {} agent(s) after destroy; leaving host alive. Remaining: {}",
                 host_name,
-                len(remaining),
-                ", ".join(f"{agent.name} ({agent.id})" for agent in remaining),
+                len(remaining_descriptions),
+                ", ".join(remaining_descriptions),
             )
             continue
         try:

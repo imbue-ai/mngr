@@ -575,7 +575,14 @@ class FakeVps(MutableModel):
             exit_code=result.exit_code,
         )
 
-    def write_file(self, path: Path, content: bytes, mode: str | None = None, is_atomic: bool = True) -> None:
+    def write_file(
+        self,
+        path: Path,
+        content: bytes,
+        mode: str | None = None,
+        is_atomic: bool = True,
+        is_durable: bool = False,
+    ) -> None:
         self.written.append(WrittenFile(path=str(path), content=content, mode=mode, is_atomic=is_atomic))
         local_path = self._local_path(path)
         local_path.parent.mkdir(parents=True, exist_ok=True)
@@ -857,7 +864,14 @@ class ScriptedOuter(MutableModel):
         canned = canned_machine_answer(command, self.home, self.container_extra_hosts, self.named_operations)
         return canned if canned is not None else CommandResult(stdout="", stderr="", success=True)
 
-    def write_file(self, path: Path, content: bytes, mode: str | None = None, is_atomic: bool = True) -> None:
+    def write_file(
+        self,
+        path: Path,
+        content: bytes,
+        mode: str | None = None,
+        is_atomic: bool = True,
+        is_durable: bool = False,
+    ) -> None:
         self.written.append(WrittenFile(path=str(path), content=content, mode=mode, is_atomic=is_atomic))
         self.events.append(f"write:{path}")
 
@@ -891,7 +905,14 @@ class MachineLostAtTheMark(ScriptedOuter):
 class MachineLostAtTheUpload(ScriptedOuter):
     """A machine whose connection drops as a file is uploaded to it."""
 
-    def write_file(self, path: Path, content: bytes, mode: str | None = None, is_atomic: bool = True) -> None:
+    def write_file(
+        self,
+        path: Path,
+        content: bytes,
+        mode: str | None = None,
+        is_atomic: bool = True,
+        is_durable: bool = False,
+    ) -> None:
         raise paramiko.SSHException("the session was closed")
 
 

@@ -43,6 +43,15 @@ def write_bytes_with_mode(path: Path, content: bytes, mode: int) -> None:
         handle.write(content)
 
 
+def fsync_path(path: Path) -> None:
+    """Flush a file's or a directory's contents to disk."""
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
 def atomic_write(path: Path, content: str) -> None:
     """Write text content to a file atomically; see :func:`atomic_write_bytes`."""
     atomic_write_bytes(path, content.encode("utf-8"))

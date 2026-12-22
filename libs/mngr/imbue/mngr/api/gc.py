@@ -38,6 +38,7 @@ from imbue.mngr.interfaces.data_types import LogFileInfo
 from imbue.mngr.interfaces.data_types import SizeBytes
 from imbue.mngr.interfaces.data_types import WorkDirInfo
 from imbue.mngr.interfaces.host import OnlineHostInterface
+from imbue.mngr.interfaces.host import UnreadableAgentRecord
 from imbue.mngr.interfaces.provider_instance import ProviderInstanceInterface
 from imbue.mngr.primitives import DiscoveredHost
 from imbue.mngr.primitives import ErrorBehavior
@@ -402,6 +403,15 @@ def _gc_single_host(
             # Only consider online hosts with no agents
             agent_refs = host.discover_agents()
             if len(agent_refs) > 0:
+                return
+            # Discovery leaves out a record it cannot read, but destroying the host would destroy that agent too.
+            unreadable_records = host.get_agents_and_unreadable_records().unreadable_records
+            if unreadable_records:
+                logger.warning(
+                    "Not destroying host {} during GC: it holds unreadable agent records ({})",
+                    host.id,
+                    ", ".join(str(record.data_path) for record in unreadable_records),
+                )
                 return
         except HostAuthenticationError as e:
             # Transient auth failures (network blip, infrastructure hiccup) must
@@ -848,13 +858,30 @@ def _handle_host_connection_failure(
         _handle_error(error_msg, error_behavior, exc=error)
 
 
+def _warn_of_unreadable_agent_records_blocking_gc(
+    host: OnlineHostInterface, unreadable_records: Sequence[UnreadableAgentRecord], collected_kind: str
+) -> None:
+    logger.warning(
+        "Skipped garbage-collecting {} on host {}: it holds unreadable agent records ({})",
+        collected_kind,
+        host.id,
+        ", ".join(str(record.data_path) for record in unreadable_records),
+    )
+
+
 def _get_orphaned_work_dirs(host: OnlineHostInterface, provider_name: ProviderInstanceName) -> list[WorkDirInfo]:
     """Get list of orphaned work directories for a host."""
     certified_data = host.get_certified_data()
     generated_work_dirs = set(certified_data.generated_work_dirs)
 
+    agents_on_host = host.get_agents_and_unreadable_records()
+    # An unreadable record's work dir cannot be told apart from an orphan, so nothing is collected.
+    if agents_on_host.unreadable_records:
+        _warn_of_unreadable_agent_records_blocking_gc(host, agents_on_host.unreadable_records, "work directories")
+        return []
+
     active_work_dirs = set()
-    for agent in host.get_agents():
+    for agent in agents_on_host.agents:
         active_work_dirs.add(str(agent.work_dir))
 
     orphaned_work_dirs = generated_work_dirs - active_work_dirs
@@ -982,8 +1009,14 @@ def _get_orphaned_source_dirs(
     if not source_dirs:
         return [], []
 
+    agents_on_host = host.get_agents_and_unreadable_records()
+    # An unreadable record's work dir may be backed by any of these sources, so nothing is collected.
+    if agents_on_host.unreadable_records:
+        _warn_of_unreadable_agent_records_blocking_gc(host, agents_on_host.unreadable_records, "source directories")
+        return [], []
+
     in_use_sources: set[str] = set()
-    for agent in host.get_agents():
+    for agent in agents_on_host.agents:
         work_dir_str = str(agent.work_dir)
         if work_dir_str in source_dirs:
             in_use_sources.add(work_dir_str)
