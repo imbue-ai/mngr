@@ -6,6 +6,7 @@ import m from "mithril";
 import { getPlatform } from "../../../platform/current";
 import { SectionHeader } from "../../components/Layout";
 import { renderReleaseChannelSelect } from "../../components/ReleaseChannelSelect";
+import { isPhoneLayout } from "../../shell/phone";
 
 export function newWorkspaceChannelSection(): m.Children {
   const platform = getPlatform();
@@ -15,7 +16,8 @@ export function newWorkspaceChannelSection(): m.Children {
   if (choice === null) return null;
   return m("section", { id: "settings-new-workspaces", class: "mt-8" }, [
     m(SectionHeader, "New workspaces"),
-    m("div", { class: "flex items-start justify-between gap-3" }, [
+    // A phone has no room for the note beside the select, so the select goes under it.
+    m("div", { class: isPhoneLayout() ? "flex flex-col items-start gap-2" : "flex items-start justify-between gap-3" }, [
       m("span", [
         m(
           "span",

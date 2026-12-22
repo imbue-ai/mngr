@@ -12,10 +12,13 @@
 //             joined to it, with no close X: it is put away by its own
 //             button, by Escape, or by a click on the dimmed window.
 //
-// A flyout whose bar shows no button to hang it from (a phone's bar, which
-// keeps its flyouts in the More menu; a cold-start deep link drawn before the
-// bar; vitest's node environment) is drawn centered rather than at a guessed
-// rect, and with the close X, since it has no button to be put away by.
+// A flyout whose bar shows no button to hang it from (a cold-start deep link
+// drawn before the bar; vitest's node environment) is drawn centered rather
+// than at a guessed rect, and with the close X, since it has no button to be
+// put away by. A phone's bar keeps its flyouts in the More menu, so there each
+// is drawn in the phone's one card box instead, with a Close button that
+// carries its word, and raises no strip: there is no button of the bar for it
+// to stand in for.
 
 import m from "mithril";
 import type { ShellState } from "./shell-state";
@@ -27,10 +30,12 @@ import {
 } from "./RaisedTitlebarIcons";
 import { OverlayBackdrop } from "./OverlayBackdrop";
 import { DialogCloseButton } from "../components/Modal";
+import { Icon16 } from "../components/Icon";
 import type { CardBox } from "./card-resize";
 import { animateCardResize, measureCardBox } from "./card-resize";
 import { electronBridge } from "../../electron-bridge";
 import { takeFocusFromFrame } from "./frame-focus";
+import { isPhoneLayout } from "./phone";
 
 export type OverlayPlacement = "centered" | "anchored";
 
@@ -62,13 +67,15 @@ export interface OverlayShellAttrs {
   alignTo?: TitlebarPopupId;
   panelId: string;
   backdropId: string;
+  /** The card's size, centered or hung from its button. A phone's flyout takes the phone's card box instead. */
   cardClass: string;
   bodyClass: string;
   onDismiss: () => void;
-  /** DOM id for the close X, where a caller's tests name it. */
+  /** DOM id for the close control, where a caller's tests name it. */
   closeButtonId?: string;
-  /** What the close X says, for a surface that names itself ("Close sharing").
-   * Absent leaves the shared control's plain "Close". */
+  /** The close control's name, for a surface that names itself ("Close sharing"):
+   * what it says to a screen reader, and the X's tooltip. Absent leaves the
+   * shared control's plain "Close". */
   closeLabel?: string;
   /** The request popup's box lifecycle: the card resizes into whatever its
    * content asks for as the request loads and the Adjust editor opens. Only
@@ -79,6 +86,34 @@ export interface OverlayShellAttrs {
 
 /** What a centered card adds to the caller's own `cardClass`. */
 const CENTERED_BOUNDS = " max-w-full max-h-[calc(100%-64px)] border border-subtle";
+
+/** The one box a phone's flyouts all take, whatever they show: the window's width less 8px a side, three
+ * quarters of its height (or all of it under the bar less 16px, where that is less), centered top to bottom
+ * except that its top keeps at least 8px under the bar, so on a short landscape phone it sits 8px under the bar.
+ * Either way that height leaves at least 8px under it. It does not shrink to its content, so the three read as
+ * one card wherever you go from one to another. */
+const PHONE_CARD_CLASS =
+  "w-full h-[min(75%,calc(100%-var(--titlebar-height)-16px))] top-[max(12.5%,calc(var(--titlebar-height)+8px))] " +
+  "border border-subtle";
+
+/** A phone card's way out: the word and the X, quiet like the menus' trailing actions, in the X's place on the
+ * title row's line (28px down). 32px tall, and 44px to a thumb. */
+function phoneCloseButton(attrs: OverlayShellAttrs): m.Children {
+  return m(
+    "button",
+    {
+      type: "button",
+      id: attrs.closeButtonId,
+      "aria-label": attrs.closeLabel ?? "Close",
+      onclick: attrs.onDismiss,
+      class:
+        "absolute top-3 right-2.5 z-10 inline-flex h-8 items-center gap-1 rounded-md bg-surface-primary pl-2.5 pr-1.5 " +
+        "type-helper text-tertiary cursor-pointer active:bg-fill-hover " +
+        "after:absolute after:-inset-1.5 after:content-['']",
+    },
+    ["Close", m(Icon16, { name: "close" })],
+  );
+}
 
 /** The bar button a flyout hangs from, with where that button measures. */
 interface FlyoutAnchor {
@@ -188,40 +223,28 @@ export function OverlayShell(): m.Component<OverlayShellAttrs> {
 
   /** The card, and the raised strip that belongs to it. Painted in that order:
    * the card's `shadow-overlay` halo would otherwise bleed onto the bottom of
-   * the opaque raised buttons and read as a darker shade right at the seam. */
+   * the opaque raised buttons and read as a darker shade right at the seam.
+   * `close` is the card's way out, where it has no button of the bar to be put
+   * away by; `isRaised` is whether it raises the strip. */
   function cardAndStrip(
     attrs: OverlayShellAttrs,
     children: m.Children,
-    extraCardClass: string,
+    cardClass: string,
     cardStyle: string | undefined,
-    isHungFromButton: boolean,
+    close: m.Children,
+    isRaised: boolean,
   ): m.Children {
     const { shell, selected } = attrs;
     return [
       m(
         `div#${attrs.panelId}`,
         {
-          class: CARD_BASE + " " + attrs.cardClass + extraCardClass,
+          class: CARD_BASE + " " + cardClass,
           style: cardStyle,
         },
-        [
-          // A flyout is put away by its own button; a card with no button to hang from needs an X.
-          !isHungFromButton
-            ? m(DialogCloseButton, {
-                id: attrs.closeButtonId,
-                onClose: attrs.onDismiss,
-                ...(attrs.closeLabel === undefined
-                  ? {}
-                  : {
-                      "aria-label": attrs.closeLabel,
-                      "data-tooltip": attrs.closeLabel,
-                    }),
-              })
-            : null,
-          m("div", { class: attrs.bodyClass, [OVERLAY_BODY_ATTR]: "" }, children),
-        ],
+        [close, m("div", { class: attrs.bodyClass, [OVERLAY_BODY_ATTR]: "" }, children)],
       ),
-      selected === null
+      selected === null || !isRaised
         ? null
         : m(RaisedTitlebarIcons, {
             shell,
@@ -234,13 +257,32 @@ export function OverlayShell(): m.Component<OverlayShellAttrs> {
   }
 
   function centered(attrs: OverlayShellAttrs, children: m.Children): m.Children {
+    const close = m(DialogCloseButton, {
+      id: attrs.closeButtonId,
+      onClose: attrs.onDismiss,
+      ...(attrs.closeLabel === undefined
+        ? {}
+        : {
+            "aria-label": attrs.closeLabel,
+            "data-tooltip": attrs.closeLabel,
+          }),
+    });
     return m(
       "div",
       {
         class:
           "fixed inset-0 flex items-center justify-center p-4 pointer-events-none",
       },
-      cardAndStrip(attrs, children, CENTERED_BOUNDS, undefined, false),
+      cardAndStrip(attrs, children, attrs.cardClass + CENTERED_BOUNDS, undefined, close, true),
+    );
+  }
+
+  function phoneCard(attrs: OverlayShellAttrs, children: m.Children): m.Children {
+    return m(
+      "div",
+      // The card's own `top` (PHONE_CARD_CLASS) places it, so the region only sets its sides.
+      { class: "fixed inset-0 px-2 pointer-events-none" },
+      cardAndStrip(attrs, children, PHONE_CARD_CLASS, undefined, phoneCloseButton(attrs), false),
     );
   }
 
@@ -271,7 +313,9 @@ export function OverlayShell(): m.Component<OverlayShellAttrs> {
       const anchor = flyoutAnchor(attrs, anchors);
 
       let region: m.Children;
-      if (anchor === null) {
+      if (anchor === null && attrs.placement === "anchored" && isPhoneLayout()) {
+        region = phoneCard(attrs, children);
+      } else if (anchor === null) {
         region = centered(attrs, children);
       } else {
         const { rect } = anchor;
@@ -291,11 +335,13 @@ export function OverlayShell(): m.Component<OverlayShellAttrs> {
         region = m(
           "div",
           { class: "fixed inset-0 pointer-events-none" },
+          // A flyout is put away by its own button, so it has no close control.
           cardAndStrip(
             attrs,
             children,
-            corner,
+            attrs.cardClass + corner,
             `position: fixed; top: ${rect.y + rect.height}px; right: ${rightPx}px; max-width: ${maxWidth}`,
+            null,
             true,
           ),
         );

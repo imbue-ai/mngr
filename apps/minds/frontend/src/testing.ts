@@ -1368,6 +1368,11 @@ export function byId(node: unknown, id: string): AnyVnode | undefined {
   return collectVnodes(node).find((vnode) => attrsOf(vnode).id === id);
 }
 
+/** The invisible semibold copy a phone tab's label stands over (`steadyTabLabel`), if the tab has one. */
+export function steadyTabBoldCopy(tab: AnyVnode): AnyVnode | undefined {
+  return collectVnodes(tab.children).find((vnode) => vnode.tag === "span" && attrsOf(vnode)["aria-hidden"] === "true");
+}
+
 /** A workspace timezone read, by default one that offers a switch to this computer's zone. */
 export function timezoneData(
   overrides: Partial<WorkspaceTimezoneData> = {},

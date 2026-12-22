@@ -18,6 +18,8 @@ import {
   notificationLine,
   timeAgo,
 } from "../components/NotificationLine";
+import { PHONE_TAB_BAND_CLASS, cardTitleRow, phoneTabClass, steadyTabLabel } from "../components/CardHead";
+import { isPhoneLayout } from "../shell/phone";
 
 /** A resolved row is a spent receipt: strip its saturation so the red dots
  * fall to grey, and dim it, so the live asks stay the only vivid things in
@@ -209,48 +211,38 @@ function NotificationsPageComponent(): m.Component {
       const isClearable = getPlatform().capabilities.hasComputer;
       // One timestamp per render pass keeps every row's "when" on one clock.
       const nowMs = Date.now();
+      const isPhone = isPhoneLayout();
       return m(
         "div#notifications-feed",
         { class: "flex min-h-0 flex-1 flex-col" },
         [
-          m(
-            "div",
-            {
-              // 56px centers this row on the same line the panel's close X
-              // sits on (DialogCloseButton: 12px inset + 32px hit area, so
-              // its own center is 28px down) -- half of 56 is 28, so the
-              // title lands exactly level with it instead of reading high.
-              class:
-                "flex h-[56px] shrink-0 items-center justify-between border-b border-subtle pr-12 pl-3",
-            },
-            [
-              m(
-                "span",
-                { class: "flex items-center gap-1.5 type-label text-primary" },
-                [m(Icon16, { name: "bell", size: "sm" }), "Notifications"],
-              ),
-              entries.length > 0 && isClearable
-                ? m(
-                    "button",
-                    {
-                      type: "button",
-                      id: "notifications-clear-all",
-                      class:
-                        "cursor-pointer type-helper text-secondary hover:text-primary",
-                      onclick: () => controller?.clearAll(),
-                    },
-                    "Clear all",
-                  )
-                : null,
-            ],
+          cardTitleRow(
+            "bell",
+            "Notifications",
+            isPhone,
+            entries.length > 0 && isClearable
+              ? m(
+                  "button",
+                  {
+                    type: "button",
+                    id: "notifications-clear-all",
+                    class:
+                      "cursor-pointer type-helper text-secondary hover:text-primary",
+                    onclick: () => controller?.clearAll(),
+                  },
+                  "Clear all",
+                )
+              : null,
           ),
           m(
             "div",
             {
               role: "tablist",
               "aria-label": "Filter notifications",
-              class:
-                "flex shrink-0 items-center gap-1 border-b border-subtle px-2 py-1.5",
+              // On a phone, the tab band Settings shares, so the cards More opens share one size of tab.
+              class: isPhone
+                ? PHONE_TAB_BAND_CLASS
+                : "flex shrink-0 items-center gap-1 border-b border-subtle px-2 py-1.5",
             },
             FILTER_TABS.map((tab) =>
               m(
@@ -260,16 +252,17 @@ function NotificationsPageComponent(): m.Component {
                   role: "tab",
                   "data-filter": tab.id,
                   "aria-selected": filter === tab.id ? "true" : "false",
-                  class:
-                    "cursor-pointer rounded-md px-2 py-0.5 type-helper " +
-                    (filter === tab.id
-                      ? "bg-fill-hover text-primary"
-                      : "text-secondary hover:text-primary"),
+                  class: isPhone
+                    ? phoneTabClass(filter === tab.id)
+                    : "cursor-pointer rounded-md px-2 py-0.5 type-helper " +
+                      (filter === tab.id
+                        ? "bg-fill-hover text-primary"
+                        : "text-secondary hover:text-primary"),
                   onclick: () => {
                     filter = tab.id;
                   },
                 },
-                tab.label,
+                isPhone ? steadyTabLabel(tab.label) : tab.label,
               ),
             ),
           ),

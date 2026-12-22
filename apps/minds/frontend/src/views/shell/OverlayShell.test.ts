@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createEmptyStores } from "../../models/boot";
 import type { AnyVnode, StubRect } from "../../testing";
 import {
+  allText,
   attrsOf,
   byId,
   classTokensOf,
@@ -18,10 +19,12 @@ import { ANCHORED_CARD_CLASS, OverlayShell } from "./OverlayShell";
 import type { RaisedTitlebarIconsAttrs } from "./RaisedTitlebarIcons";
 import { RaisedTitlebarIcons } from "./RaisedTitlebarIcons";
 import { ShellState } from "./shell-state";
+import { setPhoneLayoutForTests } from "./phone";
 
 const WINDOW_WIDTH = 1000;
 
 afterEach(() => {
+  setPhoneLayoutForTests(null);
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -237,6 +240,77 @@ describe("OverlayShell as an anchored flyout", () => {
 
     expect(attrsOf(card(nodes)).style).toBeUndefined();
     expect(classTokensOf(region(nodes))).toEqual(expect.arrayContaining(["items-center", "justify-center"]));
+  });
+});
+
+/** The phone's Close control: a button that says the word, beside the X. */
+function phoneClose(nodes: AnyVnode[]): AnyVnode | undefined {
+  return nodes.find((vnode) => vnode.tag === "button" && allText(vnode).includes("Close"));
+}
+
+describe("OverlayShell as a phone's card", () => {
+  // A phone's bar keeps the flyouts' buttons in its More menu, so none has a rect.
+  const PHONE_BAR: Record<string, StubRect> = {};
+
+  it("draws each flyout in the one phone box, replacing the box its caller asks for", () => {
+    setPhoneLayoutForTests(true);
+    for (const selected of ["settings", "notifications", "help"] as const) {
+      const { nodes } = renderOverlay(PHONE_BAR, { selected, cardClass: "w-[880px] h-[660px]" });
+
+      const tokens = classTokensOf(card(nodes));
+      expect(tokens).toEqual(
+        expect.arrayContaining([
+          "w-full",
+          "h-[min(75%,calc(100%-var(--titlebar-height)-16px))]",
+          // Centered top to bottom, except that the top keeps at least 8px under the bar, as on a short landscape phone.
+          "relative",
+          "top-[max(12.5%,calc(var(--titlebar-height)+8px))]",
+          "rounded-xl",
+        ]),
+      );
+      expect(tokens).not.toContain("w-[880px]");
+      expect(tokens).not.toContain("rounded-tr-none");
+      expect(attrsOf(card(nodes)).style).toBeUndefined();
+      // 8px from the window's sides; the card's own top places it.
+      const regionTokens = classTokensOf(region(nodes));
+      expect(regionTokens).toContain("px-2");
+      expect(regionTokens).not.toContain("items-center");
+    }
+  });
+
+  it("is put away by a Close button that says so, keeping the surface's own name and id", () => {
+    setPhoneLayoutForTests(true);
+    const { nodes, dismissals } = renderOverlay(PHONE_BAR, {
+      selected: "settings",
+      closeButtonId: "the-close",
+      closeLabel: "Close sharing",
+    });
+
+    expect(closeButton(nodes)).toBeUndefined();
+    const close = required(phoneClose(nodes));
+    expect(attrsOf(close).id).toBe("the-close");
+    expect(attrsOf(close)["aria-label"]).toBe("Close sharing");
+    (attrsOf(close).onclick as () => void)();
+    expect(dismissals()).toBe(1);
+
+    const plain = renderOverlay(PHONE_BAR, { selected: "help" }).nodes;
+    expect(attrsOf(required(phoneClose(plain)))["aria-label"]).toBe("Close");
+  });
+
+  it("raises no strip, since the bar has no button for it to stand in for", () => {
+    setPhoneLayoutForTests(true);
+    const { nodes } = renderOverlay(PHONE_BAR, { selected: "notifications" });
+
+    expect(strip(nodes)).toBeUndefined();
+  });
+
+  it("leaves a phone's centered cards as they are", () => {
+    setPhoneLayoutForTests(true);
+    const { nodes } = renderOverlay(PHONE_BAR, { placement: "centered", selected: null, cardClass: "w-[460px]" });
+
+    expect(classTokensOf(card(nodes))).toContain("w-[460px]");
+    expect(closeButton(nodes)).toBeDefined();
+    expect(phoneClose(nodes)).toBeUndefined();
   });
 });
 

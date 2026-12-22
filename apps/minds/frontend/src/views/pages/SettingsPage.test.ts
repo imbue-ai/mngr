@@ -47,6 +47,7 @@ import {
   settle,
   sharedAppTarget,
   sharedWorkspaceEntry,
+  steadyTabBoldCopy,
   thirdAccountEntry,
   withAttr,
   workspaceOptionsData,
@@ -2214,6 +2215,43 @@ describe("Settings on a phone", () => {
     expect(allText(attrsOf(fold(view)).summary)).toBe("Display");
     expect(byId(view, "settings-workspace-select")).toBeUndefined();
     expect(withAttr(fold(view).children, "data-settings-section").length).toBeGreaterThan(1);
+  });
+
+  it("heads the card with the title row of the bar's other cards, over a band of tabs that never change width", () => {
+    setPhoneLayoutForTests(true);
+    const view = openSettings(`${OVER_ALPHA}&tab=workspace&group=backup`).draw();
+
+    // No large heading: the 56px title row with the gear, as Notifications and Report a bug have.
+    const drawn = collectVnodes(view);
+    const heading = required(drawn.find((vnode) => vnode.tag === "h1"));
+    expect(allText(heading)).toBe("Settings");
+    expect(classTokensOf(heading)).not.toContain("type-heading-lg");
+    const titleRow = required(drawn.find((vnode) => classTokensOf(vnode).includes("h-[56px]")));
+    expect(collectVnodes(titleRow.children)).toContain(heading);
+    expect(classTokensOf(titleRow)).toEqual(expect.arrayContaining(["h-[56px]", "border-b"]));
+    expect(collectVnodes(heading.children).some((vnode) => attrsOf(vnode).name === "settings")).toBe(true);
+
+    // Each tab is 36px tall and carries its label twice: as shown, and as an invisible semibold copy that holds
+    // the tab at its chosen width, so choosing another moves nothing.
+    for (const id of ["account", "workspace"]) {
+      const tab = required(byId(view, `settings-tab-${id}`));
+      expect(classTokensOf(tab)).toContain("h-9");
+      const copy = required(steadyTabBoldCopy(tab));
+      expect(classTokensOf(copy)).toEqual(expect.arrayContaining(["invisible", "font-semibold"]));
+      expect(allText(copy)).toBe(id === "account" ? "Account" : "Workspace & apps");
+    }
+    expect(classTokensOf(required(byId(view, "settings-tab-workspace")))).toContain("font-semibold");
+    expect(classTokensOf(required(byId(view, "settings-tab-account")))).not.toContain("font-semibold");
+  });
+
+  it("keeps the large heading and plain tab labels in a wide window", () => {
+    setPhoneLayoutForTests(false);
+    const view = openSettings(`${OVER_ALPHA}&tab=workspace&group=backup`).draw();
+
+    const heading = required(collectVnodes(view).find((vnode) => vnode.tag === "h1"));
+    expect(classTokensOf(heading)).toContain("type-heading-lg");
+    const tab = required(byId(view, "settings-tab-account"));
+    expect(steadyTabBoldCopy(tab)).toBeUndefined();
   });
 
   it("draws a shared entry's About on the line and in the list as vnodes of their own", () => {

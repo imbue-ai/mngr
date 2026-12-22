@@ -31,6 +31,7 @@ import {
   UPDATE_SWEEP_INTERVAL_MS,
 } from "../../platform/workspace/updateTracker";
 import { buttonLabelled, buttonLabels, mountInBody } from "../../testing";
+import { setPhoneLayoutForTests } from "../shell/phone";
 import { ShellState } from "../shell/shell-state";
 import { SettingsPage } from "./SettingsPage";
 import { WORKSPACE_NOT_ANSWERING_LINE } from "./workspace/BackupGroup";
@@ -997,6 +998,23 @@ describe("the web's own settings", () => {
       "stable",
       "alpha",
     ]);
+  });
+
+  it("keeps the channel select at its own width beside the note, and puts it under the note on a phone", async () => {
+    const { world } = await workspaceOnTheWeb();
+    await until(() => world.shell.updateSettings !== null);
+    // A flex row squeezes an item that may shrink until its text is cut.
+    const wide = mountSettings(ACCOUNT_TAB);
+    const wideSelect = await shown<HTMLSelectElement>(wide, "#new-workspace-channel");
+    expect(wideSelect.parentElement?.classList.contains("shrink-0")).toBe(true);
+    expect(wideSelect.parentElement?.parentElement?.classList.contains("flex-col")).toBe(false);
+    m.mount(wide, null);
+
+    setPhoneLayoutForTests(true);
+    cleanups.push(() => setPhoneLayoutForTests(null));
+    const phone = mountSettings(ACCOUNT_TAB);
+    const phoneSelect = await shown<HTMLSelectElement>(phone, "#new-workspace-channel");
+    expect(phoneSelect.parentElement?.parentElement?.classList.contains("flex-col")).toBe(true);
   });
 });
 

@@ -4,12 +4,13 @@
 // open, with live copies of the bar's text buttons (Share, Download the app)
 // and of the status pill beside them.
 //
-// Every flyout raises the same strip, so any button is one click from any
-// other -- no clicking out first -- and the strip reads as one strip wherever
-// you are.
+// Every flyout hung from the bar raises the same strip, so any button is one
+// click from any other -- no clicking out first -- and the strip reads as one
+// strip wherever you are. A phone's Settings, feed and Report a bug open from
+// More, hang from no button of the bar, and raise none.
 //
 // The copies are drawn at the real buttons' own measured window rects (the
-// Titlebar hides them by visibility while a flyout is open, which keeps their
+// Titlebar hides them by visibility while the strip is up, which keeps their
 // boxes and so their rects true), so the raised strip lands exactly on the
 // bar it stands in for. A button with no rect is one the bar is not showing
 // -- the workspace button on a hub page other than Home -- and is skipped.
@@ -20,6 +21,7 @@ import { Icon16 } from "../components/Icon";
 import type { IconName } from "../components/icons";
 import type { ShellState } from "./shell-state";
 import { isTitlebarPopupRoutePath } from "./classify";
+import { isPhoneLayout } from "./phone";
 import type { TitlebarStatus } from "./titlebar-status";
 import { titlebarStatusPillClass, titlebarStatusPillContent } from "./titlebar-status";
 import { titlebarStatusFor } from "./workspace-notices";
@@ -387,8 +389,11 @@ export function openTitlebarPopup(shell: ShellState, id: TitlebarPopupId): void 
   }
 }
 
-/** Whether a flyout is up, so the bar hides its own buttons under the strip's copies. */
-export function isTitlebarFlyoutOpen(shell: ShellState, routePath: string): boolean {
+/** Whether a flyout is up that raises the strip's copies, so the bar hides its own buttons under them. A phone's
+ * Settings, feed and Report a bug are opened from More and hang from no button of the bar, so they raise none, and
+ * the bar stays under the dim as it is with More open; only the switchers, hung from the bar's own buttons, do. */
+export function isTitlebarStripRaised(shell: ShellState, routePath: string): boolean {
+  if (isPhoneLayout()) return shell.isAccountSwitcherOpen || shell.isWorkspaceSwitcherOpen;
   return (
     isTitlebarPopupRoutePath(routePath) ||
     shell.isNotificationsOpen ||

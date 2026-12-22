@@ -560,6 +560,58 @@ describe("AccountCard backup cleanup", () => {
   });
 });
 
+describe("the usage figures", () => {
+  /** A card over a plan with one row that has a note and one that has none. */
+  function drawnUsage(): AnyVnode {
+    const model = modelOnPlan("free");
+    const state = model.planStateFor(ACCOUNT.user_id);
+    state.planView = {
+      ...state.planView!,
+      usage_rows: [
+        { label: "Backup storage", used: "0.0 GB", limit: "25.0 GB", note: "Total across all workspace backups." },
+        { label: "Backup repositories", used: "0", limit: "3", note: "" },
+      ],
+    };
+    return required(byId(collectVnodes(mountCard(model)()), "account-usage"));
+  }
+
+  it("is a three-column table in a wide window", () => {
+    const usage = drawnUsage();
+
+    expect(usage.tag).toBe("table");
+    const cells = collectVnodes(usage).filter((node) => node.tag === "td");
+    expect(cells.map((cell) => allText(cell))).toEqual([
+      "Backup storage",
+      "0.0 GB of 25.0 GB",
+      "Total across all workspace backups.",
+      "Backup repositories",
+      "0 of 3",
+      "",
+    ]);
+  });
+
+  it("puts each row's label and figure on one line on a phone, with its note under them at full width", () => {
+    setPhoneLayoutForTests(true);
+    const usage = drawnUsage();
+
+    expect(usage.tag).toBe("dl");
+    expect(collectVnodes(usage).some((node) => node.tag === "table")).toBe(false);
+    const [storage, repositories] = (usage.children as AnyVnode[]);
+    // Each row is a group the list holds directly, so it stays a list a screen reader can read.
+    expect([storage.tag, repositories.tag]).toEqual(["div", "div"]);
+    const [label, figure, note] = storage.children as AnyVnode[];
+    expect([label, figure].map((node) => [node.tag, allText(node)])).toEqual([
+      ["dt", "Backup storage"],
+      ["dd", "0.0 GB of 25.0 GB"],
+    ]);
+    // The note is the row's own line across both columns, not a squeezed column beside the figure.
+    expect([note.tag, allText(note)]).toEqual(["dd", "Total across all workspace backups."]);
+    expect(classTokensOf(note)).toContain("col-span-2");
+    // A row with no note draws no empty line.
+    expect((repositories.children as AnyVnode[]).filter((node) => node !== null)).toHaveLength(2);
+  });
+});
+
 describe("the shared-workspaces link", () => {
   it("is offered only while the account holds a share", () => {
     // The link is the window's account's hub page, read off the registered shell.

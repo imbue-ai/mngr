@@ -10,10 +10,13 @@ import {
   classTokensOf,
   collectVnodes,
   notificationEntry as entry,
+  steadyTabBoldCopy,
 } from "../../testing";
+import { setPhoneLayoutForTests } from "../shell/phone";
 import { NotificationsPage } from "./NotificationsPage";
 
 afterEach(() => {
+  setPhoneLayoutForTests(null);
   clearAppContextForTests();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -250,5 +253,50 @@ describe("NotificationsPage", () => {
         (vnode) => attrsOf(vnode).id === "notifications-clear-all",
       ),
     ).toBe(false);
+  });
+});
+
+describe("NotificationsPage on a phone", () => {
+  it("draws its filters as Settings' tabs: 36px tall, body text, the chosen one semibold on a light fill", () => {
+    setPhoneLayoutForTests(true);
+    const { root, rerender } = renderFeed([entry("n1")]);
+
+    expect(classTokensOf(filterTab(root, "all"))).toEqual(
+      expect.arrayContaining(["h-9", "type-body", "font-semibold", "bg-fill-subtle"]),
+    );
+    expect(classTokensOf(filterTab(root, "system"))).not.toContain("font-semibold");
+    expect(classTokensOf(filterTab(root, "system"))).not.toContain("type-helper");
+    // The tabs keep their width, so a phone too narrow for all four in a row wraps them instead of clipping one.
+    const band = collectVnodes(root).find((vnode) => attrsOf(vnode).role === "tablist");
+    expect(classTokensOf(band as AnyVnode)).toContain("flex-wrap");
+
+    // Every label holds its semibold width, so choosing another tab moves none of them.
+    for (const id of ["all", "requests", "messages", "system"]) {
+      const copy = steadyTabBoldCopy(filterTab(root, id));
+      expect(copy, id).toBeDefined();
+      expect(classTokensOf(copy as AnyVnode)).toEqual(expect.arrayContaining(["invisible", "font-semibold"]));
+    }
+    (attrsOf(filterTab(root, "system")).onclick as () => void)();
+    const system = rerender();
+    expect(classTokensOf(filterTab(system, "system"))).toContain("font-semibold");
+    expect(allText(steadyTabBoldCopy(filterTab(system, "system")))).toBe("System");
+  });
+
+  it("keeps Clear all clear of the card's Close button, which carries its word", () => {
+    setPhoneLayoutForTests(true);
+    const { root } = renderFeed([entry("n1")]);
+    const clear = collectVnodes(root).find((vnode) => attrsOf(vnode).id === "notifications-clear-all");
+    const header = collectVnodes(root).find(
+      (vnode) => classTokensOf(vnode).includes("h-[56px]") && collectVnodes(vnode.children).includes(clear as AnyVnode),
+    );
+    expect(classTokensOf(header as AnyVnode)).toContain("pr-24");
+  });
+
+  it("leaves the wide window's small filter tabs as they are", () => {
+    setPhoneLayoutForTests(false);
+    const { root } = renderFeed([entry("n1")]);
+
+    expect(classTokensOf(filterTab(root, "all"))).toContain("type-helper");
+    expect(steadyTabBoldCopy(filterTab(root, "all"))).toBeUndefined();
   });
 });

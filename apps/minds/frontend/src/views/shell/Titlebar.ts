@@ -35,7 +35,7 @@ import {
   SETTINGS_BUTTON_ID,
   SHARE_BUTTON_ID,
   downloadAppLinkContent,
-  isTitlebarFlyoutOpen,
+  isTitlebarStripRaised,
   shareButtonContent,
 } from "./RaisedTitlebarIcons";
 import { PHONE_MENU_BUTTON_ID } from "./PhoneMenu";
@@ -169,11 +169,11 @@ export function Titlebar(): m.Component<TitlebarAttrs> {
         shell.stores.requests.hasPendingForWorkspace(currentWorkspaceAgentId);
       const isDesktop = electronBridge.isDesktop;
       const isHomeSelected = context.kind === "home";
-      // An open flyout draws a raised copy of the bar's buttons at their
+      // A flyout that raises the strip draws a copy of the bar's buttons at their
       // measured rects, so the real ones are hidden here (by visibility, which
       // keeps their boxes and so those rects true) or the two strips would
       // ghost through each other.
-      const popupHiddenClass = isTitlebarFlyoutOpen(shell, routePath) ? "invisible" : "";
+      const popupHiddenClass = isTitlebarStripRaised(shell, routePath) ? "invisible" : "";
       // The workspace's own status, after its button. Not on a creation
       // page: the workspace it would speak for does not exist yet.
       const status =

@@ -327,24 +327,37 @@ function planSection(
         isExplorerAgreementCheckedByUserId.set(account.user_id, isChecked);
       },
     ),
-    m(
-      "table",
-      { class: "w-full type-helper" },
-      m(
-        "tbody",
-        view.usage_rows.map((row) =>
-          m("tr", [
-            m("td", { class: "py-0.5 pr-4 text-secondary" }, row.label),
-            m(
-              "td",
-              { class: "py-0.5 pr-4 text-primary whitespace-nowrap" },
-              `${row.used} of ${row.limit}`,
+    // A phone has no room for three columns: each row's label and figure share a line, and its note runs under them.
+    isPhoneLayout()
+      ? m(
+          "dl",
+          { id: "account-usage", class: "flex flex-col gap-2 type-helper" },
+          view.usage_rows.map((row) =>
+            m("div", { class: "grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3" }, [
+              m("dt", { class: "text-secondary" }, row.label),
+              m("dd", { class: "text-primary whitespace-nowrap" }, `${row.used} of ${row.limit}`),
+              row.note === "" ? null : m("dd", { class: "col-span-2 text-tertiary" }, row.note),
+            ]),
+          ),
+        )
+      : m(
+          "table",
+          { id: "account-usage", class: "w-full type-helper" },
+          m(
+            "tbody",
+            view.usage_rows.map((row) =>
+              m("tr", [
+                m("td", { class: "py-0.5 pr-4 text-secondary" }, row.label),
+                m(
+                  "td",
+                  { class: "py-0.5 pr-4 text-primary whitespace-nowrap" },
+                  `${row.used} of ${row.limit}`,
+                ),
+                m("td", { class: "py-0.5 text-tertiary" }, row.note),
+              ]),
             ),
-            m("td", { class: "py-0.5 text-tertiary" }, row.note),
-          ]),
+          ),
         ),
-      ),
-    ),
     // Backups are trimmed from the user's computer, which holds what reads them.
     !getPlatform().capabilities.hasComputer
       ? null

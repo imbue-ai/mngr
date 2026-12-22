@@ -38,6 +38,7 @@ import { WorkspaceOptionsModel } from "../../models/workspaceOptions";
 import { PermissionsModel } from "../../models/workspacePermissions";
 import { Badge } from "../components/Badge";
 import { Button } from "../components/Button";
+import { PHONE_TAB_BAND_CLASS, cardTitleRow, phoneTabClass, steadyTabLabel } from "../components/CardHead";
 import { ErrorNotice, restartAppActions } from "../components/ErrorDisplay";
 import { Icon16 } from "../components/Icon";
 import type { IconName } from "../components/icons";
@@ -651,7 +652,11 @@ export function SettingsPage(): m.Component {
       // bounded column rather than a scroller, so the title and tabs are pinned (shrink-0) and the pane below them
       // scrolls its own columns.
       return [
-        m("h1", { class: "type-heading-lg text-primary mb-4 shrink-0" }, "Settings"),
+        // On a phone, the title row the bar's other cards wear, across the card's top, with the tabs in a band of
+        // their own under it: the three cards More opens read as one family.
+        isPhone
+          ? m("div", { class: "-mx-6 -mt-5 shrink-0" }, cardTitleRow("settings", "Settings", true))
+          : m("h1", { class: "type-heading-lg text-primary mb-4 shrink-0" }, "Settings"),
         m(
           "div#settings-tabs",
           {
@@ -659,7 +664,9 @@ export function SettingsPage(): m.Component {
             "aria-label": "Settings",
             // The rule under the tabs runs the card's full width, past its padding.
             // Wrapping, for a window too narrow for the tabs in a row.
-            class: "flex flex-wrap shrink-0 items-center gap-1 -mx-6 px-6 pb-4 mb-6 border-b border-subtle",
+            class: isPhone
+              ? PHONE_TAB_BAND_CLASS + " -mx-6 mb-4"
+              : "flex flex-wrap shrink-0 items-center gap-1 -mx-6 px-6 pb-4 mb-6 border-b border-subtle",
           },
           shownTabs.map((entry) =>
             m(
@@ -669,14 +676,15 @@ export function SettingsPage(): m.Component {
                 role: "tab",
                 id: `settings-tab-${entry.id}`,
                 "aria-selected": entry.id === tab ? "true" : "false",
-                class:
-                  "inline-flex items-center gap-1.5 cursor-pointer rounded-md px-2.5 py-1 type-body border-0 " +
-                  (entry.id === tab
-                    ? "bg-fill-hover text-primary font-semibold"
-                    : "bg-transparent text-secondary hover:text-primary"),
+                class: isPhone
+                  ? phoneTabClass(entry.id === tab)
+                  : "inline-flex items-center gap-1.5 cursor-pointer rounded-md px-2.5 py-1 type-body border-0 " +
+                    (entry.id === tab
+                      ? "bg-fill-hover text-primary font-semibold"
+                      : "bg-transparent text-secondary hover:text-primary"),
                 onclick: () => rememberSettingsPlace({ tab: entry.id }),
               },
-              [m(Icon16, { name: entry.icon, extra: "shrink-0" }), entry.label],
+              [m(Icon16, { name: entry.icon, extra: "shrink-0" }), isPhone ? steadyTabLabel(entry.label) : entry.label],
             ),
           ),
         ),

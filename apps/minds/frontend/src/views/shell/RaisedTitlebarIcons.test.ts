@@ -5,12 +5,13 @@ import { createEmptyStores } from "../../models/boot";
 import { forgetWarmedPermissionsOverview, readWarmedPermissionsOverview } from "../../models/permissionsPrefetch";
 import { getPlatform } from "../../platform/current";
 import { ShellState } from "./shell-state";
+import { setPhoneLayoutForTests } from "./phone";
 import { Titlebar } from "./Titlebar";
 import type { TitlebarPopupId } from "./RaisedTitlebarIcons";
 import {
   RaisedTitlebarIcons,
   TITLEBAR_POPUP_ICONS,
-  isTitlebarFlyoutOpen,
+  isTitlebarStripRaised,
   openTitlebarPopup,
   readAnchorRect,
   titlebarAnchors,
@@ -44,6 +45,7 @@ const ALICE = accountEntry({ display_name: "Alice Nguyen" });
 const CAROL = thirdAccountEntry();
 
 afterEach(() => {
+  setPhoneLayoutForTests(null);
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -538,29 +540,46 @@ describe("openTitlebarPopup", () => {
   });
 });
 
-describe("isTitlebarFlyoutOpen", () => {
+describe("isTitlebarStripRaised", () => {
   const WORKSPACE_PATH = `/workspace/${WORKSPACE_ID}`;
 
   it("is true under each of the five flyouts", () => {
-    expect(isTitlebarFlyoutOpen(makeShell(), "/settings")).toBe(true);
-    expect(isTitlebarFlyoutOpen(makeShell(), "/help")).toBe(true);
+    expect(isTitlebarStripRaised(makeShell(), "/settings")).toBe(true);
+    expect(isTitlebarStripRaised(makeShell(), "/help")).toBe(true);
 
     const feed = makeShell();
     feed.isNotificationsOpen = true;
-    expect(isTitlebarFlyoutOpen(feed, WORKSPACE_PATH)).toBe(true);
+    expect(isTitlebarStripRaised(feed, WORKSPACE_PATH)).toBe(true);
 
     const accountMenu = makeShell();
     accountMenu.openAccountSwitcher();
-    expect(isTitlebarFlyoutOpen(accountMenu, WORKSPACE_PATH)).toBe(true);
+    expect(isTitlebarStripRaised(accountMenu, WORKSPACE_PATH)).toBe(true);
 
     const workspaceMenu = makeShell();
     workspaceMenu.openWorkspaceSwitcher();
-    expect(isTitlebarFlyoutOpen(workspaceMenu, "/account/local/")).toBe(true);
+    expect(isTitlebarStripRaised(workspaceMenu, "/account/local/")).toBe(true);
   });
 
   it("is false with nothing open, and under the centered cards, which raise no strip", () => {
     for (const path of [WORKSPACE_PATH, "/account/local/", "/inbox", "/settings/ai-keys", "/account/local/create/template"]) {
-      expect(isTitlebarFlyoutOpen(makeShell(), path), path).toBe(false);
+      expect(isTitlebarStripRaised(makeShell(), path), path).toBe(false);
     }
+  });
+
+  it("is true on a phone only under the switchers, which hang from the bar's own buttons", () => {
+    setPhoneLayoutForTests(true);
+    // Settings, the feed and Report a bug are opened from More, with no button of the bar to stand in for.
+    expect(isTitlebarStripRaised(makeShell(), "/settings")).toBe(false);
+    expect(isTitlebarStripRaised(makeShell(), "/help")).toBe(false);
+    const feed = makeShell();
+    feed.isNotificationsOpen = true;
+    expect(isTitlebarStripRaised(feed, WORKSPACE_PATH)).toBe(false);
+
+    const accountMenu = makeShell();
+    accountMenu.openAccountSwitcher();
+    expect(isTitlebarStripRaised(accountMenu, WORKSPACE_PATH)).toBe(true);
+    const workspaceMenu = makeShell();
+    workspaceMenu.openWorkspaceSwitcher();
+    expect(isTitlebarStripRaised(workspaceMenu, WORKSPACE_PATH)).toBe(true);
   });
 });

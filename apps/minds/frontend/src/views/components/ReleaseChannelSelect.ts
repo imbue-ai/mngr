@@ -28,7 +28,8 @@ export function renderReleaseChannelSelect(
     {
       id: options.id,
       name: options.id,
-      width: "w-40",
+      // Its own width in a row beside text, which would otherwise squeeze it until the channel's name is cut.
+      width: "w-40 shrink-0",
       "aria-label": options.label,
       value: options.value,
       disabled: options.isDisabled,
