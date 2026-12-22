@@ -2053,8 +2053,8 @@ class VpsProvider(BaseProviderInstance):
         """Delegate to the batch discovery path; bounded only by the provider-level error timeout.
 
         VPS discovery reads all host records (and their live agents) in one batched
-        pass, so individual host reads cannot be bounded; nothing is marked UNKNOWN
-        here. Subclasses that override ``discover_hosts_and_agents`` (e.g. the
+        pass, so individual host reads cannot be bounded and no host is marked UNKNOWN
+        for running out of time. Subclasses that override ``discover_hosts_and_agents`` (e.g. the
         offline-capable provider) are honored via ``self`` dispatch. ``registry`` is
         accepted for interface compatibility but unused: this path spawns no per-host
         reads to de-duplicate across polls.
