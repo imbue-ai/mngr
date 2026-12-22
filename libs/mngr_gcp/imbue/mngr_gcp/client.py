@@ -56,6 +56,8 @@ GCP_PYTEST_LAUNCHED_LABEL: Final[str] = "mngr-pytest-launched"
 # recovers these from metadata for a STOPPED instance. The only mngr identity
 # that stays a *label* is ``mngr-provider`` (below), because it is a server-side
 # ``instances.list`` filter.
+# The metadata item the google-guest-agent runs on every boot.
+STARTUP_SCRIPT_METADATA_KEY: Final[str] = "startup-script"
 HOST_NAME_METADATA_KEY: Final[str] = "mngr-host-name"
 HOST_ID_METADATA_KEY: Final[str] = "mngr-host-id"
 CREATED_AT_METADATA_KEY: Final[str] = "mngr-created-at"
@@ -610,7 +612,7 @@ class GcpVpsClient(VpsClientInterface):
             # google-guest-agent on every image), not cloud-init ``user-data``,
             # which stock GCE Debian images ignore. ``user_data`` is the
             # startup-script bash (see ``GcpProvider._generate_bootstrap_payload``).
-            compute_v1.Items(key="startup-script", value=user_data),
+            compute_v1.Items(key=STARTUP_SCRIPT_METADATA_KEY, value=user_data),
             # Disable OS Login and project-wide SSH keys so only the per-instance
             # ssh-keys metadata grants access (no inherited project keys).
             compute_v1.Items(key="enable-oslogin", value="FALSE"),

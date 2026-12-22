@@ -1,8 +1,10 @@
 import shlex
 
+from imbue.mngr_vps.host_setup import FIXED_RESERVE_VM_MEMORY_GUARD
 from imbue.mngr_vps.host_setup import HostSetupStep
 from imbue.mngr_vps.host_setup import MNGR_READY_MARKER_PATH
 from imbue.mngr_vps.host_setup import MNGR_SSHD_DROP_IN_PATH
+from imbue.mngr_vps.host_setup import VmMemoryGuard
 from imbue.mngr_vps.host_setup import build_auto_shutdown_command
 from imbue.mngr_vps.host_setup import build_host_setup_steps
 from imbue.mngr_vps.host_setup import render_sshd_drop_in_stage_script
@@ -14,6 +16,7 @@ def generate_gce_startup_script(
     install_gvisor_runtime: bool,
     auto_shutdown_seconds: int | None = None,
     authorized_user_public_key: str | None = None,
+    memory_guard: VmMemoryGuard = FIXED_RESERVE_VM_MEMORY_GUARD,
 ) -> str:
     """Generate a GCE ``startup-script`` for VPS provisioning (the cloud-init analog for GCP).
 
@@ -43,7 +46,9 @@ def generate_gce_startup_script(
         # copy-from-default-user step (the guest agent races that copy on GCE).
         root_key_inject = f"printf '%s\\n' {shlex.quote(authorized_user_public_key)} >> /root/.ssh/authorized_keys\n"
 
-    steps = build_host_setup_steps(install_gvisor_runtime=install_gvisor_runtime, is_qemu_purge_enabled=False)
+    steps = build_host_setup_steps(
+        install_gvisor_runtime=install_gvisor_runtime, is_qemu_purge_enabled=False, memory_guard=memory_guard
+    )
     host_setup_block = "\n".join(_render_step(step) for step in steps)
 
     shutdown_block = ""

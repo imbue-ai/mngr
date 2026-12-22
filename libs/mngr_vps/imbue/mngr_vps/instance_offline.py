@@ -41,11 +41,15 @@ from imbue.mngr.providers.ssh_utils import add_host_to_known_hosts
 from imbue.mngr.utils.thread_cleanup import mngr_executor
 from imbue.mngr_vps.config import OfflineCapableVpsProviderConfig
 from imbue.mngr_vps.container_setup import download_directory_from_outer
+from imbue.mngr_vps.container_setup import has_memory_limit_start_arg
 from imbue.mngr_vps.container_setup import remove_host_from_known_hosts
 from imbue.mngr_vps.container_setup import translate_outer_concurrency_errors
 from imbue.mngr_vps.data_types import VpsListingEntry
 from imbue.mngr_vps.errors import VpsError
 from imbue.mngr_vps.errors import VpsHostKeyMissingError
+from imbue.mngr_vps.host_setup import SCALED_RESERVE_VM_MEMORY_GUARD
+from imbue.mngr_vps.host_setup import VmMemoryGuard
+from imbue.mngr_vps.host_setup import apply_host_setup_on_outer
 from imbue.mngr_vps.host_state_store import BucketHostStateStore
 from imbue.mngr_vps.host_state_store import HostDirBackend
 from imbue.mngr_vps.host_state_store import HostStateStore
@@ -304,6 +308,7 @@ class OfflineCapableVpsProvider(VpsProvider):
         if instance is None:
             raise HostNotFoundError(self.name, host_id)
         instance_id = VpsInstanceId(instance["id"])
+        self._refresh_bootstrap_before_resume(host_id, instance)
         new_ip = self._resume_cloud_instance(instance_id)
         # The cached instance list predates the start (stale power state / IP); drop
         # it so any later discovery sees the running instance and its address.
@@ -363,6 +368,7 @@ class OfflineCapableVpsProvider(VpsProvider):
             # together, so the offline view reflects the new vps_ip and cleared
             # stop_reason (the mirror is a no-op for providers without one).
             self._write_and_mirror(host_store, updated_record)
+            self._bring_host_setup_up_to_date(outer, updated_record)
         # Drop any cached Host bound to the old IP, then seed the record cache so
         # super().start_host()'s _find_host_record returns the rebound record.
         self._evict_cached_host(host_id)
@@ -371,6 +377,63 @@ class OfflineCapableVpsProvider(VpsProvider):
         # refreshes BOOT activity on resume, so auto-stop-on-idle keeps working
         # across resumes with no provider-specific step here.
         return super().start_host(host_id, snapshot_id)
+
+    # Host setup on resume
+    #
+    # A VM gets the shared host setup once, when it is created, so a fix to that
+    # setup reaches only VMs created after it. Running the setup again on every
+    # resume carries it to the existing ones the next time each is started. It is
+    # never allowed to fail the start: the VM already worked with what it has.
+
+    @property
+    def _vm_memory_guard(self) -> VmMemoryGuard:
+        """The scaled reserve and no task dump: these clouds' VMs come in sizes the fixed reserve is too small for."""
+        return SCALED_RESERVE_VM_MEMORY_GUARD
+
+    def _refresh_bootstrap_before_resume(self, host_id: HostId, instance: Mapping[str, Any]) -> None:
+        """Hook: bring the instance's stored first-boot payload up to date before it boots again.
+
+        Default no-op: a cloud-init payload runs once, at first boot, so the
+        current host setup is re-applied over SSH after the resume instead (see
+        ``_reapply_host_setup``). A provider whose payload runs on every boot
+        (GCP's ``startup-script``) overrides this to rewrite it, so the boot
+        itself applies the current setup and a later boot does not undo it.
+        """
+
+    def _reapply_host_setup(self, outer: OuterHostInterface) -> None:
+        """Hook: get the current shared host setup onto a just-resumed VM.
+
+        Default: run the steps over SSH. A provider whose boot already runs the
+        refreshed payload (GCP) overrides this to wait for that run to finish.
+        """
+        apply_host_setup_on_outer(
+            outer,
+            install_gvisor_runtime=self.config.install_gvisor_runtime,
+            is_qemu_purge_enabled=False,
+            memory_guard=self._vm_memory_guard,
+        )
+
+    def _bring_host_setup_up_to_date(self, outer: OuterHostInterface, record: VpsHostRecord) -> None:
+        """Re-apply the shared host setup on a just-resumed VM, then re-cap its container.
+
+        The cap reconciler runs only at boot, which was before any new reconciler
+        script was installed, so it is run once more here. A container whose cap
+        the caller set explicitly is left alone, as at create.
+        """
+        try:
+            self._reapply_host_setup(outer)
+        except MngrError as e:
+            logger.warning(
+                "Failed to bring the host setup of {} up to date; starting it as it is: {}", record.vps_ip, e
+            )
+            return
+        config = record.config
+        if config is None or config.container_name is None or has_memory_limit_start_arg(config.start_args):
+            return
+        try:
+            self._apply_container_memory_cap(outer, config.container_name)
+        except MngrError as e:
+            logger.warning("Failed to re-apply the memory cap of container {}: {}", config.container_name, e)
 
     def destroy_host(self, host: HostInterface | HostId) -> None:
         """Destroy a host, taking a cloud-API teardown path when its instance is stopped.

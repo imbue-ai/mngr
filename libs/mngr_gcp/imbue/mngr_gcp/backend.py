@@ -19,6 +19,7 @@ from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.config.data_types import ProviderInstanceConfig
 from imbue.mngr.errors import MngrError
 from imbue.mngr.errors import ProviderNotAuthorizedError
+from imbue.mngr.interfaces.host import OuterHostInterface
 from imbue.mngr.interfaces.provider_backend import ProviderBackendInterface
 from imbue.mngr.interfaces.provider_instance import ProviderInstanceInterface
 from imbue.mngr.primitives import DiscoveredHost
@@ -27,11 +28,13 @@ from imbue.mngr.primitives import HostName
 from imbue.mngr.primitives import HostState
 from imbue.mngr.primitives import ProviderBackendName
 from imbue.mngr.primitives import ProviderInstanceName
+from imbue.mngr.providers.ssh_utils import per_host_key_dir
 from imbue.mngr.providers.ssh_utils import wait_for_expected_host_key
 from imbue.mngr_gcp.client import GcpVpsClient
 from imbue.mngr_gcp.client import HOST_ID_METADATA_KEY
 from imbue.mngr_gcp.client import HOST_NAME_METADATA_KEY
 from imbue.mngr_gcp.client import ISOLATION_METADATA_KEY
+from imbue.mngr_gcp.client import STARTUP_SCRIPT_METADATA_KEY
 from imbue.mngr_gcp.config import GcpProviderConfig
 from imbue.mngr_gcp.config import get_gcloud_compute_zone
 from imbue.mngr_gcp.plugin import GCP_BACKEND_NAME
@@ -46,11 +49,13 @@ from imbue.mngr_vps.build_args import extract_root_disk_gb
 from imbue.mngr_vps.build_args import extract_single_value_arg
 from imbue.mngr_vps.build_args import raise_if_unknown_provider_arg
 from imbue.mngr_vps.build_args import raise_if_vps_migration_arg
+from imbue.mngr_vps.errors import VpsHostKeyMissingError
 from imbue.mngr_vps.host_state_store import HostDirBackend
 from imbue.mngr_vps.host_state_store import HostStateStore
 from imbue.mngr_vps.host_store import VpsHostRecord
 from imbue.mngr_vps.instance_offline import OfflineCapableVpsProvider
 from imbue.mngr_vps.instance_offline import host_name_from_prefixed_value
+from imbue.mngr_vps.primitives import VPS_HOST_KEY_NAME
 from imbue.mngr_vps.primitives import VpsDiskGb
 from imbue.mngr_vps.primitives import VpsInstanceId
 from imbue.mngr_vps.primitives import VpsMemoryMib
@@ -378,6 +383,7 @@ class GcpProvider(OfflineCapableVpsProvider):
             install_gvisor_runtime=self.config.install_gvisor_runtime,
             auto_shutdown_seconds=self._get_effective_auto_shutdown_seconds(),
             authorized_user_public_key=authorized_user_public_key,
+            memory_guard=self._vm_memory_guard,
         )
 
     def _wait_for_expected_host_key(self, vps_ip: str, expected_host_public_key: str, timeout_seconds: float) -> None:
@@ -393,6 +399,62 @@ class GcpProvider(OfflineCapableVpsProvider):
             expected_host_public_key=expected_host_public_key,
             timeout_seconds=timeout_seconds,
         )
+
+    # Host setup on resume. The google-guest-agent runs the instance's stored
+    # ``startup-script`` on every boot, so the script is what has to be current:
+    # setup applied over SSH would be put back by the next boot's run of an old
+    # script, and would race this boot's run for the package manager.
+
+    def _read_vps_host_keypair_or_none(self, host_id: HostId) -> tuple[str, str] | None:
+        """The VM sshd's host keypair (private key, public key) as held on this machine; never creates one.
+
+        Rendering the startup-script from a newly made key would replace the key
+        the VM serves, so a machine that does not hold the host's key gets None.
+        """
+        for key_dir in (per_host_key_dir(self._key_dir(), host_id), self._key_dir()):
+            private_key_path = key_dir / VPS_HOST_KEY_NAME
+            public_key_path = key_dir / f"{VPS_HOST_KEY_NAME}.pub"
+            if private_key_path.exists() and public_key_path.exists():
+                return private_key_path.read_text(), public_key_path.read_text().strip()
+        return None
+
+    def _refresh_bootstrap_before_resume(self, host_id: HostId, instance: Mapping[str, Any]) -> None:
+        """Rewrite the instance's ``startup-script`` when the one it stores is no longer what mngr renders.
+
+        Takes effect on the boot this resume is about to cause. Leaves the stored
+        script alone when this machine lacks the keys the script embeds, and when
+        the write fails: the VM then boots with the setup it already had.
+        """
+        host_keypair = self._read_vps_host_keypair_or_none(host_id)
+        if host_keypair is None:
+            logger.debug(
+                "Left the startup-script of host {} as it is: its sshd host key is not on this machine", host_id
+            )
+            return
+        try:
+            authorized_user_public_key = self._resolve_vps_ssh_keypair(host_id).public_key
+        except VpsHostKeyMissingError as e:
+            logger.debug("Left the startup-script of host {} as it is: {}", host_id, e)
+            return
+        host_private_key, host_public_key = host_keypair
+        startup_script = self._generate_bootstrap_payload(
+            host_private_key=host_private_key,
+            host_public_key=host_public_key,
+            authorized_user_public_key=authorized_user_public_key,
+        )
+        if self._metadata_dict(instance).get(STARTUP_SCRIPT_METADATA_KEY) == startup_script:
+            return
+        try:
+            with log_span("Updating the startup-script of GCE instance {}", instance["id"]):
+                self.gcp_client.set_instance_metadata(
+                    VpsInstanceId(instance["id"]), {STARTUP_SCRIPT_METADATA_KEY: startup_script}
+                )
+        except MngrError as e:
+            logger.warning("Failed to update the startup-script of host {}; it boots with its old one: {}", host_id, e)
+
+    def _reapply_host_setup(self, outer: OuterHostInterface) -> None:
+        """Wait for this boot's run of the startup-script, which applies the host setup itself."""
+        self._wait_for_cloud_init(outer, timeout_seconds=self.config.docker_install_timeout)
 
     # The shared ``OfflineCapableVpsProvider._list_provider_vps_entries``
     # (cached listing -> non-empty main_ip) covers GCP unchanged: a stopped GCE

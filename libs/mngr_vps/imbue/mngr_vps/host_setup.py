@@ -3,13 +3,16 @@ import json
 import math
 import posixpath
 import shlex
+from enum import auto
 from typing import Final
+from typing import assert_never
 
 from pydantic import Field
 
 from imbue.imbue_common.container_meminfo_publisher import CONTAINER_HOST_MEMINFO_FILE_NAME
 from imbue.imbue_common.container_meminfo_publisher import MEMINFO_PUBLISHER_PERL_PRAGMAS
 from imbue.imbue_common.container_meminfo_publisher import MEMINFO_PUBLISHER_PERL_SUBS
+from imbue.imbue_common.enums import UpperCaseStrEnum
 from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.logging import log_span
 from imbue.imbue_common.pure import pure
@@ -122,7 +125,7 @@ _APT_UPDATE_WITH_RETRIES: Final[str] = """for attempt in 1 2 3 4 5 6; do
 done"""
 
 # Debian 13 mounts the VM's /tmp as a RAM-backed tmpfs sized at half of RAM.
-# On a VM whose agent container is capped at RAM minus a 1 GiB reserve, anything
+# On a VM whose agent container is capped at RAM minus a small reserve, anything
 # written there comes out of that reserve, and a full /tmp ends in the kernel
 # OOM-killing the container. The gen-2 boxes hit exactly this and keep /tmp on
 # disk through a ``tmp.mount`` of their own; the cloud VMs get the same: a unit
@@ -373,6 +376,66 @@ rm -rf "$MNGR_BOUNDS_STAGE"
 # VM's sshd, leaving the host unreachable and unrecoverable (the July 2026
 # imbue_cloud incident; the gen-2 slice guests hold back the same 1 GiB).
 CONTAINER_MEMORY_RESERVE_MIB: Final[int] = 1024
+# The share of a VM's RAM the scaled reserve holds back: 2 GiB of a 32 GiB VM.
+# A sandbox that large costs the VM more of its own memory (page tables, kernel
+# objects, a bigger page cache to keep alive), and on a 32 GiB VM whose
+# container had run away the fixed 1 GiB left the VM itself out of memory before
+# the container's cap was ever reached (December 2026).
+_SCALED_RESERVE_RAM_DIVISOR: Final[int] = 16
+
+
+class ContainerMemoryReservePolicy(UpperCaseStrEnum):
+    """How much of a VM's RAM is held back from its agent container's memory cap."""
+
+    # CONTAINER_MEMORY_RESERVE_MIB, whatever the VM's size.
+    FIXED = auto()
+    # One sixteenth of the VM's RAM, and never less than CONTAINER_MEMORY_RESERVE_MIB.
+    SCALED = auto()
+
+
+class VmMemoryGuard(FrozenModel):
+    """How a VM is set up to survive its agent container running out of memory."""
+
+    reserve_policy: ContainerMemoryReservePolicy = Field(
+        description="How much of the VM's RAM is held back from the agent container's memory cap"
+    )
+    is_oom_task_dump_disabled: bool = Field(
+        description=(
+            "Whether the kernel's per-task dump on an out-of-memory kill is turned off. The dump is "
+            "written to the console before the kill, which on a sandbox of thousands of processes "
+            "delays the kill by a minute while memory keeps running out"
+        )
+    )
+
+
+# What every VM had before the guard could vary, and what a caller that does not
+# choose one keeps.
+FIXED_RESERVE_VM_MEMORY_GUARD: Final[VmMemoryGuard] = VmMemoryGuard(
+    reserve_policy=ContainerMemoryReservePolicy.FIXED, is_oom_task_dump_disabled=False
+)
+SCALED_RESERVE_VM_MEMORY_GUARD: Final[VmMemoryGuard] = VmMemoryGuard(
+    reserve_policy=ContainerMemoryReservePolicy.SCALED, is_oom_task_dump_disabled=True
+)
+
+
+@pure
+def _render_container_cap_mib_arithmetic(reserve_policy: ContainerMemoryReservePolicy) -> str:
+    """Shell lines that set ``cap_mib`` from ``total_kib``, mirrored by ``expected_container_memory_cap_bytes``."""
+    match reserve_policy:
+        case ContainerMemoryReservePolicy.FIXED:
+            return f"cap_mib=$(( total_kib / 1024 - {CONTAINER_MEMORY_RESERVE_MIB} ))"
+        case ContainerMemoryReservePolicy.SCALED:
+            return (
+                "total_mib=$(( total_kib / 1024 ))\n"
+                f"reserve_mib=$(( total_mib / {_SCALED_RESERVE_RAM_DIVISOR} ))\n"
+                f'if [ "$reserve_mib" -lt {CONTAINER_MEMORY_RESERVE_MIB} ]; then '
+                f"reserve_mib={CONTAINER_MEMORY_RESERVE_MIB}; fi\n"
+                "cap_mib=$(( total_mib - reserve_mib ))"
+            )
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 # The every-boot unit that follows the VM's RAM with the container's cap: reads
 # ``MemTotal``, subtracts the reserve, and ``docker update``s every VM-sized mngr
 # agent container (the ``memory-cap=vm`` label) whose recorded cap differs, so a
@@ -385,7 +448,7 @@ _CONTAINER_MEMORY_UNIT_PATH: Final[str] = f"/etc/systemd/system/{CONTAINER_MEMOR
 
 
 @pure
-def render_container_memory_reconcile_script() -> str:
+def render_container_memory_reconcile_script(reserve_policy: ContainerMemoryReservePolicy) -> str:
     """The script that caps every VM-sized mngr agent container at the VM's RAM minus the reserve.
 
     Only containers carrying the ``memory-cap=vm`` label are touched; one the
@@ -410,7 +473,7 @@ until docker info >/dev/null 2>&1; do
     sleep 2
 done
 total_kib=$(awk '/^MemTotal:/{{print $2}}' /proc/meminfo)
-cap_mib=$(( total_kib / 1024 - {CONTAINER_MEMORY_RESERVE_MIB} ))
+{_render_container_cap_mib_arithmetic(reserve_policy)}
 if [ "$cap_mib" -le 0 ]; then exit 0; fi
 cap_bytes=$(( cap_mib * 1024 * 1024 ))
 for container_id in $(docker ps -aq --filter "label={LABEL_HOST_ID}" --filter "label={LABEL_MEMORY_CAP}={MEMORY_CAP_FOLLOWS_VM_LABEL_VALUE}"); do
@@ -438,10 +501,12 @@ def _render_container_memory_reconcile_unit() -> str:
     )
 
 
-_CONTAINER_MEMORY_INSTALL_SCRIPT: Final[str] = f"""set -e
+@pure
+def _render_container_memory_install_script(reserve_policy: ContainerMemoryReservePolicy) -> str:
+    return f"""set -e
 MNGR_MEMORY_STAGE="$(mktemp -d)"
 cat > "$MNGR_MEMORY_STAGE/script" <<'MNGR_MEMORY_SCRIPT_EOF'
-{render_container_memory_reconcile_script()}MNGR_MEMORY_SCRIPT_EOF
+{render_container_memory_reconcile_script(reserve_policy)}MNGR_MEMORY_SCRIPT_EOF
 cat > "$MNGR_MEMORY_STAGE/unit" <<'MNGR_MEMORY_UNIT_EOF'
 {_render_container_memory_reconcile_unit()}MNGR_MEMORY_UNIT_EOF
 if ! cmp -s "$MNGR_MEMORY_STAGE/script" {_CONTAINER_MEMORY_SCRIPT_PATH} || ! cmp -s "$MNGR_MEMORY_STAGE/unit" {_CONTAINER_MEMORY_UNIT_PATH}; then
@@ -451,6 +516,17 @@ if ! cmp -s "$MNGR_MEMORY_STAGE/script" {_CONTAINER_MEMORY_SCRIPT_PATH} || ! cmp
     systemctl enable {CONTAINER_MEMORY_UNIT_NAME}
 fi
 rm -rf "$MNGR_MEMORY_STAGE\""""
+
+
+# With the dump on, the kernel prints one line per task to the console before
+# it kills anything. On a VM whose sandbox had run away to 8,000 processes that
+# put a minute between the container reaching its cap and the kill, in which the
+# VM itself ran short; with it off the kill came within a second. The line that
+# names the victim is still logged.
+_OOM_TASK_DUMP_SYSCTL_PATH: Final[str] = "/etc/sysctl.d/90-mngr-oom.conf"
+_OOM_TASK_DUMP_SCRIPT: Final[str] = f"""set -e
+printf 'vm.oom_dump_tasks = 0\\n' > {_OOM_TASK_DUMP_SYSCTL_PATH}
+sysctl -q -p {_OOM_TASK_DUMP_SYSCTL_PATH}"""
 
 # The VM publishes each agent container's memory headroom into the container's
 # volume, read inside the container at
@@ -611,9 +687,23 @@ def parse_container_memory_cap_probe(stdout: str) -> ContainerMemoryCapProbe | N
 
 
 @pure
-def expected_container_memory_cap_bytes(mem_total_kib: int) -> int | None:
+def container_memory_reserve_mib(mem_total_kib: int, reserve_policy: ContainerMemoryReservePolicy) -> int:
+    """The RAM (MiB) held back from the container's cap on a VM with this much RAM."""
+    match reserve_policy:
+        case ContainerMemoryReservePolicy.FIXED:
+            return CONTAINER_MEMORY_RESERVE_MIB
+        case ContainerMemoryReservePolicy.SCALED:
+            return max(CONTAINER_MEMORY_RESERVE_MIB, mem_total_kib // 1024 // _SCALED_RESERVE_RAM_DIVISOR)
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
+@pure
+def expected_container_memory_cap_bytes(
+    mem_total_kib: int, reserve_policy: ContainerMemoryReservePolicy
+) -> int | None:
     """The cap the reconciler applies on a VM with this much RAM, or None when the VM is too small to cap."""
-    cap_mib = mem_total_kib // 1024 - CONTAINER_MEMORY_RESERVE_MIB
+    cap_mib = mem_total_kib // 1024 - container_memory_reserve_mib(mem_total_kib, reserve_policy)
     if cap_mib <= 0:
         return None
     return cap_mib * 1024 * 1024
@@ -635,6 +725,7 @@ def build_host_setup_steps(
     *,
     install_gvisor_runtime: bool,
     is_qemu_purge_enabled: bool,
+    memory_guard: VmMemoryGuard = FIXED_RESERVE_VM_MEMORY_GUARD,
 ) -> tuple[HostSetupStep, ...]:
     """Build the ordered, idempotent host-setup steps shared by cloud-init and SSH.
 
@@ -679,9 +770,16 @@ def build_host_setup_steps(
     steps.append(
         HostSetupStep(
             description="Install the every-boot container memory cap reconciler",
-            script=_CONTAINER_MEMORY_INSTALL_SCRIPT,
+            script=_render_container_memory_install_script(memory_guard.reserve_policy),
         )
     )
+    if memory_guard.is_oom_task_dump_disabled:
+        steps.append(
+            HostSetupStep(
+                description="Turn off the kernel's per-task dump on an out-of-memory kill",
+                script=_OOM_TASK_DUMP_SCRIPT,
+            )
+        )
     steps.append(
         HostSetupStep(
             description="Install the container memory headroom publisher",
@@ -703,19 +801,22 @@ def apply_host_setup_on_outer(
     *,
     install_gvisor_runtime: bool,
     is_qemu_purge_enabled: bool,
+    memory_guard: VmMemoryGuard = FIXED_RESERVE_VM_MEMORY_GUARD,
 ) -> None:
     """Re-apply the shared idempotent host setup on an already-running outer over SSH.
 
     Used by callers that operate on a VPS whose OS already booted (the OVH bake,
-    which has no cloud-init, and the imbue_cloud slow path rebuilding a leased
-    pool host) so host-level setup stays consistent even on hosts baked with an
-    old version. Each step is run idempotently; any failure raises
-    ``VpsProvisioningError`` (fatal -- the caller must not proceed onto a
-    misconfigured host).
+    which has no cloud-init, the imbue_cloud slow path rebuilding a leased pool
+    host, and a cloud VM resumed by ``mngr start``) so host-level setup stays
+    consistent even on hosts set up by an old version. Each step is run
+    idempotently; any failure raises ``VpsProvisioningError``, which is fatal to
+    a caller about to build on the host and a warning to one resuming a host
+    that already worked.
     """
     steps = build_host_setup_steps(
         install_gvisor_runtime=install_gvisor_runtime,
         is_qemu_purge_enabled=is_qemu_purge_enabled,
+        memory_guard=memory_guard,
     )
     for step in steps:
         with log_span("Applying host-setup step on {}: {}", outer.get_name(), step.description):

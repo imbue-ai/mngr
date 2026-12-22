@@ -20,13 +20,18 @@ from imbue.mngr_vps.host_setup import CONTAINER_MEMINFO_UNIT_NAME
 from imbue.mngr_vps.host_setup import CONTAINER_MEMORY_RESERVE_MIB
 from imbue.mngr_vps.host_setup import CONTAINER_MEMORY_UNIT_NAME
 from imbue.mngr_vps.host_setup import ContainerMemoryCapProbe
+from imbue.mngr_vps.host_setup import ContainerMemoryReservePolicy
+from imbue.mngr_vps.host_setup import FIXED_RESERVE_VM_MEMORY_GUARD
 from imbue.mngr_vps.host_setup import MNGR_SSHD_DROP_IN_PATH
 from imbue.mngr_vps.host_setup import PINNED_DOCKER_VERSION
 from imbue.mngr_vps.host_setup import PINNED_GVISOR_RELEASE
+from imbue.mngr_vps.host_setup import SCALED_RESERVE_VM_MEMORY_GUARD
+from imbue.mngr_vps.host_setup import _render_container_cap_mib_arithmetic
 from imbue.mngr_vps.host_setup import apply_host_setup_on_outer
 from imbue.mngr_vps.host_setup import build_apply_container_memory_cap_command
 from imbue.mngr_vps.host_setup import build_host_setup_steps
 from imbue.mngr_vps.host_setup import build_remote_script_command
+from imbue.mngr_vps.host_setup import container_memory_reserve_mib
 from imbue.mngr_vps.host_setup import expected_container_memory_cap_bytes
 from imbue.mngr_vps.host_setup import parse_container_memory_cap_probe
 from imbue.mngr_vps.host_setup import parse_mem_total_kib
@@ -186,7 +191,7 @@ def test_docker_daemon_bounds_step_merges_daemon_json_and_restarts_only_on_chang
 def test_container_memory_reconciler_step_installs_an_enabled_unit_guarded_on_change() -> None:
     steps = build_host_setup_steps(install_gvisor_runtime=False, is_qemu_purge_enabled=False)
     memory_step = next(step for step in steps if "container memory cap" in step.description)
-    assert render_container_memory_reconcile_script() in memory_step.script
+    assert render_container_memory_reconcile_script(ContainerMemoryReservePolicy.FIXED) in memory_step.script
     assert "ExecStart=/usr/local/sbin/mngr-vps-container-memory.sh" in memory_step.script
     assert "After=docker.service" in memory_step.script
     assert f"systemctl enable {CONTAINER_MEMORY_UNIT_NAME}" in memory_step.script
@@ -194,7 +199,7 @@ def test_container_memory_reconciler_step_installs_an_enabled_unit_guarded_on_ch
 
 
 def test_container_memory_reconcile_script_caps_labelled_containers_at_mem_total_minus_the_reserve() -> None:
-    script = render_container_memory_reconcile_script()
+    script = render_container_memory_reconcile_script(ContainerMemoryReservePolicy.FIXED)
     assert script.startswith("#!/bin/sh\n")
     assert "awk '/^MemTotal:/{print $2}' /proc/meminfo" in script
     assert f"cap_mib=$(( total_kib / 1024 - {CONTAINER_MEMORY_RESERVE_MIB} ))" in script
@@ -267,12 +272,77 @@ def test_parse_container_memory_cap_probe_rejects_unexpected_output(stdout: str)
         parse_container_memory_cap_probe(stdout)
 
 
-def test_expected_container_memory_cap_bytes_matches_the_reconcile_script_arithmetic() -> None:
-    # An 8 GB GCE / Azure VM (MemTotal 8136000 KiB) is capped at 7945 - 1024 = 6921 MiB,
-    # exactly what the shell's integer arithmetic produces.
-    assert expected_container_memory_cap_bytes(8136000) == 6921 * 1024 * 1024
-    assert expected_container_memory_cap_bytes(CONTAINER_MEMORY_RESERVE_MIB * 1024) is None
-    assert expected_container_memory_cap_bytes(512 * 1024) is None
+def test_expected_container_memory_cap_bytes_under_the_fixed_reserve() -> None:
+    # An 8 GB GCE / Azure VM (MemTotal 8136000 KiB) is capped at 7945 - 1024 = 6921 MiB.
+    fixed = ContainerMemoryReservePolicy.FIXED
+    assert expected_container_memory_cap_bytes(8136000, fixed) == 6921 * 1024 * 1024
+    assert expected_container_memory_cap_bytes(CONTAINER_MEMORY_RESERVE_MIB * 1024, fixed) is None
+    assert expected_container_memory_cap_bytes(512 * 1024, fixed) is None
+    # The fixed reserve does not grow with the VM: a 32 GiB VM (31748 MiB) keeps back the same 1 GiB.
+    assert expected_container_memory_cap_bytes(32510820, fixed) == 30724 * 1024 * 1024
+
+
+def test_scaled_reserve_holds_back_a_sixteenth_of_ram_and_never_less_than_the_fixed_reserve() -> None:
+    scaled = ContainerMemoryReservePolicy.SCALED
+    # A 32 GiB EC2 instance reports 31748 MiB: 1984 MiB held back, the container capped at 29764 MiB.
+    assert container_memory_reserve_mib(32510820, scaled) == 1984
+    assert expected_container_memory_cap_bytes(32510820, scaled) == 29764 * 1024 * 1024
+    # At 16 GiB and under, a sixteenth is less than the fixed reserve, so nothing changes.
+    assert container_memory_reserve_mib(16 * 1024 * 1024, scaled) == CONTAINER_MEMORY_RESERVE_MIB
+    assert expected_container_memory_cap_bytes(8136000, scaled) == expected_container_memory_cap_bytes(
+        8136000, ContainerMemoryReservePolicy.FIXED
+    )
+    assert expected_container_memory_cap_bytes(512 * 1024, scaled) is None
+
+
+@pytest.mark.parametrize("reserve_policy", list(ContainerMemoryReservePolicy))
+@pytest.mark.parametrize(
+    "mem_total_kib", [512 * 1024, 1024 * 1024, 4039952, 8136000, 16384 * 1024, 17 * 1024 * 1024, 32510820, 65873456]
+)
+def test_expected_container_memory_cap_bytes_matches_the_reconcile_script_arithmetic(
+    reserve_policy: ContainerMemoryReservePolicy, mem_total_kib: int
+) -> None:
+    """The create fails on a cap that is not the expected one, so the shell and Python sums must never drift."""
+    shell = f"total_kib={mem_total_kib}\n{_render_container_cap_mib_arithmetic(reserve_policy)}\necho $cap_mib"
+    cap_mib = int(subprocess.run(["sh", "-c", shell], capture_output=True, text=True, check=True).stdout)
+
+    expected_bytes = expected_container_memory_cap_bytes(mem_total_kib, reserve_policy)
+
+    assert (cap_mib * 1024 * 1024 if cap_mib > 0 else None) == expected_bytes
+
+
+def test_container_memory_reconcile_script_scales_the_reserve_under_the_scaled_policy() -> None:
+    script = render_container_memory_reconcile_script(ContainerMemoryReservePolicy.SCALED)
+    assert "reserve_mib=$(( total_mib / 16 ))" in script
+    assert f'if [ "$reserve_mib" -lt {CONTAINER_MEMORY_RESERVE_MIB} ]' in script
+    assert "cap_mib=$(( total_mib - reserve_mib ))" in script
+    # Everything around the sum is the fixed script's.
+    assert 'docker update --memory "${cap_mib}m" --memory-swap "${cap_mib}m"' in script
+    assert 'if [ "$cap_mib" -le 0 ]; then exit 0; fi' in script
+
+
+def test_build_host_setup_steps_keeps_the_fixed_reserve_and_the_task_dump_unless_told_otherwise() -> None:
+    """A caller that names no guard (an imbue_cloud pool host, OVH, Vultr) must get exactly what it always got."""
+    default_steps = build_host_setup_steps(install_gvisor_runtime=True, is_qemu_purge_enabled=True)
+    assert default_steps == build_host_setup_steps(
+        install_gvisor_runtime=True, is_qemu_purge_enabled=True, memory_guard=FIXED_RESERVE_VM_MEMORY_GUARD
+    )
+    assert not any("oom_dump_tasks" in step.script for step in default_steps)
+    memory_step = next(step for step in default_steps if "container memory cap" in step.description)
+    assert render_container_memory_reconcile_script(ContainerMemoryReservePolicy.FIXED) in memory_step.script
+
+
+def test_build_host_setup_steps_with_the_scaled_guard_scales_the_reserve_and_turns_the_task_dump_off() -> None:
+    steps = build_host_setup_steps(
+        install_gvisor_runtime=False, is_qemu_purge_enabled=False, memory_guard=SCALED_RESERVE_VM_MEMORY_GUARD
+    )
+    memory_step = next(step for step in steps if "container memory cap" in step.description)
+    assert render_container_memory_reconcile_script(ContainerMemoryReservePolicy.SCALED) in memory_step.script
+    (oom_step,) = [step for step in steps if "out-of-memory kill" in step.description]
+    # Written as a drop-in so it holds across reboots, and loaded at once so it holds before the next one.
+    assert "printf 'vm.oom_dump_tasks = 0\\n' > /etc/sysctl.d/90-mngr-oom.conf" in oom_step.script
+    assert "sysctl -q -p /etc/sysctl.d/90-mngr-oom.conf" in oom_step.script
+    assert len(steps) == len(build_host_setup_steps(install_gvisor_runtime=False, is_qemu_purge_enabled=False)) + 1
 
 
 def test_build_host_setup_steps_includes_gvisor_when_requested() -> None:
@@ -328,6 +398,19 @@ def test_apply_host_setup_on_outer_omits_optional_steps_when_disabled() -> None:
     apply_host_setup_on_outer(without_optional, install_gvisor_runtime=False, is_qemu_purge_enabled=False)
     # Enabling gVisor + qemu purge adds exactly two more commands.
     assert len(_stub(with_optional).recorded_commands) == len(_stub(without_optional).recorded_commands) + 2
+
+
+def test_apply_host_setup_on_outer_applies_the_memory_guard_it_is_given() -> None:
+    outer = _outer()
+    apply_host_setup_on_outer(
+        outer, install_gvisor_runtime=False, is_qemu_purge_enabled=False, memory_guard=SCALED_RESERVE_VM_MEMORY_GUARD
+    )
+    expected_steps = build_host_setup_steps(
+        install_gvisor_runtime=False, is_qemu_purge_enabled=False, memory_guard=SCALED_RESERVE_VM_MEMORY_GUARD
+    )
+    assert [_decode_remote_command(command) for command in _stub(outer).recorded_commands] == [
+        step.script for step in expected_steps
+    ]
 
 
 def test_apply_host_setup_on_outer_raises_on_step_failure() -> None:

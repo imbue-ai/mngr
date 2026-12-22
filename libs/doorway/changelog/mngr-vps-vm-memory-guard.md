@@ -1,0 +1,1 @@
+Docs: the README says how much memory a machine keeps back from the workspace's container now that a machine in the user's own AWS, GCP or Azure account keeps back one sixteenth of its memory where that is more than 1024 MiB.

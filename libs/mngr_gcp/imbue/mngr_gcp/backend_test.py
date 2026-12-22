@@ -3,8 +3,10 @@
 import json
 from datetime import datetime
 from datetime import timezone
+from typing import Any
 
 import pytest
+from google.api_core import exceptions as google_api_exceptions
 from google.auth.credentials import AnonymousCredentials
 from google.auth.credentials import Credentials
 from google.cloud import compute_v1
@@ -20,6 +22,7 @@ from imbue.mngr.primitives import HostId
 from imbue.mngr.primitives import HostName
 from imbue.mngr.primitives import HostState
 from imbue.mngr.primitives import ProviderInstanceName
+from imbue.mngr.providers.ssh_utils import per_host_key_dir
 from imbue.mngr_gcp.backend import AGENT_METADATA_PREFIX
 from imbue.mngr_gcp.backend import GCP_BACKEND_NAME
 from imbue.mngr_gcp.backend import GcpProvider
@@ -31,6 +34,7 @@ from imbue.mngr_gcp.client import GcpVpsClient
 from imbue.mngr_gcp.client import HOST_ID_METADATA_KEY
 from imbue.mngr_gcp.client import HOST_NAME_METADATA_KEY
 from imbue.mngr_gcp.client import ISOLATION_METADATA_KEY
+from imbue.mngr_gcp.client import STARTUP_SCRIPT_METADATA_KEY
 from imbue.mngr_gcp.config import GcpProviderConfig
 from imbue.mngr_gcp.errors import GcpCredentialsError
 from imbue.mngr_gcp.testing import FakeInstancesClient
@@ -800,3 +804,88 @@ def test_legacy_shape_for_plan_is_none_for_a_machine_type_outside_the_table(temp
     provider = _build_provider(temp_mngr_ctx, auto_shutdown_seconds=None)
 
     assert provider._legacy_shape_for_plan("c3-highmem-176") is None
+
+
+# Host setup on resume: the stored startup-script is brought up to date before the boot
+
+
+def _listing_entry(name: str, metadata: dict[str, str]) -> dict[str, Any]:
+    """An instance as the provider's cached listing carries it."""
+    return {"id": name, "main_ip": "", "state": "TERMINATED", "tags": [], "metadata": metadata}
+
+
+def test_refresh_bootstrap_before_resume_rewrites_a_startup_script_that_is_no_longer_current(
+    temp_mngr_ctx: MngrContext,
+) -> None:
+    """A VM created before a host-setup change gets it on the boot this resume causes, and keeps it after."""
+    provider, instances = _build_stubbed_provider(temp_mngr_ctx)
+    host_id = HostId.generate()
+    host_key_path, host_public_key = provider._get_vps_host_keypair(host_id)
+    _client_key_path, client_public_key = provider._mint_vps_ssh_keypair(host_id)
+    stored_metadata = {HOST_ID_METADATA_KEY: str(host_id), STARTUP_SCRIPT_METADATA_KEY: "#!/bin/bash\necho old\n"}
+    instances.get_result = _instance("mngr-host-1", "TERMINATED", metadata=stored_metadata)
+
+    provider._refresh_bootstrap_before_resume(host_id, _listing_entry("mngr-host-1", stored_metadata))
+
+    assert len(instances.set_metadata_calls) == 1
+    written = {item.key: item.value for item in instances.set_metadata_calls[0].items}
+    assert written[STARTUP_SCRIPT_METADATA_KEY] == provider._generate_bootstrap_payload(
+        host_private_key=host_key_path.read_text(),
+        host_public_key=host_public_key,
+        authorized_user_public_key=client_public_key,
+    )
+    # The VM keeps serving the host key it was created with, and the rest of its metadata.
+    assert host_key_path.read_text().strip() in written[STARTUP_SCRIPT_METADATA_KEY]
+    assert "vm.oom_dump_tasks = 0" in written[STARTUP_SCRIPT_METADATA_KEY]
+    assert written[HOST_ID_METADATA_KEY] == str(host_id)
+
+
+def test_refresh_bootstrap_before_resume_writes_nothing_when_the_stored_startup_script_is_current(
+    temp_mngr_ctx: MngrContext,
+) -> None:
+    provider, instances = _build_stubbed_provider(temp_mngr_ctx)
+    host_id = HostId.generate()
+    host_key_path, host_public_key = provider._get_vps_host_keypair(host_id)
+    _client_key_path, client_public_key = provider._mint_vps_ssh_keypair(host_id)
+    current_script = provider._generate_bootstrap_payload(
+        host_private_key=host_key_path.read_text(),
+        host_public_key=host_public_key,
+        authorized_user_public_key=client_public_key,
+    )
+
+    provider._refresh_bootstrap_before_resume(
+        host_id, _listing_entry("mngr-host-1", {STARTUP_SCRIPT_METADATA_KEY: current_script})
+    )
+
+    assert instances.set_metadata_calls == []
+
+
+def test_refresh_bootstrap_before_resume_never_makes_a_host_key_for_a_host_whose_key_is_not_here(
+    temp_mngr_ctx: MngrContext,
+) -> None:
+    """A startup-script rendered from a new key would replace the key the VM serves on its next boot."""
+    provider, instances = _build_stubbed_provider(temp_mngr_ctx)
+    host_id = HostId.generate()
+    provider._mint_vps_ssh_keypair(host_id)
+
+    provider._refresh_bootstrap_before_resume(
+        host_id, _listing_entry("mngr-host-1", {STARTUP_SCRIPT_METADATA_KEY: "#!/bin/bash\necho old\n"})
+    )
+
+    assert instances.set_metadata_calls == []
+    assert not (per_host_key_dir(provider._key_dir(), host_id) / "host_key").exists()
+
+
+def test_refresh_bootstrap_before_resume_does_not_fail_a_start_when_the_metadata_write_fails(
+    temp_mngr_ctx: MngrContext, log_warnings: list[str]
+) -> None:
+    provider, instances = _build_stubbed_provider(temp_mngr_ctx)
+    host_id = HostId.generate()
+    provider._get_vps_host_keypair(host_id)
+    provider._mint_vps_ssh_keypair(host_id)
+    instances.get_result = _instance("mngr-host-1", "TERMINATED", metadata={})
+    instances.set_metadata_errors = [google_api_exceptions.Forbidden("setMetadata denied")]
+
+    provider._refresh_bootstrap_before_resume(host_id, _listing_entry("mngr-host-1", {}))
+
+    assert any("Failed to update the startup-script" in warning for warning in log_warnings)

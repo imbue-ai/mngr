@@ -26,6 +26,7 @@ from imbue.mngr.errors import HostNotFoundError
 from imbue.mngr.errors import MngrError
 from imbue.mngr.errors import PublishedPortUnsupportedError
 from imbue.mngr.interfaces.data_types import CertifiedHostData
+from imbue.mngr.interfaces.data_types import CommandResult
 from imbue.mngr.interfaces.host import HostInterface
 from imbue.mngr.interfaces.host import OuterHostInterface
 from imbue.mngr.interfaces.volume import Volume
@@ -44,6 +45,13 @@ from imbue.mngr_vps.build_args import ParsedVpsBuildOptions
 from imbue.mngr_vps.config import OfflineCapableVpsProviderConfig
 from imbue.mngr_vps.config import VpsProviderConfig
 from imbue.mngr_vps.docker_realizer import DockerRealizer
+from imbue.mngr_vps.errors import VpsProvisioningError
+from imbue.mngr_vps.host_setup import SCALED_RESERVE_VM_MEMORY_GUARD
+from imbue.mngr_vps.host_setup import build_host_setup_steps
+from imbue.mngr_vps.host_setup import expected_container_memory_cap_bytes
+from imbue.mngr_vps.host_setup_test import _decode_remote_command
+from imbue.mngr_vps.host_setup_test import _outer
+from imbue.mngr_vps.host_setup_test import _stub
 from imbue.mngr_vps.host_state_store import BucketHostStateStore
 from imbue.mngr_vps.host_state_store import HostStateStore
 from imbue.mngr_vps.host_state_store import NullHostDirBackend
@@ -1064,3 +1072,192 @@ def test_stop_host_pauses_an_instance_whose_sshd_never_answers_authentication(
     provider.stop_host(host_id)
 
     assert provider._paused_instance_ids == [_MIRRORED_INSTANCE_ID]
+
+
+# Host setup on resume
+
+
+class _SetupReached(Exception):
+    """Raised to stop ``start_host`` once it reaches the host setup, before the placement restart."""
+
+
+class _ResumeOrderProvider(_ResumeMirrorProvider):
+    """Records the order of a resume's steps around the host setup."""
+
+    _calls: list[str] = PrivateAttr(default_factory=list)
+
+    def _refresh_bootstrap_before_resume(self, host_id: HostId, instance: Mapping[str, Any]) -> None:
+        self._calls.append("refresh_bootstrap")
+
+    def _resume_cloud_instance(self, instance_id: VpsInstanceId) -> str:
+        self._calls.append("resume")
+        return "10.0.0.9"
+
+    def _persist_host_record_externally(self, record: VpsHostRecord) -> None:
+        self._calls.append("mirror")
+
+    def _bring_host_setup_up_to_date(self, outer: OuterHostInterface, record: VpsHostRecord) -> None:
+        self._calls.append(f"host_setup:{record.vps_ip}")
+        raise _SetupReached
+
+
+def test_offline_resume_refreshes_the_bootstrap_before_the_boot_and_the_host_setup_after_the_record(
+    temp_mngr_ctx: MngrContext,
+) -> None:
+    """A stored payload must be current before the boot that runs it, and the setup must never delay the record."""
+    host_id = HostId.generate()
+    config = VpsHostConfig(vps_instance_id=VpsInstanceId("i-resume"), region="r", plan="p")
+    certified = CertifiedHostData(
+        host_id=str(host_id),
+        host_name="resumed-host",
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
+        stop_reason=HostState.STOPPED.value,
+    )
+    store = _CapturingHostStore(VpsHostRecord(certified_host_data=certified, vps_ip=None, config=config))
+    provider = _ResumeOrderProvider(
+        name=ProviderInstanceName("offline-test"),
+        host_dir=temp_mngr_ctx.config.default_host_dir,
+        mngr_ctx=temp_mngr_ctx,
+        config=VpsProviderConfig(backend=ProviderBackendName("offline-test")),
+        vps_client=ExternallyManagedVpsClient(),
+    )
+    provider._realizer_cache = {IsolationMode.CONTAINER: cast(HostRealizer, _FakeRealizer(cast(VpsHostStore, store)))}
+
+    with pytest.raises(_SetupReached):
+        provider.start_host(host_id)
+
+    assert provider._calls == ["refresh_bootstrap", "resume", "mirror", "host_setup:10.0.0.9"]
+
+
+class _HostSetupProvider(_MarkerProvider):
+    """Records what bringing a resumed VM's host setup up to date does, with each half able to fail."""
+
+    _calls: list[str] = PrivateAttr(default_factory=list)
+    _reapply_error: MngrError | None = PrivateAttr(default=None)
+    _cap_error: MngrError | None = PrivateAttr(default=None)
+
+    def _reapply_host_setup(self, outer: OuterHostInterface) -> None:
+        self._calls.append("reapply")
+        if self._reapply_error is not None:
+            raise self._reapply_error
+
+    def _apply_container_memory_cap(self, outer: OuterHostInterface, container_name: str) -> None:
+        self._calls.append(f"cap:{container_name}")
+        if self._cap_error is not None:
+            raise self._cap_error
+
+
+def _host_setup_provider(temp_mngr_ctx: MngrContext) -> _HostSetupProvider:
+    return _HostSetupProvider(
+        name=ProviderInstanceName("offline-test"),
+        host_dir=temp_mngr_ctx.config.default_host_dir,
+        config=VpsProviderConfig(backend=ProviderBackendName("offline-test")),
+        mngr_ctx=temp_mngr_ctx,
+        vps_client=ExternallyManagedVpsClient(),
+    )
+
+
+def _resumed_record(*, container_name: str | None, start_args: tuple[str, ...]) -> VpsHostRecord:
+    host_id = HostId.generate()
+    return VpsHostRecord(
+        certified_host_data=CertifiedHostData(
+            host_id=str(host_id),
+            host_name="resumed-host",
+            created_at=datetime.now(timezone.utc),
+            updated_at=datetime.now(timezone.utc),
+        ),
+        vps_ip="10.0.0.9",
+        config=VpsHostConfig(
+            vps_instance_id=VpsInstanceId("i-resume"),
+            region="r",
+            plan="p",
+            container_name=container_name,
+            start_args=start_args,
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("container_name", "start_args", "expected_calls"),
+    [
+        # A VM-sized container follows the VM, so it is capped again from the reconciler just installed.
+        ("mngr-resumed-host", ("--restart=unless-stopped",), ["reapply", "cap:mngr-resumed-host"]),
+        # A cap the caller chose is theirs, as at create.
+        ("mngr-resumed-host", ("--memory=4g",), ["reapply"]),
+        # A bare placement has no container to cap.
+        (None, (), ["reapply"]),
+    ],
+)
+def test_bring_host_setup_up_to_date_recaps_only_a_container_whose_cap_follows_the_vm(
+    temp_mngr_ctx: MngrContext, container_name: str | None, start_args: tuple[str, ...], expected_calls: list[str]
+) -> None:
+    provider = _host_setup_provider(temp_mngr_ctx)
+
+    provider._bring_host_setup_up_to_date(
+        _outer(), _resumed_record(container_name=container_name, start_args=start_args)
+    )
+
+    assert provider._calls == expected_calls
+
+
+def test_bring_host_setup_up_to_date_does_not_fail_a_start_when_the_setup_cannot_be_applied(
+    temp_mngr_ctx: MngrContext, log_warnings: list[str]
+) -> None:
+    """The VM worked with the setup it has, so an unreachable package mirror must not keep it from starting."""
+    provider = _host_setup_provider(temp_mngr_ctx)
+    provider._reapply_error = VpsProvisioningError("Host-setup step 'Install base packages' failed")
+
+    provider._bring_host_setup_up_to_date(_outer(), _resumed_record(container_name="mngr-resumed-host", start_args=()))
+
+    # The cap is not re-run: nothing says the reconciler on the VM is the current one.
+    assert provider._calls == ["reapply"]
+    assert any("Failed to bring the host setup" in warning for warning in log_warnings)
+
+
+def test_bring_host_setup_up_to_date_does_not_fail_a_start_when_the_cap_does_not_take(
+    temp_mngr_ctx: MngrContext, log_warnings: list[str]
+) -> None:
+    provider = _host_setup_provider(temp_mngr_ctx)
+    provider._cap_error = VpsProvisioningError("Container mngr-resumed-host memory cap is 1 bytes, expected 2 bytes")
+
+    provider._bring_host_setup_up_to_date(_outer(), _resumed_record(container_name="mngr-resumed-host", start_args=()))
+
+    assert provider._calls == ["reapply", "cap:mngr-resumed-host"]
+    assert any("Failed to re-apply the memory cap" in warning for warning in log_warnings)
+
+
+def test_reapply_host_setup_runs_the_shared_steps_with_the_scaled_memory_guard(temp_mngr_ctx: MngrContext) -> None:
+    """This is how a VM created before the scaled reserve existed gets it: on its next start."""
+    provider = _marker_provider(temp_mngr_ctx, instances=[])
+    outer = _outer()
+
+    provider._reapply_host_setup(outer)
+
+    expected_steps = build_host_setup_steps(
+        install_gvisor_runtime=False, is_qemu_purge_enabled=False, memory_guard=SCALED_RESERVE_VM_MEMORY_GUARD
+    )
+    assert [_decode_remote_command(command) for command in _stub(outer).recorded_commands] == [
+        step.script for step in expected_steps
+    ]
+
+
+def test_an_offline_capable_provider_expects_the_container_capped_under_the_scaled_reserve(
+    temp_mngr_ctx: MngrContext,
+) -> None:
+    """The cap a create verifies must be the one the reconciler it installed applies."""
+    provider = _marker_provider(temp_mngr_ctx, instances=[])
+    mem_total_kib = 32510820
+    scaled_cap_bytes = expected_container_memory_cap_bytes(
+        mem_total_kib, SCALED_RESERVE_VM_MEMORY_GUARD.reserve_policy
+    )
+    fixed_cap_bytes = 30724 * 1024 * 1024
+
+    def probe(cap_bytes: int | None) -> CommandResult:
+        return CommandResult(
+            stdout=f"mngr-memory-unit=present\n{mem_total_kib}\n{cap_bytes}\n", stderr="", success=True
+        )
+
+    provider._apply_container_memory_cap(_outer(probe(scaled_cap_bytes)), "mngr-my-host")
+    with pytest.raises(VpsProvisioningError, match=f"expected {scaled_cap_bytes} bytes"):
+        provider._apply_container_memory_cap(_outer(probe(fixed_cap_bytes)), "mngr-my-host")

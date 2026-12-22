@@ -495,7 +495,7 @@ The package's unit starts the doorway with the package's own Node.js, its signed
 The key is therefore kept wherever the machine's credential store is kept: removing or purging the package leaves the latchkey directory as it is.
 
 The unit also holds the doorway to a share of the machine's memory.
-The doorway runs outside the workspace's container, in the 1024 MiB a machine keeps back from that container for everything else.
+The doorway runs outside the workspace's container, in the memory a machine keeps back from that container for everything else: 1024 MiB, or one sixteenth of the machine's memory where that is more, on a machine in the user's own AWS, GCP or Azure account.
 Its gateway reads a request's body whole and hands it to the curl it sends the request with, which sends it on as it reads it, while a response is passed to its caller as it arrives and is held nowhere.
 
 - `MemoryMax=384M` (with `MemorySwapMax=0`): past it the kernel kills the doorway in its own group, before the machine as a whole runs short, and systemd starts it again within seconds. The requests it was serving are lost, and nothing it keeps is: all of that is on disk.

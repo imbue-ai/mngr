@@ -5,6 +5,7 @@ from imbue.mngr_vps.host_setup import MNGR_READY_MARKER_PATH
 from imbue.mngr_vps.host_setup import MNGR_SSHD_DROP_IN_PATH
 from imbue.mngr_vps.host_setup import PINNED_DOCKER_VERSION
 from imbue.mngr_vps.host_setup import PINNED_GVISOR_RELEASE
+from imbue.mngr_vps.host_setup import SCALED_RESERVE_VM_MEMORY_GUARD
 from imbue.mngr_vps.host_setup import render_sshd_drop_in_stage_script
 
 _SAMPLE_PRIVATE_KEY = "-----BEGIN OPENSSH PRIVATE KEY-----\nline-one\nline-two\n-----END OPENSSH PRIVATE KEY-----"
@@ -202,3 +203,23 @@ def test_startup_script_rounds_sub_minute_shutdown_up() -> None:
         auto_shutdown_seconds=90,
     )
     assert "shutdown -P +2" in result
+
+
+def test_startup_script_with_the_scaled_memory_guard_scales_the_reserve_and_turns_the_task_dump_off() -> None:
+    result = generate_gce_startup_script(
+        host_private_key=_SAMPLE_PRIVATE_KEY,
+        host_public_key=_SAMPLE_PUBLIC_KEY,
+        install_gvisor_runtime=False,
+        memory_guard=SCALED_RESERVE_VM_MEMORY_GUARD,
+    )
+    assert "reserve_mib=$(( total_mib / 16 ))" in result
+    assert "printf 'vm.oom_dump_tasks = 0\\n' > /etc/sysctl.d/90-mngr-oom.conf" in result
+    assert result.index("vm.oom_dump_tasks") < result.index(f"touch {MNGR_READY_MARKER_PATH}")
+
+
+def test_startup_script_leaves_the_task_dump_alone_by_default() -> None:
+    result = generate_gce_startup_script(
+        host_private_key=_SAMPLE_PRIVATE_KEY, host_public_key=_SAMPLE_PUBLIC_KEY, install_gvisor_runtime=False
+    )
+    assert "oom_dump_tasks" not in result
+    assert "cap_mib=$(( total_kib / 1024 - 1024 ))" in result

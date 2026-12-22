@@ -140,8 +140,10 @@ from imbue.mngr_vps.errors import VpsHostSizeUnknownError
 from imbue.mngr_vps.errors import VpsInstanceLeakedError
 from imbue.mngr_vps.errors import VpsProvisioningError
 from imbue.mngr_vps.host_setup import CONTAINER_MEMORY_CAP_COMMAND_TIMEOUT_SECONDS
+from imbue.mngr_vps.host_setup import FIXED_RESERVE_VM_MEMORY_GUARD
 from imbue.mngr_vps.host_setup import MEM_TOTAL_PROBE_COMMAND
 from imbue.mngr_vps.host_setup import MNGR_READY_MARKER_PATH
+from imbue.mngr_vps.host_setup import VmMemoryGuard
 from imbue.mngr_vps.host_setup import build_apply_container_memory_cap_command
 from imbue.mngr_vps.host_setup import expected_container_memory_cap_bytes
 from imbue.mngr_vps.host_setup import parse_container_memory_cap_probe
@@ -542,6 +544,16 @@ class VpsProvider(BaseProviderInstance):
         substrate -- aws/gcp/azure -- override this to True.
         """
         return False
+
+    @property
+    def _vm_memory_guard(self) -> VmMemoryGuard:
+        """How this provider's VMs are set up to survive their agent container running out of memory.
+
+        Decides what the shared host setup installs and what container cap a
+        create expects. The fixed reserve by default; a provider whose VMs come
+        large enough to need more overrides it.
+        """
+        return FIXED_RESERVE_VM_MEMORY_GUARD
 
     def reset_caches(self) -> None:
         for host_id in list(self._host_by_id_cache):
@@ -1197,6 +1209,7 @@ class VpsProvider(BaseProviderInstance):
             install_gvisor_runtime=self.config.install_gvisor_runtime,
             auto_shutdown_seconds=self._get_effective_auto_shutdown_seconds(),
             authorized_user_public_key=authorized_user_public_key,
+            memory_guard=self._vm_memory_guard,
         )
 
     def _wait_for_expected_host_key(self, vps_ip: str, expected_host_public_key: str, timeout_seconds: float) -> None:
@@ -1679,7 +1692,7 @@ class VpsProvider(BaseProviderInstance):
                 "Left container {} uncapped: the memory reconciler is not installed on this host", container_name
             )
             return
-        expected_bytes = expected_container_memory_cap_bytes(probe.mem_total_kib)
+        expected_bytes = expected_container_memory_cap_bytes(probe.mem_total_kib, self._vm_memory_guard.reserve_policy)
         if expected_bytes is None:
             logger.warning(
                 "Left container {} uncapped: the VM has only {} KiB of RAM, too little to cap after the reserve",

@@ -78,6 +78,7 @@ from imbue.mngr_imbue_cloud.connector.client import ImbueCloudConnectorClient
 from imbue.mngr_imbue_cloud.errors import ImbueCloudError
 from imbue.mngr_vps.container_setup import LABEL_HOST_ID
 from imbue.mngr_vps.container_setup import container_tmp_tmpfs_size_mib
+from imbue.mngr_vps.host_setup import SCALED_RESERVE_VM_MEMORY_GUARD
 from imbue.mngr_vps.host_setup import expected_container_memory_cap_bytes
 
 DEFAULT_WORKSPACE_TEMPLATE_OWNER_REPO: Final[str] = "imbue-ai/default-workspace-template"
@@ -567,7 +568,7 @@ def assert_cloud_workspace_container_shape(
     is containerized rather than on the bare VM); /run and /tmp are tmpfs (the
     mounts runsc needs for supervisord's control socket), /tmp executable and
     capped at the mngr_vps fraction of the VM's RAM; and the container's memory
-    is capped at the VM's RAM minus the mngr_vps reserve.
+    is capped at the VM's RAM minus the reserve mngr_vps keeps back on a cloud VM.
     """
     listing = run_mngr_for_cloud_workspace_release_test(env, repo, "list")
     assert listing.returncode == 0, f"list failed:\n{listing.stdout}"
@@ -603,7 +604,10 @@ def assert_cloud_workspace_container_shape(
     probe_lines = [line.strip() for line in outer_probe.stdout.splitlines() if line.strip().isdigit()]
     assert len(probe_lines) == 2, f"expected MemTotal and the container memory cap, got:\n{outer_probe.stdout}"
     mem_total_kib, container_memory_bytes = (int(line) for line in probe_lines)
-    assert container_memory_bytes == expected_container_memory_cap_bytes(mem_total_kib), (
+    expected_memory_bytes = expected_container_memory_cap_bytes(
+        mem_total_kib, SCALED_RESERVE_VM_MEMORY_GUARD.reserve_policy
+    )
+    assert container_memory_bytes == expected_memory_bytes, (
         f"container memory cap {container_memory_bytes} does not match the VM's RAM ({mem_total_kib} KiB)"
     )
     expected_tmp_size_option = f"size={container_tmp_tmpfs_size_mib(mem_total_kib) * 1024}k"

@@ -7,6 +7,7 @@ from imbue.mngr_vps.cloud_init import _indent
 from imbue.mngr_vps.cloud_init import generate_cloud_init_user_data
 from imbue.mngr_vps.host_setup import PINNED_DOCKER_VERSION
 from imbue.mngr_vps.host_setup import PINNED_GVISOR_RELEASE
+from imbue.mngr_vps.host_setup import SCALED_RESERVE_VM_MEMORY_GUARD
 
 # A realistic multi-line private key so the snapshot/YAML-parse tests exercise
 # ``_indent`` and any future regression in the (load-bearing) indentation of the
@@ -640,3 +641,24 @@ def test_generate_cloud_init_parses_as_yaml_with_key_at_correct_nesting() -> Non
     assert "systemctl enable docker" in runcmd_joined
     assert "systemctl start docker" in runcmd_joined
     assert "touch /var/run/mngr-ready" in runcmd_joined
+
+
+def test_generate_cloud_init_with_the_scaled_memory_guard_scales_the_reserve_and_turns_the_task_dump_off() -> None:
+    result = generate_cloud_init_user_data(
+        host_private_key=_SAMPLE_PRIVATE_KEY,
+        host_public_key=_SAMPLE_PUBLIC_KEY,
+        install_gvisor_runtime=False,
+        memory_guard=SCALED_RESERVE_VM_MEMORY_GUARD,
+    )
+
+    assert "reserve_mib=$(( total_mib / 16 ))" in result
+    assert "printf 'vm.oom_dump_tasks = 0\\n' > /etc/sysctl.d/90-mngr-oom.conf" in result
+    assert result.index("vm.oom_dump_tasks") < result.index("touch /var/run/mngr-ready")
+
+
+def test_generate_cloud_init_leaves_the_task_dump_alone_by_default() -> None:
+    result = generate_cloud_init_user_data(
+        host_private_key=_SAMPLE_PRIVATE_KEY, host_public_key=_SAMPLE_PUBLIC_KEY, install_gvisor_runtime=False
+    )
+    assert "oom_dump_tasks" not in result
+    assert "cap_mib=$(( total_kib / 1024 - 1024 ))" in result
