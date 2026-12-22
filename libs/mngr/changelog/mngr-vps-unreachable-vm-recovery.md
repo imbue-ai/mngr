@@ -1,0 +1,1 @@
+`mngr stop --stop-host` stops a host its provider saw up but could not reach (an offline host observed as `UNKNOWN`), where it used to report it as already stopped and do nothing. Only the cloud VM providers report such a host today.

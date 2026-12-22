@@ -4,10 +4,6 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
-## 2026-12-21
-
-`mngr usage` prices the codex models it was missing, under `openai/<model>` at litellm's published list price, so a codex session on one shows a cost: `gpt-6.3-astra`, `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6-sol`, `gpt-6-luna`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`, `gpt-5.5`, `gpt-5.4`, `gpt-5.4-mini`, `gpt-daybreak-blue-latest` and `gpt-daybreak-red-latest`. A higher rate for a prompt past 272k tokens is not modelled, and `codex-auto-review` stays unpriced, since litellm's map has no rate for it.
-
 ## 2026-12-20
 
 `mngr usage` prices the Gemini models Antigravity runs, under `gemini/<model>` at litellm's published list price: `gemini-4-neon`, `gemini-4-carbon`, `gemini-4-argon`, `gemini-4-hydrogen` and `gemini-3.8-flash`. A cache write on them bills at the input rate, and a higher rate for a prompt past 200k tokens is not modelled.

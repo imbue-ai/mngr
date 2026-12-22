@@ -1,4 +1,4 @@
-"""Release-marked checks that the transcript decoder's field map, the hook payload fields turn_end_hook.sh and capture_conversation_id.sh read, and the statusLine payload fields mngr reads still match agy.
+"""Release-marked checks that the transcript decoder's field map, the hook payload fields turn_end_hook.sh and capture_conversation_id.sh read, and statusline.sh's payload fields still match agy.
 
 ``decode_agy_transcript.py`` walks agy's ``gemini_coder.Step`` protobuf by hard-coded field
 numbers and enum values recovered from the binary's embedded descriptors (see
@@ -15,8 +15,8 @@ hard failure, not a skip. The extractor is run as a subprocess (rather than impo
 lives under the repo-root ``scripts/`` package, which is not on the path for a tests collected
 under ``libs/``; this also exercises the exact command the README documents.
 
-agy's statusLine payload is no protobuf message: agy marshals it from Go structs, whose JSON keys
-the statusLine tests read out of the type descriptors the Go compiler leaves in the binary.
+agy's statusLine payload is no protobuf message: agy marshals it from a Go struct, whose JSON keys
+the statusLine test reads out of the type descriptors the Go compiler leaves in the binary.
 """
 
 from __future__ import annotations
@@ -37,7 +37,6 @@ from google.protobuf import descriptor_pb2
 from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.mngr_antigravity.resources import decode_agy_transcript as dat
 from imbue.mngr_antigravity.resources.testing import STATUSLINE_PAYLOAD_FIELD_PATHS
-from imbue.mngr_antigravity.resources.testing import STATUSLINE_QUOTA_WINDOW_KEYS
 from imbue.mngr_antigravity.resources.testing import TURN_END_KIND_BY_TERMINATION_REASON
 from imbue.mngr_antigravity.resources.testing import read_installed_agy_version
 
@@ -448,15 +447,6 @@ def _find_struct_holding_field(image: _GoImage, field_address: int) -> int | Non
     return None
 
 
-def _find_structs_with_any_json_key(image: _GoImage, json_keys: Iterable[str]) -> set[int]:
-    """The address of every struct type with a field whose JSON key is one of ``json_keys``."""
-    name_addresses = [address for json_key in json_keys for address in _find_field_name_addresses(image, json_key)]
-    struct_addresses = {
-        _find_struct_holding_field(image, slot) for slot in _find_slots_pointing_at(image, name_addresses)
-    }
-    return {address for address in struct_addresses if address is not None}
-
-
 def _read_field_types_by_json_key(image: _GoImage, struct_address: int) -> dict[str, int]:
     """The type address of each field of the struct type at ``struct_address`` that has a JSON key."""
     first_field = _read_pointer(image, struct_address + _GO_STRUCT_FIELDS_OFFSET)
@@ -477,13 +467,6 @@ def _find_struct_reached_from(image: _GoImage, type_address: int) -> int | None:
         type_address = _read_pointer(image, type_address + _GO_ELEMENT_TYPE_OFFSET)
         kind = _read_go_kind(image, type_address)
     return type_address if kind == _GO_STRUCT_KIND else None
-
-
-def _load_installed_agy_image() -> tuple[str, str, _GoImage]:
-    """The path, version and image of the agy on PATH."""
-    agy_binary = shutil.which("agy")
-    assert agy_binary is not None, "agy must be installed on PATH: there is no binary to read agy's Go types from"
-    return agy_binary, read_installed_agy_version(), _load_go_image(Path(agy_binary))
 
 
 def _find_missing_json_paths(image: _GoImage, struct_address: int) -> dict[str, list[str]]:
@@ -507,12 +490,24 @@ def _find_missing_json_paths(image: _GoImage, struct_address: int) -> dict[str, 
 @pytest.mark.harness_internals(harness="antigravity")
 def test_statusline_payload_fields_are_json_keys_of_one_go_struct_in_installed_antigravity_binary() -> None:
     """Every statusLine payload field statusline.sh reads must be a JSON key of one Go struct in live agy, nested as the script reads it."""
-    agy_binary, version, image = _load_installed_agy_image()
+    agy_binary = shutil.which("agy")
+    assert agy_binary is not None, (
+        "agy must be installed on PATH: there is no binary to read the payload's fields from"
+    )
+    version = read_installed_agy_version()
+    image = _load_go_image(Path(agy_binary))
 
     top_level_keys = sorted({json_path[0] for json_path in STATUSLINE_PAYLOAD_FIELD_PATHS})
+    name_addresses = [
+        address for json_key in top_level_keys for address in _find_field_name_addresses(image, json_key)
+    ]
+    struct_addresses = {
+        _find_struct_holding_field(image, slot) for slot in _find_slots_pointing_at(image, name_addresses)
+    }
     missing_paths_of_each_struct = [
         _find_missing_json_paths(image, struct_address)
-        for struct_address in _find_structs_with_any_json_key(image, top_level_keys)
+        for struct_address in struct_addresses
+        if struct_address is not None
     ]
 
     assert missing_paths_of_each_struct, (
@@ -526,33 +521,4 @@ def test_statusline_payload_fields_are_json_keys_of_one_go_struct_in_installed_a
         f"the closest one lacks these paths, each given with the JSON keys the struct has there: "
         f"{closest_missing_paths}; agy renamed or dropped a field, so update statusline.sh and "
         "STATUSLINE_PAYLOAD_FIELD_PATHS to the payload agy now sends"
-    )
-
-
-@pytest.mark.release
-@pytest.mark.harness_internals(harness="antigravity")
-def test_statusline_quota_window_fields_are_json_keys_of_one_go_struct_in_installed_antigravity_binary() -> None:
-    """Every quota window field mngr reads must be a JSON key of one Go struct in live agy."""
-    agy_binary, version, image = _load_installed_agy_image()
-
-    window_keys = sorted(STATUSLINE_QUOTA_WINDOW_KEYS)
-    json_keys_of_each_struct = [
-        set(_read_field_types_by_json_key(image, struct_address))
-        for struct_address in _find_structs_with_any_json_key(image, window_keys)
-    ]
-
-    assert json_keys_of_each_struct, (
-        f"found no Go struct in {agy_binary} (agy {version}) with a field whose JSON key is any of {window_keys}, "
-        "the quota window fields statusline.sh or antigravity_usage_emit.py reads: agy renamed them all, or this test "
-        "no longer reads the binary's Go type descriptors"
-    )
-    closest_json_keys = max(
-        json_keys_of_each_struct, key=lambda json_keys: len(json_keys & STATUSLINE_QUOTA_WINDOW_KEYS)
-    )
-    missing_keys = sorted(STATUSLINE_QUOTA_WINDOW_KEYS - closest_json_keys)
-    assert not missing_keys, (
-        f"no Go struct in {agy_binary} (agy {version}) marshals every quota window field statusline.sh or "
-        f"antigravity_usage_emit.py reads; the closest one lacks {missing_keys} and has "
-        f"{sorted(closest_json_keys)}; agy renamed or dropped a field, so update statusline.sh, "
-        "antigravity_usage_emit.py and STATUSLINE_QUOTA_WINDOW_KEYS to the quota windows agy now sends"
     )

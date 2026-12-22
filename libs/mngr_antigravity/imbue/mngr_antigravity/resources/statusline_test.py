@@ -23,7 +23,6 @@ import os
 import re
 import shutil
 import subprocess
-from collections.abc import Mapping
 from collections.abc import Sequence
 from datetime import datetime
 from datetime import timedelta
@@ -37,8 +36,6 @@ from imbue.mngr import resources as mngr_resources
 from imbue.mngr.hosts.background_tasks import SESSION_TITLE_RELATIVE_PATH
 from imbue.mngr.primitives import BackgroundTaskKind
 from imbue.mngr.utils.testing import read_background_task_records_in
-from imbue.mngr_antigravity.antigravity_config import QUOTA_FILENAME
-from imbue.mngr_antigravity.resources.testing import AGY_STATUSLINE_QUOTA
 from imbue.mngr_antigravity.resources.testing import STATUSLINE_PAYLOAD_FIELD_PATHS
 from imbue.mngr_antigravity.resources.testing import agent_env
 from imbue.mngr_antigravity.resources.testing import run_statusline as _run
@@ -693,144 +690,9 @@ def test_a_session_title_that_cannot_be_written_changes_neither_the_row_nor_the_
     assert _root_file(tmp_path).read_text() == _ROOT_CONV
 
 
-def _quota_file(state_dir: Path) -> Path:
-    return state_dir / QUOTA_FILENAME
-
-
-def _quota_payload(quota: object, *, agent_state: str = "idle") -> str:
-    return json.dumps({"conversation_id": _ROOT_CONV, "agent_state": agent_state, "quota": quota})
-
-
-def _without_countdowns(quota: Mapping[str, Mapping[str, object]]) -> dict[str, dict[str, object]]:
-    return {
-        name: {key: value for key, value in window.items() if key != "reset_in_seconds"}
-        for name, window in quota.items()
-    }
-
-
-def _with_countdowns_of(quota: Mapping[str, Mapping[str, object]], seconds: int) -> dict[str, dict[str, object]]:
-    return {name: {**window, "reset_in_seconds": seconds} for name, window in quota.items()}
-
-
-@_REQUIRES_JQ
-def test_the_quota_windows_are_written_without_their_countdowns(tmp_path: Path) -> None:
-    result = _run(tmp_path, _quota_payload(AGY_STATUSLINE_QUOTA))
-
-    assert json.loads(_quota_file(tmp_path).read_text()) == _without_countdowns(AGY_STATUSLINE_QUOTA)
-    assert (result.stdout, result.stderr) == ("", "")
-
-
-@_REQUIRES_JQ
-def test_a_quota_entry_that_is_not_a_window_is_left_out(tmp_path: Path) -> None:
-    _run(tmp_path, _quota_payload({**AGY_STATUSLINE_QUOTA, "plan": "ultra"}))
-
-    assert json.loads(_quota_file(tmp_path).read_text()) == _without_countdowns(AGY_STATUSLINE_QUOTA)
-
-
-@_REQUIRES_JQ
-@pytest.mark.parametrize(
-    "payload",
-    [
-        pytest.param(_payload(agent_state="idle"), id="absent"),
-        pytest.param('{"agent_state":"idle","quota":null}', id="null"),
-        pytest.param('{"agent_state":"idle","quota":{}}', id="empty"),
-        pytest.param('{"agent_state":"idle","quota":{"gemini-5h":0.5}}', id="no_window"),
-        pytest.param('{"agent_state":"idle","quota":[1]}', id="not_an_object"),
-        pytest.param("not json at all\n", id="garbage"),
-    ],
-)
-def test_a_payload_without_quota_windows_writes_no_quota_file(tmp_path: Path, payload: str) -> None:
-    _run(tmp_path, payload)
-
-    assert not _quota_file(tmp_path).exists()
-
-
-@_REQUIRES_JQ
-def test_a_payload_without_quota_windows_keeps_the_recorded_ones(tmp_path: Path) -> None:
-    _run(tmp_path, _quota_payload(AGY_STATUSLINE_QUOTA))
-
-    _run(tmp_path, _payload(agent_state="working"))
-
-    assert json.loads(_quota_file(tmp_path).read_text()) == _without_countdowns(AGY_STATUSLINE_QUOTA)
-
-
-@_REQUIRES_JQ
-def test_quota_windows_that_only_counted_down_leave_the_quota_file_unwritten(tmp_path: Path) -> None:
-    _run(tmp_path, _quota_payload(AGY_STATUSLINE_QUOTA))
-    written_inode = _quota_file(tmp_path).stat().st_ino
-
-    _run(tmp_path, _quota_payload(_with_countdowns_of(AGY_STATUSLINE_QUOTA, 61), agent_state="working"))
-
-    assert _quota_file(tmp_path).stat().st_ino == written_inode
-
-
-@_REQUIRES_JQ
-def test_used_quota_replaces_the_quota_file_and_leaves_no_temporary_file(tmp_path: Path) -> None:
-    _run(tmp_path, _quota_payload(AGY_STATUSLINE_QUOTA))
-    used_quota = {
-        **AGY_STATUSLINE_QUOTA,
-        "gemini-5h": {**AGY_STATUSLINE_QUOTA["gemini-5h"], "remaining_fraction": 0.9},
-    }
-
-    _run(tmp_path, _quota_payload(used_quota))
-
-    assert json.loads(_quota_file(tmp_path).read_text())["gemini-5h"]["remaining_fraction"] == 0.9
-    assert [path.name for path in tmp_path.iterdir() if path.name.startswith(QUOTA_FILENAME)] == [QUOTA_FILENAME]
-
-
-@_REQUIRES_JQ
-def test_a_quota_file_written_before_a_pass_stamp_but_renamed_after_it_is_not_older_than_the_stamp(
-    tmp_path: Path,
-) -> None:
-    state_dir = tmp_path / "state"
-    state_dir.mkdir()
-    pass_stamp = tmp_path / "usage_pass_stamp"
-    pass_stamp.write_text("\n")
-    backdating_tools_dir = tmp_path / "bin"
-    backdating_tools_dir.mkdir()
-    # An `mv` that backdates the files it renames to before the pass stamp.
-    (backdating_tools_dir / "mv").write_text(
-        f'#!/bin/sh\nfor path; do [ -f "$path" ] && touch -t 200001010000 "$path"; done\nexec {shutil.which("mv")} "$@"\n'
-    )
-    (backdating_tools_dir / "mv").chmod(0o755)
-    env = {**agent_env(state_dir), "PATH": f"{backdating_tools_dir}{os.pathsep}{os.environ['PATH']}"}
-
-    subprocess.run(
-        ["bash", str(_SCRIPT_PATH)], input=_quota_payload(AGY_STATUSLINE_QUOTA), env=env, text=True, check=True
-    )
-
-    assert json.loads(_quota_file(state_dir).read_text()) == _without_countdowns(AGY_STATUSLINE_QUOTA)
-    assert _quota_file(state_dir).stat().st_mtime_ns >= pass_stamp.stat().st_mtime_ns
-
-
-def test_a_failing_jq_changes_neither_the_row_nor_the_lifecycle(tmp_path: Path) -> None:
-    state_dir = tmp_path / "state"
-    state_dir.mkdir()
-    _user_cmd_file(state_dir).write_text("echo USER-PART")
-    failing_tools_dir = tmp_path / "bin"
-    failing_tools_dir.mkdir()
-    (failing_tools_dir / "jq").write_text("#!/bin/sh\necho 'jq: error' >&2\nexit 5\n")
-    (failing_tools_dir / "jq").chmod(0o755)
-    env = {**agent_env(state_dir), "PATH": f"{failing_tools_dir}{os.pathsep}{os.environ['PATH']}"}
-
-    result = subprocess.run(
-        ["bash", str(_SCRIPT_PATH)],
-        input=_quota_payload(AGY_STATUSLINE_QUOTA, agent_state="working"),
-        env=env,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-
-    assert (result.stdout, result.stderr) == ("USER-PART\n", "")
-    assert _marker(state_dir).exists()
-    assert _root_file(state_dir).read_text() == _ROOT_CONV
-    assert not _quota_file(state_dir).exists()
-
-
 def test_every_payload_key_the_script_reads_is_on_a_pinned_path() -> None:
     script = _SCRIPT_PATH.read_text()
-    keys_read = set(re.findall(r'"(\w+)"\[\[:space:\]\]\*:', script)) | set(re.findall(r"jq -\w+ '\.(\w+)", script))
+    keys_read = set(re.findall(r'"(\w+)"\[\[:space:\]\]\*:', script)) | set(re.findall(r"jq -r '\.(\w+)", script))
 
     assert keys_read == {key for path in STATUSLINE_PAYLOAD_FIELD_PATHS for key in path}, (
         "statusline.sh reads a statusLine payload key that STATUSLINE_PAYLOAD_FIELD_PATHS does not list, or the "

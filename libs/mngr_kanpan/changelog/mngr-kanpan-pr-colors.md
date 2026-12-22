@@ -1,0 +1,3 @@
+Added: `[plugins.kanpan.pr_colors]` sets the `PRS` column's colors, keyed by `OPEN`, `DRAFT` (an open draft PR), `MERGED` and `CLOSED`, in the forms `state_colors` takes. Your table merges key by key over the default settings' one, and an unknown key or a color urwid cannot draw stops kanpan at startup with a one-line error.
+
+Changed: PRs take GitHub-like colors by default: an open PR `h71` (green), a merged one `h135` (purple, was `light magenta`) and a closed one `h167` (red, was `dark gray`), while a draft stays in the default text color. Every PR in the cell is drawn in its own state's color, the first one included, so a row's recorded PR is colored too. `--format json` prints the same colors, and each `fields.pr.additional_prs` entry gains `is_draft`.

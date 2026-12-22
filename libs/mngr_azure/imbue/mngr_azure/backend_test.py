@@ -752,3 +752,11 @@ def test_legacy_shape_for_plan_is_none_for_a_vm_size_outside_the_table(temp_mngr
     provider = _build_provider(temp_mngr_ctx, auto_shutdown_seconds=None)
 
     assert provider._legacy_shape_for_plan("Standard_M416s_v2") is None
+
+
+def test_force_pause_cloud_instance_forces_the_deallocate(temp_mngr_ctx: MngrContext) -> None:
+    provider, compute, _resource = _build_stubbed_provider(temp_mngr_ctx)
+
+    provider._force_pause_cloud_instance(VpsInstanceId("vm-hung"))
+
+    assert compute.virtual_machines.force_deallocated == ["vm-hung"]

@@ -1,0 +1,1 @@
+`mngr stop --stop-host` on an EC2 instance that no longer answers over SSH stops it with EC2's `Force`, waiting up to ten minutes, so a VM that has run out of memory can be restarted with `mngr stop --stop-host` and `mngr start`. `AwsVpsClient.stop_instance` takes `is_forced` for this. The instance also stays listed, as `UNKNOWN`, while it does not answer.

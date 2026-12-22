@@ -42,6 +42,7 @@ from imbue.mngr.errors import HostNotFoundError
 from imbue.mngr.errors import HostOfflineError
 from imbue.mngr.errors import HostShutdownNotSupportedError
 from imbue.mngr.errors import UserInputError
+from imbue.mngr.hosts.offline_host import OfflineHost
 from imbue.mngr.interfaces.cleanup_failures import CleanupFailedGroup
 from imbue.mngr.interfaces.data_types import CleanupFailure
 from imbue.mngr.interfaces.host import HostInterface
@@ -51,6 +52,7 @@ from imbue.mngr.primitives import AgentLifecycleState
 from imbue.mngr.primitives import DiscoveredAgent
 from imbue.mngr.primitives import HostAddress
 from imbue.mngr.primitives import HostId
+from imbue.mngr.primitives import HostState
 from imbue.mngr.primitives import OutputFormat
 from imbue.mngr.providers.base_provider import BaseProviderInstance
 from imbue.mngr.utils.thread_cleanup import mngr_executor
@@ -232,8 +234,10 @@ def _stop_single_host(
 ) -> str:
     """Stop a single resolved host, returning the human-readable status message.
 
-    Online hosts are stopped via the provider; hosts that are already offline
-    are treated as an idempotent no-op (the desired end state is reached).
+    Online hosts are stopped via the provider, and so is a host the provider saw
+    up but could not reach, whose machine is still there to stop; hosts that are
+    already offline are treated as an idempotent no-op (the desired end state is
+    reached).
     """
     provider = get_provider_instance(resolved.provider_name, mngr_ctx)
     match host:
@@ -242,6 +246,9 @@ def _stop_single_host(
             # anyway. No discovery-event emission: the host is offline
             # afterwards, so an online-host sweep would fail.
             provider.stop_host(online_host, create_snapshot=False)
+            return f"Stopped host: {host.get_name()}"
+        case OfflineHost(observed_state=HostState.UNKNOWN) as unreachable_host:
+            provider.stop_host(unreachable_host, create_snapshot=False)
             return f"Stopped host: {host.get_name()}"
         case HostInterface():
             # The host is already offline (stopped or destroyed) -- the desired

@@ -34,9 +34,7 @@
 #      confirm.
 #   6. Records agy's `conversation_title` in `$session_title_file` when it
 #      differs from the file's.
-#   7. Records agy's account quota windows (`quota`) in `$quota_file` when they
-#      differ from the file's.
-#   8. Renders the status row (stdout IS the rendered statusline, unlike the hook
+#   7. Renders the status row (stdout IS the rendered statusline, unlike the hook
 #      scripts whose stdout agy treats as injected steps). mngr is lifecycle-only
 #      and prints NOTHING of its own -- agy already shows working/idle -- so the
 #      row stays exactly as it would be without mngr. When the user configured
@@ -62,7 +60,6 @@ ready_file="$MNGR_AGENT_STATE_DIR/antigravity_ready"
 root_file="$MNGR_AGENT_STATE_DIR/root_conversation"
 model_state_file="$MNGR_AGENT_STATE_DIR/model_state.json"
 session_title_file="$MNGR_AGENT_STATE_DIR/status/session_title"
-quota_file="$MNGR_AGENT_STATE_DIR/antigravity_quota.json"
 
 payload=$(cat)
 
@@ -261,25 +258,6 @@ _record_session_title() {
     fi
 }
 _record_session_title 2>/dev/null
-
-# agy's quota windows without the countdown it recomputes on every render, e.g.
-# `{"gemini-5h":{"remaining_fraction":0.98232585,"reset_time":"2026-12-18T12:29:47Z"}}`.
-_record_quota() {
-    local quota current
-    quota=$(printf '%s' "$payload" | jq -c '.quota | objects
-        | with_entries(select(.value | type == "object") | .value |= del(.reset_in_seconds))
-        | select(length > 0)')
-    [ -n "$quota" ] || return 0
-    current=$(cat "$quota_file")
-    [ "$quota" != "$current" ] || return 0
-    if ! { printf '%s' "$quota" > "$quota_file.$$.tmp" && mv -f "$quota_file.$$.tmp" "$quota_file"; }; then
-        rm -f "$quota_file.$$.tmp"
-        return 0
-    fi
-    # A rename keeps the temporary file's mtime.
-    touch -c "$quota_file"
-}
-_record_quota 2>/dev/null
 
 # Render the statusline. mngr's statusLine is lifecycle-only: the side-effects
 # above (marker, root, submit signal) are the whole point, and agy already shows

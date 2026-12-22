@@ -1,0 +1,1 @@
+`mngr stop --stop-host` on an Azure VM that no longer answers over SSH deallocates it with `forceDeallocate`, waiting up to ten minutes. `AzureVpsClient.deallocate_instance` takes `is_forced` for this. The VM also stays listed, as `UNKNOWN`, while it does not answer.

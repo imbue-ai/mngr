@@ -477,7 +477,7 @@ def test_stop_instance(stubbed_client: tuple[AwsVpsClient, Stubber]) -> None:
     stubber.add_response(
         "stop_instances",
         {"StoppingInstances": [{"InstanceId": "i-abc"}]},
-        expected_params={"InstanceIds": ["i-abc"]},
+        expected_params={"InstanceIds": ["i-abc"], "Force": False},
     )
     stubber.add_response(
         "describe_instances",
@@ -485,6 +485,23 @@ def test_stop_instance(stubbed_client: tuple[AwsVpsClient, Stubber]) -> None:
         expected_params={"InstanceIds": ["i-abc"]},
     )
     client.stop_instance(VpsInstanceId("i-abc"))
+
+
+def test_stop_instance_forced_asks_ec2_to_force_the_stop(stubbed_client: tuple[AwsVpsClient, Stubber]) -> None:
+    """A forced stop sends ``Force`` so an instance whose OS no longer answers still reaches 'stopped'."""
+    client, stubber = stubbed_client
+    stubber.add_response(
+        "stop_instances",
+        {"StoppingInstances": [{"InstanceId": "i-abc"}]},
+        expected_params={"InstanceIds": ["i-abc"], "Force": True},
+    )
+    stubber.add_response(
+        "describe_instances",
+        {"Reservations": [{"Instances": [{"InstanceId": "i-abc", "State": {"Name": "stopped"}}]}]},
+        expected_params={"InstanceIds": ["i-abc"]},
+    )
+    client.stop_instance(VpsInstanceId("i-abc"), is_forced=True)
+    stubber.assert_no_pending_responses()
 
 
 def test_stop_instance_times_out_if_not_stopped(stubbed_client: tuple[AwsVpsClient, Stubber]) -> None:
@@ -498,7 +515,7 @@ def test_stop_instance_times_out_if_not_stopped(stubbed_client: tuple[AwsVpsClie
     stubber.add_response(
         "stop_instances",
         {"StoppingInstances": [{"InstanceId": "i-abc"}]},
-        expected_params={"InstanceIds": ["i-abc"]},
+        expected_params={"InstanceIds": ["i-abc"], "Force": False},
     )
     stubber.add_response(
         "describe_instances",

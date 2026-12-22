@@ -1,8 +1,7 @@
 """Release test: ``mngr usage`` on a real mngr-managed antigravity agent, driven through the ``mngr`` CLI.
 
 The agent runs agy in its Gemini API-key mode against a local stub of the Gemini API that answers every request with
-the same ``usageMetadata``, so it needs only the ``agy`` binary on PATH, and no sign-in. An API key has no account
-quota, so the agent reports no quota windows.
+the same ``usageMetadata``, so it needs only the ``agy`` binary on PATH, and no sign-in.
 """
 
 import http.server
@@ -25,7 +24,6 @@ from imbue.mngr.utils.testing import get_short_random_string
 from imbue.mngr.utils.testing import init_git_repo
 from imbue.mngr.utils.testing import mngr_agent_cleanup
 from imbue.mngr.utils.testing import run_mngr_subprocess
-from imbue.mngr_antigravity.antigravity_config import QUOTA_FILENAME
 from imbue.mngr_antigravity.antigravity_config import ROOT_CONVERSATION_FILENAME
 from imbue.mngr_antigravity.antigravity_config import get_antigravity_settings_path
 from imbue.mngr_antigravity.resources.testing import build_release_test_env
@@ -204,8 +202,6 @@ def test_mngr_usage_reports_each_agy_request_s_tokens_as_api_key_cost(tmp_path: 
         events_path = state_dir / EVENTS_PATH
         usage_events_text = events_path.read_text() if events_path.exists() else "(none)"
         root_conversation_id = (state_dir / ROOT_CONVERSATION_FILENAME).read_text().strip()
-        quota_path = state_dir / QUOTA_FILENAME
-        recorded_quota_text = quota_path.read_text() if quota_path.exists() else "(none)"
 
     assert [
         {
@@ -230,8 +226,4 @@ def test_mngr_usage_reports_each_agy_request_s_tokens_as_api_key_cost(tmp_path: 
     assert usage_record["model"] == to_pricing_model(_MODEL_VERSION), (
         f"the stub's modelVersion {_MODEL_VERSION!r} reached mngr usage as {usage_record['model']!r}; the planner "
         f"records name {[record.get('model_name') for record in planner_records]} {drift}"
-    )
-    assert "rate_limits" not in usage_events_text, (
-        f"agy on a Gemini API key has no account quota, yet mngr usage was given quota windows: usage events "
-        f"{usage_events_text}; quota recorded from agy's statusLine: {recorded_quota_text} {drift}"
     )

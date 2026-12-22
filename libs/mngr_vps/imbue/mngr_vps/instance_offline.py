@@ -45,6 +45,7 @@ from imbue.mngr_vps.container_setup import remove_host_from_known_hosts
 from imbue.mngr_vps.container_setup import translate_outer_concurrency_errors
 from imbue.mngr_vps.data_types import VpsListingEntry
 from imbue.mngr_vps.errors import VpsError
+from imbue.mngr_vps.errors import VpsHostKeyMissingError
 from imbue.mngr_vps.host_state_store import BucketHostStateStore
 from imbue.mngr_vps.host_state_store import HostDirBackend
 from imbue.mngr_vps.host_state_store import HostStateStore
@@ -209,9 +210,36 @@ class OfflineCapableVpsProvider(VpsProvider):
         instance via ``_pause_cloud_instance`` so a paused agent costs only disk.
         The disk (and all on-disk state) survives, so ``start_host`` can resume it.
         ``create_snapshot`` is ignored -- pausing preserves the whole filesystem.
+
+        An instance the cloud lists as up but that does not answer over SSH (a VM
+        out of memory, a dead sshd) cannot be stopped that way. It is paused
+        through the cloud API alone, via ``_force_pause_cloud_instance``, so a
+        stop followed by ``mngr start`` still power-cycles it.
         """
         del create_snapshot
         host_id = host.id if isinstance(host, HostInterface) else host
+        try:
+            self._stop_reachable_host(host, host_id, timeout_seconds, stop_reason)
+        except (HostNotFoundError, HostConnectionError) as e:
+            instance = self._find_instance_for_host(host_id)
+            if instance is None or not self._is_running_but_unreachable(host_id, instance):
+                raise
+            logger.warning(
+                "Could not reach host {} to stop it cleanly ({}); stopping its instance through the cloud API alone",
+                host_id,
+                e,
+            )
+            self._evict_cached_host(host_id)
+            self._force_pause_cloud_instance(VpsInstanceId(instance["id"]))
+
+    def _stop_reachable_host(
+        self,
+        host: HostInterface | HostId,
+        host_id: HostId,
+        timeout_seconds: float,
+        stop_reason: HostState | None,
+    ) -> None:
+        """Stop the placement over SSH, capture ``host_dir``, then pause the instance."""
         host_record = self._find_host_record(host_id)
         if host_record is None or host_record.config is None or host_record.vps_ip is None:
             raise HostNotFoundError(self.name, host_id)
@@ -429,6 +457,15 @@ class OfflineCapableVpsProvider(VpsProvider):
     def _pause_cloud_instance(self, instance_id: VpsInstanceId) -> None:
         """Pause (stop / deallocate) the cloud instance -- the provider's own log span + API call."""
         ...
+
+    def _force_pause_cloud_instance(self, instance_id: VpsInstanceId) -> None:
+        """Pause an instance whose OS may not answer a shutdown request.
+
+        Default: the ordinary pause, for a cloud whose stop already powers the
+        machine off once the guest has had its chance. A cloud whose ordinary stop
+        waits on the guest overrides this with its forced variant.
+        """
+        self._pause_cloud_instance(instance_id)
 
     @abstractmethod
     def _resume_cloud_instance(self, instance_id: VpsInstanceId) -> str:
@@ -950,8 +987,25 @@ class OfflineCapableVpsProvider(VpsProvider):
         """
         ...
 
+    def _is_vps_root_key_held(self, host_id: HostId) -> bool:
+        """Whether this machine holds the client key that opens the host's VPS root."""
+        try:
+            self._resolve_vps_ssh_keypair(host_id)
+        except VpsHostKeyMissingError:
+            return False
+        return True
+
+    def _is_running_but_unreachable(self, host_id: HostId, instance: Mapping[str, Any]) -> bool:
+        """Whether the cloud lists a host's instance as up although this machine, holding its key, could not read it.
+
+        Asked only about a host the SSH read did not surface. A machine without
+        the host's key (the host was created elsewhere) could never have read it,
+        so its failure says nothing about the instance and does not count.
+        """
+        return not self._is_instance_offline(instance) and self._is_vps_root_key_held(host_id)
+
     def _offline_agent_dicts_for(self, host_id: HostId, instance: Mapping[str, Any] | None = None) -> list[dict]:
-        """Return a stopped host's mirrored agent records from the external state store.
+        """Return a host's mirrored agent records from the external state store.
 
         Keyed by ``host_id``; the ``instance`` argument is accepted (the discovery
         loop passes the instance it is already iterating) but unused, since the
@@ -1064,12 +1118,17 @@ class OfflineCapableVpsProvider(VpsProvider):
         cg: ConcurrencyGroup,
         include_destroyed: bool = False,
     ) -> dict[DiscoveredHost, list[DiscoveredAgent]]:
-        """Augment the SSH-based base discovery with STOPPED instances it cannot reach.
+        """Augment the SSH-based base discovery with the instances it could not read.
 
         The base sweep reaches hosts over SSH, so a stopped instance (OS down) is
-        invisible. Here we reconstruct those hosts and their agents from the
-        instance listing so they still appear in ``mngr list`` and resolve for
-        ``mngr start``.
+        invisible, and so is one that is up but does not answer (out of memory, a
+        dead sshd, still booting). Here we reconstruct those hosts and their agents
+        from the instance listing and the external state store, so they still
+        appear in ``mngr list`` and resolve for ``mngr start`` and ``mngr stop``:
+        a stopped instance as STOPPED, one the cloud lists as up as UNKNOWN. Without
+        the second, an error-free listing would omit a live host and a consumer
+        would rightly conclude it was gone. An instance this machine holds no key
+        for is left out, as it always was: it could never have been read from here.
 
         One bad instance never aborts the sweep: a malformed mngr host identity is
         logged and skipped. This matches the live path, which warn-and-skips a
@@ -1080,8 +1139,7 @@ class OfflineCapableVpsProvider(VpsProvider):
         wrapper honors the caller's ``--on-error`` (a provider-granular control). The
         offline check runs only for instances the live sweep did not already surface
         (and after the cheap not-a-mngr-host / dedup filters), so a healthy ``mngr
-        list`` does no extra per-instance work and a running-but-transiently-
-        unreachable instance is not misreported as STOPPED.
+        list`` does no extra per-instance work.
         """
         result = super().discover_hosts_and_agents(cg, include_destroyed=include_destroyed)
         online_host_ids = {ref.host_id for ref in result}
@@ -1098,7 +1156,13 @@ class OfflineCapableVpsProvider(VpsProvider):
             # offline check, since that check may cost a per-instance API call.
             if host_ref is None or host_ref.host_id in online_host_ids:
                 continue
-            if not self._is_instance_offline(instance):
+            if self._is_instance_offline(instance):
+                unread_host_ref = host_ref
+            elif self._is_vps_root_key_held(host_ref.host_id):
+                unread_host_ref = host_ref.model_copy_update(
+                    to_update(host_ref.field_ref().host_state, HostState.UNKNOWN)
+                )
+            else:
                 continue
             # An external-store provider reads agents from its store here (keyed by
             # host_id); an operational store failure propagates so the api/list
@@ -1106,11 +1170,11 @@ class OfflineCapableVpsProvider(VpsProvider):
             # caller's --on-error (the malformed-identity data error above is the
             # only thing skipped per-instance).
             agent_refs: list[DiscoveredAgent] = []
-            for agent_data in self._offline_agent_dicts_for(host_ref.host_id, instance):
-                ref = validate_and_create_discovered_agent(agent_data, host_ref.host_id, self.name)
+            for agent_data in self._offline_agent_dicts_for(unread_host_ref.host_id, instance):
+                ref = validate_and_create_discovered_agent(agent_data, unread_host_ref.host_id, self.name)
                 if ref is not None:
                     agent_refs.append(ref)
-            result[host_ref] = agent_refs
+            result[unread_host_ref] = agent_refs
         return result
 
     def get_host(self, host: HostId | HostName) -> HostInterface:
@@ -1130,12 +1194,15 @@ class OfflineCapableVpsProvider(VpsProvider):
             raise
 
     def to_offline_host(self, host_id: HostId) -> OfflineHost:
-        """Return an offline host, reconstructing a stopped host's full record from the external store.
+        """Return an offline host, reconstructing an unread host's full record from the external store.
 
         Falls back to the SSH/volume-backed base path first; if that can't find the
-        host (stopped and unreachable), reconstruct the full ``VpsHostRecord`` from
-        the external state store. Calls the SSH-only ``VpsProvider`` path directly so
-        this override does not recurse into itself.
+        host (stopped, or up but not answering), reconstruct the full
+        ``VpsHostRecord`` from the external state store. A host whose instance the
+        cloud lists as up is marked UNKNOWN, which is what tells it apart from a
+        stopped one: ``mngr stop --stop-host`` still has a machine to stop. Calls the
+        SSH-only ``VpsProvider`` path directly so this override does not recurse
+        into itself.
         """
         try:
             return VpsProvider.to_offline_host(self, host_id)
@@ -1143,7 +1210,9 @@ class OfflineCapableVpsProvider(VpsProvider):
             record = self._state_store.read_host_record(host_id)
             if record is None:
                 raise
-            return self._create_offline_host(record, observed_state=None)
+            instance = self._find_instance_for_host(host_id)
+            is_unreachable = instance is not None and self._is_running_but_unreachable(host_id, instance)
+            return self._create_offline_host(record, observed_state=HostState.UNKNOWN if is_unreachable else None)
 
     def list_snapshots(self, host: HostInterface | HostId) -> list[SnapshotInfo]:
         """Return ``[]`` for a stopped host instead of raising.

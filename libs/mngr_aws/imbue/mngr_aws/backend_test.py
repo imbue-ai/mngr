@@ -1101,3 +1101,23 @@ def test_get_host_resources_answers_a_stopped_host_from_its_mirrored_record_with
     assert resources.cpu.count == 2
     assert resources.memory_gb == 2.0
     assert resources.disk_gb == 30.0
+
+
+def test_force_pause_cloud_instance_forces_the_ec2_stop(temp_mngr_ctx: MngrContext) -> None:
+    """An unforced stop can wait forever on an OS that no longer answers, so this one sends ``Force``."""
+    provider, stubber = _build_stubbed_provider(temp_mngr_ctx)
+    stubber.add_response(
+        "stop_instances",
+        {"StoppingInstances": [{"InstanceId": "i-hung"}]},
+        expected_params={"InstanceIds": ["i-hung"], "Force": True},
+    )
+    stubber.add_response(
+        "describe_instances",
+        _describe_instances_response([{"InstanceId": "i-hung", "State": {"Name": "stopped"}}]),
+        expected_params={"InstanceIds": ["i-hung"]},
+    )
+
+    with stubber:
+        provider._force_pause_cloud_instance(VpsInstanceId("i-hung"))
+
+    stubber.assert_no_pending_responses()

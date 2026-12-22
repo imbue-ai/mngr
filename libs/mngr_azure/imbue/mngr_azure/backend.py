@@ -68,6 +68,9 @@ from imbue.mngr_vps.systemd import render_systemd_unit
 # unreachable while it keeps billing.
 # Where the host-side deallocate script is installed on the outer VM.
 _DEALLOCATE_SCRIPT_PATH: Final[str] = "/usr/local/sbin/mngr-azure-deallocate.sh"
+# How long a forced deallocate may take: the VM it is for has an OS that no
+# longer answers, which the ordinary bound was not sized for.
+_FORCED_DEALLOCATE_TIMEOUT_SECONDS: Final[float] = 600.0
 
 
 def _build_idle_watcher_service_unit() -> str:
@@ -444,6 +447,12 @@ class AzureProvider(OfflineCapableVpsProvider):
     def _pause_cloud_instance(self, instance_id: VpsInstanceId) -> None:
         with log_span("Deallocating Azure VM"):
             self.azure_client.deallocate_instance(instance_id)
+
+    def _force_pause_cloud_instance(self, instance_id: VpsInstanceId) -> None:
+        with log_span("Force-deallocating Azure VM"):
+            self.azure_client.deallocate_instance(
+                instance_id, timeout_seconds=_FORCED_DEALLOCATE_TIMEOUT_SECONDS, is_forced=True
+            )
 
     def _resume_cloud_instance(self, instance_id: VpsInstanceId) -> str:
         with log_span("Starting Azure VM"):

@@ -56,6 +56,10 @@ from imbue.mngr_vps.sizing import legacy_shape_with_root_disk
 _HOST_DOWN_STATES: Final[frozenset[str]] = frozenset({"stopping", "stopped"})
 # The host name is mirrored into the EC2 ``Name`` tag (as ``mngr-<host_name>``).
 _HOST_NAME_TAG_KEY: Final[str] = "Name"
+# How long a forced stop may take to reach ``stopped``: EC2 gives the guest its
+# graceful shutdown before powering it off, which took about four minutes for a
+# VM that had run out of memory.
+_FORCED_STOP_TIMEOUT_SECONDS: Final[float] = 600.0
 
 # The self-stopping idle watcher (in-container sentinel + host-side systemd
 # ``.path``/``.service``) is shared by the base ``OfflineCapableVpsProvider``.
@@ -334,6 +338,10 @@ class AwsProvider(OfflineCapableVpsProvider):
     def _pause_cloud_instance(self, instance_id: VpsInstanceId) -> None:
         with log_span("Stopping EC2 instance"):
             self.aws_client.stop_instance(instance_id)
+
+    def _force_pause_cloud_instance(self, instance_id: VpsInstanceId) -> None:
+        with log_span("Force-stopping EC2 instance"):
+            self.aws_client.stop_instance(instance_id, timeout_seconds=_FORCED_STOP_TIMEOUT_SECONDS, is_forced=True)
 
     def _resume_cloud_instance(self, instance_id: VpsInstanceId) -> str:
         with log_span("Starting EC2 instance"):

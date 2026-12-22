@@ -164,6 +164,8 @@ OVH and Vultr manage no firewall, so every declared port is published as it is.
 | `destroy` | Remove container, best-effort `btrfs subvolume delete` of the per-host subvolume (drops `host_state.json`, `agents/`, and `host_dir/` together), remove the docker named volume entry, destroy VPS (which also takes the loop file with it), clean up SSH keys |
 | idle timeout | `docker stop` the container. VPS keeps running. |
 
+On the offline-capable providers (aws/gcp/azure), a VM the cloud lists as up but that does not answer over SSH is listed as `UNKNOWN` with its agents from the state store, and `mngr stop --stop-host` stops it through the cloud API alone, so `mngr stop --stop-host` followed by `mngr start` power-cycles it.
+
 In the bare shape (`isolation=NONE`) there is no container, volume, or btrfs: `create` installs host packages and the `host_dir` layout under a fixed root-disk directory (`/var/lib/mngr-host`) with the agent running as the VM's root sshd; `stop`/`start`/idle stop and restart the whole machine (the substrate's job); `destroy` destroys the VPS. Because the machine is unreachable while stopped, offline-capable providers (aws/azure/gcp) mirror the host record to a `HostStateStore` (object-storage bucket or GCP metadata) so `mngr list`/`start` still work; this mirror also serves stopped container hosts on those providers.
 
 ## Host and container hardening

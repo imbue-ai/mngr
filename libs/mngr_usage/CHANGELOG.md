@@ -11,7 +11,6 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Added: Pricing for `xai/grok-4.7` and `xai/grok-4.6` ($2 input, $6 output, $0.50 cache read per million tokens) and `xai/grok-4.5` ($0.30 cache read); prompts over 200k tokens are priced at the base rate.
 - Added: `usage_final_pass_scripts` hook: destroying an agent on an online host runs each named script once with `--single-pass` before preserving its usage, so a stopped or idle agent's final reading is kept.
 - Added: Pricing for the Gemini models Antigravity runs (`gemini/gemini-4-neon`, `gemini-4-carbon`, `gemini-4-argon`, `gemini-4-hydrogen`, `gemini-3.8-flash`) at litellm's list price; the over-200k-token rate is not modelled.
-- Added: Pricing for the codex models (`gpt-6.3-astra`, `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6-sol`, `gpt-6-luna`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`, `gpt-5.5`, `gpt-5.4`, `gpt-5.4-mini`, `gpt-daybreak-blue-latest`, `gpt-daybreak-red-latest`) under `openai/<model>` at litellm's list price; the over-272k-token rate is not modelled and `codex-auto-review` stays unpriced.
 
 ### Changed
 

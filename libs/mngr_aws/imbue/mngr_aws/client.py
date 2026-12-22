@@ -686,7 +686,9 @@ class AwsVpsClient(VpsClientInterface):
             self._ec2().terminate_instances(InstanceIds=[str(instance_id)])
         logger.info("Terminated EC2 instance {}", instance_id)
 
-    def stop_instance(self, instance_id: VpsInstanceId, timeout_seconds: float = 300.0) -> None:
+    def stop_instance(
+        self, instance_id: VpsInstanceId, timeout_seconds: float = 300.0, is_forced: bool = False
+    ) -> None:
         """Stop (not terminate) an EC2 instance, preserving its EBS volumes.
 
         Unlike ``destroy_instance`` (terminate), a stop keeps the root EBS
@@ -697,6 +699,11 @@ class AwsVpsClient(VpsClientInterface):
         quiesced before, e.g., snapshotting or reading metadata. Idempotent:
         stopping an already-stopped instance still waits for ``stopped``.
 
+        ``is_forced`` sends EC2's ``Force``: the instance still gets a graceful
+        shutdown first, and is powered off without it only when that does not
+        finish. It is for an instance whose OS no longer answers, which an
+        unforced stop can leave in ``stopping`` indefinitely.
+
         This method widens ``AwsVpsClient`` beyond the shared
         ``VpsClientInterface`` (which has no stop/start, since most VPS
         providers in this repo only support create/destroy); ``AwsProvider``
@@ -704,7 +711,7 @@ class AwsVpsClient(VpsClientInterface):
         interface.
         """
         with self._translate_aws_errors():
-            self._ec2().stop_instances(InstanceIds=[str(instance_id)])
+            self._ec2().stop_instances(InstanceIds=[str(instance_id)], Force=is_forced)
         logger.info("Stopping EC2 instance {}", instance_id)
         self._wait_for_instance_state(instance_id, "stopped", timeout_seconds)
         logger.info("EC2 instance {} stopped", instance_id)

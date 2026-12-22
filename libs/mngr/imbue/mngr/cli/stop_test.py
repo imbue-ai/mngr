@@ -12,6 +12,7 @@ from click.testing import CliRunner
 
 from imbue.mngr.api.discovery_events import DISCOVERY_EVENT_SOURCE
 from imbue.mngr.api.discovery_events import FullDiscoverySnapshotEvent
+from imbue.mngr.api.discovery_events import ResolvedAgentHost
 from imbue.mngr.api.discovery_events import _make_envelope_fields
 from imbue.mngr.api.discovery_events import append_discovery_event
 from imbue.mngr.api.discovery_events import write_provider_discovery_snapshot
@@ -19,6 +20,7 @@ from imbue.mngr.cli.stop import StopCliOptions
 from imbue.mngr.cli.stop import _ensure_providers_support_host_shutdown
 from imbue.mngr.cli.stop import _output_result
 from imbue.mngr.cli.stop import _stop_hosts_for_addresses
+from imbue.mngr.cli.stop import _stop_single_host
 from imbue.mngr.cli.stop import stop
 from imbue.mngr.config.data_types import MngrContext
 from imbue.mngr.config.data_types import OutputOptions
@@ -26,6 +28,8 @@ from imbue.mngr.errors import AgentNotFoundError
 from imbue.mngr.errors import HostNotFoundError
 from imbue.mngr.errors import HostShutdownNotSupportedError
 from imbue.mngr.errors import LocalHostNotStoppableError
+from imbue.mngr.hosts.offline_host import OfflineHost
+from imbue.mngr.interfaces.data_types import CertifiedHostData
 from imbue.mngr.interfaces.data_types import CleanupFailure
 from imbue.mngr.interfaces.data_types import CleanupFailureCategory
 from imbue.mngr.primitives import AgentAddress
@@ -36,6 +40,7 @@ from imbue.mngr.primitives import DiscoveredHost
 from imbue.mngr.primitives import HostAddress
 from imbue.mngr.primitives import HostId
 from imbue.mngr.primitives import HostName
+from imbue.mngr.primitives import HostState
 from imbue.mngr.primitives import OutputFormat
 from imbue.mngr.primitives import ProviderInstanceName
 from imbue.mngr.providers.local.instance import LOCAL_HOST_NAME
@@ -449,6 +454,47 @@ def test_stop_host_uses_ssh_free_resolution(
 
     assert result.exit_code != 0
     assert "Cannot stop the local host" in result.output
+
+
+def _offline_host_of_local_provider(
+    temp_mngr_ctx: MngrContext, local_provider: LocalProviderInstance, observed_state: HostState | None
+) -> OfflineHost:
+    now = datetime.now(timezone.utc)
+    return OfflineHost(
+        id=local_provider.host_id,
+        certified_host_data=CertifiedHostData(
+            host_id=str(local_provider.host_id), host_name="unanswering-host", created_at=now, updated_at=now
+        ),
+        observed_state=observed_state,
+        provider_instance=local_provider,
+        mngr_ctx=temp_mngr_ctx,
+    )
+
+
+def test_stop_single_host_stops_a_host_its_provider_saw_up_but_could_not_reach(
+    temp_mngr_ctx: MngrContext,
+    local_provider: LocalProviderInstance,
+) -> None:
+    """A machine that is up but not answering is still there to stop.
+
+    The local provider rejects the stop, and reaching that rejection proves the
+    host was handed to ``provider.stop_host`` and not reported as already stopped.
+    """
+    host = _offline_host_of_local_provider(temp_mngr_ctx, local_provider, HostState.UNKNOWN)
+    resolved = ResolvedAgentHost(host_id=host.id, provider_name=ProviderInstanceName("local"))
+
+    with pytest.raises(LocalHostNotStoppableError):
+        _stop_single_host(resolved, host, temp_mngr_ctx)
+
+
+def test_stop_single_host_leaves_an_offline_host_alone(
+    temp_mngr_ctx: MngrContext,
+    local_provider: LocalProviderInstance,
+) -> None:
+    host = _offline_host_of_local_provider(temp_mngr_ctx, local_provider, None)
+    resolved = ResolvedAgentHost(host_id=host.id, provider_name=ProviderInstanceName("local"))
+
+    assert _stop_single_host(resolved, host, temp_mngr_ctx) == "Host 'unanswering-host' is already stopped"
 
 
 # StopCliOptions additional field tests

@@ -9,11 +9,6 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 ### Added
 
 - Added: A `SESSION TITLE` column (after `NAME` by default) shows each agent's `session_title`; `/` search matches it, `--format json` includes it, and `[plugins.kanpan.data_sources.session_title] enabled = false` hides it. A custom `column_order` must list `session_title` to show it.
-- Added: `[plugins.kanpan.pr_colors]` sets the `PRS` column's colors per state (`OPEN`, `DRAFT`, `MERGED`, `CLOSED`), merged over the defaults; an unknown key or undrawable color fails at startup.
-
-### Changed
-
-- Changed: PRs use GitHub-like colors by default (open `h71` green, merged `h135` purple, closed `h167` red, draft uncolored), and every PR in the cell, including the first, takes its own state's color; `--format json` reports them and `fields.pr.additional_prs` entries gain `is_draft`.
 
 ### Fixed
 

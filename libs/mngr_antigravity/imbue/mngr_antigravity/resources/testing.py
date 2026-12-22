@@ -50,24 +50,6 @@ STATUSLINE_PAYLOAD_FIELD_PATHS: Final[tuple[tuple[str, ...], ...]] = (
     ("model", "effort"),
     ("tool_confirmation_pending",),
     ("conversation_title",),
-    ("quota",),
-)
-
-# The `quota` of a real agy 1.5.21 statusLine payload under a Google AI Ultra sign-in.
-AGY_STATUSLINE_QUOTA: Final[Mapping[str, Mapping[str, object]]] = {
-    "3p-5h": {"remaining_fraction": 1, "reset_time": "1970-01-01T00:00:00Z", "reset_in_seconds": 0},
-    "3p-weekly": {"remaining_fraction": 1, "reset_time": "1970-01-01T00:00:00Z", "reset_in_seconds": 0},
-    "gemini-5h": {"remaining_fraction": 0.98232585, "reset_time": "2026-12-18T12:29:47Z", "reset_in_seconds": 17479},
-    "gemini-weekly": {
-        "remaining_fraction": 0.49169424,
-        "reset_time": "2026-12-19T21:54:29Z",
-        "reset_in_seconds": 137761,
-    },
-}
-
-# The JSON keys of a statusLine `quota` window that statusline.sh or antigravity_usage_emit.py reads.
-STATUSLINE_QUOTA_WINDOW_KEYS: Final[frozenset[str]] = frozenset(
-    {"remaining_fraction", "reset_time", "reset_in_seconds", "disabled"}
 )
 
 # CortexStepStatus / CortexStepSource values used by the builders.
