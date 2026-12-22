@@ -22,6 +22,9 @@ from imbue.mngr.primitives import HostId
 from imbue.mngr.primitives import HostName
 from imbue.mngr.primitives import HostState
 from imbue.mngr.primitives import ProviderInstanceName
+from imbue.mngr.providers.ssh_utils import generate_ed25519_host_keypair
+from imbue.mngr.providers.ssh_utils import load_or_create_host_keypair
+from imbue.mngr.providers.ssh_utils import load_or_create_ssh_keypair
 from imbue.mngr.providers.ssh_utils import per_host_key_dir
 from imbue.mngr_gcp.backend import AGENT_METADATA_PREFIX
 from imbue.mngr_gcp.backend import GCP_BACKEND_NAME
@@ -37,11 +40,14 @@ from imbue.mngr_gcp.client import ISOLATION_METADATA_KEY
 from imbue.mngr_gcp.client import STARTUP_SCRIPT_METADATA_KEY
 from imbue.mngr_gcp.config import GcpProviderConfig
 from imbue.mngr_gcp.errors import GcpCredentialsError
+from imbue.mngr_gcp.startup_script import generate_gce_startup_script
 from imbue.mngr_gcp.testing import FakeInstancesClient
 from imbue.mngr_gcp.testing import _StubbedGcpVpsClient
 from imbue.mngr_vps.bare_realizer import BareRealizer
 from imbue.mngr_vps.host_store import VpsHostConfig
 from imbue.mngr_vps.host_store import VpsHostRecord
+from imbue.mngr_vps.primitives import VPS_HOST_KEY_NAME
+from imbue.mngr_vps.primitives import VPS_SSH_KEY_NAME
 from imbue.mngr_vps.primitives import VpsInstanceId
 from imbue.mngr_vps.testing import seed_stopped_host_record
 
@@ -814,6 +820,19 @@ def _listing_entry(name: str, metadata: dict[str, str]) -> dict[str, Any]:
     return {"id": name, "main_ip": "", "state": "TERMINATED", "tags": [], "metadata": metadata}
 
 
+def _startup_script_with_the_fixed_reserve(
+    host_private_key: str, host_public_key: str, authorized_user_public_key: str
+) -> str:
+    """The startup-script an older mngr stored on a VM it created: these keys, the fixed memory reserve."""
+    return generate_gce_startup_script(
+        host_private_key=host_private_key,
+        host_public_key=host_public_key,
+        install_gvisor_runtime=False,
+        auto_shutdown_seconds=3600,
+        authorized_user_public_key=authorized_user_public_key,
+    )
+
+
 def test_refresh_bootstrap_before_resume_rewrites_a_startup_script_that_is_no_longer_current(
     temp_mngr_ctx: MngrContext,
 ) -> None:
@@ -822,7 +841,10 @@ def test_refresh_bootstrap_before_resume_rewrites_a_startup_script_that_is_no_lo
     host_id = HostId.generate()
     host_key_path, host_public_key = provider._get_vps_host_keypair(host_id)
     _client_key_path, client_public_key = provider._mint_vps_ssh_keypair(host_id)
-    stored_metadata = {HOST_ID_METADATA_KEY: str(host_id), STARTUP_SCRIPT_METADATA_KEY: "#!/bin/bash\necho old\n"}
+    stored_script = _startup_script_with_the_fixed_reserve(
+        host_key_path.read_text(), host_public_key, client_public_key
+    )
+    stored_metadata = {HOST_ID_METADATA_KEY: str(host_id), STARTUP_SCRIPT_METADATA_KEY: stored_script}
     instances.get_result = _instance("mngr-host-1", "TERMINATED", metadata=stored_metadata)
 
     provider._refresh_bootstrap_before_resume(host_id, _listing_entry("mngr-host-1", stored_metadata))
@@ -876,16 +898,43 @@ def test_refresh_bootstrap_before_resume_never_makes_a_host_key_for_a_host_whose
     assert not (per_host_key_dir(provider._key_dir(), host_id) / "host_key").exists()
 
 
+def test_refresh_bootstrap_before_resume_leaves_a_startup_script_that_installs_another_host_key(
+    temp_mngr_ctx: MngrContext,
+) -> None:
+    """The provider-wide legacy key is not the key of a host created elsewhere, and must not replace that key."""
+    provider, instances = _build_stubbed_provider(temp_mngr_ctx)
+    host_id = HostId.generate()
+    load_or_create_host_keypair(provider._key_dir(), VPS_HOST_KEY_NAME)
+    _legacy_client_key_path, legacy_client_public_key = load_or_create_ssh_keypair(
+        provider._key_dir(), VPS_SSH_KEY_NAME
+    )
+    served_private_key, served_public_key = generate_ed25519_host_keypair()
+    stored_script = _startup_script_with_the_fixed_reserve(
+        served_private_key, served_public_key, legacy_client_public_key
+    )
+
+    provider._refresh_bootstrap_before_resume(
+        host_id, _listing_entry("mngr-host-1", {STARTUP_SCRIPT_METADATA_KEY: stored_script})
+    )
+
+    assert instances.set_metadata_calls == []
+
+
 def test_refresh_bootstrap_before_resume_does_not_fail_a_start_when_the_metadata_write_fails(
     temp_mngr_ctx: MngrContext, log_warnings: list[str]
 ) -> None:
     provider, instances = _build_stubbed_provider(temp_mngr_ctx)
     host_id = HostId.generate()
-    provider._get_vps_host_keypair(host_id)
-    provider._mint_vps_ssh_keypair(host_id)
-    instances.get_result = _instance("mngr-host-1", "TERMINATED", metadata={})
+    host_key_path, host_public_key = provider._get_vps_host_keypair(host_id)
+    _client_key_path, client_public_key = provider._mint_vps_ssh_keypair(host_id)
+    stored_metadata = {
+        STARTUP_SCRIPT_METADATA_KEY: _startup_script_with_the_fixed_reserve(
+            host_key_path.read_text(), host_public_key, client_public_key
+        )
+    }
+    instances.get_result = _instance("mngr-host-1", "TERMINATED", metadata=stored_metadata)
     instances.set_metadata_errors = [google_api_exceptions.Forbidden("setMetadata denied")]
 
-    provider._refresh_bootstrap_before_resume(host_id, _listing_entry("mngr-host-1", {}))
+    provider._refresh_bootstrap_before_resume(host_id, _listing_entry("mngr-host-1", stored_metadata))
 
     assert any("Failed to update the startup-script" in warning for warning in log_warnings)

@@ -422,8 +422,10 @@ class GcpProvider(OfflineCapableVpsProvider):
         """Rewrite the instance's ``startup-script`` when the one it stores is no longer what mngr renders.
 
         Takes effect on the boot this resume is about to cause. Leaves the stored
-        script alone when this machine lacks the keys the script embeds, and when
-        the write fails: the VM then boots with the setup it already had.
+        script alone when this machine lacks the keys the script embeds, when the
+        stored script installs another sshd host key than the one held here (the
+        legacy provider-wide key is not the key of a host created elsewhere), and
+        when the write fails: the VM then boots with the setup it already had.
         """
         host_keypair = self._read_vps_host_keypair_or_none(host_id)
         if host_keypair is None:
@@ -431,18 +433,24 @@ class GcpProvider(OfflineCapableVpsProvider):
                 "Left the startup-script of host {} as it is: its sshd host key is not on this machine", host_id
             )
             return
+        host_private_key, host_public_key = host_keypair
+        stored_startup_script = self._metadata_dict(instance).get(STARTUP_SCRIPT_METADATA_KEY)
+        if stored_startup_script is None or host_public_key not in stored_startup_script:
+            logger.debug(
+                "Left the startup-script of host {} as it is: it does not install the sshd host key held here", host_id
+            )
+            return
         try:
             authorized_user_public_key = self._resolve_vps_ssh_keypair(host_id).public_key
         except VpsHostKeyMissingError as e:
             logger.debug("Left the startup-script of host {} as it is: {}", host_id, e)
             return
-        host_private_key, host_public_key = host_keypair
         startup_script = self._generate_bootstrap_payload(
             host_private_key=host_private_key,
             host_public_key=host_public_key,
             authorized_user_public_key=authorized_user_public_key,
         )
-        if self._metadata_dict(instance).get(STARTUP_SCRIPT_METADATA_KEY) == startup_script:
+        if stored_startup_script == startup_script:
             return
         try:
             with log_span("Updating the startup-script of GCE instance {}", instance["id"]):
