@@ -9,6 +9,7 @@ from datetime import datetime
 from datetime import timezone
 from pathlib import Path
 from typing import Any
+from typing import Final
 from typing import cast
 
 import pytest
@@ -829,7 +830,24 @@ class _SshDeadProvider(_MarkerProvider):
         yield _LocalFakeOuter(id=HostId.generate(), connector=_make_local_connector())
 
 
-def _ssh_dead_provider(temp_mngr_ctx: MngrContext, instances: list[dict[str, Any]]) -> _SshDeadProvider:
+_MIRRORED_INSTANCE_ID: Final[VpsInstanceId] = VpsInstanceId("i-0c2f9a41d7")
+_MIRRORED_VPS_IP: Final[str] = "203.0.113.9"
+
+
+def _instance(host_id: HostId, *, state: str) -> dict[str, Any]:
+    """The listing entry of the mirrored host's instance; only a running one has an address."""
+    return {
+        "id": str(_MIRRORED_INSTANCE_ID),
+        "main_ip": _MIRRORED_VPS_IP if state == "running" else "",
+        "state": state,
+        "tags": [f"mngr-host-id={host_id}", "Name=mngr-myhost"],
+    }
+
+
+def _ssh_dead_provider_with_mirrored_host(
+    temp_mngr_ctx: MngrContext, host_id: HostId, *, instance_state: str, is_key_held: bool = True
+) -> _SshDeadProvider:
+    """An SSH-dead provider listing one instance, its host record and one agent mirrored as a create leaves them."""
     provider = _SshDeadProvider(
         name=ProviderInstanceName("offline-test"),
         host_dir=temp_mngr_ctx.config.default_host_dir,
@@ -837,21 +855,9 @@ def _ssh_dead_provider(temp_mngr_ctx: MngrContext, instances: list[dict[str, Any
         mngr_ctx=temp_mngr_ctx,
         vps_client=ExternallyManagedVpsClient(),
     )
-    provider._instances = instances
-    return provider
-
-
-def _instance(host_id: HostId, *, instance_id: str, state: str, main_ip: str) -> dict[str, Any]:
-    return {
-        "id": instance_id,
-        "main_ip": main_ip,
-        "state": state,
-        "tags": [f"mngr-host-id={host_id}", "Name=mngr-myhost"],
-    }
-
-
-def _mirror_host_with_one_agent(provider: _SshDeadProvider, host_id: HostId, instance_id: str) -> AgentId:
-    """Mirror a finalized host record and one agent record, as a create would have."""
+    provider._instances = [_instance(host_id, state=instance_state)]
+    if is_key_held:
+        provider._mint_vps_ssh_keypair(host_id)
     provider._store.persist_host_record(
         VpsHostRecord(
             certified_host_data=CertifiedHostData(
@@ -860,13 +866,13 @@ def _mirror_host_with_one_agent(provider: _SshDeadProvider, host_id: HostId, ins
                 created_at=datetime.now(timezone.utc),
                 updated_at=datetime.now(timezone.utc),
             ),
-            vps_ip="203.0.113.9",
-            config=VpsHostConfig(vps_instance_id=VpsInstanceId(instance_id), region="r", plan="p"),
+            vps_ip=_MIRRORED_VPS_IP,
+            config=VpsHostConfig(vps_instance_id=_MIRRORED_INSTANCE_ID, region="r", plan="p"),
         )
     )
     agent_id = AgentId.generate()
     provider._store.persist_agent_record(host_id, str(agent_id), {"id": str(agent_id), "name": "system-services"})
-    return agent_id
+    return provider
 
 
 def test_discovery_lists_a_running_instance_that_does_not_answer_as_unknown_with_its_agents(
@@ -874,11 +880,8 @@ def test_discovery_lists_a_running_instance_that_does_not_answer_as_unknown_with
 ) -> None:
     """An error-free listing must not omit a live host: its consumers read absence as "gone"."""
     host_id = HostId.generate()
-    provider = _ssh_dead_provider(
-        temp_mngr_ctx, [_instance(host_id, instance_id="i-hung", state="running", main_ip="203.0.113.9")]
-    )
-    provider._mint_vps_ssh_keypair(host_id)
-    agent_id = _mirror_host_with_one_agent(provider, host_id, "i-hung")
+    provider = _ssh_dead_provider_with_mirrored_host(temp_mngr_ctx, host_id, instance_state="running")
+    (mirrored_agent,) = provider._store.list_agent_records(host_id)
 
     discovered = provider.discover_hosts_and_agents(ConcurrencyGroup(name="test"))
 
@@ -886,14 +889,12 @@ def test_discovery_lists_a_running_instance_that_does_not_answer_as_unknown_with
         (host_id, "myhost", HostState.UNKNOWN)
     ]
     (agent_refs,) = discovered.values()
-    assert [ref.agent_id for ref in agent_refs] == [agent_id]
+    assert [str(ref.agent_id) for ref in agent_refs] == [mirrored_agent["id"]]
 
 
 def test_discovery_still_lists_a_stopped_instance_as_stopped(temp_mngr_ctx: MngrContext) -> None:
     host_id = HostId.generate()
-    provider = _ssh_dead_provider(temp_mngr_ctx, [_instance(host_id, instance_id="i-off", state="stopped", main_ip="")])
-    provider._mint_vps_ssh_keypair(host_id)
-    _mirror_host_with_one_agent(provider, host_id, "i-off")
+    provider = _ssh_dead_provider_with_mirrored_host(temp_mngr_ctx, host_id, instance_state="stopped")
 
     discovered = provider.discover_hosts_and_agents(ConcurrencyGroup(name="test"))
 
@@ -902,27 +903,23 @@ def test_discovery_still_lists_a_stopped_instance_as_stopped(temp_mngr_ctx: Mngr
 
 def test_discovery_leaves_out_a_running_instance_this_machine_holds_no_key_for(temp_mngr_ctx: MngrContext) -> None:
     """A machine that could never have read the host says nothing about whether it answers."""
-    host_id = HostId.generate()
-    provider = _ssh_dead_provider(
-        temp_mngr_ctx, [_instance(host_id, instance_id="i-elsewhere", state="running", main_ip="203.0.113.9")]
+    provider = _ssh_dead_provider_with_mirrored_host(
+        temp_mngr_ctx, HostId.generate(), instance_state="running", is_key_held=False
     )
-    _mirror_host_with_one_agent(provider, host_id, "i-elsewhere")
 
     assert provider.discover_hosts_and_agents(ConcurrencyGroup(name="test")) == {}
 
 
 @pytest.mark.parametrize(
-    ("state", "main_ip", "expected_observed_state"),
-    [("running", "203.0.113.9", HostState.UNKNOWN), ("stopped", "", None)],
+    ("instance_state", "expected_observed_state"),
+    [("running", HostState.UNKNOWN), ("stopped", None)],
 )
 def test_to_offline_host_marks_only_an_instance_the_cloud_lists_as_up_as_unknown(
-    temp_mngr_ctx: MngrContext, state: str, main_ip: str, expected_observed_state: HostState | None
+    temp_mngr_ctx: MngrContext, instance_state: str, expected_observed_state: HostState | None
 ) -> None:
     """UNKNOWN is what lets ``mngr stop --stop-host`` tell a hung machine from a stopped one."""
     host_id = HostId.generate()
-    provider = _ssh_dead_provider(temp_mngr_ctx, [_instance(host_id, instance_id="i-1", state=state, main_ip=main_ip)])
-    provider._mint_vps_ssh_keypair(host_id)
-    _mirror_host_with_one_agent(provider, host_id, "i-1")
+    provider = _ssh_dead_provider_with_mirrored_host(temp_mngr_ctx, host_id, instance_state=instance_state)
 
     offline_host = provider.to_offline_host(host_id)
 
@@ -932,28 +929,20 @@ def test_to_offline_host_marks_only_an_instance_the_cloud_lists_as_up_as_unknown
 
 def test_stop_host_pauses_an_unanswering_instance_through_the_cloud_api(temp_mngr_ctx: MngrContext) -> None:
     host_id = HostId.generate()
-    provider = _ssh_dead_provider(
-        temp_mngr_ctx, [_instance(host_id, instance_id="i-hung", state="running", main_ip="203.0.113.9")]
-    )
-    provider._mint_vps_ssh_keypair(host_id)
-    _mirror_host_with_one_agent(provider, host_id, "i-hung")
+    provider = _ssh_dead_provider_with_mirrored_host(temp_mngr_ctx, host_id, instance_state="running")
 
     provider.stop_host(host_id)
 
-    assert provider._paused_instance_ids == [VpsInstanceId("i-hung")]
+    assert provider._paused_instance_ids == [_MIRRORED_INSTANCE_ID]
 
 
 def test_a_host_stopped_through_the_cloud_api_alone_reads_as_stopped_afterwards(temp_mngr_ctx: MngrContext) -> None:
     """The user asked for the stop, so the host must not read as CRASHED for want of a record write."""
     host_id = HostId.generate()
-    provider = _ssh_dead_provider(
-        temp_mngr_ctx, [_instance(host_id, instance_id="i-hung", state="running", main_ip="203.0.113.9")]
-    )
-    provider._mint_vps_ssh_keypair(host_id)
-    _mirror_host_with_one_agent(provider, host_id, "i-hung")
+    provider = _ssh_dead_provider_with_mirrored_host(temp_mngr_ctx, host_id, instance_state="running")
 
     provider.stop_host(host_id)
-    provider._instances = [_instance(host_id, instance_id="i-hung", state="stopped", main_ip="")]
+    provider._instances = [_instance(host_id, state="stopped")]
     provider.reset_caches()
 
     assert provider.to_offline_host(host_id).get_state() == HostState.STOPPED
@@ -964,31 +953,25 @@ def test_stop_host_pauses_through_the_cloud_api_when_the_connection_fails_after_
 ) -> None:
     """A record cached while the host still answered does not stand in for reaching it now."""
     host_id = HostId.generate()
-    provider = _ssh_dead_provider(
-        temp_mngr_ctx, [_instance(host_id, instance_id="i-hung", state="running", main_ip="203.0.113.9")]
-    )
-    provider._mint_vps_ssh_keypair(host_id)
-    _mirror_host_with_one_agent(provider, host_id, "i-hung")
+    provider = _ssh_dead_provider_with_mirrored_host(temp_mngr_ctx, host_id, instance_state="running")
     cached_record = provider._store.read_host_record(host_id)
     assert cached_record is not None
     provider._host_record_cache[host_id] = cached_record
 
     provider.stop_host(host_id)
 
-    assert provider._paused_instance_ids == [VpsInstanceId("i-hung")]
+    assert provider._paused_instance_ids == [_MIRRORED_INSTANCE_ID]
 
 
-@pytest.mark.parametrize("is_key_held", [True, False])
+@pytest.mark.parametrize(("instance_state", "is_key_held"), [("stopped", True), ("running", False)])
 def test_stop_host_does_not_force_an_instance_it_has_no_grounds_to_call_unreachable(
-    temp_mngr_ctx: MngrContext, is_key_held: bool
+    temp_mngr_ctx: MngrContext, instance_state: str, is_key_held: bool
 ) -> None:
     """A stopped instance has nothing to pause, and a host with no key here was never readable from here."""
     host_id = HostId.generate()
-    state, main_ip = ("stopped", "") if is_key_held else ("running", "203.0.113.9")
-    provider = _ssh_dead_provider(temp_mngr_ctx, [_instance(host_id, instance_id="i-1", state=state, main_ip=main_ip)])
-    if is_key_held:
-        provider._mint_vps_ssh_keypair(host_id)
-    _mirror_host_with_one_agent(provider, host_id, "i-1")
+    provider = _ssh_dead_provider_with_mirrored_host(
+        temp_mngr_ctx, host_id, instance_state=instance_state, is_key_held=is_key_held
+    )
 
     with pytest.raises(HostNotFoundError):
         provider.stop_host(host_id)
