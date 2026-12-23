@@ -4,31 +4,33 @@
 // markup to the JinjaX primitives they replace. One source of truth: to
 // restyle every button, edit here.
 
-// The subtle press animation nudges the whole button to 98% scale -- animated
-// over 100ms on the standard ease-in-out curve -- for a tactile click across
-// every variant. Scoped to transition-transform so only the press scale eases;
-// hover/press color + opacity changes flip instantly.
+// The design system's button: pressing nudges it 1px down, and its colors
+// ease over 100ms.
 export const BTN_BASE =
-  "inline-flex items-center justify-center gap-1.5 leading-tight " +
-  "transition-transform duration-100 ease-in-out disabled:opacity-40 disabled:cursor-not-allowed " +
-  "cursor-pointer no-underline whitespace-nowrap active:scale-[0.98] " +
+  "inline-flex items-center justify-center gap-1.5 leading-4 " +
+  "transition-[color,background-color,border-color,opacity] duration-100 ease-in-out " +
+  "disabled:opacity-40 disabled:cursor-not-allowed " +
+  "cursor-pointer no-underline whitespace-nowrap not-disabled:active:translate-y-px " +
   "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
 
 export type ButtonSize = "xs" | "md" | "lg" | "icon";
 
-// All sizes share the md control radius (rounded-md = 6px); they differ only
-// in padding and (for icon) shape. `xs` is the compact size an error's own
-// buttons sit at inside a notice, where a full-size row would outweigh the
-// sentence it answers.
+// The design system's sizes, each a fixed height with the control's 12px
+// corners (rounded-control) and the words-on-things-you-press role
+// (type-control). `md` is its 34px button and `xs` its 28px small one, the
+// compact size an error's own buttons sit at inside a notice, where a full-size
+// row would outweigh the sentence it answers. `icon` is its 34px square. `lg`,
+// which the design system does not have, is one step taller for a page's one
+// large action.
 export const BTN_SIZES: Record<ButtonSize, string> = {
-  xs: "px-1.5 py-1 rounded-md type-label",
-  md: "px-4 py-2 rounded-md type-label",
-  lg: "px-4 py-3 rounded-md type-label",
-  icon: "p-1.5 rounded-md type-label",
+  xs: "h-[28px] px-3 rounded-control type-control",
+  md: "h-[34px] px-3.5 rounded-control type-control",
+  lg: "h-10 px-4 rounded-control type-control",
+  icon: "h-[34px] w-[34px] p-0 rounded-control type-control",
 };
 
 export type ButtonVariant =
-  "primary" | "secondary" | "soft" | "danger" | "danger-soft" | "success" | "ghost";
+  "primary" | "secondary" | "inverse" | "soft" | "danger" | "danger-soft" | "success" | "ghost";
 
 // Variant recipes (Figma "Button" component, node 342-4059). Every variant
 // carries a 1px border -- visible on secondary, transparent elsewhere -- so
@@ -40,6 +42,10 @@ export const BTN_VARIANTS: Record<ButtonVariant, string> = {
     "bg-surface-inverse text-inverse-primary border border-transparent hover:opacity-80",
   secondary:
     "bg-transparent text-primary border border-default hover:bg-fill-hover",
+  // Filled in the text's own color, so black in light mode and white in dark,
+  // with the inverse text on it: an action that leads without the accent.
+  inverse:
+    "bg-primary text-inverse-primary border border-transparent hover:opacity-80",
   // Neutral and filled: for an action that ranks under the solid ones beside
   // it and still has to read as a button at rest, which `ghost` does not.
   soft: "bg-fill-hover text-primary border border-transparent hover:bg-fill-active",
@@ -55,18 +61,22 @@ export const BTN_VARIANTS: Record<ButtonVariant, string> = {
     "bg-transparent text-primary border border-transparent hover:bg-fill-hover",
 };
 
-// Shared class string for the three form-control components (TextInput,
-// Select, Textarea): the focus ring, border, padding and text size live in
-// exactly one place. Width, border-radius and line-height vary per-component
-// so they are NOT included here.
+// The design system's text field, for every <input>, <select> and <textarea>
+// that takes text (TextInput, Select and Textarea, and the few fields drawn by
+// hand): 36px tall as an input or a select, a textarea growing with its rows
+// from 6px of room, 12px in from each side, with the control's 12px corners.
+// The edge darkens under the pointer while resting, gives way to a 2px accent
+// ring on focus, and an invalid value keeps an important edge. The width is
+// the caller's.
 export const INPUT_BASE =
-  "p-2 type-body border border-strong bg-surface-primary text-primary " +
-  "placeholder:text-tertiary hover:border-stronger focus:border-stronger " +
-  "focus:outline-2 focus:outline-offset-2 focus:outline-accent";
+  "px-3 [&:is(input,select)]:h-9 [&:is(input,select)]:py-0 [&:is(textarea)]:py-1.5 " +
+  "type-body text-primary placeholder:text-tertiary bg-surface-primary border border-default rounded-control " +
+  "transition-[border-color] duration-100 " +
+  "not-disabled:not-focus:not-aria-invalid:hover:border-stronger aria-invalid:border-important " +
+  "focus-visible:border-transparent focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-accent " +
+  "disabled:opacity-50 disabled:cursor-not-allowed";
 
-// Assemble a button's full class string. Full-width (block) buttons press
-// with a gentler scale than the base active:scale-[0.98]: the same
-// percentage moves the wide edges much farther, so it reads as too much.
+// Assemble a button's full class string.
 export function buttonClass(
   variant: ButtonVariant,
   size: ButtonSize,
@@ -79,7 +89,7 @@ export function buttonClass(
     BTN_SIZES[size] +
     " " +
     BTN_VARIANTS[variant] +
-    (block ? " w-full active:!scale-[0.99]" : "") +
+    (block ? " w-full" : "") +
     " " +
     extra
   );

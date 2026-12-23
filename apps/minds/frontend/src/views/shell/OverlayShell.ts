@@ -52,8 +52,17 @@ export const ANCHORED_CARD_CLASS = "w-[400px] min-h-0";
 const OVERLAY_BODY_ATTR = "data-overlay-body";
 
 const CARD_BASE =
-  "pointer-events-auto relative flex flex-col bg-surface-primary text-primary " +
+  "pointer-events-auto relative flex flex-col text-primary " +
   "rounded-xl shadow-overlay overflow-hidden";
+
+/** What a card is drawn on. A small flyout floats in the white of a popover, as the bar's menus do, joined to the
+ * raised button it hangs from; a large surface (a centered dialog, Settings) keeps the page's own ground. */
+export type OverlaySurface = "popover" | "page";
+
+const CARD_SURFACE: Record<OverlaySurface, string> = {
+  popover: "bg-surface-popover",
+  page: "bg-surface-primary",
+};
 
 export interface OverlayShellAttrs {
   shell: ShellState;
@@ -67,6 +76,9 @@ export interface OverlayShellAttrs {
   alignTo?: TitlebarPopupId;
   panelId: string;
   backdropId: string;
+  /** What the card is drawn on; by default a popover's white for an anchored flyout and the page's ground for a
+   * centered card. */
+  surface?: OverlaySurface;
   /** The card's size, centered or hung from its button. A phone's flyout takes the phone's card box instead. */
   cardClass: string;
   bodyClass: string;
@@ -239,7 +251,12 @@ export function OverlayShell(): m.Component<OverlayShellAttrs> {
       m(
         `div#${attrs.panelId}`,
         {
-          class: CARD_BASE + " " + cardClass,
+          class:
+            CARD_BASE +
+            " " +
+            CARD_SURFACE[attrs.surface ?? (attrs.placement === "anchored" ? "popover" : "page")] +
+            " " +
+            cardClass,
           style: cardStyle,
         },
         [close, m("div", { class: attrs.bodyClass, [OVERLAY_BODY_ATTR]: "" }, children)],

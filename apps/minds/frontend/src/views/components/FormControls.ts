@@ -5,7 +5,6 @@ import { splitAttrs } from "./attrs";
 
 interface TextInputAttrs extends m.Attributes {
   name: string;
-  radius?: "md" | "lg";
   width?: string;
   extra?: string;
 }
@@ -13,24 +12,17 @@ interface TextInputAttrs extends m.Attributes {
 /**
  * Styled <input> (TextInput.jinja). The visual shell comes from the shared
  * INPUT_BASE constant so TextInput, Select and Textarea share one source of
- * truth for the focus ring. As a single-line control it adds leading-tight.
+ * truth for the design system's text field.
  */
 export function TextInput(): m.Component<TextInputAttrs> {
   return {
     view(vnode) {
-      const { name, radius = "md", width = "w-full", extra = "" } = vnode.attrs;
+      const { name, width = "w-full", extra = "" } = vnode.attrs;
       return m("input", {
         type: "text",
         name,
-        class:
-          width +
-          " leading-tight " +
-          INPUT_BASE +
-          " rounded-" +
-          radius +
-          " " +
-          extra,
-        ...splitAttrs(vnode.attrs, ["name", "radius", "width", "extra"]),
+        class: width + " " + INPUT_BASE + " " + extra,
+        ...splitAttrs(vnode.attrs, ["name", "width", "extra"]),
       });
     },
   };
@@ -57,10 +49,7 @@ export function Select(): m.Component<SelectAttrs> {
           {
             name,
             class:
-              "appearance-none w-full pr-8 leading-tight " +
-              INPUT_BASE +
-              " rounded-md " +
-              extra,
+              "appearance-none w-full pr-8 " + INPUT_BASE + " " + extra,
             ...splitAttrs(vnode.attrs, ["name", "width", "extra"]),
           },
           vnode.children,
@@ -102,7 +91,7 @@ export function Textarea(): m.Component<TextareaAttrs> {
         {
           name,
           rows,
-          class: width + " " + INPUT_BASE + " rounded-md " + extra,
+          class: width + " " + INPUT_BASE + " " + extra,
           ...splitAttrs(vnode.attrs, [
             "name",
             "value",

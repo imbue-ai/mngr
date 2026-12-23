@@ -762,7 +762,7 @@ describe("Shell notifications overlay", () => {
     // The card's own light surface (not a re-colored titlebar tone), and
     // both bottom corners square -- the panel's flat top edge runs the full
     // width beneath the bell, not just under its right corner.
-    expect(raisedClass).toContain("bg-surface-primary");
+    expect(raisedClass).toContain("bg-surface-popover");
     expect(raisedClass).toContain("text-primary");
     expect(raisedClass).toContain("rounded-b-none");
   });
@@ -862,7 +862,7 @@ describe("Shell help overlay", () => {
     expect(style).toContain("width: 28px");
     expect(style).toContain("height: 28px");
     const raisedClass = String(attrsOf(raisedButton as AnyVnode).className);
-    expect(raisedClass).toContain("bg-surface-primary");
+    expect(raisedClass).toContain("bg-surface-popover");
     expect(raisedClass).toContain("text-primary");
     expect(raisedClass).toContain("rounded-b-none");
   });

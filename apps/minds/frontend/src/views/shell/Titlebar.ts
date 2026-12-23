@@ -200,11 +200,12 @@ export function Titlebar(): m.Component<TitlebarAttrs> {
         },
         // The trail's own chevron, turned to point back. Not on Home, where there is nowhere to go back to.
         isHomeSelected ? null : m(Icon16, { name: "chevron-down-small", extra: "shrink-0 rotate-90 text-tertiary" }),
-        // Drawn in the bar's text colour (the artwork's own is fixed), so it reads on every workspace accent.
+        // Drawn in the wordmark token (the artwork's own color is fixed): Courage on the light bar, the bar's text
+        // color in dark mode and on a workspace accent, so it reads on every one.
         m("span", {
           role: "img",
           "aria-label": "Imbue Studio",
-          class: "block h-4 w-[56px] bg-current text-primary",
+          class: "block h-4 w-[56px] bg-current text-wordmark",
           style:
             `mask: url("${lockupUrl}") no-repeat center / contain;` +
             ` -webkit-mask: url("${lockupUrl}") no-repeat center / contain;`,
@@ -236,7 +237,7 @@ export function Titlebar(): m.Component<TitlebarAttrs> {
       const statusPill = status !== null ? m(TitlebarStatusPill, { status, extra: popupHiddenClass }) : null;
       const pageCrumbName =
         context.kind === "page"
-          ? m("span#page-crumb-name", { class: "type-label text-primary truncate max-w-[240px] px-1.5" }, context.pageLabel)
+          ? m("span#page-crumb-name", { class: "type-control text-primary truncate max-w-[240px] px-1.5" }, context.pageLabel)
           : null;
 
       const phoneBar = (): m.Children =>

@@ -225,7 +225,7 @@ export function WorkspaceSwitcherMenu(): m.Component<WorkspaceSwitcherMenuAttrs>
               type: "button",
               class:
                 "sidebar-row-icon absolute right-1 hidden group-hover:flex items-center justify-center w-6 h-6 " +
-                "bg-surface-primary border-none cursor-pointer text-secondary rounded-md hover:text-primary hover:bg-fill-hover",
+                "bg-surface-popover border-none cursor-pointer text-secondary rounded-md hover:text-primary hover:bg-fill-hover",
               title: "Open in new window",
               "aria-label": `Open ${workspace.name || workspace.id} in a new window`,
               tabindex: -1,
@@ -366,7 +366,7 @@ export function WorkspaceSwitcherMenu(): m.Component<WorkspaceSwitcherMenuAttrs>
                 "label",
                 {
                   class:
-                    "m-1 flex h-8 cursor-text items-center gap-2 rounded-md border border-subtle bg-surface-primary px-2",
+                    "m-1 flex h-8 cursor-text items-center gap-2 rounded-md border border-subtle bg-surface-popover px-2",
                 },
                 [
                   m("input#workspace-switcher-search", {

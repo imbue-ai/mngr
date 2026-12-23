@@ -189,7 +189,9 @@ export interface RaisedTitlebarIconsAttrs {
 const RAISED_BASE =
   "pointer-events-auto fixed inline-flex items-center justify-center rounded-md " +
   "cursor-pointer focus-visible:outline-2 focus-visible:outline-accent ";
-const RAISED_SELECTED = "bg-surface-primary rounded-b-none text-primary";
+const RAISED_SELECTED = "bg-surface-popover rounded-b-none text-primary";
+// Settings hangs from the gear on the page's own ground (OverlayShell's "page" surface), so its raised gear is too.
+const RAISED_SELECTED_ON_PAGE = "bg-surface-primary rounded-b-none text-primary";
 const RAISED_UNSELECTED = "titlebar-surface hover:bg-fill-hover active:bg-fill-active hover:text-primary";
 
 /** The raised copy of the bar's flyout buttons, drawn over the dimmed real
@@ -246,7 +248,9 @@ export function RaisedTitlebarIcons(): m.Component<RaisedTitlebarIconsAttrs> {
                   RAISED_BASE +
                   (isTrail ? `${TRAIL_BUTTON_INSET} ` : "p-1.5 ") +
                   (isSelected
-                    ? RAISED_SELECTED
+                    ? entry.id === "settings"
+                      ? RAISED_SELECTED_ON_PAGE
+                      : RAISED_SELECTED
                     : RAISED_UNSELECTED + (isTrail ? " text-primary" : " text-secondary")),
                 style: `left: ${rect.x}px; top: ${rect.y}px; width: ${rect.width}px; height: ${rect.height}px`,
                 // The selected button is the flyout you are on, so it puts the

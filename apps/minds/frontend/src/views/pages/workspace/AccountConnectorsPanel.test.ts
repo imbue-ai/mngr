@@ -221,7 +221,7 @@ describe("the Permissions tab's Cloud connectors section", () => {
       const warning = byId(changed, "connectors-restart-warning");
       expect(allText(warning)).toBe(CONNECTORS_RESTART_WARNING);
       expect(attrsOf(warning as AnyVnode).role).toBe("alert");
-      expect(classesOf(warning as AnyVnode)).toContain("text-warning");
+      expect(classesOf(warning as AnyVnode)).toContain("--c-warning-surface");
       // The warning stands where the note did.
       expect(byId(changed, "connectors-restart-note")).toBeUndefined();
 

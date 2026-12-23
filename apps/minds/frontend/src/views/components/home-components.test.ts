@@ -33,9 +33,9 @@ describe("TabStrip", () => {
       ["workspaces", "true"],
       ["invitations", "false"],
     ]);
-    // The chosen pill is the solid inverse one: a transparent background on
-    // it too would win in the stylesheet and leave its white text on white.
-    expect(classesOf(tabs[0])).toContain("bg-surface-inverse");
+    // The chosen tab is filled in the tab-chosen color: a transparent background
+    // on it too would win in the stylesheet and leave it unfilled.
+    expect(classesOf(tabs[0])).toContain("bg-tab-chosen");
     expect(classesOf(tabs[0])).not.toContain("bg-transparent");
     expect(classesOf(tabs[1])).toContain("bg-transparent");
     expect(attrsOf(required(withAttr(rendered, "data-tab-count")[0]))["data-tab-count"]).toBe("2");
@@ -45,10 +45,11 @@ describe("TabStrip", () => {
 });
 
 describe("HomeBadge", () => {
-  it("wears one of the three tones, the neutral one as the white chip", () => {
-    expect(homeBadgeClass("alarm", "")).toContain("bg-important");
-    expect(homeBadgeClass("warn", "")).toContain("--c-warning");
-    expect(homeBadgeClass("neutral", "")).toContain("status-chip");
+  it("wears one of the three tones, each the design system's badge over the theme's surface", () => {
+    expect(homeBadgeClass("alarm", "")).toContain("badge-chip--alarm");
+    expect(homeBadgeClass("warn", "")).toContain("badge-chip--warn");
+    expect(homeBadgeClass("neutral", "")).toContain("badge-chip");
+    expect(homeBadgeClass("neutral", "")).toContain("rounded-md");
     const rendered = renderRoot(HomeBadge, { tone: "neutral", isSpinning: true }, "Starting…");
     expect(attrsOf(rendered)["data-badge-tone"]).toBe("neutral");
     expect(allText(rendered)).toContain("Starting…");

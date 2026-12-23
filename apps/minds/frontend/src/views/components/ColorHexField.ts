@@ -251,7 +251,7 @@ export function ColorHexField(): m.Component<ColorHexFieldAttrs> {
                   "aria-label": "Pick a color",
                   class:
                     "color-picker-popover absolute left-0 top-full mt-2 z-20 p-3 rounded-lg " +
-                    "border border-default bg-surface-primary shadow-overlay",
+                    "border border-default bg-surface-popover shadow-overlay",
                   oncreate: (popover: m.VnodeDOM) => {
                     const element = popover.dom as HTMLElement;
                     const field = element.parentElement as HTMLElement;

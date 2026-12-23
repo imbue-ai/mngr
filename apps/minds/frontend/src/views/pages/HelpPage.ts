@@ -20,6 +20,7 @@ import type { ErrorAction } from "../../models/errors";
 import { getPlatform } from "../../platform/current";
 import { Button } from "../components/Button";
 import { cardTitleRow } from "../components/CardHead";
+import { INPUT_BASE } from "../components/constants";
 import { Disclosure } from "../components/Disclosure";
 import { ErrorNotice } from "../components/ErrorDisplay";
 import { ErrorTitle } from "../components/errorDesign";
@@ -348,8 +349,7 @@ export function formPhase(model: HelpModel): m.Children {
     m("textarea", {
       id: "help-description",
       rows: 4,
-      class:
-        "w-full rounded-md border border-default bg-surface-primary p-2 type-body text-primary",
+      class: `w-full ${INPUT_BASE}`,
       placeholder: descriptionPlaceholder(model),
       value: model.description,
       oninput: (event: Event) => {

@@ -69,6 +69,7 @@ import { HomeAppIcon } from "../components/HomeAppIcon";
 import { HomeBadge, homeBadgeClass } from "../components/HomeBadge";
 import { MonogramTile } from "../components/MonogramTile";
 import { TabStrip, type TabStripTab } from "../components/TabStrip";
+import { TextInput } from "../components/FormControls";
 import { TitlebarButton } from "../components/TitlebarButton";
 import {
   backupsControlFor,
@@ -233,6 +234,13 @@ function isDiscoveringWorkspaces(
   );
 }
 
+/** The banners over the home page's tabs, those that are up: one under another 12px apart, the last 24px above
+ * the tabs. The banners' own margins give way to the container's, so the spacing is the same whichever are up. */
+function homeBanners(banners: readonly m.Children[]): m.Children {
+  const shown = banners.filter((banner) => banner !== null && banner !== undefined && banner !== false);
+  return shown.length === 0 ? null : m("div", { class: "mb-6 flex flex-col gap-3 [&>*]:my-0" }, shown);
+}
+
 /** An account (or the device) other than the window's that has workspaces here. */
 export interface OtherAccountWithWorkspaces {
   accountId: string;
@@ -272,7 +280,7 @@ function otherAccountsNotice(others: readonly OtherAccountWithWorkspaces[]): m.C
   const { shell } = getAppContext();
   return m(
     Notice,
-    { id: "landing-other-accounts", extra: "mb-4" },
+    { id: "landing-other-accounts" },
     m("div", { class: "flex flex-col gap-2" }, [
       m(
         "span",
@@ -802,7 +810,7 @@ export const LandingPage: m.ClosureComponent = () => {
     const updates = getAppContext().stores.updates;
     const agentIds = updates.updatableAgentIds();
     if (agentIds.length < 2) return null;
-    return m(Notice, { extra: "mb-4", id: "landing-bulk-updates" }, [
+    return m(Notice, { id: "landing-bulk-updates", isCentered: true }, [
       m("div", { class: "flex items-center justify-between gap-3 flex-wrap" }, [
         m("span", `${agentIds.length} workspaces have an update available.`),
         m("div", { class: "flex items-center gap-2" }, [
@@ -1330,6 +1338,16 @@ export const LandingPage: m.ClosureComponent = () => {
         isDisabled: isBusy || share.status === "declined",
         onSelect: () => retryShared(entry),
       });
+    // Grouped as the design system's menus are: what reaches the share, then what tidies the list, then what cannot
+    // be taken back, in the important tone.
+    items.push({
+      icon: "eye-off",
+      label: "Remove from this list",
+      id: "remove",
+      startsGroup: true,
+      isDisabled: isBusy,
+      onSelect: () => removeShared(entry),
+    });
     if (!share.is_manual) {
       if (share.status === "declined")
         items.push({ icon: "undo", label: "Undo decline", id: "undo-decline", isDisabled: isBusy, onSelect: () => undoDeclineShared(entry) });
@@ -1338,12 +1356,21 @@ export const LandingPage: m.ClosureComponent = () => {
           icon: "close",
           label: "Decline",
           id: "decline",
+          startsGroup: true,
+          isDestructive: true,
           isDisabled: isBusy,
           onSelect: () => declineShared(entry, isInviteCard),
         });
-      items.push({ icon: "bug", label: "Report as unwanted", id: "report", isDisabled: isBusy, onSelect: () => reportShared(entry) });
+      items.push({
+        icon: "flag",
+        label: "Report as unwanted",
+        id: "report",
+        startsGroup: share.status === "declined",
+        isDestructive: true,
+        isDisabled: isBusy,
+        onSelect: () => reportShared(entry),
+      });
     }
-    items.push({ icon: "close", label: "Remove from this list", id: "remove", isDisabled: isBusy, onSelect: () => removeShared(entry) });
     return items;
   }
 
@@ -1400,7 +1427,8 @@ export const LandingPage: m.ClosureComponent = () => {
       tile,
       m(
         "span",
-        { class: "absolute -right-1 -bottom-1 rounded-full bg-surface-primary p-px" },
+        // flex shrink-wraps the ring to the avatar; as an inline box it would take the line's height and stand above it.
+        { class: "absolute -right-1 -bottom-1 flex rounded-full bg-surface-primary p-px" },
         m(Avatar, { src: share.owner.profile_picture_url ?? null, label: ownerLabel(share), size: 16 }),
       ),
     ]);
@@ -1565,8 +1593,9 @@ export const LandingPage: m.ClosureComponent = () => {
   function pastedLinkInput(kind: "workspace" | "app"): m.Children {
     const isAddBusy = state.sharedBusyKeys.has("add-link");
     return m("div", { class: "flex items-center gap-2 mt-3" }, [
-      m("input", {
+      m(TextInput, {
         type: "url",
+        name: kind === "workspace" ? "shared_with_me_link" : "shared_with_me_app_link",
         id: kind === "workspace" ? "shared-with-me-link" : "shared-with-me-app-link",
         // A placeholder is cut off where it runs out of room, so a phone's field gets the short one.
         placeholder: isPhoneLayout()
@@ -1574,7 +1603,7 @@ export const LandingPage: m.ClosureComponent = () => {
           : kind === "workspace"
             ? "Paste a workspace link you were given"
             : "Paste an app link you were given",
-        class: "h-[34px] px-3 rounded-full type-body bg-fill-subtle text-primary flex-1 min-w-0",
+        width: "flex-1 min-w-0",
         value: state.sharedLinkDraft,
         oninput: (event: InputEvent) => {
           state.sharedLinkDraft = (event.target as HTMLInputElement).value;
@@ -1586,7 +1615,7 @@ export const LandingPage: m.ClosureComponent = () => {
       m(
         Button,
         {
-          variant: "secondary",
+          variant: "inverse",
           id: kind === "workspace" ? "shared-with-me-add-link" : "shared-with-me-add-app-link",
           disabled: isAddBusy || state.sharedLinkDraft.trim() === "",
           onclick: addSharedLink,
@@ -1668,7 +1697,18 @@ export const LandingPage: m.ClosureComponent = () => {
       isDisabled: !hasLink || isOffline || isBusy,
       title: isBusy ? CONNECTING_LABEL : !hasLink ? NO_ADDRESS_MESSAGE : isOffline ? "Could not reach the workspace" : undefined,
       onOpen: () => openShared(entry, openTargetApp(target)),
-      corner: m(CardMenu, { items: sharedMenuItems(entry, share, isRetryOffered(share, isOffline)), buttonExtra: "size-6 text-secondary" }),
+      corner: m(CardMenu, {
+        items: sharedMenuItems(entry, share, isRetryOffered(share, isOffline)),
+        buttonLook: "dot",
+        isAlwaysBelow: true,
+        header: {
+          title: app.name,
+          subtitle: share.is_manual ? "Added from a link" : `From ${ownerLabel(share)}`,
+          avatar: share.is_manual
+            ? undefined
+            : { label: ownerLabel(share), pictureUrl: share.owner.profile_picture_url ?? null },
+        },
+      }),
       ...attrs,
       id: share.targets[0] === target ? attrs.id : undefined,
       "data-app-name": target.app,
@@ -1963,6 +2003,7 @@ export const LandingPage: m.ClosureComponent = () => {
       }
 
       const page = m(PageContainer, { extra: "w-full" }, [
+        homeBanners([
         state.isExtrasFailed
           ? m(ErrorNotice, {
               id: "landing-extras-error",
@@ -1982,7 +2023,7 @@ export const LandingPage: m.ClosureComponent = () => {
         bulkUpdateActions(),
         extras !== null &&
         isUnlockBannerDue(extras, state.extrasAccountId, shell.accountId)
-          ? m(Notice, { extra: "mb-4", id: "sync-unlock-banner" }, [
+          ? m(Notice, { id: "sync-unlock-banner" }, [
               m("div", { class: "flex flex-col gap-2" }, [
                 m(
                   "span",
@@ -2000,13 +2041,13 @@ export const LandingPage: m.ClosureComponent = () => {
                     },
                   },
                   [
-                    m("input", {
+                    m(TextInput, {
                       type: "password",
+                      name: "sync_unlock_password",
                       id: "sync-unlock-password",
                       autocomplete: "current-password",
-                      placeholder: "master password",
-                      class:
-                        "h-[34px] px-3 rounded-full type-body bg-fill-subtle text-primary",
+                      placeholder: "Master password",
+                      width: "w-64",
                       value: state.unlockPassword,
                       oninput: (event: InputEvent) => {
                         state.unlockPassword = (
@@ -2040,7 +2081,7 @@ export const LandingPage: m.ClosureComponent = () => {
           : null,
         extras !== null &&
         isMasterPasswordRemovedBannerDue(extras, state.extrasAccountId, shell.accountId)
-          ? m(Notice, { extra: "mb-4", id: "master-password-removed-banner" }, [
+          ? m(Notice, { id: "master-password-removed-banner" }, [
               m("div", { class: "flex flex-col gap-2" }, [
                 m(
                   "span",
@@ -2065,6 +2106,7 @@ export const LandingPage: m.ClosureComponent = () => {
         hasRows || isDiscovering || !capabilities.hasMultipleAccounts
           ? null
           : otherAccountsNotice(otherAccountsOfWindow()),
+        ]),
         m("div", { class: "mb-8" }, m(TabStrip, { tabs, selected: tab, onSelect: (id) => pickTab(id as HomeTab), label: "Home" })),
         m(
           "div",

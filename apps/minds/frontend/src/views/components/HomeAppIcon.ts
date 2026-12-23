@@ -58,7 +58,20 @@ export function HomeAppIcon(): m.Component<HomeAppIconAttrs, HomeAppIconState> {
           : m(MonogramTile, { name, extra: tileClass + " text-xl" });
       return m(
         "div",
-        { class: "relative flex w-24 flex-col items-center", ...splitAttrs(vnode.attrs, OWN_KEYS) },
+        {
+          class: "group/app relative flex w-24 flex-col items-center",
+          ...splitAttrs(vnode.attrs, OWN_KEYS),
+          // A right-click (or a long press, on a touch screen) opens the corner's menu, as it does on a desktop's icons.
+          oncontextmenu:
+            corner === undefined
+              ? undefined
+              : (event: MouseEvent) => {
+                  const button = (event.currentTarget as HTMLElement).querySelector<HTMLElement>("[data-card-menu] > button");
+                  if (button === null) return;
+                  event.preventDefault();
+                  if (button.getAttribute("aria-expanded") !== "true") button.click();
+                },
+        },
         [
           m(
             "button",
@@ -82,7 +95,8 @@ export function HomeAppIcon(): m.Component<HomeAppIconAttrs, HomeAppIconState> {
                   ? null
                   : m(
                       "span",
-                      { class: "absolute -bottom-1 -right-1 rounded-full bg-surface-primary p-0.5" },
+                      // flex shrink-wraps the ring to the avatar instead of the line's height.
+                      { class: "absolute -bottom-1 -right-1 flex rounded-full bg-surface-primary p-0.5" },
                       m(Avatar, { src: owner.pictureUrl, label: owner.label, size: 20 }),
                     ),
                 owner === undefined
@@ -92,18 +106,33 @@ export function HomeAppIcon(): m.Component<HomeAppIconAttrs, HomeAppIconState> {
                       {
                         "aria-hidden": "true",
                         class:
-                          "pointer-events-none absolute bottom-full left-1/2 z-[110] mb-1.5 inline-flex -translate-x-1/2 items-center gap-1 whitespace-nowrap rounded-sm bg-surface-inverse px-1.5 py-0.5 text-xs text-inverse-primary opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100",
+                          "pointer-events-none absolute bottom-full left-1/2 z-[110] mb-1.5 inline-flex -translate-x-1/2 items-center gap-1 whitespace-nowrap rounded-sm bg-surface-inverse px-1.5 py-0.5 text-xs text-inverse-primary opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 group-has-[[data-card-menu=open]]/app:hidden",
                       },
                       ["From", m(Avatar, { src: owner.pictureUrl, label: owner.label, size: 14 }), owner.label],
                     ),
               ]),
-              m("span", { class: "flex flex-col items-center gap-0.5" }, [
-                m("span", { class: "type-body font-medium text-primary line-clamp-2 leading-tight" }, name),
-                subtitle ? m("span", { class: "type-helper text-tertiary truncate max-w-24" }, subtitle) : null,
+              // The name and its workspace wrap onto as many lines as they take, rather than being cut off.
+              m("span", { class: "flex w-24 flex-col items-center gap-0.5" }, [
+                m("span", { class: "type-body font-medium text-primary leading-tight break-words max-w-full" }, name),
+                subtitle
+                  ? m("span", { class: "type-helper text-tertiary leading-tight break-words max-w-full" }, subtitle)
+                  : null,
               ]),
             ],
           ),
-          corner === undefined ? null : m("div", { class: "absolute -top-1 right-1" }, corner),
+          corner === undefined
+            ? null
+            : m(
+                "div",
+                {
+                  // On the tile's top-right corner (the 64px tile is centered in the 96px column), shown while the icon
+                  // is hovered or focused, while its menu is open, and always on a screen with no hover.
+                  class:
+                    "absolute -top-[7px] right-[9px] opacity-0 transition-opacity duration-100 group-hover/app:opacity-100 " +
+                    "group-focus-within/app:opacity-100 has-[[data-card-menu=open]]:opacity-100 [@media(hover:none)]:opacity-100",
+                },
+                corner,
+              ),
         ],
       );
     },

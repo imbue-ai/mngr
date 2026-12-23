@@ -16,9 +16,9 @@ describe("buttonClass", () => {
     expect(cls).not.toContain("w-full");
   });
 
-  it("adds the gentler full-width press scale for block buttons", () => {
+  it("makes block buttons full width", () => {
     const cls = buttonClass("primary", "lg", true, "");
-    expect(cls).toContain("w-full active:!scale-[0.99]");
+    expect(cls).toContain(" w-full");
   });
 
   it("appends caller extras last so they can override earlier utilities", () => {
@@ -30,12 +30,21 @@ describe("buttonClass", () => {
 describe("ported constant strings", () => {
   it("keeps the legacy focus-ring recipe in BTN_BASE", () => {
     expect(BTN_BASE).toContain("focus-visible:outline-accent");
-    expect(BTN_BASE).toContain("active:scale-[0.98]");
+    expect(BTN_BASE).toContain("not-disabled:active:translate-y-px");
   });
 
-  it("keeps the legacy input shell in INPUT_BASE", () => {
-    expect(INPUT_BASE).toContain("border border-strong");
-    expect(INPUT_BASE).toContain("placeholder:text-tertiary");
+  it("gives INPUT_BASE the design system's field: its height, corners, edge and focus ring", () => {
+    expect(INPUT_BASE).toContain("[&:is(input,select)]:h-9");
+    expect(INPUT_BASE).toContain("rounded-control");
+    expect(INPUT_BASE).toContain("border border-default");
+    expect(INPUT_BASE).toContain("focus-visible:outline-accent");
+    expect(INPUT_BASE).toContain("aria-invalid:border-important");
+  });
+
+  it("gives every size the design system's control corners", () => {
+    for (const size of Object.values(BTN_SIZES)) {
+      expect(size).toContain("rounded-control");
+    }
   });
 
   it("keeps a border on every button variant, so they share one box height", () => {

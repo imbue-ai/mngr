@@ -16,7 +16,7 @@ const PHONE_MENU_GUTTER_PX = 8;
 // As tall as the window allows, then it scrolls; its rows and rules never shrink to fit (squeezed, a rule vanishes
 // and a two-line row overlaps). Its top-left corner is square, where it joins the raised button it hangs from.
 export const MENU_CLASS =
-  "absolute flex flex-col gap-0.5 p-1 bg-surface-primary text-primary shadow-overlay overflow-y-auto " +
+  "absolute flex flex-col gap-0.5 p-1 bg-surface-popover text-primary shadow-overlay overflow-y-auto " +
   "max-h-[calc(100vh-var(--titlebar-height)-12px)] rounded-lg rounded-tl-none outline-none [&>*]:shrink-0";
 
 export const MENU_ROW_CLASS =

@@ -193,9 +193,9 @@ describe("Badge", () => {
 });
 
 describe("class builders keep the legacy recipes", () => {
-  it("statusBadgeClass picks the type role from size", () => {
-    expect(statusBadgeClass("neutral", "sm", "")).toContain("type-label");
-    expect(statusBadgeClass("neutral", "xs", "")).toContain("type-helper");
+  it("statusBadgeClass is the design system's badge, tinted by its variant", () => {
+    expect(statusBadgeClass("neutral", "")).toContain("rounded-md");
+    expect(statusBadgeClass("error", "")).toContain("--c-important-surface");
   });
 
   it("noticeClass carries the semantic surface tint", () => {

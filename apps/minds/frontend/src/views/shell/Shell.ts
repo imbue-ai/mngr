@@ -100,6 +100,8 @@ function settingsOverlayAttrs(shell: ShellState): OverlayShellAttrs {
     selected: "settings",
     panelId: "settings-panel",
     backdropId: "settings-backdrop",
+    // A large panel, so the page's own ground rather than a small flyout's popover white.
+    surface: "page",
     cardClass: "w-[880px] h-[min(660px,calc(100%-var(--titlebar-height)-4px))]",
     // A height-bounded column, not a scroller: the two-column pane inside
     // scrolls its own columns, and a scroller here would take its section

@@ -114,6 +114,11 @@ export const ICONS_16 = {
   // The glyph for taking an answer back (lucide undo-2), in the stroked
   // shell the other lucide-derived glyphs use.
   undo: '<g transform="scale(0.66667)" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/></g>',
+  // Lucide "flag", for reporting something as unwanted.
+  flag: '<g transform="scale(0.66667)" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><path d="M4 22v-7"/></g>',
+  // Lucide "eye-off", for hiding something from a list.
+  "eye-off":
+    '<g transform="scale(0.66667)" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/></g>',
   check:
     '<path d="M12.8737 3.54004C13.1274 3.28647 13.5388 3.28658 13.7926 3.54004C14.0465 3.79388 14.0465 4.20612 13.7926 4.45996L6.45964 11.793C6.20585 12.0468 5.79454 12.0466 5.54069 11.793L2.20671 8.45996C1.95287 8.20612 1.95287 7.79388 2.20671 7.54004C2.46055 7.2862 2.87279 7.2862 3.12663 7.54004L5.99967 10.4141L12.8737 3.54004Z"/>',
   play: '<path d="M4 2.44155C4 2.24722 4.21199 2.1272 4.37862 2.22717L13.6427 7.78563C13.8045 7.88273 13.8045 8.11727 13.6427 8.21437L4.37862 13.7728C4.21199 13.8728 4 13.7528 4 13.5585V2.44155Z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>',

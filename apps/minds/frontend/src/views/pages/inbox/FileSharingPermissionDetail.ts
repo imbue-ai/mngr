@@ -80,7 +80,7 @@ export function FileSharingPermissionDetailView(): m.Component<FileSharingPermis
               type: "text",
               id: "file-sharing-path-input",
               value: model.filePathValue,
-              class: "flex-1 w-full leading-tight font-mono " + INPUT_BASE + " rounded-md",
+              class: "flex-1 w-full font-mono " + INPUT_BASE,
               oninput: (event: Event) => {
                 model.filePathValue = (event.target as HTMLInputElement).value;
               },

@@ -143,7 +143,7 @@ describe("the raised titlebar icon strip", () => {
     expect(attrsOf(bell)["aria-selected"]).toBe("true");
     // Filled with the card's own surface, square-bottomed so it reads as
     // physically joined to the flyout below it.
-    expect(classTokensOf(bell)).toEqual(expect.arrayContaining(["bg-surface-primary", "rounded-b-none"]));
+    expect(classTokensOf(bell)).toEqual(expect.arrayContaining(["bg-surface-popover", "rounded-b-none"]));
     expect(classTokensOf(bell)).not.toContain("titlebar-surface");
     expect(attrsOf(bug)["aria-selected"]).toBe("false");
     // The others stay titlebar-coloured and live, so they read as titlebar buttons.

@@ -4,56 +4,45 @@ import { splitAttrs } from "./attrs";
 export type StatusBadgeVariant =
   "neutral" | "success" | "error" | "warn" | "info";
 
-// Done / Failed / Info read as solid status fills with white text; neutral is
-// a muted fill with secondary text; warn is the yellow caution surface with
-// the warning foreground, since white on yellow is unreadable.
+// The design system's badge: a tinted fill with no edge, the tone being the
+// fill, in 12px text with 6px corners. Exported for HomeBadge, which lays the
+// same badge over a surface of its own.
+export const BADGE_BASE =
+  "inline-flex items-center gap-1 shrink-0 rounded-md px-2 py-0.5 text-xs font-normal leading-4 tracking-[0.005em] whitespace-nowrap";
+
 const VARIANTS: Record<StatusBadgeVariant, string> = {
   neutral: "bg-fill-subtle text-secondary",
-  success: "bg-success text-white",
-  error: "bg-important text-white",
+  success: "bg-[var(--c-success-surface)] text-success",
+  error: "bg-[var(--c-important-surface)] text-important",
   warn: "bg-[var(--c-warning-surface)] text-warning",
-  info: "bg-info text-white",
+  info: "bg-[var(--c-info-surface)] text-info",
 };
 
-export function statusBadgeClass(
-  variant: StatusBadgeVariant,
-  size: "sm" | "xs",
-  extra: string,
-): string {
-  const typeRole = size === "sm" ? "type-label" : "type-helper";
-  return (
-    "inline-flex items-center px-2 py-0.5 rounded-md " +
-    typeRole +
-    " " +
-    VARIANTS[variant] +
-    " " +
-    extra
-  );
+export function statusBadgeClass(variant: StatusBadgeVariant, extra: string): string {
+  return BADGE_BASE + " " + VARIANTS[variant] + " " + extra;
 }
 
 interface StatusBadgeAttrs extends m.Attributes {
   variant?: StatusBadgeVariant;
-  size?: "sm" | "xs";
   extra?: string;
   title?: string;
 }
 
-/** Compact pill-shaped status indicator (StatusBadge.jinja). */
+/** A status, as the design system's badge (StatusBadge.jinja). */
 export function StatusBadge(): m.Component<StatusBadgeAttrs> {
   return {
     view(vnode) {
       const {
         variant = "neutral",
-        size = "sm",
         extra = "",
         title,
       } = vnode.attrs;
       return m(
         "span",
         {
-          class: statusBadgeClass(variant, size, extra),
+          class: statusBadgeClass(variant, extra),
           ...(title ? { title } : {}),
-          ...splitAttrs(vnode.attrs, ["variant", "size", "extra", "title"]),
+          ...splitAttrs(vnode.attrs, ["variant", "extra", "title"]),
         },
         vnode.children,
       );

@@ -1,4 +1,5 @@
 import m from "mithril";
+import { Avatar } from "./Avatar";
 import { Icon16 } from "./Icon";
 import type { IconName } from "./icons";
 import { joinClasses } from "./attrs";
@@ -20,7 +21,21 @@ export interface CardMenuItem {
   title?: string;
   /** A `data-*` hook for tests and the e2e drivers, besides the label. */
   id?: string;
+  /** Opens a group of its own: a divider is drawn above it. */
+  startsGroup?: boolean;
+  /** Drawn in the important tone: an action that cannot be taken back. */
+  isDestructive?: boolean;
 }
+
+/** What the menu is for, above its items: a name, a line under it, and the face of whoever it came from. */
+export interface CardMenuHeader {
+  title: string;
+  subtitle?: string;
+  avatar?: { label: string; pictureUrl: string | null };
+}
+
+/** How the menu's button is drawn: the card's icon-action button, or a round dot that sits on a tile's corner. */
+export type CardMenuButtonLook = "card" | "dot";
 
 interface CardMenuAttrs extends m.Attributes {
   /** The rows above the divider: the facts the card no longer carries. */
@@ -30,6 +45,10 @@ interface CardMenuAttrs extends m.Attributes {
   label?: string;
   /** Classes for the "..." button; the card's icon-action look by default. */
   buttonExtra?: string;
+  buttonLook?: CardMenuButtonLook;
+  header?: CardMenuHeader;
+  /** Always open under the button, as a menu from a tile's corner does; else beside it where there is room. */
+  isAlwaysBelow?: boolean;
 }
 
 /** The menu's width, which decides whether it has room beside its button. */
@@ -60,6 +79,8 @@ interface CardMenuState {
   placement: CardMenuPlacement;
   /** Read only for a menu placed below. */
   overhangPx: number;
+  /** A menu that is always below runs right from its button's left edge where the window has the room. */
+  isRunningRight: boolean;
   onDocumentDown: ((event: MouseEvent) => void) | null;
   onDocumentKey: ((event: KeyboardEvent) => void) | null;
 }
@@ -68,6 +89,11 @@ interface CardMenuState {
 export const CARD_ICON_BUTTON_CLASS =
   "group relative inline-flex size-7 shrink-0 items-center justify-center rounded-md text-primary border-0 bg-transparent " +
   "cursor-pointer hover:bg-[color-mix(in_srgb,var(--c-text-primary)_20%,transparent)]";
+
+/** The round dot a tile's menu opens from: a small raised button on the tile's corner. */
+const DOT_BUTTON_CLASS =
+  "inline-flex size-[22px] shrink-0 items-center justify-center rounded-full border-0 bg-surface-popover text-primary " +
+  "cursor-pointer shadow-[0_1px_3px_0_rgb(0_0_0/0.2)] ring-1 ring-[var(--c-border-subtle)] hover:text-primary";
 
 /**
  * A card's "..." menu (specs/home-screen-redesign, 4.9): a popover to the right
@@ -81,6 +107,7 @@ export function CardMenu(): m.Component<CardMenuAttrs, CardMenuState> {
     isOpen: false,
     placement: "beside",
     overhangPx: 0,
+    isRunningRight: false,
     onDocumentDown: null,
     onDocumentKey: null,
   };
@@ -96,17 +123,23 @@ export function CardMenu(): m.Component<CardMenuAttrs, CardMenuState> {
     detach();
   }
 
-  function open(button: Element | null): void {
+  function open(button: Element | null, isAlwaysBelow: boolean): void {
     const root = button?.parentElement ?? null;
     // Decided as it opens, from where the button stands: the menu's width is fixed, so nothing has to be drawn
     // and measured first. A document with no window to measure (a test's) has room.
-    const buttonRightPx =
-      button === null || typeof window === "undefined" ? null : button.getBoundingClientRect().right;
+    const box = button === null || typeof window === "undefined" ? null : button.getBoundingClientRect();
+    const buttonRightPx = box === null ? null : box.right;
     state = {
       ...state,
       isOpen: true,
-      placement: buttonRightPx === null ? "beside" : cardMenuPlacement(buttonRightPx, window.innerWidth),
+      placement: isAlwaysBelow
+        ? "below"
+        : buttonRightPx === null
+          ? "beside"
+          : cardMenuPlacement(buttonRightPx, window.innerWidth),
       overhangPx: buttonRightPx === null ? 0 : cardMenuOverhangPx(buttonRightPx),
+      isRunningRight:
+        isAlwaysBelow && box !== null && box.left + MENU_WIDTH_PX + WINDOW_GUTTER_PX <= window.innerWidth,
     };
     if (typeof document === "undefined") return;
     const onDocumentDown = (event: MouseEvent) => {
@@ -131,7 +164,16 @@ export function CardMenu(): m.Component<CardMenuAttrs, CardMenuState> {
       detach();
     },
     view(vnode) {
-      const { facts = [], items, label = "More", buttonExtra = "" } = vnode.attrs;
+      const {
+        facts = [],
+        items,
+        label = "More",
+        buttonExtra = "",
+        buttonLook = "card",
+        header,
+        isAlwaysBelow = false,
+      } = vnode.attrs;
+      const isDot = buttonLook === "dot";
       return m(
         "div",
         {
@@ -148,17 +190,18 @@ export function CardMenu(): m.Component<CardMenuAttrs, CardMenuState> {
               "aria-expanded": state.isOpen ? "true" : "false",
               "data-tooltip": state.isOpen ? undefined : label,
               class: joinClasses(
-                CARD_ICON_BUTTON_CLASS,
-                state.isOpen && "bg-[color-mix(in_srgb,var(--c-text-primary)_20%,transparent)]",
+                isDot ? DOT_BUTTON_CLASS : CARD_ICON_BUTTON_CLASS,
+                state.isOpen && !isDot && "bg-[color-mix(in_srgb,var(--c-text-primary)_20%,transparent)]",
                 buttonExtra,
               ),
               onclick: (event: MouseEvent) => {
                 event.stopPropagation();
                 if (state.isOpen) close();
-                else open(event.currentTarget as Element | null);
+                else open(event.currentTarget as Element | null, isAlwaysBelow);
               },
             },
-            m(Icon16, { name: "more" }),
+            // The dot's dots lie flat (a meatball), as the tiles' menus are drawn on the desktops it follows.
+            m(Icon16, { name: "more", extra: isDot ? "size-3.5 rotate-90" : "" }),
           ),
           state.isOpen
             ? m(
@@ -168,12 +211,33 @@ export function CardMenu(): m.Component<CardMenuAttrs, CardMenuState> {
                   "aria-label": label,
                   "data-card-menu-placement": state.placement,
                   class: joinClasses(
-                    "dark absolute w-[220px] z-10 flex flex-col gap-0.5 p-1 rounded-lg border border-subtle bg-surface-primary text-primary shadow-overlay",
+                    // The design system's menu: a light card with a border and the floating shadow. Its text is
+                    // re-based on its own ground (titlebar-surface, over card-menu-surface's --titlebar-bg), not taken
+                    // from the card it opens from, whose text is drawn for the card's own color: white on a dark card.
+                    "titlebar-surface card-menu-surface absolute w-[220px] z-10 flex flex-col p-1 rounded-xl border border-default bg-surface-popover text-primary text-left shadow-overlay",
                     state.placement === "beside" ? "left-full top-0 ml-1" : "top-full mt-1",
                   ),
-                  style: state.placement === "below" ? `right: ${-state.overhangPx}px;` : undefined,
+                  style:
+                    state.placement !== "below"
+                      ? undefined
+                      : state.isRunningRight
+                        ? "left: 0;"
+                        : `right: ${-state.overhangPx}px;`,
                 },
                 [
+                  header === undefined
+                    ? null
+                    : m("div", { class: "flex items-center gap-2.5 px-2 pt-2 pb-2 mb-1 border-b border-subtle" }, [
+                        header.avatar === undefined
+                          ? null
+                          : m(Avatar, { src: header.avatar.pictureUrl, label: header.avatar.label, size: 20 }),
+                        m("div", { class: "min-w-0" }, [
+                          m("div", { class: "type-label text-primary truncate" }, header.title),
+                          header.subtitle === undefined
+                            ? null
+                            : m("div", { class: "type-helper text-secondary truncate" }, header.subtitle),
+                        ]),
+                      ]),
                   facts.length > 0
                     ? m(
                         "dl",
@@ -191,7 +255,10 @@ export function CardMenu(): m.Component<CardMenuAttrs, CardMenuState> {
                         ]),
                       )
                     : null,
-                  items.map((item) =>
+                  items.flatMap((item, index) => [
+                    item.startsGroup === true && index > 0
+                      ? m("div", { role: "separator", class: "h-px my-1 mx-1.5 bg-[var(--c-border-subtle)]" })
+                      : null,
                     m(
                       "button",
                       {
@@ -201,7 +268,8 @@ export function CardMenu(): m.Component<CardMenuAttrs, CardMenuState> {
                         title: item.title,
                         "data-menu-item": item.id ?? item.label,
                         class: joinClasses(
-                          "flex w-full items-center gap-2 h-8 px-2 rounded-md type-body text-primary text-left border-0 bg-transparent",
+                          "flex w-full items-center gap-2 h-8 px-2 rounded-lg text-[13px] leading-4 text-left border-0 bg-transparent",
+                          item.isDestructive ? "text-important" : "text-primary",
                           item.isDisabled ? "opacity-40 cursor-default" : "cursor-pointer hover:bg-fill-hover",
                         ),
                         onclick: (event: MouseEvent) => {
@@ -212,11 +280,11 @@ export function CardMenu(): m.Component<CardMenuAttrs, CardMenuState> {
                         },
                       },
                       [
-                        m(Icon16, { name: item.icon, extra: "shrink-0 text-secondary" }),
+                        m(Icon16, { name: item.icon, extra: "shrink-0 " + (item.isDestructive ? "text-important" : "text-secondary") }),
                         m("span", { class: "truncate" }, item.label),
                       ],
                     ),
-                  ),
+                  ]),
                 ],
               )
             : null,

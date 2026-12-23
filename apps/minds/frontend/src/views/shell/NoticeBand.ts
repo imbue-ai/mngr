@@ -10,7 +10,7 @@
 import m from "mithril";
 import { Button } from "../components/Button";
 import { richErrorText } from "../components/errorDesign";
-import { noticeVariantClass } from "../components/Notice";
+import { Notice } from "../components/Notice";
 import type { ShellState } from "./shell-state";
 import type { NoticeAction, NoticePayload } from "./notice-band";
 
@@ -65,23 +65,16 @@ export function NoticeBand(): m.Component<NoticeBandAttrs> {
           class:
             "fixed left-0 right-0 top-(--titlebar-height) z-[95] bg-surface-primary rounded-t-xl overflow-hidden",
         },
+        // The design system's Notice, inset in the band as the pages' own notices sit in their column.
         m(
           "div",
-          { class: "flex items-center gap-3 px-4 py-2 " + noticeVariantClass(payload.variant) },
-          [
-            m(
-              "span",
-              { class: "type-body flex-1 min-w-0" },
-              richErrorText(payload.message),
-            ),
+          { class: "px-3 py-1" },
+          m(Notice, { variant: payload.variant, isCentered: true }, m("div", { class: "flex items-center gap-3" }, [
+            m("span", { class: "flex-1 min-w-0" }, richErrorText(payload.message)),
             ...payload.actions.map((action) =>
-              m(
-                Button,
-                { variant: "secondary", size: "md", onclick: () => onAction(action) },
-                action.label,
-              ),
+              m(Button, { variant: "secondary", size: "md", onclick: () => onAction(action) }, action.label),
             ),
-          ],
+          ])),
         ),
       );
     },

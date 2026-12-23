@@ -224,7 +224,7 @@ export function DevStyleguide(): m.Component {
               toc: "Type ramp",
               title: "Type ramp",
               desc: [
-                "Six roles, one class each (size + weight + line-height bundled). Sizes reuse Tailwind's steps -- 24 / 18 / 14 / 12 px. Compose with a color token, e.g. ",
+                "Seven roles, one class each (size + weight + line-height bundled), in ABC Diatype. Sizes reuse Tailwind's steps -- 24 / 20 / 14 / 12 px -- and the words on things you press take 13 px in the control face (Diatype Semi-Mono). Compose with a color token, e.g. ",
                 code("type-label text-primary"),
                 ".",
               ],
@@ -237,12 +237,17 @@ export function DevStyleguide(): m.Component {
                 typeSample(
                   "type-heading text-primary",
                   "Regular heading",
-                  "type-heading -- 18 / semibold",
+                  "type-heading -- 20 / semibold",
                 ),
                 typeSample(
                   "type-label text-primary",
                   "Label",
                   "type-label -- 14 / semibold",
+                ),
+                typeSample(
+                  "type-control text-primary",
+                  "Control -- the words on things you press",
+                  "type-control -- 13 / medium / control face",
                 ),
                 typeSample(
                   "type-body text-primary",

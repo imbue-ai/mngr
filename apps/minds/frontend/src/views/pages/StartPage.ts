@@ -422,7 +422,7 @@ export const StartPage: m.ClosureComponent = () => {
           type: "password",
           autocomplete: "new-password",
           required: true,
-          class: `w-full leading-tight rounded-md ${INPUT_BASE}`,
+          class: `w-full ${INPUT_BASE}`,
           disabled: backupsQuestion.isBusy,
           value: backupsQuestion.draft[name],
           oninput: (event: InputEvent) => {

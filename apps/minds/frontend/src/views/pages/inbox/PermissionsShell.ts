@@ -9,11 +9,11 @@ import type { InboxModel } from "../../../models/inbox";
 import type { ErrorAction } from "../../../models/errors";
 import { remedyActions } from "../../components/errorRemedies";
 import { Button } from "../../components/Button";
+import { INPUT_BASE } from "../../components/constants";
 import { ErrorNotice } from "../../components/ErrorDisplay";
 import { Spinner } from "../../components/Spinner";
 
-const TEXT_INPUT_CLASS =
-  "w-full rounded-md border border-default bg-surface-primary px-2 py-1 type-body text-primary";
+const TEXT_INPUT_CLASS = `w-full ${INPUT_BASE}`;
 
 /** Bring a just-rendered failure message into view.
  *

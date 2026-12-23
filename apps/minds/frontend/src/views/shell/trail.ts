@@ -20,7 +20,7 @@ export const TRAIL_BUTTON_INSET = "px-1.5 py-1 gap-[5px] min-w-0";
 
 /** The slash between two places of the trail. */
 export function trailSeparator(): m.Children {
-  return m("span", { class: "type-label text-tertiary mx-1.5", "aria-hidden": "true" }, "/");
+  return m("span", { class: "type-control text-tertiary mx-1.5", "aria-hidden": "true" }, "/");
 }
 
 /** What the bar says where no workspace is open, on the button that opens the switcher. */
@@ -74,7 +74,7 @@ export function accountButtonLabel(shell: ShellState): AccountButtonLabel {
 export function accountButtonContent(shell: ShellState, isOpen: boolean, nameId: string | null): m.Children {
   const label = accountButtonLabel(shell);
   return [
-    m("span", { id: nameId ?? undefined, class: "type-label truncate max-w-[220px]" }, label.name),
+    m("span", { id: nameId ?? undefined, class: "type-control truncate max-w-[220px]" }, label.name),
     label.isSignedOut
       ? m(
           "span",
@@ -169,7 +169,7 @@ export function workspaceButtonContent(
   const chevron = m(Icon16, { name: isOpen ? "chevron-up" : "chevron-down-small", extra: "shrink-0 text-tertiary" });
   if (workspace === null) {
     return [
-      m("span", { id: nameId ?? undefined, class: "type-label text-secondary whitespace-nowrap" }, OPEN_WORKSPACE_LABEL),
+      m("span", { id: nameId ?? undefined, class: "type-control text-secondary whitespace-nowrap" }, OPEN_WORKSPACE_LABEL),
       chevron,
     ];
   }
@@ -178,7 +178,7 @@ export function workspaceButtonContent(
       ? m(MonogramTile, { name: workspace.name, extra: "w-4 h-4 shrink-0 rounded-[5px] text-[8px]" })
       : // Pulled 2px left, so the dot itself, not its 16px slot, starts where the button's content does.
         workspaceSwatch(workspace.accent, { isOnBar, extra: "-ml-0.5" }),
-    m("span", { id: nameId ?? undefined, class: "type-label truncate max-w-[220px]" }, [
+    m("span", { id: nameId ?? undefined, class: "type-control truncate max-w-[220px]" }, [
       workspace.name,
       workspace.owner === null ? null : ownerAside(workspace.owner),
     ]),

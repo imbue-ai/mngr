@@ -37,7 +37,7 @@ export function LocalPageNotice(): m.Component<LocalPageNoticeAttrs> {
         { class: "max-w-[720px] mx-auto px-6 pt-6" },
         m(
           Notice,
-          { variant: payload.variant, id: "local-page-notice" },
+          { variant: payload.variant, isCentered: true, id: "local-page-notice" },
           m("div", { class: "flex items-center justify-between gap-3" }, [
             m("span", payload.message),
             payload.actions.map((action) =>

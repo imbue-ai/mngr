@@ -13,7 +13,7 @@ export interface AccountGateAttrs {
   model: AccountGateModel;
 }
 
-const INPUT_CLASS = `w-full leading-tight rounded-md ${INPUT_BASE}`;
+const INPUT_CLASS = `w-full ${INPUT_BASE}`;
 
 function lockedForm(model: AccountGateModel, email: string): m.Children {
   return m(

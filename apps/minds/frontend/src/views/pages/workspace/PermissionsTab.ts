@@ -1621,7 +1621,7 @@ function renderSyncStatus(state: FolderSyncState, progress = ""): m.Children {
       label,
     ]);
   }
-  return m(StatusBadge, { variant: syncStateVariant(state), size: "xs" }, label);
+  return m(StatusBadge, { variant: syncStateVariant(state) }, label);
 }
 
 async function addSharedPath(model: PermissionsModel, mode: "file" | "directory"): Promise<void> {

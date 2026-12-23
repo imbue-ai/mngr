@@ -124,9 +124,9 @@ describe("workspaces shared with the account", () => {
     expect(menuItems(section).map((item) => item.label)).toEqual([
       "Open",
       "Open Notes",
+      "Remove from this list",
       "Decline",
       "Report as unwanted",
-      "Remove from this list",
     ]);
     // The share's id appears exactly once: in the section, not in the own rows above it.
     expect(
@@ -442,9 +442,9 @@ describe("invitations", () => {
     expect(attrsOf(buttonNamed(invitations, "Join")).disabled).toBe(false);
     expect(buttonNamed(invitations, "Decline")).toBeDefined();
     expect(menuItems(invitations).map((item) => item.label)).toEqual([
+      "Remove from this list",
       "Decline",
       "Report as unwanted",
-      "Remove from this list",
     ]);
   });
 

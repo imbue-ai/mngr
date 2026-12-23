@@ -1,6 +1,7 @@
 import m from "mithril";
 import { Spinner } from "./Spinner";
 import { joinClasses, splitAttrs } from "./attrs";
+import { BADGE_BASE } from "./StatusBadge";
 
 /** A home badge's tone, one meaning each (specs/home-screen-redesign, 4.13):
  * alarm is broken and unusable now, warn is something for the user to do,
@@ -18,15 +19,17 @@ const OWN_KEYS = ["tone", "isSpinning", "extra"] as const;
 
 export function homeBadgeClass(tone: BadgeTone, extra: string): string {
   return joinClasses(
-    "inline-flex items-center gap-1 shrink-0 rounded px-1 py-0.5 text-xs font-medium",
-    tone === "alarm" && "bg-important text-white",
-    tone === "warn" && "bg-[var(--c-warning)] text-white",
-    tone === "neutral" && "titlebar-surface status-chip text-primary",
+    BADGE_BASE,
+    "titlebar-surface badge-chip",
+    tone === "alarm" && "badge-chip--alarm",
+    tone === "warn" && "badge-chip--warn",
+    tone === "neutral" && "text-secondary",
     extra,
   );
 }
 
-/** One status on a card: solid red or orange, or the frosted white chip that reads on any wallpaper. */
+/** One status on a card: the design system's badge, laid over the theme's own surface so it reads on any card
+ * color or wallpaper. */
 export function HomeBadge(): m.Component<HomeBadgeAttrs> {
   return {
     view(vnode) {
