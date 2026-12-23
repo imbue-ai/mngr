@@ -409,16 +409,20 @@ describe("HelpPage closed and opened again", () => {
     expect(pageText()).toContain("We reopened the agent’s unsent report.");
     clickButton("Start over");
     m.redraw.sync();
-    expect(pageText()).toContain("Discard this report? This can’t be undone.");
+    expect(pageText()).toContain("Discard this report?");
+    expect(pageText()).not.toContain("Start over");
+    expect(document.activeElement?.textContent).toBe("Cancel");
     expect(formDescription()).toBe("alpha's diagnosis");
-    clickButton("Keep report");
+    clickButton("Cancel");
     m.redraw.sync();
-    expect(pageText()).not.toContain("Discard report");
+    expect(pageText()).not.toContain("Discard this report?");
+    expect(pageText()).toContain("We reopened the agent’s unsent report.");
+    expect(document.activeElement?.textContent).toBe("Start over");
     expect(formDescription()).toBe("alpha's diagnosis");
 
     clickButton("Start over");
     m.redraw.sync();
-    clickButton("Discard report");
+    clickButton("Discard");
     m.redraw.sync();
     expect(formDescription()).toBe("");
     expect(pageText()).not.toContain("An agent in workspace");

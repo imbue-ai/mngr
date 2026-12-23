@@ -232,47 +232,74 @@ function RestoredReportNotice(): m.Component<{ model: HelpModel }> {
   // Mithril can reuse the page when another report arrives. Confirmation
   // belongs only to the report the user saw when they chose to start over.
   let confirmingFor: HelpModel | null = null;
+  // The question and its answers replace the "Start over" button, so focus
+  // moves to Cancel on the way in and back to "Start over" on the way out
+  // instead of falling to the page.
+  let refocusStartOver = false;
   return {
     view({ attrs: { model } }) {
       const confirming = confirmingFor === model;
-      return m(Notice, { variant: confirming ? "warn" : "info" }, [
-        m("div", { class: "flex items-center gap-2" }, [
+      // One row in both states, tall enough for the confirmation's buttons, so
+      // the form below does not move when the question replaces the sentence.
+      return m(
+        Notice,
+        { variant: "info" },
+        m("div", { class: "flex min-h-8 items-center gap-2" }, [
           m(Icon16, { name: "info", extra: "shrink-0" }),
           m(
             "span",
             { class: "flex-1 type-helper", role: "status" },
-            confirming
-              ? "Discard this report? This can’t be undone."
-              : restoredReportMessage(model),
+            confirming ? "Discard this report?" : restoredReportMessage(model),
           ),
-          m(
-            Button,
-            {
-              variant: "ghost",
-              size: "xs",
-              disabled: model.isSubmitBusy,
-              onclick: () => {
-                confirmingFor = confirming ? null : model;
-              },
-            },
-            confirming ? "Keep report" : "Start over",
-          ),
+          confirming
+            ? [
+                m(
+                  Button,
+                  {
+                    variant: "ghost",
+                    size: "xs",
+                    disabled: model.isSubmitBusy,
+                    oncreate: ({ dom }) => (dom as HTMLElement).focus(),
+                    onclick: () => {
+                      confirmingFor = null;
+                      refocusStartOver = true;
+                    },
+                  },
+                  "Cancel",
+                ),
+                m(
+                  Button,
+                  {
+                    id: "help-discard-draft",
+                    variant: "danger-soft",
+                    size: "xs",
+                    disabled: model.isSubmitBusy,
+                    onclick: () => model.discardDraft(),
+                  },
+                  "Discard",
+                ),
+              ]
+            : m(
+                "button",
+                {
+                  type: "button",
+                  class:
+                    "shrink-0 cursor-pointer type-helper underline hover:no-underline disabled:cursor-not-allowed disabled:opacity-50 " +
+                    "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
+                  disabled: model.isSubmitBusy,
+                  oncreate: ({ dom }) => {
+                    if (!refocusStartOver) return;
+                    refocusStartOver = false;
+                    (dom as HTMLElement).focus();
+                  },
+                  onclick: () => {
+                    confirmingFor = model;
+                  },
+                },
+                "Start over",
+              ),
         ]),
-        confirming
-          ? m(
-              Button,
-              {
-                id: "help-discard-draft",
-                variant: "danger-soft",
-                size: "xs",
-                extra: "mt-2",
-                disabled: model.isSubmitBusy,
-                onclick: () => model.discardDraft(),
-              },
-              "Discard report",
-            )
-          : null,
-      ]);
+      );
     },
   };
 }
