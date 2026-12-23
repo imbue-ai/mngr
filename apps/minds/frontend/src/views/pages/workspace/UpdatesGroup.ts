@@ -50,6 +50,8 @@ import { Button } from "../../components/Button";
 import { Collapsible } from "../../components/Collapsible";
 import { richErrorText } from "../../components/errorDesign";
 import { TextInput } from "../../components/FormControls";
+import { Icon16 } from "../../components/Icon";
+import type { IconName } from "../../components/icons";
 import { CopyField, SectionHeader } from "../../components/Layout";
 import { COPY_FLASH_MS, writeToClipboard } from "../../components/clipboard";
 import { Spinner } from "../../components/Spinner";
@@ -161,74 +163,25 @@ const TONE_TEXT: Record<UpdateStatusTone, string> = {
   success: "text-success",
 };
 
-/** The glyph knocked out of each filled status icon, as stroke paths on a 24px grid. */
-const STATUS_GLYPHS: Record<
-  Exclude<UpdateStatusIcon, "spinner">,
-  m.Children
-> = {
-  check: m("path", { d: "m8.5 12 2.5 2.5 4.5-5" }),
-  "arrow-up": [
-    m("path", { d: "m16 12-4-4-4 4" }),
-    m("path", { d: "M12 16V8" }),
-  ],
-  clock: m("path", { d: "M12 7v5l3 2" }),
-  question: [
-    m("path", { d: "M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3" }),
-    m("path", { d: "M12 17h.01" }),
-  ],
-  alert: [m("path", { d: "M12 7.5v5" }), m("path", { d: "M12 16.5h.01" })],
-  user: [
-    m("circle", { cx: "12", cy: "10", r: "3" }),
-    m("path", { d: "M7 19.5V19a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v.5" }),
-  ],
-  slash: m("path", { d: "m8 16 8-8" }),
-  power: [
-    m("path", { d: "M12 7v5" }),
-    m("path", { d: "M15.5 9a5 5 0 1 1-7 0" }),
-  ],
+/** The set's glyph for each status icon. Done and alert are solid discs with the glyph cut out; the rest are outlined. */
+const STATUS_GLYPHS: Record<Exclude<UpdateStatusIcon, "spinner">, IconName> = {
+  check: "status-done",
+  "arrow-up": "send",
+  clock: "clock",
+  question: "question",
+  alert: "alert-dot",
+  user: "user",
+  slash: "ban",
+  power: "power",
 };
 
-/** A filled status icon: a disc in the tone's colour with the glyph knocked out in white. */
+/** A status icon, in the tone's colour. */
 function statusIcon(icon: UpdateStatusIcon): m.Children {
   if (icon === "spinner") return m(Spinner, { size: "sm" });
-  return m(
-    "svg",
-    { class: "w-5 h-5", viewBox: "0 0 24 24", "aria-hidden": "true" },
-    m("circle", { cx: "12", cy: "12", r: "10", fill: "currentColor" }),
-    m(
-      "g",
-      {
-        fill: "none",
-        stroke: "white",
-        "stroke-width": "2",
-        "stroke-linecap": "round",
-        "stroke-linejoin": "round",
-      },
-      STATUS_GLYPHS[icon],
-    ),
-  );
+  return m(Icon16, { name: STATUS_GLYPHS[icon], size: "lg" });
 }
 
-const SHIELD_ALERT_ICON = m(
-  "svg",
-  {
-    class: "w-4 h-4 shrink-0",
-    viewBox: "0 0 24 24",
-    fill: "none",
-    stroke: "currentColor",
-    "stroke-width": "2",
-    "stroke-linecap": "round",
-    "stroke-linejoin": "round",
-    "aria-hidden": "true",
-  },
-  [
-    m("path", {
-      d: "M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z",
-    }),
-    m("path", { d: "M12 8v4" }),
-    m("path", { d: "M12 16h.01" }),
-  ],
-);
+const SHIELD_ALERT_ICON = m(Icon16, { name: "shield-alert", extra: "shrink-0" });
 
 /** This workspace's version and the app's, or the one version marked latest when they match. */
 function versionJump(versions: UpdateTabStatus["versions"]): m.Children {

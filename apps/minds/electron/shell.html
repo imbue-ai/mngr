@@ -273,7 +273,6 @@
       flex-shrink: 0;
       color: var(--ink);
     }
-    .error-mark .glyph { fill: var(--ink-inverse, var(--surface)); }
     .message {
       font-size: 14px;
       color: var(--ink);
@@ -438,13 +437,12 @@
     </div>
     <div id="error-view">
       <div class="error-title">
-        <svg class="error-mark" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-          <rect x="1.73" y="1.73" width="12.54" height="12.54" rx="3"/>
-          <path class="glyph" d="M8.49 9.8C8.72 9.8 8.9 9.98 8.9 10.2V11.05C8.9 11.27 8.72 11.45 8.49 11.45H7.7C7.47 11.45 7.29 11.27 7.29 11.05V10.2C7.29 9.98 7.47 9.8 7.7 9.8H8.49ZM8.26 4.57C8.48 4.55 8.67 4.72 8.68 4.94L8.87 8.19C8.89 8.41 8.72 8.6 8.5 8.61L8.1 8.64L7.7 8.66C7.48 8.67 7.29 8.51 7.28 8.29L7.08 5.04C7.07 4.82 7.24 4.63 7.46 4.62L8.26 4.57Z"/>
+        <svg class="error-mark" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M11.27 1.73c1.66 0 3 1.34 3 3l0 6.54c0 1.66-1.34 3-3 3l-6.54 0c-1.66 0-3-1.34-3-3l0-6.54c0-1.66 1.34-3 3-3ZM7.6 10.27c-.22 0-.4 .18-.4 .4l0 .85c0 .22 .18 .4 .4 .4l.8 0c.22 0 .4-.18 .4-.4l0-.85c0-.22-.18-.4-.4-.4ZM7.37 4.16c-.22 .01-.39 .2-.38 .42l.21 4.37c.01 .22 .2 .39 .42 .38l.8-.05c.22-.01 .39-.2 .38-.42l-.21-4.37c-.01-.22-.2-.39-.42-.38Z" fill="currentColor"/>
         </svg>
         <h1>Something went wrong</h1>
       </div>
-      <p class="message"><span id="error-message">Imbue Studio stopped unexpectedly.</span><span id="details-trigger"> <button class="toggle-details" id="toggle-details-btn" type="button" aria-expanded="false" aria-controls="error-details">See details<svg class="chevron" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M5.58 3.58C5.81 3.34 6.19 3.34 6.42 3.58L10.42 7.58C10.66 7.81 10.66 8.19 10.42 8.42L6.42 12.42C6.19 12.66 5.81 12.66 5.58 12.42C5.34 12.19 5.34 11.81 5.58 11.58L9.15 8L5.58 4.42C5.34 4.19 5.34 3.81 5.58 3.58Z"/></svg></button></span></p>
+      <p class="message"><span id="error-message">Imbue Studio stopped unexpectedly.</span><span id="details-trigger"> <button class="toggle-details" id="toggle-details-btn" type="button" aria-expanded="false" aria-controls="error-details">See details<svg class="chevron" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M10.42 7.43c.3 .3 .3 .84 0 1.14l-3.99 3.99c-.12 .12-.31 .12-.42 0l-.71-.71c-.12-.12-.12-.31 0-.42l3.21-3.21c.12-.12 .12-.31 0-.42l-3.21-3.21c-.12-.12-.12-.31 0-.43l.71-.71c.12-.12 .31-.12 .42 0Z" fill="currentColor"/></svg></button></span></p>
       <pre class="details" id="error-details"></pre>
       <div class="actions" id="log-row">
         <button class="btn-secondary" id="log-btn">View full log</button>

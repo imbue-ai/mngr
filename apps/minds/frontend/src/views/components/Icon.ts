@@ -2,9 +2,10 @@ import m from "mithril";
 import { ICONS_12, ICONS_16 } from "./icons";
 import type { Icon12Name, IconName } from "./icons";
 
-export type Icon16Size = "sm" | "md" | "lg";
+export type Icon16Size = "xs" | "sm" | "md" | "lg";
 
 const ICON16_SIZES: Record<Icon16Size, string> = {
+  xs: "w-3 h-3",
   sm: "w-3.5 h-3.5",
   md: "w-4 h-4",
   lg: "w-5 h-5",
@@ -17,10 +18,11 @@ interface Icon16Attrs extends m.Attributes {
 }
 
 /**
- * 16x16 icon from the shared set (Icon16.jinja). The shell defaults to
- * fill=currentColor so each glyph takes the parent's text color. The inner
- * markup comes verbatim from the trusted ICONS_16 map (static path data, not
- * user input), so m.trust is safe here.
+ * 16x16 icon from the shared set (Icon16.jinja). Each glyph carries its own
+ * paint, currentColor, so it takes the parent's text color; the shell adds
+ * no fill or stroke of its own. The inner markup comes verbatim from the
+ * trusted ICONS_16 map (static path data, not user input), so m.trust is safe
+ * here.
  */
 export function Icon16(): m.Component<Icon16Attrs> {
   return {
@@ -31,7 +33,7 @@ export function Icon16(): m.Component<Icon16Attrs> {
         {
           class: ICON16_SIZES[size] + " " + extra,
           viewBox: "0 0 16 16",
-          fill: "currentColor",
+          fill: "none",
           "aria-hidden": "true",
         },
         m.trust(ICONS_16[name]),

@@ -811,9 +811,9 @@ body:has(#notice-band) .workspace-surface {
   width: 12px;
   height: 12px;
   background: var(--c-accent);
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E")
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M1.92 8.85c-.16-.16-.16-.41 0-.57l.57-.57c.16-.16 .41-.16 .56 0l2.69 2.69c.08 .08 .2 .08 .28 0l6.93-6.93c.16-.16 .41-.16 .57 0l.56 .56c.16 .16 .16 .41 0 .57l-7.92 7.92c-.16 .16-.41 .16-.56 0Z' fill='%23000'/%3E%3C/svg%3E")
     center / contain no-repeat;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E")
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M1.92 8.85c-.16-.16-.16-.41 0-.57l.57-.57c.16-.16 .41-.16 .56 0l2.69 2.69c.08 .08 .2 .08 .28 0l6.93-6.93c.16-.16 .41-.16 .57 0l.56 .56c.16 .16 .16 .41 0 .57l-7.92 7.92c-.16 .16-.41 .16-.56 0Z' fill='%23000'/%3E%3C/svg%3E")
     center / contain no-repeat;
   opacity: 0;
   transition:
@@ -1262,13 +1262,13 @@ body {
 
 /*
  * A filled select with its chevron drawn 8px in from the right edge: the
- * browser's own sits hard against it once the select is filled. A grey stroke
+ * browser's own sits hard against it once the select is filled. A grey glyph
  * reads on the light and dark fills alike.
  */
 .select-chevron {
   appearance: none;
   padding-right: 32px;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23888' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M12.55 6c.12 .12 .12 .31 0 .42l-3.99 3.99c-.44 .44-.97 .16-1.14 0l-3.99-3.99c-.12-.12-.12-.31 0-.42l.71-.71c.12-.12 .31-.12 .42 0l3.21 3.21c.12 .12 .31 .12 .42 0l3.21-3.21c.12-.12 .31-.12 .42 0Z' fill='%23888'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 8px center;
   background-size: 16px 16px;

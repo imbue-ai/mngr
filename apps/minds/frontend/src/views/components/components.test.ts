@@ -5,6 +5,7 @@ import { routeLinkAttrs } from "./route-link";
 import { Button } from "./Button";
 import { Card, cardClass } from "./Card";
 import { Disclosure } from "./Disclosure";
+import { Icon16 } from "./Icon";
 import { ICONS_12, ICONS_16 } from "./icons";
 import type { IconName } from "./icons";
 import { Modal } from "./Modal";
@@ -404,6 +405,27 @@ describe("icon catalogs", () => {
     for (const name of names) {
       expect(ICONS_16[name], name).toBeTruthy();
     }
+  });
+
+  it("has every 16px glyph paint itself, since the shell around it adds no fill or stroke", () => {
+    for (const [name, markup] of Object.entries(ICONS_16)) {
+      const shapes = markup.match(/<(path|rect|circle)\b[^>]*>/g) ?? [];
+      expect(shapes.length, name).toBeGreaterThan(0);
+      const isInPaintedGroup = /^<g [^>]*(fill|stroke)="currentColor"/.test(markup);
+      for (const shape of shapes) {
+        expect(
+          isInPaintedGroup || /(fill|stroke)="currentColor"/.test(shape),
+          `${name}: ${shape.slice(0, 40)}`,
+        ).toBe(true);
+      }
+    }
+  });
+
+  it("draws a 16px glyph in a shell with no paint of its own", () => {
+    const drawn = renderRoot(Icon16, { name: "check" });
+    expect(attrsOf(drawn).viewBox).toBe("0 0 16 16");
+    expect(attrsOf(drawn).fill).toBe("none");
+    expect(attrsOf(drawn).stroke).toBeUndefined();
   });
 
   it("ports the three 12px window-control glyphs", () => {

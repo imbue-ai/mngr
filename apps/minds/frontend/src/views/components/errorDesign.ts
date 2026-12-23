@@ -35,7 +35,7 @@ export function emIcon(name: keyof typeof ICONS_16, extra = ""): m.Children {
     "svg",
     {
       viewBox: "0 0 16 16",
-      fill: "currentColor",
+      fill: "none",
       "aria-hidden": "true",
       class: "h-[1em] w-[1em] shrink-0 " + extra,
     },
@@ -58,7 +58,7 @@ export function errorMark(size = "1.15em", extra = ""): m.Children {
       width: size,
       height: size,
       viewBox: "0 0 16 16",
-      fill: "currentColor",
+      fill: "none",
       "aria-hidden": "true",
       class: "relative shrink-0 " + extra,
       style: {

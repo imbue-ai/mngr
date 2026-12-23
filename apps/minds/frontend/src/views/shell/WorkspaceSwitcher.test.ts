@@ -8,6 +8,7 @@ import type { UiWorkspaceEntry } from "../../platform/feed/messages";
 import { createEmptyStores } from "../../models/boot";
 import { errorDialogs } from "../../models/errorDialog";
 import { SharedWithMeError } from "../../models/sharedWithMe";
+import { Icon16 } from "../components/Icon";
 import { ICONS_16 } from "../components/icons";
 import type { RaisedTitlebarIconsAttrs } from "./RaisedTitlebarIcons";
 import { RaisedTitlebarIcons } from "./RaisedTitlebarIcons";
@@ -155,21 +156,22 @@ function makeShell(
   return shell;
 }
 
-function pathData(liveness: string): string[] {
-  return collectVnodes(statusIcon(liveness))
-    .filter((vnode) => vnode.tag === "path")
-    .map((vnode) => String(attrsOf(vnode).d));
+/** The name of the set glyph a liveness state draws. */
+function statusGlyphName(liveness: string): unknown {
+  const drawn = collectVnodes(statusIcon(liveness)).find((vnode) => vnode.tag === Icon16);
+  return drawn === undefined ? null : attrsOf(drawn).name;
 }
 
 describe("statusIcon", () => {
-  it("gives every segment of every status icon its own path", () => {
-    for (const liveness of ["STOPPED", "STOPPING", "STARTING", "UNKNOWN"]) {
-      const paths = pathData(liveness);
-      expect(paths.length).toBeGreaterThan(0);
-      for (const d of paths) {
-        expect(d.match(/[Mm]/g)).toEqual([d[0]]);
-      }
-    }
+  it("draws each non-running state with its glyph from the set, the two transitional ones alike", () => {
+    expect(
+      ["STOPPED", "STOPPING", "STARTING", "UNKNOWN"].map((liveness) => [liveness, statusGlyphName(liveness)]),
+    ).toEqual([
+      ["STOPPED", "eye-closed"],
+      ["STOPPING", "spinner"],
+      ["STARTING", "spinner"],
+      ["UNKNOWN", "triangle-alert"],
+    ]);
   });
 
   it("renders nothing for a running workspace", () => {
