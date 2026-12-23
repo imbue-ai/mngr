@@ -1,0 +1,51 @@
+
+ [38;5;174m▐[48;5;16m▛███▛█[39m[49m   [1mClaude Code [0m[38;5;248mv2.1.355
+[38;5;174m▝▜[48;5;16m█████[49m█▀  [38;5;248mHaiku 5.5 · API Usage Billing
+ [38;5;174m▝▝   ▝▝   [38;5;248m~/.mngr/worktrees/claude-stream-c31eb7de-f3b8c7c287014f168efb87f4b6145c22
+
+
+[48;5;236m❯ [38;5;231mReply with exactly this one sentence and nothing else: The notes are at https://example.com/c17539c1 today.[39m                                                                                           
+
+[38;5;231m[49m⏺ [39mThe notes are at [94m]8;id=8ygxc1;https://example.com/c17539c1\https://example.com/c17539c1[39m]8;;\ today.
+
+[38;5;248m✻ Brewed for 1s · done 10:24 PM
+
+[48;5;236m❯ [38;5;231mUse the Bash tool to run exactly: touch /private/var/folders/td/609dj45d7gl546wl1mn7dsbh0000gn/T/pytest-of-runner/pytest-0/test_claude_pane_tells_the_rep0/held-tool-running && until [ -e [39m           
+  [38;5;231m/private/var/folders/td/609dj45d7gl546wl1mn7dsbh0000gn/T/pytest-of-runner/pytest-0/test_claude_pane_tells_the_rep0/held-tool-running-release ]; do sleep 1; done. Then reply with just DONE.[39m          
+
+[49m  [38;5;248mRan [1m1 [0m[38;5;248mshell command[39m                              
+
+[38;5;231m⏺ [39mDONE                                                                                                                                                
+
+[38;5;248m✻ Churned for 3s · done 10:24 PM
+
+[48;5;236m❯ [38;5;231mDo not use any tools. Write about 500 words on the history of lighthouses, starting with exactly this sentence: The map is at https://example.com/12751814 today.[39m                                     
+
+[38;5;231m[49m⏺ [39mThe map is at [94m]8;id=33va3u;https://example.com/12751814\https://example.com/12751814[39m]8;;\ today.
+
+
+[38;5;248m[48;5;236m❯ Reply with just QUEUED-7c4d2cca.[39m                                                                                                                                                                      
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+[49m                                                                                                                                                                                    [38;5;248m◐ medium · /effort[39m  
+[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[38;5;248m❯ [2m[39mPress up to edit queued messages[0m                                                                                                                                                            
+[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  [38;5;211m⏵⏵ bypass permissions on[39m [38;5;248m(shift+tab to cycle)[39m [38;5;248m· opt+q to interrupt[39m               
+

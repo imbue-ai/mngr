@@ -12,6 +12,12 @@ def _read_fixture(name: str) -> str:
     return (_FIXTURE_DIR / name).read_text(encoding="utf-8")
 
 
+def _in_gray_of_2_1_355(pane: str) -> str:
+    """``pane``, captured from an older Claude Code, with its status lines in the gray 2.1.355 draws them in."""
+    assert "38;5;246m" in pane
+    return pane.replace("38;5;246m", "38;5;248m")
+
+
 def _render_full(fixture_name: str, ingest_count: int) -> str:
     block = stream_snapshot.extract_latest_assistant_block(_read_fixture(fixture_name))
     assert block is not None
@@ -197,8 +203,10 @@ def test_extract_keeps_assistant_text_containing_running() -> None:
     ],
 )
 def test_block_with_more_of_the_conversation_under_it_is_not_being_written(fixture_name: str) -> None:
-    """Real captures whose last assistant block is finished."""
-    assert stream_snapshot.extract_message_region(_read_fixture(fixture_name)) is None
+    """Real captures whose last assistant block is finished, in the gray they were drawn in and in 2.1.355's."""
+    pane = _read_fixture(fixture_name)
+    assert stream_snapshot.extract_message_region(pane) is None
+    assert stream_snapshot.extract_message_region(_in_gray_of_2_1_355(pane)) is None
 
 
 @pytest.mark.parametrize(
@@ -221,6 +229,11 @@ def test_block_with_more_of_the_conversation_under_it_is_not_being_written(fixtu
             "Paragraph 1: the scroll fix keeps the newest message in view while photos and videos load, and this "
             "sentence is here to make the reply long enough that its first line scrolls off the top of the",
             id="above_gray_queued_message",
+        ),
+        pytest.param(
+            "stream_reply_above_queued_message_2_1_355.txt",
+            "The map is at https://example.com/12751814 today.",
+            id="above_lighter_gray_queued_message",
         ),
         # The spinner, with its tip under it, while the turn's Stop hooks run.
         pytest.param(
@@ -247,6 +260,7 @@ _BLANK_ROW_AND_INPUT_BOX = "\n────────\n❯\xa0\n─────
     [
         pytest.param("\x1b[38;5;239m\x1b[48;5;237m❯ \x1b[38;5;231mAnd the next thing?\x1b[39m", id="claude_2_1_227"),
         pytest.param("\x1b[38;5;246m\x1b[48;5;237m❯ \x1b[38;5;231mAnd the next thing?\x1b[39m", id="claude_2_1_323"),
+        pytest.param("\x1b[38;5;248m\x1b[48;5;236m❯ \x1b[38;5;231mAnd the next thing?\x1b[39m", id="claude_2_1_355"),
         pytest.param(
             "\x1b[38;5;239m\x1b[48;5;237m❯ \x1b[38;5;231mWait… what about the tests?\x1b[39m",
             id="text_with_an_ellipsis",
@@ -666,9 +680,10 @@ def test_streaming_sequence_appends_without_reset() -> None:
 )
 def test_body_is_empty_while_the_last_message_on_the_pane_is_an_earlier_turns(fixture_name: str) -> None:
     """Real captures of the previous turn's reply as the next turn starts and runs a tool."""
-    state = stream_snapshot.StreamBufferState()
+    pane = _read_fixture(fixture_name)
 
-    assert stream_snapshot._body_lines_for_pane(_read_fixture(fixture_name), state) == []
+    assert stream_snapshot._body_lines_for_pane(pane, stream_snapshot.StreamBufferState()) == []
+    assert stream_snapshot._body_lines_for_pane(_in_gray_of_2_1_355(pane), stream_snapshot.StreamBufferState()) == []
 
 
 def test_body_keeps_the_message_the_running_turn_finished_above_its_tool_calls() -> None:
@@ -697,6 +712,10 @@ def test_tool_call_whose_marker_tmux_wrote_no_color_for_is_not_read_as_a_message
         pytest.param(
             "  \x1b[38;5;246mRan \x1b[1m3\x1b[0m\x1b[38;5;246m shell commands \x1b[39m\n",
             id="finished_tool_group_summary",
+        ),
+        pytest.param(
+            "  \x1b[38;5;248mRan \x1b[1m3 \x1b[0m\x1b[38;5;248mshell commands\x1b[39m\n",
+            id="finished_tool_group_summary_2_1_355",
         ),
         # vitest marks a failing file with the glyph Claude draws before a message.
         pytest.param(

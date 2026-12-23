@@ -94,9 +94,9 @@ _BLOCK_INDENT_WIDTH: int = 2
 # 256-color foreground code Claude uses for inline code spans.
 _INLINE_CODE_COLOR: int = 153
 
-# 256-color foreground code Claude draws its own status lines in (see
-# _starts_in_status_gray).
-_STATUS_GRAY_COLOR: int = 246
+# Foregrounds (as _foreground_of gives them) Claude draws its own status lines in (see
+# _starts_in_status_gray): 256-color 246 through Claude Code 2.1.331, and 248 in 2.1.355.
+_STATUS_GRAY_FOREGROUNDS: frozenset[int] = frozenset({1000 + 246, 1000 + 248})
 
 # When stitching a marker-less (scrolled) region onto the accumulated body, the
 # body's last few rows are volatile because Claude re-wraps the currently-streaming
@@ -202,7 +202,7 @@ def _is_achromatic_marker_color(params: list[int]) -> bool:
 
     Assistant text markers are rendered in the theme's default text color (white
     in a dark terminal, black in a light one). Tool-call markers are chromatic
-    (e.g. green 114) and status markers are mid-gray (e.g. 246). We therefore
+    (e.g. green 114) and status markers are mid-gray (e.g. 248). We therefore
     accept only "default", pure white, and pure black foregrounds and reject
     everything else.
 
@@ -287,7 +287,7 @@ def _starts_in_status_gray(line: str) -> bool:
     starts in it (code comments are colored, quote bars dim).
     """
     for character, foreground in _iter_visible_characters(line):
-        if foreground == 1000 + _STATUS_GRAY_COLOR:
+        if foreground in _STATUS_GRAY_FOREGROUNDS:
             return True
         if not character.isspace():
             return False
@@ -317,7 +317,7 @@ def _is_spinner_line(line: str) -> bool:
     if _line_is_any_marker(line) or visible.startswith(_USER_MESSAGE_GLYPH):
         return False
     indent_width = _indent_width(visible)
-    if _foreground_of_visible_character(line, indent_width) == 1000 + _STATUS_GRAY_COLOR:
+    if _foreground_of_visible_character(line, indent_width) in _STATUS_GRAY_FOREGROUNDS:
         return False
     if _SPINNER_RE.match(visible) is not None:
         return True
@@ -343,7 +343,7 @@ def _is_queued_message_line(line: str) -> bool:
         return False
     if indent_width > 0:
         return True
-    return _foreground_of_visible_character(line, len(message_prefix)) == 1000 + _STATUS_GRAY_COLOR
+    return _foreground_of_visible_character(line, len(message_prefix)) in _STATUS_GRAY_FOREGROUNDS
 
 
 class _WhatFollowsBlock(enum.Enum):
