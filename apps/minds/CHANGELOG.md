@@ -24,6 +24,11 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Changed: While the network blocks SSH, a workspace's page says so instead of "Loading workspace", and offers "Open in Studio on the web" when the workspace has a web address.
 - Changed: On a phone, Settings, Notifications and Report a bug open in one card of the same size with a labeled "Close" button, and Settings' Account tab and release channel select fit the screen.
 - Changed: `electron.log` records workspace requests that failed without an answer (dropped, reset or refused connections), with origin, path and network error.
+- Changed: Studio's colors are the Imbue brand's: black text on off-white in light mode, cream fills on black in dark mode, and dark teal (light) or tan (dark) links, focus rings and selection in place of blue.
+- Changed: Nearly all of Studio's icons are redrawn from the new house icon set, at one weight.
+- Changed: Buttons, text fields, dropdowns, notices, menus, status badges and the home page's tabs follow the Imbue design system.
+- Changed: On the home page, a shared app's menu opens from a round "⋯" that appears on its icon on hover or focus (always on a touch screen), or by right-clicking the icon.
+- Changed: `release-channels.toml` promotes doorway 0.1.6 (latchkey-curl-shims v0.9.0, with curl 8.24.0's security fixes) on all three channels.
 
 ### Fixed
 
@@ -33,6 +38,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Fixed: Quitting Imbue Studio no longer leaves its Python backend running: SSH handshakes in flight are abandoned at shutdown, and a kill after the grace period reaches the backend's whole process group.
 - Fixed: On macOS, clicking the dock icon while the app is launching no longer crashes it.
 - Fixed: On Linux under Wayland, dragging a workspace window by its title bar no longer pulls it out into its own window; use "Open in its own window" in the window's menu.
+- Fixed: Long app and workspace names under the home page's app icons wrap instead of being cut off.
 
 ### Security
 

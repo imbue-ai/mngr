@@ -4,6 +4,10 @@ Full, unedited changelog entries for the `doorway` project, consolidated nightly
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-23
+
+`released-inputs.json` records doorway 0.1.6 as released, built by `doorway-release.yml` run 51432910910 at `db3d2ecddc`. From here the doorway's tests refuse a checkout that names 0.1.6 and reads anything else: the next change to the doorway raises its version.
+
 ## 2026-12-21
 
 Docs: the README says how much memory a machine keeps back from the workspace's container now that a machine in the user's own AWS, GCP or Azure account keeps back one sixteenth of its memory where that is more than 1024 MiB.

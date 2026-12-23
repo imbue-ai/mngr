@@ -1,1 +1,0 @@
-The "Start over" confirmation on a reopened bug report is quieter: the note keeps its place and colour and asks "Discard this report?" with "Cancel" and "Discard" beside the question, and "Start over" itself is a small link.

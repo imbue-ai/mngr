@@ -4,6 +4,46 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-23
+
+Imbue Studio draws its icons from the new house icon set: one weight, drawn on a 16px grid as filled outlines that take the text's colour. Every icon in the app's shared set is redrawn (Slack's and Discord's marks stay as they are), and so are the marks that were drawn in place: the status marks on a workspace's Updates tab, the workspace menu's stopped, starting and unknown marks, the crash page's error mark, the check on a permission switch and the chevron on a select.
+
+Three things look different beyond the redraw. The message mark is a round bubble. The warning triangle is an outline. On the Updates tab only the done and alert marks are solid discs; the others are outlined.
+
+The window buttons (minimize, maximize, close) are unchanged.
+
+The plus is drawn smaller in its box, at the size of the icons beside it, and the restart arrow's head comes to the same point as the other arrows'.
+
+The icons are drawn with fewer points and look the same; the done mark's tick has rounded ends like the other ticks.
+
+The "Start over" confirmation on a reopened bug report is quieter: the note keeps its place and colour and asks "Discard this report?" with "Cancel" and "Discard" beside the question, and "Start over" itself is a small link.
+
+Doorway 0.1.6 is promoted to the `stable`, `beta` and `alpha` channels in `apps/minds/release-channels.toml`, with the digests of its packages. It carries latchkey-curl-shims v0.9.0 (was v0.8.1), with curl 8.24.0's security fixes. A machine takes it when its workspace is updated to a template release that names it.
+
+Imbue Studio's colors are the Imbue brand's, and the home page's components follow the Imbue design system.
+
+Every solid color is an exact brand value: web white surfaces with black text in light mode, a Courage wordmark, Confusion for dark fills and the accent (links, focus rings, selection) in place of blue, and a Courage scrim behind dialogs. Dark mode keeps its black ground, with Clarity fills and a Comfort accent. Menus, popovers and the flyouts anchored to the title bar (notifications, Get help) are pure white in light mode, standing apart from the page; centered dialogs such as Settings keep the page's cream. Status colors are unchanged.
+
+The home page's Workspaces, Apps and Invitations tabs are design-system buttons in the control face, the chosen one filled in Courage (Clarity in dark mode), with a waiting count as a tinted warning badge.
+
+A shared app no longer hangs a ⋮ beside its icon: a round ⋯ appears on the tile's corner while the icon is hovered or focused (always, on a touch screen), and a right-click opens the same menu. Every card menu is the design system's light menu, grouped, with Decline and Report as unwanted in red; a shared app's says which app and who shared it.
+
+Status badges are the design system's: a tinted fill with no edge, in 12 px text with 6 px corners, on a workspace card laid over the theme's own surface so they read on any card color.
+
+Imbue Studio's buttons, text fields and notices follow the Imbue design system.
+
+Buttons are 34 px tall (28 px compact, 34 px squares for icons) with 12 px corners, their words in a new 13 px `type-control` role in ABC Diatype Semi-Mono, and press with a 1 px nudge. A new `inverse` button is filled in the text color, black in light mode and white in dark; the home page's Add link is one. Regular headings are 20 px, and the title bar's crumbs use `type-control` too.
+
+Every text field, dropdown and text box is the design system's field: 36 px tall (a text box grows with its rows) with 12 px corners, a border that darkens under the pointer, a 2 px accent ring on focus and an important edge when invalid. The home page's link and master password fields, the Help page's description and the permission prompts' fields, each drawn by hand before, now share it.
+
+Every notice is drawn as Imbue's error notices are: black text on the tone's tint, led by the tone's mark, with 12 px corners; the notice under the title bar is one of them. The home page's banners stand 12 px apart and always 24 px above its tabs.
+
+The face of whoever shared an invitation or an app now sits in a ring that fits it, where the ring stood taller than the face, and an app's name and its workspace's name under its icon wrap onto as many lines as they take instead of being cut off.
+
+A prototype of the outer app (`just minds-prototype`, see `docs/outer-app-prototype.md`) serves the desktop app's real pages over a fake backend, for reviewing their design one state at a time: every state of the home page and the workspace pages that hang off it, light and dark, under each desktop's window chrome. A picker sorts the states into categories with a search across them, and controls over any state set the network, the accounts signed in, the notifications and the app's own update. A state with its controls can be linked to. Its Styleguide category opens the styleguide page (`/_dev/styleguide`), every token and component on one page, without typing its address or reaching for the console.
+
+The outer app prototype shows every state of the rest of the outer app too: the title bar, its menus, notices and overlays, the create flow and the creation page, the first run, and Settings with the workspace options, requests and Get help. `just minds-prototype-build` builds it into a directory that serves itself with Node and installs as an app of a Studio workspace, so the states can be reviewed from a shared workspace link (see `docs/outer-app-prototype.md`).
+
 ## 2026-12-22
 
 - Restoring a window to a workspace on a provider that discovery has not read yet no longer shows "Imbue Studio can't find this workspace right now." while Imbue Studio is still looking for it. A wait that outlasts the spinner's first seconds now says "Imbue Studio is still looking for this workspace." and offers Back to workspaces.
