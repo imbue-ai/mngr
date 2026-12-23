@@ -1,0 +1,1 @@
+Doorway 0.1.6 is promoted to the `stable`, `beta` and `alpha` channels in `apps/minds/release-channels.toml`, with the digests of its packages. It carries latchkey-curl-shims v0.9.0 (was v0.8.1), with curl 8.24.0's security fixes. A machine takes it when its workspace is updated to a template release that names it.
