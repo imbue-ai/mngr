@@ -6,10 +6,10 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
-## [minds-v0.12.1] - 2026-12-23
+## [minds-v0.12.2] - 2026-12-23
 
-Imbue Studio 0.12.1 is a patch release over 0.12.0. The app takes on the Imbue brand's colors, a new set of icons, and redrawn buttons, text fields and notices. In the desktop app, right-clicking text, a selection or a link in a workspace opens the system's own menu, with spelling, copy and paste. The bug report form keeps what you wrote when you close it without sending. On a network that blocks SSH, a workspace's page now says so and offers to open the workspace on the web, and quitting Studio no longer leaves its backend running.
-Workspace changes in this release: https://github.com/imbue-ai/default-workspace-template/blob/minds-v0.12.1/CHANGELOG.md
+Imbue Studio 0.12.2 is a patch release over 0.12.0. The app takes on the Imbue brand's colors, a new set of icons, and redrawn buttons, text fields and notices. In the desktop app, right-clicking text, a selection or a link in a workspace opens the system's own menu, with spelling, copy and paste. The bug report form keeps what you wrote when you close it without sending. On a network that blocks SSH, a workspace's page now says so and offers to open the workspace on the web, and quitting Studio no longer leaves its backend running.
+Workspace changes in this release: https://github.com/imbue-ai/default-workspace-template/blob/minds-v0.12.2/CHANGELOG.md
 
 ### Added
 
