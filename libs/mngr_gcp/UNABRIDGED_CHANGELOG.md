@@ -4,6 +4,12 @@ Full, unedited changelog entries consolidated nightly from individual files in t
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-21
+
+- Changed: a GCE VM's agent container cap holds back one sixteenth of the VM's RAM, never less than 1 GiB, and the VM's kernel no longer prints a per-task dump before an out-of-memory kill (see the `mngr_vps` entry).
+
+- Added: `mngr start` rewrites the instance's `startup-script` metadata before booting it when the stored script is not the one this mngr renders, then waits for that boot's run, so a VM created by an older mngr gets host-setup changes on its next start and keeps them on later boots. The script is rewritten only when this machine holds the sshd host key the stored script installs, so a start never changes the key a VM serves.
+
 ## 2026-12-14
 
 ty 1.0 renamed `invalid-attribute-override` to `incompatible-attribute-override`, so the `default_region` widening's `ty: ignore` comment uses the new name. Type-checker-only; behavior is unchanged.

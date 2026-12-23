@@ -6,6 +6,14 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+### Added
+
+- Added: `AwsVpsClient.stop_instance` takes `is_forced`, which stops the instance with EC2's `Force`.
+
+### Fixed
+
+- Fixed: `mngr stop --stop-host` force-stops an EC2 instance that no longer answers over SSH, so `mngr start` can restart it; the instance stays listed as `UNKNOWN` meanwhile.
+
 ## [v0.3.0] - 2026-12-14
 
 ### Added

@@ -4,6 +4,14 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-22
+
+A send to a claude agent whose terminal shows a subagent's conversation is refused instead of being delivered to the subagent. Opening a subagent's transcript from the agent list under Claude Code's input box (Down, then Enter on its row) makes Claude send whatever is typed to that subagent, so mngr's sends used to land there and were reported as delivered: the screen showed the message taken, as it would for the main conversation. Preflight now recognises the view from the agent list, whose `main` row Claude draws hollow while another conversation is on screen, and refuses the send before typing anything, as `input_blocked` with a reason saying how to switch back. It never switches back itself, whatever `sensibly_deal_with_dialogs` lists. The screen-based delivery check no longer counts a turn shown in a subagent's conversation as the message being taken.
+
+The agent list's cursor row, which Claude draws behind the input prompt glyph at column 0, is no longer read as the input box. A send while that cursor was on the list used to report the row's text (`⏺ main` on macOS, `● main` on Linux) as a leftover draft in the input box.
+
+The Claude Code dialog registry targets Claude Code 2.1.355. Every dialog pattern, option label and the shell-mode footer it reads are unchanged in that build.
+
 ## 2026-12-20
 
 Claude agents report a `session_title` in `mngr list`: the name Claude shows for the current session, which is its custom name (set with `/rename`, `claude --name`, a hook's `sessionTitle` or `/branch`) when it has one, else the title Claude generates after the first prompt. The transcript streamer reads the `custom-title` and `ai-title` records it streams and writes `status/session_title` when the name changes. Existing agents pick this up via `mngr upgrade`.

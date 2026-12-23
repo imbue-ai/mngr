@@ -10,6 +10,15 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 - Added: `mngr forward --isolate-default-service-origin` (requires `--service`) adds `Origin-Agent-Cluster: ?1` to responses on the default service's origins unless the backend set it, so browsers keep those pages in their own process.
 
+### Changed
+
+- Changed: A request for an agent discovery does not know logs a rate-limited warning saying whether discovery is still pending or does not list the agent.
+
+### Fixed
+
+- Fixed: `mngr forward` answers `UNKNOWN_AGENT` only once every provider the discovery observer polls has reported in the current run, and `DISCOVERY_PENDING` until then; it used to call a slower provider's agents unknown.
+- Fixed: A host whose SSH connect hangs or is slow to fail delays only its own requests, no longer every other host's tunnels.
+
 ## [v0.3.0] - 2026-12-14
 
 ### Added

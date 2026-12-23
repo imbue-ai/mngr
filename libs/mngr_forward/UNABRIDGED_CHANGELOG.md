@@ -4,6 +4,14 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-22
+
+`mngr forward` answers an origin whose agent it does not know with `DISCOVERY_PENDING` until every provider the discovery observer polls (as its snapshots name them) has reported since that observer run started, an errored report included, and only then with `UNKNOWN_AGENT`. With `--observe-via-file` it follows an observer run only once one of that run's snapshots arrives after it attached, so a previous run's snapshots replayed from the events file never complete discovery. It used to say `UNKNOWN_AGENT` as soon as any one provider had reported, even in a replayed snapshot, so a workspace on a slower provider was called unknown while its provider was still being read.
+
+`mngr forward` no longer makes every SSH tunnel wait on one lock. Tunnels to one host still share a single SSH connection, made once, but a host whose SSH connect hangs or is slow to fail (a stopped VM, a firewalled host, a network that blocks outbound SSH) now delays only requests to that host. Previously each such connect held up tunnels to every other agent, so a window showing a healthy agent could sit blank for as long as the connects to every unreachable agent queued ahead of it took to fail. Requests that arrive while a host's connect is still in progress now fail together when it does, instead of each trying again in turn, and a request for a tunnel that is already up never waits on another tunnel being set up. Reverse tunnels being set up or repaired no longer hold up tunnel requests to other hosts either, and removing one agent's reverse tunnels no longer closes the SSH connection a reverse tunnel for another agent on the same host is being set up over.
+
+A request whose origin names an agent discovery does not know now leaves a warning in the log, at most once per interval per agent, saying whether discovery has not reported yet or does not list the agent. The 503 loading page it gets over HTTP, or the 1013 close a WebSocket gets, was otherwise the only trace.
+
 ## 2026-12-16
 
 `mngr forward` gains `--isolate-default-service-origin`: with it the proxy adds `Origin-Agent-Cluster: ?1` to every response on an origin the `--service` backend is served on (the bare agent origin and the service's own label), including the loading and connection-dropped pages it answers itself, unless the backend set that header. A browser that honors it keeps the default service's pages in a process of their own, apart from the agent's other service origins they frame. The flag requires `--service`. A label origin gets no header until the proxy knows its agent and that agent's labels; the bare agent origin always does.

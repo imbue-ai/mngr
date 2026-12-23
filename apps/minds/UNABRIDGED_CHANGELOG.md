@@ -4,6 +4,40 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-22
+
+- Restoring a window to a workspace on a provider that discovery has not read yet no longer shows "Imbue Studio can't find this workspace right now." while Imbue Studio is still looking for it. A wait that outlasts the spinner's first seconds now says "Imbue Studio is still looking for this workspace." and offers Back to workspaces.
+
+- On a network that blocks SSH but lets the odd port-22 connection through, such as plane Wi-Fi, Studio keeps saying the network is blocking it. One such connection used to read as the network working, so Studio started the workspaces over it, the start failed, and the workspace was parked on "isn't responding" with a Restart that could not work. While a blocked or offline reading stands, only Imbue's SSH check host answering on a workspace port, or a workspace itself answering, now clears it.
+
+- When a workspace start or restart fails, Studio checks the network again before deciding why. A failure caused by a network that blocks SSH now shows the network as the cause instead of a Restart button, and is no longer sent as an error report with its logs over that network.
+
+- While the network blocks SSH, a workspace's page reads "This network is blocking Imbue Studio" with the reason, in place of "Loading workspace", and still loads by itself once the network lets it through. If the workspace has an address on the web, that page and the recovery card say so and offer "Open in Studio on the web" in place of suggesting a different network.
+
+- While this device is offline or its network blocks SSH, Studio no longer sends its background requests to remote workspaces (status and update reads, for one) and answers them as unreachable at once. Each used to wait up to a minute, and a handful of them held every connection the window has to Studio, so unrelated requests, such as the recovery card's, sat loading behind them.
+
+- Quitting Imbue Studio no longer leaves its Python backend running. When the backend did not stop within the 10-second grace, the app killed only the `uv run` wrapper, and the backend under it kept running with no app attached. The backend now runs in a process group of its own, and the kill reaches the whole group.
+
+- On a network that does not answer SSH, the backend's shutdown no longer waits for its SSH connects to workspaces to time out. Each connect still in flight gives up as soon as the shutdown begins, so the backend can finish inside the app's grace.
+
+- A backend could hang forever after a quit when several of its SSH connects started at once (see the mngr changelog). It now exits.
+
+- On a phone, Settings, Notifications and Report a bug open in one card of one size, centered but kept clear of the titlebar, with a "Close" button that says its word beside the X. All three wear the same title row, Settings' tabs and the notification filters share one larger tab style, and no tab changes width when you choose it. The titlebar behind a card stays dimmed, as it is behind the More menu, instead of showing a brighter copy of the workspace's name.
+
+- Settings' Account tab fits a phone: each plan usage figure shares a line with its label, with its note under them, instead of a three-column table that wrapped each note a word at a time.
+
+- The release channel select shows its whole value at any width instead of shrinking to "St"; on a phone, the channel for new workspaces goes under its note.
+
+- On macOS, clicking the dock icon while the app is still launching no longer crashes it. The click now waits until startup finishes and then opens a window only if none is open.
+
+A workspace request the desktop app could not complete (its connection dropped, reset or refused, so no answer ever came back) is now recorded in `electron.log` with its origin, path and network error. Neither the forward proxy nor the workspace could record these, and they never reach the renderer console capture. Cancelled requests are left out, and repeats of one error on one origin are written at most once per interval with a count of the rest.
+
+On a Linux desktop running Wayland, dragging a workspace window by its title bar no longer pulls it out into its own window as the drag begins. Electron runs as a native Wayland app there and cannot read the cursor's position, so the main process now watches no drag for a tear-out in such a session: the drag only moves the window inside the desktop, and "Open in its own window" in the window's menu is how it gets out.
+
+## 2026-12-21
+
+Test-only: the AWS, GCP and Azure workspace release tests expect the container memory cap those providers now apply, which holds back one sixteenth of the VM's RAM and never less than 1 GiB.
+
 ## 2026-12-21
 
 - Changed: The Bugsink runbook's "Seer's forwarding-only tunnel" section ends by handing an instance to Seer: its `BUGSINK_*` variables in both Seer Modal secrets, `rsc` as the only swept project, and `ci-*` excluded on the dev instance.

@@ -4,6 +4,14 @@ Full, unedited changelog entries consolidated nightly from individual files in t
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-22
+
+Internal docs no longer contrast a missing AWS profile or SSO login with a provider whose discovery poller ends: since `mngr observe` keeps every missing-credentials provider polling, none ends. No behavior change.
+
+## 2026-12-21
+
+`mngr stop --stop-host` on an EC2 instance that no longer answers over SSH stops it with EC2's `Force`, waiting up to ten minutes, so a VM that has run out of memory can be restarted with `mngr stop --stop-host` and `mngr start`. `AwsVpsClient.stop_instance` takes `is_forced` for this. The instance also stays listed, as `UNKNOWN`, while it does not answer.
+
 ## 2026-11-09
 
 Test-only (MIND-182): `test_ratchets.py` declares `pytest.mark.ratchet_scan(_DIR)` in place of the unused `xdist_group` marker, so this project's ratchet tests load their file scan during pytest setup instead of inside the first ratchet test's 10s timeout.

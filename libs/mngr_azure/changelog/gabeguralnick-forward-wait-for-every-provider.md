@@ -1,1 +1,0 @@
-Internal docs no longer contrast a missing Azure CLI login with a provider whose discovery poller ends: since `mngr observe` keeps every missing-credentials provider polling, none ends. No behavior change.

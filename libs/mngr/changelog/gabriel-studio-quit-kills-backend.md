@@ -1,3 +1,0 @@
-- SSH connects made from several threads at once no longer hang forever. pyinfra guards its known_hosts reads with a gevent semaphore that loses its waiters' wakeups once a thread with a gevent hub contends for it. mngr now swaps it for a plain thread lock.
-
-- An SSH connect to a host gives up when the concurrency group of its mngr context shuts down: the attempt in flight is closed rather than ridden out to its banner timeout and the 30-second retry deadline, and a connect started afterwards fails at once with `HostConnectAbandonedError`. mngr's own commands never shut their group down, so this only applies to apps that do, such as Imbue Studio at quit.

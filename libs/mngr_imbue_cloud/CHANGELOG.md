@@ -15,6 +15,10 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 - Changed: The app sign-in result page shows the redrawn Studio wordmark in the brand colours (brown on `#FAF8F2`; `#E9ECD9` on brown in dark mode).
 
+### Fixed
+
+- Fixed: A VM crash right after a lease can no longer leave the pre-baked agent's `data.json` empty.
+
 ## [v0.4.0] - 2026-12-14
 
 ### Added

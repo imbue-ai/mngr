@@ -9,6 +9,19 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 ### Added
 
 - Added: Agent listings carry the agent's `session_title`.
+- Added: `mngr start` re-applies host setup and the container memory cap on aws, gcp and azure, so VMs created by an older mngr get host-setup changes.
+
+### Changed
+
+- Changed: On aws, gcp and azure the agent container's memory cap holds back one sixteenth of the VM's RAM, at least the previous 1 GiB, and the kernel's per-task out-of-memory dump is off, so a runaway container is killed before it takes the VM down.
+- Changed: `build_host_setup_steps`, `apply_host_setup_on_outer` and `generate_cloud_init_user_data` take a `memory_guard` (`VmMemoryGuard`); `expected_container_memory_cap_bytes` and `render_container_memory_reconcile_script` take the reserve policy.
+- Changed: A command pays an unanswering VPS's connection timeout once.
+
+### Fixed
+
+- Fixed: A cloud VM (aws, gcp, azure) that is up but does not answer over SSH stays in `mngr list` as `UNKNOWN` with its agents instead of disappearing.
+- Fixed: `mngr stop --stop-host` on such a VM stops it through the cloud API instead of failing, so `mngr start` can bring it back; providers can override the new `_force_pause_cloud_instance` hook.
+- Fixed: A VM crash can no longer leave the host record or per-agent records on the provider's volume empty.
 
 ## [v0.2.0] - 2026-12-14
 

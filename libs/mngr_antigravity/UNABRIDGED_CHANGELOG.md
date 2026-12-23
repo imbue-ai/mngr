@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-22
+
+mngr's statusLine script writes agy's account quota windows (the statusLine payload's `quota`, which agy sends under a Google sign-in) to the agent's `antigravity_quota.json` whenever they change, without the countdown agy recomputes on every render. `imbue-mngr-antigravity-usage` reads it to show the windows in `mngr usage`. Existing agents get the updated script via `mngr upgrade`.
+
 ## 2026-12-20
 
 The background-tasks supervisor starts the usage writer `imbue-mngr-antigravity-usage` installs (`commands/antigravity_usage.sh`) whenever the script is present and the writer is not running, and stops it with the agent. The README points to `imbue-mngr-antigravity-usage` for `mngr usage` on antigravity agents, and says `mngr upgrade` rewrites its usage writer where an agent has one.

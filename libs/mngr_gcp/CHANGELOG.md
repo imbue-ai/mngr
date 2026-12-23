@@ -6,6 +6,14 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+### Added
+
+- Added: `mngr start` rewrites an instance's outdated `startup-script` metadata before booting it, so VMs created by an older mngr get host-setup changes; it is skipped when this machine does not hold the VM's sshd host key.
+
+### Changed
+
+- Changed: A VM's agent container memory cap holds back one sixteenth of the VM's RAM, at least 1 GiB, and the kernel's per-task out-of-memory dump is off.
+
 ## [v0.3.0] - 2026-12-14
 
 ### Added

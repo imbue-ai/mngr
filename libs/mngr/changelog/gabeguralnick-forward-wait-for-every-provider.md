@@ -1,3 +1,0 @@
-- Per-provider discovery snapshots (`DISCOVERY_PROVIDER`) written by `mngr observe --discovery-only` now carry `observer`: when that observer started and every provider it polls. A reader of the discovery stream or events file can tell from any one snapshot whose snapshots to expect, and which snapshots are this run's rather than an earlier run's replayed from the file. Snapshots from writers that do not poll a fixed set, such as `mngr list`, leave it unset.
-
-- A provider with missing or refused keys no longer ends its discovery poller after one snapshot: like one whose named login is missing, it is re-checked, and its snapshot re-emitted, every 2 minutes (or its poll interval, if slower), so a reader that attaches after the events file rotated still sees it report.

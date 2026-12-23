@@ -1,1 +1,0 @@
-The host record (`host_state.json`) and the per-agent records the VPS provider keeps on its volume are now flushed to disk, directory entry included, before a write returns, so a crash of the VM cannot leave one empty. Test doubles of the host interface take the new `is_durable` option of `write_file`.

@@ -6,6 +6,10 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ## [Unreleased]
 
+### Changed
+
+- Changed: The Agent SDK's approximate `total_cost_usd` prices Claude Opus 5.6 at the Opus 5.5 rates ($4/$20 per MTok), and Claude Sonnet 5.6 and 5.5 cache reads at $0.10 per MTok.
+
 ## [v0.3.0] - 2026-12-14
 
 ### Changed

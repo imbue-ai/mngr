@@ -21,6 +21,18 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Changed: Share now sits before the bell, Report a bug and Settings in the top bar, so those three keep their places between Home and a workspace.
 - Changed: A web bug report's Sentry message carries everything the person wrote (first line as the title, cut at 8,000 characters) instead of the first line truncated at 120 characters.
 - Changed: A desktop browser sign-in no longer reuses an OAuth client, redirect page or state payload left in the store: Google services always use the app's OAuth client, and an MCP server's sign-in always returns through the app's hosted page and registers a new client with the server.
+- Changed: While the network blocks SSH, a workspace's page says so instead of "Loading workspace", and offers "Open in Studio on the web" when the workspace has a web address.
+- Changed: On a phone, Settings, Notifications and Report a bug open in one card of the same size with a labeled "Close" button, and Settings' Account tab and release channel select fit the screen.
+- Changed: `electron.log` records workspace requests that failed without an answer (dropped, reset or refused connections), with origin, path and network error.
+
+### Fixed
+
+- Fixed: Restoring a window to a workspace whose provider discovery has not read yet no longer shows "Imbue Studio can't find this workspace right now."; a long wait says Studio is still looking.
+- Fixed: On a network that blocks SSH but lets the odd port-22 connection through, Studio keeps reporting the network as blocked, and a workspace start that fails because of it names the network instead of offering a Restart.
+- Fixed: While the device is offline or its network blocks SSH, background requests to remote workspaces are answered as unreachable at once instead of holding up the window's other requests for up to a minute.
+- Fixed: Quitting Imbue Studio no longer leaves its Python backend running: SSH handshakes in flight are abandoned at shutdown, and a kill after the grace period reaches the backend's whole process group.
+- Fixed: On macOS, clicking the dock icon while the app is launching no longer crashes it.
+- Fixed: On Linux under Wayland, dragging a workspace window by its title bar no longer pulls it out into its own window; use "Open in its own window" in the window's menu.
 
 ### Security
 

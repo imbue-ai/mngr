@@ -10,6 +10,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 - Added: Antigravity agents report `session_title` (agy's conversation title or `/rename` name), written by the statusLine script; existing agents need `mngr upgrade`.
 - Added: The background-tasks supervisor starts and stops the `imbue-mngr-antigravity-usage` writer when it is installed.
+- Added: The statusLine script records agy's account quota windows in the agent's `antigravity_quota.json`, which `imbue-mngr-antigravity-usage` reads; existing agents need `mngr upgrade`.
 
 ### Changed
 

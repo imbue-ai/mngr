@@ -4,6 +4,26 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-22
+
+The host record (`host_state.json`) and the per-agent records the VPS provider keeps on its volume are now flushed to disk, directory entry included, before a write returns, so a crash of the VM cannot leave one empty. Test doubles of the host interface take the new `is_durable` option of `write_file`.
+
+## 2026-12-21
+
+- Fixed: a cloud VM (aws, gcp, azure) that is up but does not answer over SSH, such as one that has run out of memory, stays in `mngr list` as `UNKNOWN` with its agents, read from the provider's state store. It used to be left out of an otherwise error-free listing, which consumers read as the host being gone. A VM this machine has no access to (it holds no key for it, or the VM turns its key down) is still left out, and is never stopped this way.
+
+- Fixed: `mngr stop --stop-host` on such a VM stops the instance through the cloud API alone and records the stop in the state store, so a stop followed by `mngr start` power-cycles a machine that no longer answers. It used to fail because the host record could not be read. Providers supply the stop through a new `_force_pause_cloud_instance` hook, which defaults to the ordinary pause.
+
+- Changed: a command pays an unanswering VPS's connection timeout once. A host lookup no longer reads every VPS again for a host whose VPS just failed to answer.
+
+- Changed: on aws, gcp and azure the agent container's memory cap holds back one sixteenth of the VM's RAM for the VM itself, never less than the previous fixed 1 GiB. A 32 GiB VM now keeps back 2 GiB; VMs of 16 GiB and under are unchanged, and so are Vultr, OVH and imbue_cloud hosts. Under the fixed reserve, a runaway in a 32 GiB container ran the VM itself out of memory before the container's cap was reached.
+
+- Changed: on those three providers host setup sets `vm.oom_dump_tasks = 0`, so the kernel kills a container at its cap within a second of deciding to. Printing the per-task dump first delayed the kill by about a minute on a sandbox of thousands of processes. The line naming the killed process is still logged.
+
+- Added: `mngr start` re-applies the host setup on those three providers and re-runs the memory cap, so a VM created by an older mngr gets host-setup changes on its next start. A failure is logged as a warning and does not fail the start.
+
+- Changed: `build_host_setup_steps`, `apply_host_setup_on_outer` and `generate_cloud_init_user_data` take a `memory_guard` (`VmMemoryGuard`), which defaults to the fixed reserve with the dump left on. `expected_container_memory_cap_bytes` and `render_container_memory_reconcile_script` take the reserve policy.
+
 ## 2026-12-20
 
 Agent listings carry the agent's `session_title`, the session title its harness reports.

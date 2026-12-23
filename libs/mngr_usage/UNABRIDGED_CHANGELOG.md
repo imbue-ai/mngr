@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-22
+
+Added: Pricing for `anthropic/claude-opus-5-6` ($4/$20 per MTok, the Opus 5.5 rates) and `anthropic/claude-sonnet-5-6` ($2/$10), the models Claude Code 2.1.355's `opus` and `sonnet` aliases resolve to, so token-only usage on them is priced. Neither offers fast mode, so a fast-mode request on either stays unpriced.
+
 ## 2026-12-21
 
 `mngr usage` prices the codex models it was missing, under `openai/<model>` at litellm's published list price, so a codex session on one shows a cost: `gpt-6.3-astra`, `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6-sol`, `gpt-6-luna`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`, `gpt-5.5`, `gpt-5.4`, `gpt-5.4-mini`, `gpt-daybreak-blue-latest` and `gpt-daybreak-red-latest`. A higher rate for a prompt past 272k tokens is not modelled, and `codex-auto-review` stays unpriced, since litellm's map has no rate for it.

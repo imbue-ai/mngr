@@ -1,1 +1,0 @@
-- Restoring a window to a workspace on a provider that discovery has not read yet no longer shows "Imbue Studio can't find this workspace right now." while Imbue Studio is still looking for it. A wait that outlasts the spinner's first seconds now says "Imbue Studio is still looking for this workspace." and offers Back to workspaces.

@@ -4,6 +4,10 @@ Full, unedited changelog entries for the `doorway` project, consolidated nightly
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-21
+
+Docs: the README says how much memory a machine keeps back from the workspace's container now that a machine in the user's own AWS, GCP or Azure account keeps back one sixteenth of its memory where that is more than 1024 MiB.
+
 ## 2026-12-20
 
 The doorway's package carries latchkey-curl-shims v0.9.0 (was v0.8.1). Its `curl-impersonate` (still upstream v2.3.3, curl 8.23.0) carries curl 8.24.0's fixes for the nine published vulnerabilities in code it compiles, and its curl router updates `serde_json` past three published advisories. The doorway is version 0.1.6, which carries the change: 0.1.5 is released, and a released version is never replaced.

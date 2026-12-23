@@ -4,6 +4,34 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-22
+
+One agent record that cannot be read (an empty or field-less `data.json`, as a host crash can leave) no longer makes every command that lists a host's agents fail: `mngr start` and the other commands skip it with a warning. `mngr destroy` still counts such a record as an agent on its host, so destroying the host's other agents never destroys the host with it, and `mngr gc` neither destroys a host that holds one nor collects its work or source directories. `data.json` writes are now flushed to disk, directory entry included, before they return, on a local host and over SSH alike.
+
+- Per-provider discovery snapshots (`DISCOVERY_PROVIDER`) written by `mngr observe --discovery-only` now carry `observer`: when that observer started and every provider it polls. A reader of the discovery stream or events file can tell from any one snapshot whose snapshots to expect, and which snapshots are this run's rather than an earlier run's replayed from the file. Snapshots from writers that do not poll a fixed set, such as `mngr list`, leave it unset.
+
+- A provider with missing or refused keys no longer ends its discovery poller after one snapshot: like one whose named login is missing, it is re-checked, and its snapshot re-emitted, every 2 minutes (or its poll interval, if slower), so a reader that attaches after the events file rotated still sees it report.
+
+- SSH connects made from several threads at once no longer hang forever. pyinfra guards its known_hosts reads with a gevent semaphore that loses its waiters' wakeups once a thread with a gevent hub contends for it. mngr now swaps it for a plain thread lock.
+
+- An SSH connect to a host gives up when the concurrency group of its mngr context shuts down: the attempt in flight is closed rather than ridden out to its banner timeout and the 30-second retry deadline, and a connect started afterwards fails at once with `HostConnectAbandonedError`. mngr's own commands never shut their group down, so this only applies to apps that do, such as Imbue Studio at quit.
+
+`mngr capture` and `mngr transcript` accept several targets in one call (`mngr capture A B C --full --no-start`, `mngr transcript A B C --format jsonl`). All targets resolve against a single discovery pass, so reading many agents costs one CLI start rather than one per agent (12 pane captures: 2.2s in one call against 20.7s as separate calls).
+
+- A target that fails (an unknown agent, a stopped agent under `--no-start`, an agent with no transcript to read) reports its own error and the remaining targets still produce output; the exit code is 1 if any target failed.
+
+- With more than one target, human output puts a `==> NAME <==` header before each target's block, and `--format json`/`jsonl` emits one record per target: `{"target", "agent_id", "name", "error", "content"}` for capture and `{"target", "agent_id", "name", "error", "events"}` for transcript (the stream's records, unmodified). JSONL writes each record as soon as its target is done.
+
+- `mngr transcript`'s `--format atif` and `--output` take a single target.
+
+- A single target's output and behavior are unchanged.
+
+The release Dockerfile installs Claude Code 2.1.355 (was 2.1.331), the version default-workspace-template pins. Its `opus` and `sonnet` aliases resolve to Claude Opus 5.6 and Claude Sonnet 5.6.
+
+## 2026-12-21
+
+`mngr stop --stop-host` stops a host its provider saw up but could not reach (an offline host observed as `UNKNOWN`), where it used to report it as already stopped and do nothing. Only the cloud VM providers report such a host today.
+
 ## 2026-12-21
 
 The `mngr kanpan` reference says each agent shows the session title its harness reports.

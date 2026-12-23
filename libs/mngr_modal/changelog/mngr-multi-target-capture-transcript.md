@@ -1,1 +1,0 @@
-- Changed: marked `test_modal_refuses_a_command_for_a_sandbox_it_has_ended`, `test_delete_nonexistent_snapshot_raises_error` and `test_persistent_host_creates_shutdown_script` as flaky, so a Modal-side incident (MIND-1058, MIND-1062) gets retried rather than failing acceptance CI outright.

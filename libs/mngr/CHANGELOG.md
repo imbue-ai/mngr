@@ -12,6 +12,9 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Added: `mngr upgrade` rewrites the files a plugin wrote into an agent through the new experimental `get_files_for_upgrade` hook; a path claimed by two writers fails that agent's upgrade.
 - Added: Public `imbue.mngr.api.preservation.run_final_producer_pass(agent, host, script_name)`; a failed final pass logs `Final producer pass failed`.
 - Added: `AgentDetails.session_title` (in `mngr list`): the session title the agent's harness writes to `status/session_title`, capped at 200 characters; kept while stopped, empty until reported, on an offline host, or for existing agents until `mngr upgrade`.
+- Added: `mngr capture` and `mngr transcript` accept several targets in one call, using a single discovery pass; a failing target does not stop the rest (exit code 1), and `--format json`/`jsonl` emits one record per target.
+- Added: `DISCOVERY_PROVIDER` snapshots from `mngr observe --discovery-only` carry `observer`: when that observer started and every provider it polls.
+- Added: `write_file` on hosts takes `is_durable`, which on an online host flushes the file and its directory entry to disk before returning (an offline host's volume decides its own durability); `data.json` writes use it.
 
 ### Changed
 
@@ -19,6 +22,15 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Changed: The hook shell libraries (`mngr_log.sh`, `mngr_background_task_lib.sh`, transcript poll wait) start far fewer processes under bash 5, speeding turn ends on gVisor hosts; adds `_json_escape_into`.
 - Changed: `mngr plugin install-wizard` offers `imbue-mngr-grok-usage` once `imbue-mngr-grok` and `imbue-mngr-usage` are installed or selected.
 - Changed: `mngr plugin install-wizard` offers `imbue-mngr-antigravity-usage` once `imbue-mngr-antigravity` and `imbue-mngr-usage` are installed or selected.
+- Changed: `mngr observe` keeps re-checking a provider with missing or refused keys every 2 minutes (or its poll interval, if slower) instead of ending its poller after one snapshot.
+- Changed: An SSH connect gives up with `HostConnectAbandonedError` when its mngr context's concurrency group shuts down, instead of riding out its handshake timeout and retries; an attempt still opening its TCP connection runs to its own timeouts first.
+- Changed: The release Dockerfile installs Claude Code 2.1.355 (was 2.1.331).
+
+### Fixed
+
+- Fixed: An unreadable agent record (an empty or field-less `data.json`) no longer fails every command that lists its host's agents; it is skipped with a warning, and `mngr destroy` and `mngr gc` never destroy a host as empty while it holds one.
+- Fixed: SSH connects made from several threads at once no longer hang forever.
+- Fixed: `mngr stop --stop-host` stops a cloud VM that is up but unreachable instead of reporting it as already stopped.
 
 ## [v0.4.0] - 2026-12-14
 

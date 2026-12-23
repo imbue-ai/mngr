@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-22
+
+A lease now flushes its patch of the pre-baked agent's `data.json` to disk, directory entry included, so a crash of the leased VM right after the lease cannot leave that record empty. The slice host's `write_file` passes on the new `is_durable` option.
+
 ## 2026-12-20
 
 Agent listings carry the agent's `session_title`, the session title its harness reports.

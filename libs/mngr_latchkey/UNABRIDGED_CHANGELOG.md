@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-22
+
+Test doubles of the host interface take the new `is_durable` option of `write_file`.
+
 ## 2026-12-20
 
 The machine package installs latchkey-curl-shims v0.9.0 (was v0.8.1). Its `curl-impersonate` (still upstream v2.3.3, curl 8.23.0) carries curl 8.24.0's fixes for the nine published vulnerabilities in code it compiles, and its curl router updates `serde_json` past three published advisories. The package's version changes, so a machine takes the new shims on its next provisioning pass.
