@@ -326,6 +326,12 @@ sync-litellm-prices *args:
 sync-create-progress-defaults *args:
     uv run python -m scripts.sync_create_progress_defaults {{args}}
 
+# Opens at http://localhost:5180; see apps/minds/docs/outer-app-prototype.md.
+# Serve the outer-app prototype: every state of the desktop app's pages over a fake backend.
+[group("minds dev")]
+minds-prototype:
+    cd apps/minds/frontend && pnpm install --frozen-lockfile && pnpm run generate && pnpm prototype
+
 # Run after any change to imbue_common's PUBLIC_EMAIL_DOMAINS, such as a domain
 # added to the ones kept by hand; test_public_email_domains_alignment.py fails
 # until the two match.

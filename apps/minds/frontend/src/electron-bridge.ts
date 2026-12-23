@@ -106,7 +106,7 @@ export type UpdateInstallPolicy = "on-quit" | "on-request";
  * bar's own buttons, or none (the native frame's title bar carries them). */
 export type WindowControls = "native-mac" | "drawn-mac" | "buttons" | "native-frame";
 
-interface MindsNativeSurface {
+export interface MindsNativeSurface {
   platform: string;
   /** Optional: a preload from before drawn traffic lights lacks it, and null
    * (main did not say) reads as the platform's own controls. */

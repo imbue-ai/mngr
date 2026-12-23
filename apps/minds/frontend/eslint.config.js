@@ -70,6 +70,8 @@ export default tseslint.config(
       "src/platform/web/**",
       "src/platform/current.ts",
       "src/platform/current.web.ts",
+      "src/platform/prototype/**",
+      "src/platform/current.prototype.ts",
       ...PLATFORM_TEST_FILES,
     ],
     rules: {
@@ -80,7 +82,13 @@ export default tseslint.config(
     },
   },
   {
-    files: ["src/platform/desktop/**/*.ts", "src/platform/current.ts"],
+    // The prototype is the desktop's adapter over a fake backend.
+    files: [
+      "src/platform/desktop/**/*.ts",
+      "src/platform/current.ts",
+      "src/platform/prototype/**/*.ts",
+      "src/platform/current.prototype.ts",
+    ],
     ignores: PLATFORM_TEST_FILES,
     rules: {
       "no-restricted-imports": ["error", { patterns: [WEB_IMPLEMENTATION] }],
