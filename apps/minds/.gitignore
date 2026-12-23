@@ -4,3 +4,4 @@ dist/
 electron/build-info.json
 .visual-diff/
 frontend/dist-web/
+frontend/dist-prototype/

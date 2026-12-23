@@ -9,6 +9,8 @@
     "build:web": "node scripts/fetch-fonts.mjs && tsc --noEmit && vite build --config vite.web.config.ts",
     "preview": "vite preview",
     "prototype": "node scripts/fetch-fonts.mjs && vite --config vite.prototype.config.ts",
+    "build:prototype": "node scripts/fetch-fonts.mjs && tsc --noEmit && vite build --config vite.prototype.config.ts",
+    "preview:prototype": "node dist-prototype/serve.mjs",
     "check": "tsc --noEmit && eslint src/",
     "format": "prettier --write 'src/**/*.{ts,css,html}' '*.{ts,html}'",
     "format:check": "prettier --check 'src/**/*.{ts,css,html}' '*.{ts,html}'",

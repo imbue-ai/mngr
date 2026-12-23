@@ -332,6 +332,12 @@ sync-create-progress-defaults *args:
 minds-prototype:
     cd apps/minds/frontend && pnpm install --frozen-lockfile && pnpm run generate && pnpm prototype
 
+# Writes apps/minds/frontend/dist-prototype/; see apps/minds/docs/outer-app-prototype.md.
+# Build the outer-app prototype as a directory that serves itself with Node and installs as a Studio workspace app.
+[group("minds dev")]
+minds-prototype-build:
+    cd apps/minds/frontend && pnpm install --frozen-lockfile && pnpm run generate && pnpm build:prototype
+
 # Run after any change to imbue_common's PUBLIC_EMAIL_DOMAINS, such as a domain
 # added to the ones kept by hand; test_public_email_domains_alignment.py fails
 # until the two match.

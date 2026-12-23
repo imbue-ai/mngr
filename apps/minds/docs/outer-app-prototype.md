@@ -35,7 +35,7 @@ To see a change from another branch in the prototype, check out that branch, or 
 
 The panel in the bottom-right corner picks what is shown:
 
-- **The state.** The states are split into categories (Home, Workspace, and Styleguide, which opens the outer app's styleguide page with every token and component), chosen from a dropdown, and the list below it shows the category's states under their groups, numbered within each group, with the one shown highlighted. Search finds a state in any category. Previous and Next (Alt+Left and Alt+Right) step through the current category, and Alt+Up and Alt+Down move to the previous or next category. Each state loads the app from scratch, the way it would start up in that state.
+- **The state.** The states are split into categories (Home, Workspace, Window & notices, Create, Creating progress, First run, Settings, Requests & help, and Styleguide, which opens the outer app's styleguide page with every token and component), chosen from a dropdown, and the list below it shows the category's states under their groups, numbered within each group, with the one shown highlighted. Search finds a state in any category. Previous and Next (Alt+Left and Alt+Right) step through the current category, and Alt+Up and Alt+Down move to the previous or next category. Each state loads the app from scratch, the way it would start up in that state.
 - **The theme**, light or dark.
 - **The window chrome**: macOS traffic lights, the drawn buttons that Windows and most Linux desktops get, a Linux native frame, or a plain browser tab.
 - **The controls** (folded away until opened, and open while one is set), which change the app's surroundings on top of whichever state is shown: the network (offline, the network blocking SSH, lost contact with the workspaces, reconnecting to the app), the accounts signed in, the notifications and waiting requests, and whether an app update is downloaded. Each starts at "As the state has it", which leaves the state alone. Reset controls puts them all back.
@@ -43,6 +43,30 @@ The panel in the bottom-right corner picks what is shown:
 The panel lists any request the state leaves unanswered. That usually means the state is missing an answer, not that the page is broken. Hide the panel to see the whole page; the pill it leaves behind names the current state.
 
 To link to a state, add `?scenario=<id>` to the address, and a control's option by the control's name, for example http://localhost:5180/?scenario=home-empty&network=offline. Copy link in the panel copies the address of what is shown.
+
+## Staging it in a Studio workspace
+
+To let others review the states without running anything, serve a build of the prototype from a Studio workspace and share that app's link.
+
+```
+just minds-prototype-build
+```
+
+This writes `frontend/dist-prototype/`, a directory that serves itself with Node alone: `node dist-prototype/serve.mjs` serves it at http://127.0.0.1:5181, or at `PROTOTYPE_HOST` and `PROTOTYPE_PORT` when they are set. Any address of the app's routes loads the prototype, as on the dev server. The directory also holds the workspace app's manifest (`app.toml`, from `frontend/prototype-workspace/`) and its icon.
+
+To put it in a workspace, copy the directory in as `system/apps/outer_app_prototype/` and register it. For a workspace of the installed Studio, point `mngr` at Studio's own state first:
+
+```
+export MNGR_HOST_DIR="$HOME/Library/Application Support/Imbue Studio/production/mngr" MNGR_PREFIX=minds-
+uv run mngr rsync ./apps/minds/frontend/dist-prototype/ system-services@<workspace>:system/apps/outer_app_prototype/
+```
+
+In the workspace, commit the directory, then:
+
+- on a template with `app-install`, run `uv run --no-sync app-install add outer_app_prototype`, which reads the manifest's `[run]` table;
+- on an older template, add a program file under `system/supervisord.conf.d/` that registers the manifest with `forward_port.py --manifest` and runs `node system/apps/outer_app_prototype/serve.mjs` with `PROTOTYPE_PORT` set to a free port, as the template's other apps do.
+
+To share it, publish the workspace from its Share page and grant the "Outer app prototype" app to the people reviewing it, for example the `imbue.com` domain. A published workspace admits only the people granted, each signed in to an Imbue account, so a link is never open to everyone. To update the staged copy, build again, copy again, and commit; the server reads the files on each request, so a reload shows the new build.
 
 ## How it works
 

@@ -3,10 +3,13 @@
 
 import type { RouteTable } from "../fakeBackend";
 import type { Scenario, Surface } from "../scenario";
+import { CREATE_SURFACE } from "./create";
 import { HOME_SURFACE } from "./home";
+import { SETTINGS_SURFACE } from "./settings";
+import { SHELL_SURFACE } from "./shell";
 import { STYLEGUIDE_SURFACE } from "./styleguide";
 
-const SURFACES: Surface[] = [HOME_SURFACE, STYLEGUIDE_SURFACE];
+const SURFACES: Surface[] = [HOME_SURFACE, SHELL_SURFACE, CREATE_SURFACE, SETTINGS_SURFACE, STYLEGUIDE_SURFACE];
 
 export const SCENARIOS: Scenario[] = SURFACES.flatMap((surface) => surface.scenarios);
 
@@ -20,7 +23,13 @@ export interface ScenarioCategory {
 
 export const SCENARIO_CATEGORIES: ScenarioCategory[] = [
   { label: "Home", groups: ["Home", "Home: cards", "Home: shared with me"] },
-  { label: "Workspace", groups: ["Workspace pages"] },
+  { label: "Workspace", groups: ["Workspace pages", "Windows"] },
+  { label: "Window & notices", groups: ["Titlebar", "Menus", "Notices", "Overlays"] },
+  { label: "Create", groups: ["Create", "Template and app links"] },
+  { label: "Creating progress", groups: ["Creating"] },
+  { label: "First run", groups: ["First run", "AI keys"] },
+  { label: "Settings", groups: ["Settings", "Workspace options"] },
+  { label: "Requests & help", groups: ["Requests", "Help"] },
   { label: "Styleguide", groups: ["Styleguide"] },
 ];
 

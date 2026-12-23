@@ -361,6 +361,10 @@ apps/minds/package-lock.json
 # connector's image takes and serves. Built by the deploy step; never checked in.
 /apps/minds/frontend/dist-web/
 
+# The outer app prototype's build (`just minds-prototype-build`), copied into
+# a Studio workspace to be served there. Never checked in.
+/apps/minds/frontend/dist-prototype/
+
 # macOS Finder metadata
 **/.DS_Store
 **/.env.swp

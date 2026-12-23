@@ -1,0 +1,16 @@
+# The outer app prototype as an app of a Studio workspace. `pnpm build:prototype` copies this manifest into
+# dist-prototype/, which is copied into the workspace as system/apps/outer_app_prototype/ and installed with
+# `uv run --no-sync app-install add outer_app_prototype` (see apps/minds/docs/outer-app-prototype.md in mngr).
+name = "outer-app-prototype"
+display_name = "Outer app prototype"
+description = "Every state of the Imbue Studio desktop app's own pages, over made-up data, for reviewing their design."
+# Serves static files and keeps nothing: the shell stops it once no window shows it and starts it on the next request.
+stop_when_no_windows = true
+# The build copies the desktop app's icon (apps/minds/electron/assets/icon.svg) beside this manifest.
+icon = "icon.svg"
+
+# The program runs from the workspace root.
+[run]
+command = "node"
+args = ["system/apps/outer_app_prototype/serve.mjs"]
+env = { PROTOTYPE_PORT = "{port:main}", PROTOTYPE_HOST = "{host}" }
