@@ -23,6 +23,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 - Fixed: After code-guardian passes, the hook uploads the autofix issue file of the commit the success marker names, not whatever is checked out.
 - Fixed: A send to a claude agent whose terminal shows a subagent's conversation is refused as `input_blocked`, with a reason saying how to switch back, instead of being delivered to the subagent.
 - Fixed: A send while the cursor is on Claude Code's agent list no longer reports the selected row's text as a leftover draft.
+- Fixed: With Claude Code 2.1.355, the live view of a streaming reply no longer goes blank while a message is queued under it, or takes in tool summaries such as "Ran 3 shell commands".
 
 ## [v0.4.0] - 2026-12-14
 

@@ -1,1 +1,0 @@
-Fixed: the live view of a reply Claude is writing works with Claude Code 2.1.355, which draws its own status lines in a lighter gray. Until now, with that version, the reply disappeared from the live view while a message was queued under it, and a tool summary such as "Ran 3 shell commands" could be read as part of the reply. Older versions' gray is still recognized.

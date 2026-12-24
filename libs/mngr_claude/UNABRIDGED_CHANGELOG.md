@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-23
+
+Fixed: the live view of a reply Claude is writing works with Claude Code 2.1.355, which draws its own status lines in a lighter gray. Until now, with that version, the reply disappeared from the live view while a message was queued under it, and a tool summary such as "Ran 3 shell commands" could be read as part of the reply. Older versions' gray is still recognized.
+
 ## 2026-12-22
 
 A send to a claude agent whose terminal shows a subagent's conversation is refused instead of being delivered to the subagent. Opening a subagent's transcript from the agent list under Claude Code's input box (Down, then Enter on its row) makes Claude send whatever is typed to that subagent, so mngr's sends used to land there and were reported as delivered: the screen showed the message taken, as it would for the main conversation. Preflight now recognises the view from the agent list, whose `main` row Claude draws hollow while another conversation is on screen, and refuses the send before typing anything, as `input_blocked` with a reason saying how to switch back. It never switches back itself, whatever `sensibly_deal_with_dialogs` lists. The screen-based delivery check no longer counts a turn shown in a subagent's conversation as the message being taken.
