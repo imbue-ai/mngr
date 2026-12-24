@@ -55,6 +55,7 @@ from imbue.mngr_pi_coding.plugin import _LIFECYCLE_EXTENSION_NAME
 from imbue.mngr_pi_coding.plugin import _PI_NPM_PACKAGE
 from imbue.mngr_pi_coding.plugin import _SESSION_FILE_NAME
 from imbue.mngr_pi_coding.plugin import _SESSION_STARTED_SENTINEL_NAME
+from imbue.mngr_pi_coding.plugin import _add_hide_thinking_block
 from imbue.mngr_pi_coding.plugin import _inbox_append_command
 from imbue.mngr_pi_coding.plugin import _load_resource
 from imbue.mngr_pi_coding.plugin import _read_pi_trust
@@ -159,6 +160,7 @@ def test_pi_coding_agent_config_has_correct_defaults() -> None:
     assert config.cli_args == ()
     assert config.parent_type is None
     assert config.sync_home_settings is True
+    assert config.hide_thinking_block is True
     assert config.share_home_npm_dir is False
     assert config.sync_auth is True
     assert config.check_installation is True
@@ -309,7 +311,7 @@ def test_setup_local_config_dir_symlinks_settings(tmp_path: Path, pi_agent: PiCo
     config_dir.mkdir(parents=True)
 
     host = local_host
-    config = PiCodingAgentConfig(sync_home_settings=True)
+    config = PiCodingAgentConfig(sync_home_settings=True, hide_thinking_block=False)
 
     pi_agent._setup_local_config_dir(host, config, config_dir, home)
 
@@ -328,11 +330,115 @@ def test_setup_local_config_dir_skips_settings_when_disabled(
     config_dir.mkdir(parents=True)
 
     host = local_host
-    config = PiCodingAgentConfig(sync_home_settings=False)
+    config = PiCodingAgentConfig(sync_home_settings=False, hide_thinking_block=False)
 
     pi_agent._setup_local_config_dir(host, config, config_dir, home)
 
     assert not (config_dir / "settings.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("settings_content", "expected"),
+    [
+        (None, {"hideThinkingBlock": True}),
+        ("  \n", {"hideThinkingBlock": True}),
+        ('{"defaultModel": "sonnet"}', {"defaultModel": "sonnet", "hideThinkingBlock": True}),
+        ('{"externalEditor": "café"}', {"externalEditor": "café", "hideThinkingBlock": True}),
+        ('{"hideThinkingBlock": false}', None),
+        ("not json", None),
+        ("[1, 2]", None),
+    ],
+)
+def test_add_hide_thinking_block(settings_content: str | None, expected: dict[str, Any] | None) -> None:
+    result = _add_hide_thinking_block(settings_content)
+
+    assert (None if result is None else json.loads(result)) == expected
+    # The user's text is written as is, not as \uXXXX escapes.
+    assert result is None or "\\u" not in result
+
+
+def test_setup_local_config_dir_writes_own_settings_with_hidden_thinking(
+    tmp_path: Path, pi_agent: PiCodingAgent, local_host: Host
+) -> None:
+    home = _setup_home_pi(tmp_path)
+    home_settings = home / ".pi" / "agent" / "settings.json"
+    home_settings.write_text('{"defaultModel": "sonnet"}')
+
+    config_dir = tmp_path / "config"
+    config_dir.mkdir(parents=True)
+    # A symlink left by an earlier provision must be replaced, not written through.
+    (config_dir / "settings.json").symlink_to(home_settings)
+
+    pi_agent._setup_local_config_dir(local_host, PiCodingAgentConfig(), config_dir, home)
+
+    settings = config_dir / "settings.json"
+    assert not settings.is_symlink()
+    assert json.loads(settings.read_text()) == {"defaultModel": "sonnet", "hideThinkingBlock": True}
+    assert home_settings.read_text() == '{"defaultModel": "sonnet"}'
+
+
+def test_setup_local_config_dir_keeps_symlink_when_user_sets_hidden_thinking(
+    tmp_path: Path, pi_agent: PiCodingAgent, local_host: Host
+) -> None:
+    home = _setup_home_pi(tmp_path)
+    home_settings = home / ".pi" / "agent" / "settings.json"
+    home_settings.write_text('{"hideThinkingBlock": false}')
+
+    config_dir = tmp_path / "config"
+    config_dir.mkdir(parents=True)
+
+    pi_agent._setup_local_config_dir(local_host, PiCodingAgentConfig(), config_dir, home)
+
+    settings = config_dir / "settings.json"
+    assert settings.is_symlink()
+    assert Path(os.readlink(settings)) == home_settings
+
+
+@pytest.mark.parametrize(
+    ("own_settings", "expected"),
+    [
+        # Settings changed inside the agent survive a re-provision; the user's own choice of the key wins.
+        (
+            {"defaultModel": "haiku", "hideThinkingBlock": False},
+            {"defaultModel": "haiku", "hideThinkingBlock": False},
+        ),
+        # An own file without the key (e.g. one pi wrote itself) keeps its contents and gains the key.
+        ({"defaultModel": "haiku"}, {"defaultModel": "haiku", "hideThinkingBlock": True}),
+    ],
+)
+def test_setup_local_config_dir_keeps_agents_own_settings_on_reprovision(
+    tmp_path: Path,
+    pi_agent: PiCodingAgent,
+    local_host: Host,
+    own_settings: dict[str, Any],
+    expected: dict[str, Any],
+) -> None:
+    home = _setup_home_pi(tmp_path)
+    (home / ".pi" / "agent" / "settings.json").write_text('{"defaultModel": "sonnet"}')
+
+    config_dir = tmp_path / "config"
+    config_dir.mkdir(parents=True)
+    (config_dir / "settings.json").write_text(json.dumps(own_settings))
+
+    pi_agent._setup_local_config_dir(local_host, PiCodingAgentConfig(), config_dir, home)
+
+    settings = config_dir / "settings.json"
+    assert not settings.is_symlink()
+    assert json.loads(settings.read_text()) == expected
+
+
+def test_setup_local_config_dir_hides_thinking_without_synced_settings(
+    tmp_path: Path, pi_agent: PiCodingAgent, local_host: Host
+) -> None:
+    home = _setup_home_pi(tmp_path)
+    (home / ".pi" / "agent" / "settings.json").write_text('{"defaultModel": "sonnet"}')
+
+    config_dir = tmp_path / "config"
+    config_dir.mkdir(parents=True)
+
+    pi_agent._setup_local_config_dir(local_host, PiCodingAgentConfig(sync_home_settings=False), config_dir, home)
+
+    assert json.loads((config_dir / "settings.json").read_text()) == {"hideThinkingBlock": True}
 
 
 def test_setup_local_config_dir_symlinks_resource_dirs(
@@ -435,11 +541,27 @@ def test_setup_remote_config_dir_copies_settings(tmp_path: Path, pi_agent: PiCod
     config_dir.mkdir(parents=True)
 
     host = _fake_host(tmp_path, is_local=False)
-    config = PiCodingAgentConfig(sync_home_settings=True, sync_auth=False)
+    config = PiCodingAgentConfig(sync_home_settings=True, sync_auth=False, hide_thinking_block=False)
 
     pi_agent._setup_remote_config_dir(host, config, config_dir, home)
 
     assert (config_dir / "settings.json").read_text() == settings_content
+
+
+def test_setup_remote_config_dir_adds_hidden_thinking_to_settings(tmp_path: Path, pi_agent: PiCodingAgent) -> None:
+    home = _setup_home_pi(tmp_path)
+    (home / ".pi" / "agent" / "settings.json").write_text('{"defaultModel": "sonnet"}')
+
+    config_dir = tmp_path / "config"
+    config_dir.mkdir(parents=True)
+
+    host = _fake_host(tmp_path, is_local=False)
+    pi_agent._setup_remote_config_dir(host, PiCodingAgentConfig(sync_auth=False), config_dir, home)
+
+    assert json.loads((config_dir / "settings.json").read_text()) == {
+        "defaultModel": "sonnet",
+        "hideThinkingBlock": True,
+    }
 
 
 def test_setup_remote_config_dir_copies_resource_files(tmp_path: Path, pi_agent: PiCodingAgent) -> None:
@@ -475,7 +597,7 @@ def test_setup_skips_sync_when_disabled(tmp_path: Path, pi_agent: PiCodingAgent)
     config_dir.mkdir(parents=True)
 
     host = _fake_host(tmp_path, is_local=True)
-    config = PiCodingAgentConfig(sync_home_settings=False, sync_auth=False)
+    config = PiCodingAgentConfig(sync_home_settings=False, sync_auth=False, hide_thinking_block=False)
 
     pi_agent._setup_local_config_dir(host, config, config_dir, home)
 
