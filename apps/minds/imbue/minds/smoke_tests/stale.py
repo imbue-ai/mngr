@@ -21,7 +21,7 @@ from imbue.imbue_common.pure import pure
 from imbue.minds.deployment_tests.helpers import SupertokensUserRecord
 from imbue.minds.deployment_tests.helpers import iter_supertokens_users
 from imbue.minds.smoke_tests.primitives import PERSISTENT_ACCOUNT_EMAIL
-from imbue.minds.smoke_tests.primitives import SMOKE_EMAIL_PREFIX
+from imbue.minds.smoke_tests.primitives import is_smoke_email
 
 
 @pure
@@ -32,8 +32,7 @@ def is_sweepable_smoke_email(email: str) -> bool:
     sweep: it is created once per tier by an operator, and the credentials that
     every smoke run signs in with are its own.
     """
-    normalized = email.strip().lower()
-    return normalized.startswith(SMOKE_EMAIL_PREFIX) and normalized != PERSISTENT_ACCOUNT_EMAIL
+    return is_smoke_email(email) and email.strip().lower() != PERSISTENT_ACCOUNT_EMAIL
 
 
 @pure

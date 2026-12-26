@@ -13,6 +13,7 @@ account that leased it.
 """
 
 import json
+import os
 import threading
 import time
 from collections.abc import Callable
@@ -33,11 +34,14 @@ from pydantic import ValidationError
 
 from imbue.imbue_common.primitives import NonEmptyStr
 from imbue.imbue_common.pure import pure
+from imbue.minds.deployment_tests.primitives import TEST_INBOX_TOKEN_ENV_VAR
+from imbue.minds.deployment_tests.signup_inbox import read_test_inbox_token
 from imbue.minds.desktop_client.session_store import derive_user_id_prefix
 from imbue.minds.envs.primitives import DevEnvName
 from imbue.minds.envs.primitives import VaultSecretNotFoundError
 from imbue.minds.envs.vault_reader import VaultPath
 from imbue.minds.envs.vault_reader import read_vault_kv
+from imbue.minds.envs.vault_reader import read_vault_kv_leaf
 from imbue.minds.envs.vault_reader import write_vault_kv
 from imbue.minds.smoke_tests.backend import persistent_account_file_or_none
 from imbue.minds.smoke_tests.data_types import SmokeAccountCredentials
@@ -47,11 +51,12 @@ from imbue.minds.smoke_tests.primitives import PERSISTENT_ACCOUNT_EMAIL_VAULT_KE
 from imbue.minds.smoke_tests.primitives import PERSISTENT_ACCOUNT_PASSWORD_VAULT_KEY
 from imbue.minds.smoke_tests.primitives import SMOKE_ACCOUNT_EMAIL_ENV_VAR
 from imbue.minds.smoke_tests.primitives import SMOKE_ACCOUNT_PASSWORD_ENV_VAR
-from imbue.minds.smoke_tests.primitives import SMOKE_EMAIL_PREFIX
 from imbue.minds.smoke_tests.primitives import SmokeAccountError
 from imbue.minds.smoke_tests.primitives import SmokeAccountExistsError
 from imbue.minds.smoke_tests.primitives import SmokeAccountHoldsWorkspacesError
 from imbue.minds.smoke_tests.primitives import SmokeSignInRefusedError
+from imbue.minds.smoke_tests.primitives import TEST_INBOX_TOKEN_VAULT_KEY
+from imbue.minds.smoke_tests.primitives import is_smoke_email
 from imbue.minds.smoke_tests.primitives import persistent_account_vault_dir
 from imbue.minds.smoke_tests.wire_types import SmokeBackupRepository
 from imbue.minds.smoke_tests.wire_types import SmokeWorkspaceRecord
@@ -61,6 +66,7 @@ from imbue.mngr_imbue_cloud.wire import validate_wire
 
 # Sent on every request a smoke run makes.
 SMOKE_USER_AGENT: Final[str] = "imbue-studio-smoke-test/1"
+_TIERS_WITH_AN_INBOX_TOKEN_OF_THEIR_OWN: Final[frozenset[str]] = frozenset({"staging", "production"})
 
 _HTTP_TIMEOUT_SECONDS: Final[float] = 60.0
 # A release destroys a slice VM synchronously, so it is the slowest owner call.
@@ -153,6 +159,17 @@ def read_persistent_account_credentials_or_none(env_name: DevEnvName) -> SmokeAc
     if not email or not password:
         return None
     return SmokeAccountCredentials(email=NonEmptyStr(email), password=SecretStr(password))
+
+
+def read_smoke_test_inbox_token(tier: str) -> SecretStr:
+    """The test inbox's token, as whoever runs the suite against ``tier`` can read it.
+
+    Staging and production keep a copy beside the persistent account's credentials, since a login for either tier
+    reads no other tier's entries. Raises VaultReadError when it is not there.
+    """
+    if tier not in _TIERS_WITH_AN_INBOX_TOKEN_OF_THEIR_OWN or os.environ.get(TEST_INBOX_TOKEN_ENV_VAR):
+        return read_test_inbox_token()
+    return SecretStr(read_vault_kv_leaf(persistent_account_vault_dir(tier), TEST_INBOX_TOKEN_VAULT_KEY))
 
 
 def write_persistent_account_credentials(env_name: DevEnvName, credentials: SmokeAccountCredentials) -> None:
@@ -592,7 +609,7 @@ def retire_active_workspace_records(*, connector_url: AnyUrl, credentials: Smoke
     Every record is tried before a refusal is raised, so one the connector will
     not retire does not leave the others active.
     """
-    if not str(credentials.email).startswith(SMOKE_EMAIL_PREFIX):
+    if not is_smoke_email(str(credentials.email)):
         raise SmokeAccountError(
             f"Refusing to retire the workspace records of {credentials.email}: not a smoke address."
         )
@@ -703,7 +720,7 @@ def delete_destroyed_workspace_backups(
     Every repository and record is tried before a refusal is raised, so one the
     connector will not delete does not leave the others behind.
     """
-    if not str(credentials.email).startswith(SMOKE_EMAIL_PREFIX):
+    if not is_smoke_email(str(credentials.email)):
         raise SmokeAccountError(
             f"Refusing to delete the workspace backups of {credentials.email}: not a smoke address."
         )

@@ -24,8 +24,7 @@ from typing import Self
 
 from imbue.imbue_common.primitives import NonEmptyStr
 from imbue.imbue_common.pure import pure
-from imbue.minds.deployment_tests.primitives import MAILTM_ADDRESS_ENV_VAR
-from imbue.minds.deployment_tests.primitives import MAILTM_JWT_ENV_VAR
+from imbue.minds.deployment_tests.primitives import TEST_INBOX_DOMAIN
 from imbue.minds.envs.vault_reader import VaultPath
 from imbue.minds.errors import MindError
 
@@ -76,12 +75,6 @@ SMOKE_SHARE_GRANTEE_EMAIL_ENV_VAR: Final[str] = "MINDS_SMOKE_SHARE_GRANTEE_EMAIL
 # app's install id without a link. The slug is kept out of the repo, so it arrives through the environment.
 SMOKE_SENTRY_ORG_ENV_VAR: Final[str] = "SENTRY_ORG"
 
-# The mail.tm mailbox the throwaway account verifies its email through. The
-# address and JWT keep the names the deployment tests already thread through
-# pytest; the account id (which only teardown needs, to delete the mailbox)
-# follows the same spelling.
-MAILTM_ACCOUNT_ID_ENV_VAR: Final[str] = "MAILTM_ACCOUNT_ID"
-
 # Where ``minds-admin env activate`` says the activated env's client.toml lives.
 # Read for envs whose config is not committed to the repo (dev and ci envs).
 ACTIVATED_CLIENT_CONFIG_PATH_ENV_VAR: Final[str] = "MINDS_CLIENT_CONFIG_PATH"
@@ -102,15 +95,14 @@ THROWAWAY_ACCOUNT_PLAN: Final[str] = "free"
 PERSISTENT_ACCOUNT_EMAIL_VAULT_KEY: Final[str] = "SMOKE_ACCOUNT_EMAIL"
 PERSISTENT_ACCOUNT_PASSWORD_VAULT_KEY: Final[str] = "SMOKE_ACCOUNT_PASSWORD"
 
-# The throwaway account's leaves under ``run_handoff_vault_dir``. The mailbox's
-# leaves are named after the env vars above, so the test job can export every
-# leaf verbatim.
+# The throwaway account's leaves under ``run_handoff_vault_dir``.
 THROWAWAY_ACCOUNT_EMAIL_VAULT_KEY: Final[str] = "THROWAWAY_ACCOUNT_EMAIL"
 THROWAWAY_ACCOUNT_PASSWORD_VAULT_KEY: Final[str] = "THROWAWAY_ACCOUNT_PASSWORD"
 THROWAWAY_ACCOUNT_USER_ID_VAULT_KEY: Final[str] = "THROWAWAY_ACCOUNT_USER_ID"
-MAILTM_ACCOUNT_ADDRESS_VAULT_KEY: Final[str] = MAILTM_ADDRESS_ENV_VAR
-MAILTM_ACCOUNT_JWT_VAULT_KEY: Final[str] = MAILTM_JWT_ENV_VAR
-MAILTM_ACCOUNT_ID_VAULT_KEY: Final[str] = MAILTM_ACCOUNT_ID_ENV_VAR
+
+# The test inbox's token beside the persistent account's leaves, on the tiers whose operators and smoke jobs read
+# no other tier's entries.
+TEST_INBOX_TOKEN_VAULT_KEY: Final[str] = "TEST_INBOX_SERVER_TOKEN"
 
 _VAULT_MINDS_ROOT: Final[str] = "secrets/minds"
 _SMOKE_RUN_ID_PATTERN: Final[str] = r"[a-z0-9-]+"
@@ -212,7 +204,7 @@ class SmokeRunId(NonEmptyStr):
     """The id tying one smoke run's resources, Vault handoff, and manifest together.
 
     Lowercase letters, digits and ``-`` only: the id lands in a Vault path, in
-    a mail.tm local part, and in the smoke accounts' addresses, none of which
+    the local part of the throwaway account's address, and in resource names, none of which
     tolerate arbitrary text. A GitHub run id and a compact UTC timestamp both
     fit as-is.
     """
@@ -236,6 +228,19 @@ def is_smoke_switch_on(environ: Mapping[str, str], name: str, meaning_of_1: str,
     if value in ("", "0"):
         return False
     raise SmokeConfigError(f"{name} takes 1 ({meaning_of_1}) or 0 ({meaning_of_0}), not {value!r}.")
+
+
+@pure
+def is_smoke_email(email: str) -> bool:
+    """Whether an address is one the suite made, which is what allows a teardown or a sweep to act on its account.
+
+    A throwaway account's address is the test inbox's with the run's name after the ``+``. That form counts at the
+    inbox's domain alone: anyone may put any suffix on an address of their own.
+    """
+    local, _, domain = email.strip().lower().partition("@")
+    _, _, suffix = local.partition("+")
+    is_inbox_address = domain == TEST_INBOX_DOMAIN and suffix.startswith(SMOKE_EMAIL_PREFIX)
+    return local.startswith(SMOKE_EMAIL_PREFIX) or is_inbox_address
 
 
 @pure

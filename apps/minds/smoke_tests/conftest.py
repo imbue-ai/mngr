@@ -23,14 +23,14 @@ from typing import Final
 import httpx2
 import pytest
 
-from imbue.minds.deployment_tests._mailtm import MailtmInbox
-from imbue.minds.deployment_tests.primitives import SignupEmailAddress
+from imbue.minds.deployment_tests.signup_inbox import SignupInbox
 from imbue.minds.desktop_client.e2e_workspace_runner import find_free_port
 from imbue.minds.envs.primitives import DevEnvName
 from imbue.minds.envs.primitives import VaultReadError
 from imbue.minds.smoke_tests.accounts import SMOKE_USER_AGENT
 from imbue.minds.smoke_tests.accounts import persistent_account_credentials_from_env_or_none
 from imbue.minds.smoke_tests.accounts import read_persistent_account_credentials_or_none
+from imbue.minds.smoke_tests.accounts import read_smoke_test_inbox_token
 from imbue.minds.smoke_tests.accounts import require_account_holds_no_workspace
 from imbue.minds.smoke_tests.app_flows import screenshot_every_page
 from imbue.minds.smoke_tests.backend import resolve_smoke_backend
@@ -187,13 +187,24 @@ def first_run_account(backend: SmokeBackend, persistent_account: SmokeAccountCre
 
 @pytest.fixture(scope="session")
 def _smoke_run_handoff(backend: SmokeBackend) -> SmokeRunHandoff:
-    """The run's throwaway account and mailbox, from wherever the setup command handed them off."""
+    """The run's throwaway account, from wherever the setup command handed it off.
+
+    A run that names a handoff and does not have it fails: its setup did not work, and a skip would let the
+    signup test pass for one that never ran.
+    """
     tier = str(backend.tier)
-    try:
-        handoff = resolve_test_job_handoff_or_none(os.environ, tier=tier)
-    except VaultReadError as exc:
-        pytest.skip(f"The run's handoff could not be read from Vault ({exc}).")
+    handoff = resolve_test_job_handoff_or_none(os.environ, tier=tier)
     if handoff is None:
+        named_sources = [
+            f"{name}={os.environ[name]!r}"
+            for name in (SMOKE_HANDOFF_FILE_ENV_VAR, SMOKE_RUN_ID_ENV_VAR)
+            if os.environ.get(name)
+        ]
+        if named_sources:
+            pytest.fail(
+                f"This run names a handoff ({', '.join(named_sources)}) and there is none there, so its setup did not "
+                f"finish: run `just minds-smoke-setup {tier} <run-id> <file>` and read what it says."
+            )
         pytest.skip(
             "This run has no throwaway account: export the handoff, or set "
             f"{SMOKE_HANDOFF_FILE_ENV_VAR} to the file `just minds-smoke-setup {tier} <run-id> <file>` wrote, "
@@ -214,12 +225,11 @@ def throwaway_account(_smoke_run_handoff: SmokeRunHandoff) -> ThrowawayAccount:
 
 
 @pytest.fixture(scope="session")
-def throwaway_inbox(_smoke_run_handoff: SmokeRunHandoff) -> MailtmInbox:
-    """The mail.tm mailbox that is the throwaway account's address."""
-    return MailtmInbox(
-        address=SignupEmailAddress(str(_smoke_run_handoff.mailtm_address)),
-        account_address=_smoke_run_handoff.mailtm_address,
-        jwt=_smoke_run_handoff.mailtm_jwt,
+def throwaway_inbox(_smoke_run_handoff: SmokeRunHandoff) -> SignupInbox:
+    """What the test inbox receives at the throwaway account's address."""
+    return SignupInbox(
+        address=_smoke_run_handoff.throwaway.email,
+        server_token=read_smoke_test_inbox_token(str(_smoke_run_handoff.tier)),
     )
 
 

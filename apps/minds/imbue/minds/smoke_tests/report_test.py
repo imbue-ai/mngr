@@ -12,8 +12,6 @@ from imbue.imbue_common.primitives import NonEmptyStr
 from imbue.imbue_common.primitives import NonNegativeFloat
 from imbue.imbue_common.primitives import NonNegativeInt
 from imbue.imbue_common.primitives import PositiveInt
-from imbue.minds.deployment_tests.primitives import MAILTM_ADDRESS_ENV_VAR
-from imbue.minds.deployment_tests.primitives import MAILTM_JWT_ENV_VAR
 from imbue.minds.envs.primitives import DevEnvName
 from imbue.minds.smoke_tests import primitives
 from imbue.minds.smoke_tests.backend import resolve_smoke_backend
@@ -36,7 +34,6 @@ from imbue.minds.smoke_tests.data_types import SmokeTestPhase
 from imbue.minds.smoke_tests.data_types import StudioBinary
 from imbue.minds.smoke_tests.data_types import StudioBinaryKind
 from imbue.minds.smoke_tests.primitives import ACTIVATED_CLIENT_CONFIG_PATH_ENV_VAR
-from imbue.minds.smoke_tests.primitives import MAILTM_ACCOUNT_ID_ENV_VAR
 from imbue.minds.smoke_tests.primitives import SMOKE_THROWAWAY_PASSWORD_ENV_VAR
 from imbue.minds.smoke_tests.primitives import SMOKE_THROWAWAY_USER_ID_ENV_VAR
 from imbue.minds.smoke_tests.primitives import SmokeRunId
@@ -564,14 +561,11 @@ def test_each_outcome_is_its_own_fold_and_only_the_passed_and_skipped_ones_start
 
 
 # Inputs the suite reads that a reader of the report has no use for: the throwaway account's password and
-# id, its mailbox's address, token and id, and the client config path an env activation sets.
+# id, and the client config path an env activation sets.
 _UNREPORTED_ENV_VARS = frozenset(
     {
         SMOKE_THROWAWAY_PASSWORD_ENV_VAR,
         SMOKE_THROWAWAY_USER_ID_ENV_VAR,
-        MAILTM_ADDRESS_ENV_VAR,
-        MAILTM_JWT_ENV_VAR,
-        MAILTM_ACCOUNT_ID_ENV_VAR,
         ACTIVATED_CLIENT_CONFIG_PATH_ENV_VAR,
     }
 )

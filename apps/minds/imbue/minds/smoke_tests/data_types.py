@@ -1,7 +1,7 @@
 """Frozen data types the smoke suite and its CI-job tooling pass between each other.
 
 The central one is :class:`SmokeRunHandoff`: the setup job mints a throwaway
-account and a mail.tm mailbox, and the test and teardown jobs -- different
+account in the test inbox, and the test and teardown jobs -- different
 processes, on different runners, holding different credentials -- need exactly
 that. It carries its own three representations so the same object survives
 every hop a run makes: env vars (what the CI test job reads), a JSON state file
@@ -30,15 +30,8 @@ from imbue.imbue_common.primitives import NonNegativeInt
 from imbue.imbue_common.primitives import PositiveFloat
 from imbue.imbue_common.primitives import PositiveInt
 from imbue.imbue_common.primitives import UnitFloat
-from imbue.minds.deployment_tests.primitives import MAILTM_ADDRESS_ENV_VAR
-from imbue.minds.deployment_tests.primitives import MAILTM_JWT_ENV_VAR
-from imbue.minds.deployment_tests.primitives import MailtmAccountId
-from imbue.minds.deployment_tests.primitives import MailtmAddress
+from imbue.minds.deployment_tests.primitives import SignupEmailAddress
 from imbue.minds.envs.primitives import DevEnvName
-from imbue.minds.smoke_tests.primitives import MAILTM_ACCOUNT_ADDRESS_VAULT_KEY
-from imbue.minds.smoke_tests.primitives import MAILTM_ACCOUNT_ID_ENV_VAR
-from imbue.minds.smoke_tests.primitives import MAILTM_ACCOUNT_ID_VAULT_KEY
-from imbue.minds.smoke_tests.primitives import MAILTM_ACCOUNT_JWT_VAULT_KEY
 from imbue.minds.smoke_tests.primitives import SMOKE_RUN_ID_ENV_VAR
 from imbue.minds.smoke_tests.primitives import SMOKE_THROWAWAY_EMAIL_ENV_VAR
 from imbue.minds.smoke_tests.primitives import SMOKE_THROWAWAY_PASSWORD_ENV_VAR
@@ -58,9 +51,6 @@ HANDOFF_ENV_VARS: Final[tuple[str, ...]] = (
     SMOKE_THROWAWAY_EMAIL_ENV_VAR,
     SMOKE_THROWAWAY_PASSWORD_ENV_VAR,
     SMOKE_THROWAWAY_USER_ID_ENV_VAR,
-    MAILTM_ADDRESS_ENV_VAR,
-    MAILTM_JWT_ENV_VAR,
-    MAILTM_ACCOUNT_ID_ENV_VAR,
 )
 # The same values as Vault leaves. The run id lives in the Vault path and the
 # tier is named by the reader, so neither is a leaf.
@@ -68,9 +58,6 @@ HANDOFF_VAULT_KEYS: Final[tuple[str, ...]] = (
     THROWAWAY_ACCOUNT_EMAIL_VAULT_KEY,
     THROWAWAY_ACCOUNT_PASSWORD_VAULT_KEY,
     THROWAWAY_ACCOUNT_USER_ID_VAULT_KEY,
-    MAILTM_ACCOUNT_ADDRESS_VAULT_KEY,
-    MAILTM_ACCOUNT_JWT_VAULT_KEY,
-    MAILTM_ACCOUNT_ID_VAULT_KEY,
 )
 
 
@@ -122,11 +109,11 @@ class SmokeAccountCredentials(FrozenModel):
 class ThrowawayAccount(FrozenModel):
     """The per-run account the signup test verifies its email as.
 
-    Minted unverified by the setup job -- its address is its mail.tm mailbox --
+    Minted unverified by the setup job -- its address is in the test inbox --
     and deleted by the teardown job, so no two runs ever share one.
     """
 
-    email: MailtmAddress = Field(description="The account's address, which is its mail.tm mailbox.")
+    email: SignupEmailAddress = Field(description="The account's address, in the test inbox.")
     password: SecretStr = Field(description="The password the account was created with.")
     user_id: NonEmptyStr = Field(description="The SuperTokens user id the signup answered with.")
 
@@ -146,9 +133,6 @@ class SmokeRunHandoff(FrozenModel):
     run_id: SmokeRunId = Field(description="The run this handoff belongs to.")
     tier: NonEmptyStr = Field(description="The tier the throwaway account was minted on.")
     throwaway: ThrowawayAccount = Field(description="The run's throwaway account.")
-    mailtm_address: MailtmAddress = Field(description="The mail.tm mailbox backing the throwaway address.")
-    mailtm_jwt: SecretStr = Field(description="Bearer for the mail.tm API the signup test polls the mailbox with.")
-    mailtm_account_id: MailtmAccountId = Field(description="The mail.tm account id teardown deletes the mailbox by.")
 
     def to_env(self) -> dict[str, str]:
         """The env vars a job needs in order to act as this run."""
@@ -158,9 +142,6 @@ class SmokeRunHandoff(FrozenModel):
             SMOKE_THROWAWAY_EMAIL_ENV_VAR: str(self.throwaway.email),
             SMOKE_THROWAWAY_PASSWORD_ENV_VAR: self.throwaway.password.get_secret_value(),
             SMOKE_THROWAWAY_USER_ID_ENV_VAR: str(self.throwaway.user_id),
-            MAILTM_ADDRESS_ENV_VAR: str(self.mailtm_address),
-            MAILTM_JWT_ENV_VAR: self.mailtm_jwt.get_secret_value(),
-            MAILTM_ACCOUNT_ID_ENV_VAR: str(self.mailtm_account_id),
         }
 
     @classmethod
@@ -184,9 +165,6 @@ class SmokeRunHandoff(FrozenModel):
             THROWAWAY_ACCOUNT_EMAIL_VAULT_KEY: str(self.throwaway.email),
             THROWAWAY_ACCOUNT_PASSWORD_VAULT_KEY: self.throwaway.password.get_secret_value(),
             THROWAWAY_ACCOUNT_USER_ID_VAULT_KEY: str(self.throwaway.user_id),
-            MAILTM_ACCOUNT_ADDRESS_VAULT_KEY: str(self.mailtm_address),
-            MAILTM_ACCOUNT_JWT_VAULT_KEY: self.mailtm_jwt.get_secret_value(),
-            MAILTM_ACCOUNT_ID_VAULT_KEY: str(self.mailtm_account_id),
         }
 
     @classmethod
@@ -201,9 +179,6 @@ class SmokeRunHandoff(FrozenModel):
                 SMOKE_THROWAWAY_EMAIL_ENV_VAR: leaves[THROWAWAY_ACCOUNT_EMAIL_VAULT_KEY],
                 SMOKE_THROWAWAY_PASSWORD_ENV_VAR: leaves[THROWAWAY_ACCOUNT_PASSWORD_VAULT_KEY],
                 SMOKE_THROWAWAY_USER_ID_ENV_VAR: leaves[THROWAWAY_ACCOUNT_USER_ID_VAULT_KEY],
-                MAILTM_ADDRESS_ENV_VAR: leaves[MAILTM_ACCOUNT_ADDRESS_VAULT_KEY],
-                MAILTM_JWT_ENV_VAR: leaves[MAILTM_ACCOUNT_JWT_VAULT_KEY],
-                MAILTM_ACCOUNT_ID_ENV_VAR: leaves[MAILTM_ACCOUNT_ID_VAULT_KEY],
             }
         )
 
@@ -231,13 +206,10 @@ class SmokeRunHandoff(FrozenModel):
             run_id=SmokeRunId(values[SMOKE_RUN_ID_ENV_VAR]),
             tier=NonEmptyStr(values[SMOKE_TIER_ENV_VAR]),
             throwaway=ThrowawayAccount(
-                email=MailtmAddress(values[SMOKE_THROWAWAY_EMAIL_ENV_VAR]),
+                email=SignupEmailAddress(values[SMOKE_THROWAWAY_EMAIL_ENV_VAR]),
                 password=SecretStr(values[SMOKE_THROWAWAY_PASSWORD_ENV_VAR]),
                 user_id=NonEmptyStr(values[SMOKE_THROWAWAY_USER_ID_ENV_VAR]),
             ),
-            mailtm_address=MailtmAddress(values[MAILTM_ADDRESS_ENV_VAR]),
-            mailtm_jwt=SecretStr(values[MAILTM_JWT_ENV_VAR]),
-            mailtm_account_id=MailtmAccountId(values[MAILTM_ACCOUNT_ID_ENV_VAR]),
         )
 
 

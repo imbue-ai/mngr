@@ -3,7 +3,7 @@
 Kept small and focused: a strongly-typed handle on the run id the
 orchestrator stamps into every CI-created resource, the role name for a
 shared dev env, and the email-shaped types the signup test threads
-through mail.tm.
+through the test inbox.
 """
 
 from typing import Final
@@ -16,11 +16,13 @@ from imbue.minds.errors import MindError
 # read this on demand; tests never touch it directly.
 DEPLOYMENT_ENVS_JSON_ENV_VAR: Final[str] = "MINDS_DEPLOYMENT_TEST_ENVS_JSON"
 
-# Per-run mail.tm test account credentials. The orchestrator creates one
-# disposable mail.tm account per run and exports these so signup-flow tests
-# can poll the same shared mailbox using ``+<uuid>`` local-part suffixes.
-MAILTM_ADDRESS_ENV_VAR: Final[str] = "MAILTM_ACCOUNT_ADDRESS"
-MAILTM_JWT_ENV_VAR: Final[str] = "MAILTM_ACCOUNT_JWT"
+# Server API token of the Postmark server whose inbound address is the test inbox
+# (see ``signup_inbox.py``). It reads that server's messages and nothing else.
+TEST_INBOX_TOKEN_ENV_VAR: Final[str] = "TEST_INBOX_SERVER_TOKEN"
+# The domain every Postmark server's own inbound address is at.
+TEST_INBOX_DOMAIN: Final[str] = "inbound.postmarkapp.com"
+# The inbox's own address, for a job that mints accounts at it and holds no token.
+TEST_INBOX_ADDRESS_ENV_VAR: Final[str] = "TEST_INBOX_ADDRESS"
 
 # Per-shared-env secret env var prefix. The full name is
 # ``MINDS_DEPLOYMENT_TEST_SHARED_<ROLE_UPPER>_<KEY>``. Keeps secrets out of
@@ -48,43 +50,24 @@ class SharedEnvRole(NonEmptyStr):
     ...
 
 
-class MailtmAddress(NonEmptyStr):
-    """Full mail.tm address of the per-run disposable account."""
-
-    ...
-
-
-class MailtmAccountId(NonEmptyStr):
-    """Id mail.tm assigned the per-run disposable account (what a deletion names it by)."""
-
-    ...
-
-
-class MailtmJwt(NonEmptyStr):
-    """JWT for the per-run mail.tm account (used as a bearer for the mail.tm HTTP API)."""
+class InboxAddress(NonEmptyStr):
+    """The test inbox's own address, ``<hash>@<inbound domain>``."""
 
     ...
 
 
 class SignupEmailAddress(NonEmptyStr):
-    """A ``<account-local>+<suffix>@<mailtm-domain>`` address freshly handed out per signup test.
+    """An address in the test inbox, ``<inbox-local>+<suffix>@<inbox-domain>``.
 
-    The local part comes from the per-run mail.tm account (minted by the
-    orchestrator); the ``+<suffix>`` is a per-test value so concurrent
-    tests do not collide on the same shared inbox.
+    Every address delivers to the one shared inbox; the suffix is unique to
+    the test or run that uses it, so concurrent ones never read each other's mail.
     """
 
     ...
 
 
 class VerificationToken(NonEmptyStr):
-    """A token extracted from a mail.tm verification email."""
-
-    ...
-
-
-class OneTimeLoginCode(NonEmptyStr):
-    """A one-time login code extracted from a mail.tm sign-in email."""
+    """A token extracted from a verification email."""
 
     ...
 
@@ -93,9 +76,5 @@ class DeploymentTestConfigError(MindError):
     """Raised when the orchestrator-provided test config can't be located or parsed."""
 
 
-class MailtmFetchError(MindError):
-    """Raised when polling mail.tm fails (no email arrived in time, or the API errored)."""
-
-
-class InvalidMailtmAddressError(MindError):
-    """Raised when a mail.tm address fails structural validation (e.g. missing ``@``)."""
+class SignupInboxError(MindError):
+    """Raised when the test inbox cannot be reached, read, or addressed, or no expected email arrived in time."""

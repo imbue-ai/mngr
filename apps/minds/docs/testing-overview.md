@@ -94,8 +94,7 @@ excludes the whole `apps/minds` tree by path.
   - `stop-start`: `test_machine_resize.py` and `test_workspace_stop_start.py`.
   - `rest`: every other `minds_services` test file in
     `apps/minds/deployment_tests/` but the two the final job runs (below), so
-    a new test file lands there by default. Only this shard installs Chromium
-    and mints the per-run mail.tm mailbox.
+    a new test file lands there by default. Only this shard installs Chromium.
 
   A `minds_release_test_filter` that selects no test of a shard leaves that
   shard green. The shards are there to keep a full release run well under an
@@ -407,7 +406,7 @@ alone.
   local Docker workspace created under an account, which the web client lists as one it can open
   and offers no restart, resize or removal on.
 - **Deployment/services** (`deployment_tests/conftest.py`): `shared_env(role)`,
-  `verified_user`, `ephemeral_env`, `signup_email` (mail.tm).
+  `verified_user`, `ephemeral_env`, `signup_email` (section 1.10, "The test inbox").
 - **General Imbue Studio helpers** (`imbue/minds/testing.py`): `make_git_repo`,
   `init_and_commit_git_repo`,
   `stub_mngr_host_dir`, `extract_response`; `desktop_client/testing.py`
@@ -477,7 +476,7 @@ Beside the journey, two cheaper tests:
 
 - **Signup** -- completes the half of signup that production allows automation
   to drive: a throwaway account minted by the `setup` job verifies its email
-  through mail.tm, and the download page then lists installers. Production's
+  through the test inbox (below), and the download page then lists installers. Production's
   signup form has Turnstile and the signup-code waitlist on, so automation does
   not drive the form itself; the two accounts (one persistent, one throwaway)
   are the accepted shortcut.
@@ -516,7 +515,7 @@ never delete resources and the cleanup happens regardless of what the test did:
 
 - **`resolve`** fixes the channel and the tier once, so `setup`, `test` and
   `teardown` cannot drift onto different targets.
-- **`setup`** mints the throwaway account (and its mail.tm inbox) and hands it to
+- **`setup`** mints the throwaway account, at an address in the test inbox, and hands it to
   the test job through a per-run Vault path.
 - **`test`** holds only user credentials -- the persistent account and the
   throwaway account. It acts as a user, records every resource it creates in a
@@ -529,7 +528,7 @@ never delete resources and the cleanup happens regardless of what the test did:
   workspace's backup is kept thirty days and holds one of the plan's repository
   slots, so the persistent account would otherwise reach its cap and have every
   later create evict a backup first), deletes the throwaway account (through
-  the connector's own `DELETE /account`, as its holder), deletes the mail.tm inbox and the per-run Vault
+  the connector's own `DELETE /account`, as its holder), deletes the per-run Vault
   path, and sweeps stale smoke resources from earlier runs by their
   `studio-smoke-` prefix.
 - **`notify_slack`** runs regardless and posts the outcome. Its webhook is read
@@ -545,6 +544,29 @@ Both are minted through the connector's `POST /admin/test-signup`, which marks
 them `is_smoke_test_account`, so the analytics lake leaves them out of product
 metrics; the download probe's `download_events` row carries the suite's
 User-Agent, which the analytics funnel leaves out as well.
+
+**The test inbox.** Real email reaches the tests at the inbound address of the ci
+tier's Postmark server ("Imbue Studio CI"), `<hash>@inbound.postmarkapp.com`.
+Mail to `<hash>+<anything>` at that domain arrives there too, so each run takes an
+address of its own by its suffix (`+studio-smoke-<run id>` here, `+ci-<random>` in
+the deployment tests' `signup_email` fixture) and there is no mailbox to create or
+delete. The server's API token reads the messages
+(`apps/minds/imbue/minds/deployment_tests/signup_inbox.py`). It is a Sandbox server,
+which delivers nothing it is asked to send, and no tier sends through it while ci's
+`POSTMARK_ENABLED` is empty, so the token can neither mail anyone nor read a real
+user's mail. Never give the tests another server's token.
+
+| Who | Reads the token from |
+|---|---|
+| The deployment tests, and the smoke suite against a dev env | `minds/ci/postmark/POSTMARK_SERVER_TOKEN`; in CI, the copy the env build publishes with the run's secrets |
+| The smoke suite against staging or production | `minds/<tier>/smoke/TEST_INBOX_SERVER_TOKEN`, a copy of it |
+
+`TEST_INBOX_SERVER_TOKEN` in the environment comes before either. When the ci
+server's token is rotated, write the new one to all three entries. The production
+workflow's `setup` job may read no token, so it is given the inbox's address, in the
+repository variable `TEST_INBOX_ADDRESS`. On staging and production the tier's own
+Postmark server sends the mail this one receives, so the run shows that the email is
+sent and that its link works, and not that another provider would accept it.
 
 **Mutual exclusion and the single rerun.** Runs are rival and exclusive: no two
 smoke invocations run at the same time (a GitHub `concurrency` group per tier,
@@ -562,7 +584,7 @@ job access to production; each one belongs to a named job of `minds-smoke.yml`:
 
 | GitHub Environment | Vault role and policy | Reads | Writes |
 |---|---|---|---|
-| `minds-smoke-setup` | `ci_minds_smoke_setup_production_access` | `minds/production/supertokens/MINDS_ADMIN_KEY`, `minds/production/smoke/*` | `minds/ci/smoke-runs/*` |
+| `minds-smoke-setup` | `ci_minds_smoke_setup_production_access` | `minds/production/supertokens/MINDS_ADMIN_KEY` | `minds/ci/smoke-runs/*` |
 | `minds-smoke-test` | `ci_minds_smoke_test_production_access` | `minds/production/smoke/*`, `minds/ci/smoke-runs/*` | nothing |
 | `minds-smoke-teardown` | `ci_minds_smoke_teardown_production_access` | `minds/production/supertokens/{MINDS_ADMIN_KEY,SUPERTOKENS_CONNECTION_URI,SUPERTOKENS_API_KEY}`, `minds/production/neon/DATABASE_URL`, `minds/production/smoke/*`, `minds/ci/smoke-runs/*` | deletes `minds/ci/smoke-runs/*` |
 
@@ -873,7 +895,8 @@ a run needs:
 - Vault: `vault login -method=oidc role=minds_staging` for staging; production
   needs the production role. The suite reads the persistent account from
   `secrets/minds/<tier>/smoke/{SMOKE_ACCOUNT_EMAIL,SMOKE_ACCOUNT_PASSWORD}` (or
-  from `MINDS_SMOKE_ACCOUNT_EMAIL` / `MINDS_SMOKE_ACCOUNT_PASSWORD`);
+  from `MINDS_SMOKE_ACCOUNT_EMAIL` / `MINDS_SMOKE_ACCOUNT_PASSWORD`), and the
+  test inbox's token from `TEST_INBOX_SERVER_TOKEN` beside them;
   `minds-smoke-create-persistent-account` and `minds-smoke-setup` read
   `secrets/minds/<tier>/supertokens/MINDS_ADMIN_KEY` (or `MINDS_ADMIN_KEY`);
   `minds-smoke-teardown` also reads
@@ -914,7 +937,7 @@ The sequence, with `<tier>` staging or production and `<run-id>` lowercase
 
 ```bash
 just minds-smoke-create-persistent-account <tier>                     # once per tier; writes the account's Vault leaves
-just minds-smoke-setup <tier> <run-id> /tmp/smoke-<run-id>.json       # the throwaway account and its mail.tm inbox
+just minds-smoke-setup <tier> <run-id> /tmp/smoke-<run-id>.json       # the throwaway account the signup test verifies
 export MINDS_SMOKE_HANDOFF_FILE=/tmp/smoke-<run-id>.json
 MINDS_SMOKE_DEV_CHECKOUT=1 just minds-smoke <tier>                    # -k journey, -k signup or -k probes narrows it
 just minds-smoke-teardown <tier> <run-id> --state /tmp/smoke-<run-id>.json
@@ -941,9 +964,10 @@ passing journey destroys its workspace and turns its share off itself. After a
 failed run, `just minds-smoke-teardown` releases whatever the manifest and the
 two accounts still hold, turns off their shares, retires the workspace records
 they still have active, deletes the backups their destroyed workspaces left,
-deletes the throwaway account
-and its mailbox, and sweeps `studio-smoke-` accounts older than a day. A fixture
-whose input is missing skips and names the input. Screenshots land under
+deletes the throwaway account,
+and sweeps `studio-smoke-` accounts older than a day. A fixture
+whose input is missing skips and names the input, but a run that names a handoff
+which is not there fails, since its setup did not finish. Screenshots land under
 `.test_output/smoke/<test name>/`, and the run manifest at
 `.test_output/smoke/run-manifest-<run id>.jsonl` (the run id from
 `MINDS_SMOKE_RUN_ID`, else the handoff file, else minted when the session

@@ -1,11 +1,10 @@
 import pytest
 
-from imbue.minds.deployment_tests.primitives import MAILTM_ADDRESS_ENV_VAR
-from imbue.minds.deployment_tests.primitives import MAILTM_JWT_ENV_VAR
 from imbue.minds.smoke_tests.data_types import HANDOFF_ENV_VARS
 from imbue.minds.smoke_tests.data_types import HANDOFF_VAULT_KEYS
 from imbue.minds.smoke_tests.data_types import SmokeRunHandoff
 from imbue.minds.smoke_tests.primitives import SMOKE_RUN_ID_ENV_VAR
+from imbue.minds.smoke_tests.primitives import SMOKE_THROWAWAY_EMAIL_ENV_VAR
 from imbue.minds.smoke_tests.primitives import SMOKE_THROWAWAY_PASSWORD_ENV_VAR
 from imbue.minds.smoke_tests.primitives import SMOKE_TIER_ENV_VAR
 from imbue.minds.smoke_tests.primitives import SmokeConfigError
@@ -34,8 +33,7 @@ def test_every_representation_carries_the_secrets_its_consumer_needs(smoke_run_h
     assert set(environment) == set(HANDOFF_ENV_VARS)
     assert set(smoke_run_handoff.to_vault_values()) == set(HANDOFF_VAULT_KEYS)
     assert environment[SMOKE_THROWAWAY_PASSWORD_ENV_VAR] == "Smoke-throwaway-1"
-    assert environment[MAILTM_ADDRESS_ENV_VAR] == str(smoke_run_handoff.mailtm_address)
-    assert environment[MAILTM_JWT_ENV_VAR] == "mailtm-jwt-value"
+    assert environment[SMOKE_THROWAWAY_EMAIL_ENV_VAR] == str(smoke_run_handoff.throwaway.email)
     assert "Smoke-throwaway-1" in smoke_run_handoff.to_state_json()
 
 
@@ -84,7 +82,7 @@ def test_a_state_file_holding_a_json_array_is_refused() -> None:
         SmokeRunHandoff.from_state_json("[]")
 
 
-def test_the_throwaway_account_signs_in_as_its_mailbox_address(smoke_run_handoff: SmokeRunHandoff) -> None:
+def test_the_throwaway_account_signs_in_as_its_own_address(smoke_run_handoff: SmokeRunHandoff) -> None:
     credentials = smoke_run_handoff.throwaway.as_credentials()
-    assert str(credentials.email) == str(smoke_run_handoff.mailtm_address)
+    assert str(credentials.email) == str(smoke_run_handoff.throwaway.email)
     assert credentials.password.get_secret_value() == "Smoke-throwaway-1"

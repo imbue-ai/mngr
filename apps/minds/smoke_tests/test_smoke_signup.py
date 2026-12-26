@@ -2,8 +2,8 @@
 
 The signup form itself is behind Turnstile and the signup-code waitlist on production, so
 the setup job mints the account; this test is the user's half -- sign in on the
-accounts origin, verify the address through the real email path (mail.tm is the
-mailbox), and see the download page list installers.
+accounts origin, verify the address through the real email path (into the test
+inbox), and see the download page list installers.
 """
 
 from typing import Final
@@ -12,8 +12,8 @@ import httpx2
 import pytest
 from loguru import logger
 
-from imbue.minds.deployment_tests._mailtm import MailtmInbox
-from imbue.minds.deployment_tests._mailtm import wait_for_verification_token_with_resends
+from imbue.minds.deployment_tests.signup_inbox import SignupInbox
+from imbue.minds.deployment_tests.signup_inbox import wait_for_verification_token_with_resends
 from imbue.minds.smoke_tests.accounts import SMOKE_USER_AGENT
 from imbue.minds.smoke_tests.accounts import origin_of
 from imbue.minds.smoke_tests.data_types import SmokeBackend
@@ -35,7 +35,7 @@ def _resend_verification_email(client: httpx2.Client, accounts_origin: str) -> N
 
 @pytest.mark.timeout(_TEST_TIMEOUT_SECONDS)
 def test_the_throwaway_account_verifies_its_email_and_is_offered_the_installers(
-    backend: SmokeBackend, throwaway_account: ThrowawayAccount, throwaway_inbox: MailtmInbox
+    backend: SmokeBackend, throwaway_account: ThrowawayAccount, throwaway_inbox: SignupInbox
 ) -> None:
     accounts_origin = origin_of(backend.accounts_origin)
     with httpx2.Client(timeout=_REQUEST_TIMEOUT_SECONDS, headers={"User-Agent": SMOKE_USER_AGENT}) as client:
