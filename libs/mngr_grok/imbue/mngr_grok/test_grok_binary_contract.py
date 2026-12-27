@@ -80,6 +80,7 @@ from imbue.mngr_grok.grok_config import ROOT_TURNS_RELATIVE_PATH
 from imbue.mngr_grok.grok_config import SESSION_ID_RELATIVE_PATH
 from imbue.mngr_grok.grok_config import build_config_toml
 from imbue.mngr_grok.grok_config import build_pinned_grok_environment
+from imbue.mngr_grok.grok_config import fill_in_still_title_items
 from imbue.mngr_grok.grok_config import get_grok_home
 from imbue.mngr_grok.grok_config import render_toml
 from imbue.mngr_grok.grok_config import verify_grok_arguments_keep_locked_settings
@@ -180,7 +181,14 @@ _KNOWN_CONFIG_WARNINGS: Final[tuple[tuple[str, str], ...]] = (
     ("consent", "unknown-field"),
     # The privacy banner's acknowledgement.
     ("privacy", "unknown-field"),
+    # The terminal title's items.
+    ("ui.notifications", "unknown-field"),
 )
+_GROK_DEFAULT_TITLE_ITEMS: Final[tuple[str, ...]] = ("action-required", "spinner", "activity", "session-name", "grok")
+_BRAILLE_BLOCK_FIRST: Final[str] = "\u2800"
+_BRAILLE_BLOCK_LAST: Final[str] = "\u28ff"
+_TITLE_LOG_OPTION: Final[str] = "@mngr_test_pane_titles"
+_TITLE_LOG_HOOK_COMMAND: Final[str] = f'set-option -apF {_TITLE_LOG_OPTION} "#{{pane_title}}\\n"'
 # The config reference grok extracts under its home's `docs` when it runs, such as `user-guide/26-config-reference.md`.
 _CONFIG_REFERENCE_FILENAME_PATTERN: Final[str] = "*-config-reference.md"
 _CONFIG_REFERENCE_KEY_COLUMN: Final[str] = "Key"
@@ -766,9 +774,16 @@ def _footer_first_hint(pane: str) -> str:
     return non_blank_lines[-1].strip().split(_FOOTER_HINT_SEPARATOR, 1)[0].strip() if non_blank_lines else ""
 
 
+def _tmux_window_target(agent: GrokAgent) -> str:
+    return f"={agent.tmux_target.session_name}:{agent.tmux_target.window}"
+
+
 def _send_tmux_keys(agent: GrokAgent, *key_args: str) -> None:
-    target = f"={agent.tmux_target.session_name}:{agent.tmux_target.window}"
-    subprocess.run(["tmux", "send-keys", "-t", target, *key_args], check=True, timeout=_PROCESS_TIMEOUT_SECONDS)
+    subprocess.run(
+        ["tmux", "send-keys", "-t", _tmux_window_target(agent), *key_args],
+        check=True,
+        timeout=_PROCESS_TIMEOUT_SECONDS,
+    )
 
 
 def _type_into_pane(agent: GrokAgent, text: str) -> None:
@@ -1262,7 +1277,7 @@ def _render_every_option_grok_config(
     enabled_claude_plugin_keys: Sequence[str],
 ) -> dict[str, Any]:
     """mngr's config.toml for an agent with every option on."""
-    return build_config_toml(
+    rendered_config = build_config_toml(
         model="stub",
         reasoning_effort="high",
         is_auto_allow_permissions=True,
@@ -1278,7 +1293,8 @@ def _render_every_option_grok_config(
         is_settings_narrowing_allowed=False,
         previously_rendered_model_settings={},
         status_line_command_path=Path("/fixture/statusline_silent.sh"),
-    ).body
+    )
+    return fill_in_still_title_items(rendered_config.body)
 
 
 def _render_every_option_grok_configs(stub_api_base_url: str) -> dict[str, dict[str, Any]]:
@@ -1390,6 +1406,61 @@ def test_grok_knows_every_key_mngr_writes_with_every_option_on(
         "isolated": _KNOWN_CONFIG_WARNINGS,
         "not_isolated": tuple(warning for warning in _KNOWN_CONFIG_WARNINGS if warning[0] != "claude_compat"),
     }, f"grok {read_pinned_grok_version()} does not know a key grok_config.build_config_toml writes"
+
+
+def _has_braille_spinner_frame(title: str) -> bool:
+    return any(_BRAILLE_BLOCK_FIRST <= character <= _BRAILLE_BLOCK_LAST for character in title)
+
+
+@pytest.mark.release
+@pytest.mark.harness_internals(harness="grok")
+@pytest.mark.tmux
+@pytest.mark.parametrize(
+    ("title_overrides", "is_spinner_expected"),
+    [
+        pytest.param({}, False, id="mngr_title_items"),
+        pytest.param(
+            {"ui__extend": {"notifications": {"title": {"items": list(_GROK_DEFAULT_TITLE_ITEMS)}}}},
+            True,
+            id="grok_default_title_items",
+        ),
+    ],
+)
+def test_terminal_title_spins_only_when_its_items_include_the_spinner(
+    title_overrides: dict[str, Any],
+    is_spinner_expected: bool,
+    pinned_grok_binary: Path,
+    hermetic_stub_grok_config: GrokAgentConfig,
+    temp_mngr_ctx: MngrContext,
+    tmp_path: Path,
+) -> None:
+    grok_config = hermetic_stub_grok_config.model_copy_update(
+        to_update(
+            hermetic_stub_grok_config.field_ref().settings_overrides,
+            {**hermetic_stub_grok_config.settings_overrides, **title_overrides},
+        )
+    )
+
+    with _running_grok_agent(temp_mngr_ctx, grok_config, tmp_path / "project") as agent:
+        target = _tmux_window_target(agent)
+        subprocess.run(
+            ["tmux", "set-hook", "-t", target, "pane-title-changed", _TITLE_LOG_HOOK_COMMAND],
+            check=True,
+            timeout=_PROCESS_TIMEOUT_SECONDS,
+        )
+        _send_and_wait_for_turn(agent, f"{SLOW_TOOL_TRIGGER} run the slow tool {get_short_random_string()}")
+        logged_titles = subprocess.run(
+            ["tmux", "show-options", "-pqv", "-t", target, _TITLE_LOG_OPTION],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=_PROCESS_TIMEOUT_SECONDS,
+        ).stdout
+
+    titles = [title for title in logged_titles.split("\n") if title]
+    failure_context = f"grok {read_pinned_grok_version()}, mngr_grok's _STILL_TITLE_ITEMS, titles {titles}"
+    assert titles, f"grok set no terminal title during the turn ({failure_context})"
+    assert any(_has_braille_spinner_frame(title) for title in titles) is is_spinner_expected, failure_context
 
 
 @pytest.mark.release
@@ -1601,6 +1672,7 @@ def test_grok_s_config_reference_rows_for_the_keys_mngr_writes_are_unchanged(
                 "`user`",
                 "Start sessions and the dashboard in multiline input, where Enter inserts a newline and Shift+Enter or Alt+Enter sends (Editor in `/settings`).",
             ),
+            "ui.notifications.title.items": None,
             "ui.permission_mode": (
                 "`default / ask / auto / always-approve / bypassPermissions`",
                 "`yes`",
@@ -1756,7 +1828,7 @@ def test_inspect_of_a_pinned_grok_home_warns_only_about_known_keys_and_keeps_app
     )
 
     config = tomlkit.parse((grok_home / CONFIG_FILENAME).read_text()).unwrap()
-    assert config_warnings == _KNOWN_CONFIG_WARNINGS
+    assert config_warnings == tuple(warning for warning in _KNOWN_CONFIG_WARNINGS if warning[0] != "ui.notifications")
     assert config["ui"]["permission_mode"] == "ask"
     assert config["consent"] == {
         "answers": {"stub-terms": {"version": 1, "account": "stub-user@test.invalid", "acked": True}}
@@ -2944,9 +3016,8 @@ def test_a_turn_cancelled_with_a_message_queued_behind_it_ends_on_its_last_reply
 
 def _find_agent_grok_process(agent: GrokAgent) -> psutil.Process:
     """The grok the agent's pane runs: the earliest started of the pane's processes that run grok."""
-    target = f"={agent.tmux_target.session_name}:{agent.tmux_target.window}"
     pane_pid_result = subprocess.run(
-        ["tmux", "display-message", "-p", "-t", target, "#{pane_pid}"],
+        ["tmux", "display-message", "-p", "-t", _tmux_window_target(agent), "#{pane_pid}"],
         check=True,
         capture_output=True,
         text=True,

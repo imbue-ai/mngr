@@ -117,6 +117,7 @@ from imbue.mngr_grok.grok_config import build_config_toml
 from imbue.mngr_grok.grok_config import build_hooks_json
 from imbue.mngr_grok.grok_config import build_launch_command
 from imbue.mngr_grok.grok_config import build_launch_env
+from imbue.mngr_grok.grok_config import fill_in_still_title_items
 from imbue.mngr_grok.grok_config import fold_settings_overrides_onto_empty_config
 from imbue.mngr_grok.grok_config import get_grok_home
 from imbue.mngr_grok.grok_config import parse_grok_config_text
@@ -1384,7 +1385,9 @@ class GrokAgent(
 
         with log_span("Writing the grok home of agent {} at {}", self.name, grok_home):
             host.write_text_file(
-                grok_home / CONFIG_FILENAME, render_toml(rendered_config.body), mode=_PRIVATE_FILE_MODE
+                grok_home / CONFIG_FILENAME,
+                render_toml(fill_in_still_title_items(rendered_config.body)),
+                mode=_PRIVATE_FILE_MODE,
             )
             host.write_text_file(
                 agent_dir / RENDERED_MODEL_SETTINGS_RELATIVE_PATH,

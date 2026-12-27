@@ -113,6 +113,8 @@ _VIM_KEYS_OFF: Final[str] = "off"
 _NEW_SESSION_WORKTREE_MODE_NEVER: Final[str] = "never"
 _SANDBOX_PROFILE_OFF: Final[str] = "off"
 _STATUS_LINE_COMMAND_TYPE: Final[str] = "command"
+# Grok's default `[ui.notifications.title] items` without "spinner".
+_STILL_TITLE_ITEMS: Final[tuple[str, ...]] = ("action-required", "activity", "session-name", "grok")
 # The grok flags that set a locked key for the session.
 _MINIMAL_SCREEN_FLAG: Final[str] = "--minimal"
 _SANDBOX_FLAG: Final[str] = "--sandbox"
@@ -300,6 +302,22 @@ def _fill_in_carried_over_model_settings(
     if not carried_over_settings:
         return config
     return {**config, "models": {**models_table, **carried_over_settings}}
+
+
+@pure
+def fill_in_still_title_items(config: Mapping[str, Any]) -> dict[str, Any]:
+    """`config` with `[ui.notifications.title] items` set to `_STILL_TITLE_ITEMS` when it leaves that key unset."""
+    ui_table = config.get("ui", {})
+    if not isinstance(ui_table, Mapping):
+        return dict(config)
+    notifications_table = ui_table.get("notifications", {})
+    if not isinstance(notifications_table, Mapping):
+        return dict(config)
+    title_table = notifications_table.get("title", {})
+    if not isinstance(title_table, Mapping) or "items" in title_table:
+        return dict(config)
+    title_with_items = {**title_table, "items": list(_STILL_TITLE_ITEMS)}
+    return {**config, "ui": {**ui_table, "notifications": {**notifications_table, "title": title_with_items}}}
 
 
 def read_carried_over_privacy_banner_ack(existing_config: Mapping[str, Any]) -> datetime | None:

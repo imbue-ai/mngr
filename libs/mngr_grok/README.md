@@ -264,6 +264,7 @@ In every agent's `config.toml` mngr turns off the following; `settings_overrides
 - the daemon grok windows can share (`[features] shared_daemon`);
 - the model's tool for drafting feedback to xAI on grok's daemon route (`[features] send_feedback_tool = false`); `/feedback` still works;
 - tips, prompt suggestions and the changelog fetch;
+- the spinner in the terminal title, which tmux shows in its status line and the terminal tab: when `settings_overrides` leaves `[ui.notifications.title] items` unset, mngr writes grok's default items without `spinner`, `["action-required", "activity", "session-name", "grok"]`;
 - the question about running subagents when a turn is cancelled (`[ui] cancel_subagents_on_turn_cancel = "always_stop"`): Ctrl+C stops them with the turn;
 - quitting on one Ctrl+C (`[ui] single_ctrl_c_quit = false`), keeping grok's two-press quit: a stray Ctrl+C after a turn ends only arms quit;
 - combining queued messages into one turn (`[ui] combine_queued_prompts = false`);
@@ -365,7 +366,7 @@ Paths are relative to the agent's grok home unless they say otherwise.
 - `resources.grok_hook.SESSION_STARTED_FILENAME` is `grok_session_started`, a file in the state dir touched at every top-level session start and removed at launch.
 - `resources.grok_statusline.MODEL_STATE_FILENAME` is `model_state.json` in the state dir (see [Model state](#model-state)).
 - `resources.grok_statusline.SESSION_TITLE_RELATIVE_PATH` is `status/session_title` in the state dir (see [Session title](#session-title)).
-- `grok_config.write_pinned_grok_home_config(grok_home)` lays the settings mngr pins in an agent's `config.toml` over a grok home's own, for a grok run outside an agent such as a sign-in: approval prompts on, memory off, no status-line command. Every other key is kept with the file's comments and layout, `[consent.answers.*]` included, so an agent whose `GROK_AUTH_PATH` is that home's `auth.json` takes those answers at its next provision.
+- `grok_config.write_pinned_grok_home_config(grok_home)` lays the settings mngr pins in an agent's `config.toml` over a grok home's own, for a grok run outside an agent such as a sign-in: approval prompts on, memory off, no status-line command or title items. Every other key is kept with the file's comments and layout, `[consent.answers.*]` included, so an agent whose `GROK_AUTH_PATH` is that home's `auth.json` takes those answers at its next provision.
 - `grok_config.build_pinned_grok_environment(grok_home=..., is_isolated_from_claude_config=True)` returns the environment variables to run that grok with.
 
 A session directory holds grok's own files for the session, such as `meta.json` and `grok-started-run`, and not its [transcript](#what-mngr-reads-from-grok). Whether a turn runs, the background tasks and how the last turn ended come from `mngr list` (`state`, `background_tasks`, `turn_end`), not from these files.

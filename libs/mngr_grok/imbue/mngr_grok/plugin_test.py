@@ -792,6 +792,7 @@ def test_provision_renders_the_grok_home_and_launch_state(
         "combine_queued_prompts": False,
         "default_selected_permission": "allow_once",
         "status_line": {"type": "command", "command": str(agent_dir / "commands" / "grok_statusline.py")},
+        "notifications": {"title": {"items": ["action-required", "activity", "session-name", "grok"]}},
     }
     assert (config["memory"], config["memory_v2"]) == ({"enabled": False}, {"enabled": False})
     assert (config["keys"], config["hints"], config["sandbox"]) == (
@@ -972,6 +973,7 @@ def test_provision_folds_settings_overrides_onto_the_rendered_config(
         "combine_queued_prompts": False,
         "default_selected_permission": "allow_once",
         "status_line": {"type": "command", "command": str(agent._get_agent_dir() / "commands" / "grok_statusline.py")},
+        "notifications": {"title": {"items": ["action-required", "activity", "session-name", "grok"]}},
         "theme": "dark",
     }
     assert config["model"] == {"local": {"base_url": "http://127.0.0.1"}}

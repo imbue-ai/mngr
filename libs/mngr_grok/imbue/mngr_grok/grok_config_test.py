@@ -26,6 +26,7 @@ from imbue.mngr_grok.grok_config import build_launch_command
 from imbue.mngr_grok.grok_config import build_launch_env
 from imbue.mngr_grok.grok_config import build_pinned_grok_environment
 from imbue.mngr_grok.grok_config import build_removed_grok_environment_names
+from imbue.mngr_grok.grok_config import fill_in_still_title_items
 from imbue.mngr_grok.grok_config import get_grok_home
 from imbue.mngr_grok.grok_config import merge_consent_answers
 from imbue.mngr_grok.grok_config import parse_grok_config_text
@@ -44,6 +45,8 @@ from imbue.mngr_grok.resources.testing import CONFIG_FIXTURES_DIR
 _ACKED_AT: Final[datetime] = datetime(2026, 10, 19, 18, 0, 0, tzinfo=timezone.utc)
 _STATUS_LINE_COMMAND_PATH: Final[Path] = Path("/state/commands/grok_statusline.py")
 _STATUS_LINE_TABLE: Final[dict[str, str]] = {"type": "command", "command": str(_STATUS_LINE_COMMAND_PATH)}
+_STILL_TITLE_ITEMS: Final[list[str]] = ["action-required", "activity", "session-name", "grok"]
+_SPINNER_TITLE_ITEMS: Final[list[str]] = ["action-required", "spinner", "activity", "session-name", "grok"]
 
 _DEFAULT_CONFIG_INPUTS: Final[dict[str, Any]] = {
     "model": None,
@@ -524,6 +527,49 @@ def test_verify_grok_arguments_keep_locked_settings_accepts_mngr_s_values_and_ot
     )
 
 
+@pytest.mark.parametrize(
+    ("ui_table", "expected_ui_table"),
+    [
+        pytest.param(
+            {"permission_mode": "ask"},
+            {"permission_mode": "ask", "notifications": {"title": {"items": _STILL_TITLE_ITEMS}}},
+            id="unset",
+        ),
+        pytest.param(
+            {"notifications": {"condition": "always", "title": {"enabled": False}}},
+            {"notifications": {"condition": "always", "title": {"enabled": False, "items": _STILL_TITLE_ITEMS}}},
+            id="other_notification_keys",
+        ),
+        pytest.param(
+            {"notifications": {"title": {"items": _SPINNER_TITLE_ITEMS}}},
+            {"notifications": {"title": {"items": _SPINNER_TITLE_ITEMS}}},
+            id="items_set",
+        ),
+        pytest.param(
+            {"notifications": {"title": {"items": []}}},
+            {"notifications": {"title": {"items": []}}},
+            id="empty_items_set",
+        ),
+        pytest.param({"notifications": "off"}, {"notifications": "off"}, id="notifications_not_a_table"),
+        pytest.param({"notifications": {"title": False}}, {"notifications": {"title": False}}, id="title_not_a_table"),
+        pytest.param("off", "off", id="ui_not_a_table"),
+    ],
+)
+def test_fill_in_still_title_items_fills_only_unset_items(ui_table: Any, expected_ui_table: Any) -> None:
+    assert fill_in_still_title_items({"memory": {"enabled": False}, "ui": ui_table}) == {
+        "memory": {"enabled": False},
+        "ui": expected_ui_table,
+    }
+
+
+def test_fill_in_still_title_items_keeps_title_items_set_by_settings_overrides() -> None:
+    config = _build_config(
+        settings_overrides={"ui__extend": {"notifications": {"title": {"items": _SPINNER_TITLE_ITEMS}}}}
+    )
+
+    assert fill_in_still_title_items(config)["ui"]["notifications"] == {"title": {"items": _SPINNER_TITLE_ITEMS}}
+
+
 def test_build_config_toml_includes_consent_answers_from_the_shared_credential_side() -> None:
     config = _build_config(user_config_text=_answer_toml("retention-notice", 1, "user@example.com"))
 
@@ -629,6 +675,7 @@ def test_write_pinned_grok_home_config_pins_a_new_home_as_an_agent_asking_for_ap
     assert config == _build_config(privacy_banner_acked_at=acked_at, status_line_command_path=None)
     assert config["ui"]["permission_mode"] == "ask"
     assert "status_line" not in config["ui"]
+    assert "notifications" not in config["ui"]
     assert config["memory"] == {"enabled": False}
     assert config["cli"]["auto_update"] is False
     assert config["compat"]["claude"] == {cell: False for cell in COMPAT_CELL_NAMES}
