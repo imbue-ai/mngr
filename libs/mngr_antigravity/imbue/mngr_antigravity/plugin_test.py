@@ -229,7 +229,7 @@ def test_submission_evidence_probes_watch_the_active_marker_and_raw_transcript(
     """agy's submission evidence is the ``active`` marker and the raw transcript's root ``USER_INPUT`` records.
 
     Neither policy relies on tmux ``wait-for`` (signals latch with no waiter) or ``turn_end``
-    (which carries no message identity and is absent on a fresh agent's immediately-refused first turn).
+    (which carries no message identity).
     """
     agent = _probe_agent(local_provider, tmp_path)
     probes = agent._build_submission_evidence_probes("hello", SubmissionConfirmationPolicy.STRICT)

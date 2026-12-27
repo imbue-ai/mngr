@@ -1,0 +1,1 @@
+An antigravity agent's first turn records its `turn_end` (`COMPLETED`, `FAILED` or `INTERRUPTED`) even when it ends before mngr's statusLine script has recorded the root conversation, as an immediate refusal, a quota error or a very fast reply can; that turn's `turn_end` used to stay null. Existing agents get the updated hook via `mngr upgrade`.

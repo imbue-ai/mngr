@@ -623,13 +623,13 @@ def _create_offline_agent(env: dict[str, str], work_dir: Path, agent_name: str, 
 @pytest.mark.rsync
 @pytest.mark.timeout(180)
 def test_antigravity_message_confirms_promptly_when_model_refuses_immediately(tmp_path: Path) -> None:
-    """A prompt refused at once by the model confirms promptly via the raw transcript's ``USER_INPUT`` record.
+    """A prompt refused at once by the model confirms promptly and records a failed turn end.
 
     Offline: points agy's Gemini API-key mode at a local HTTP stub returning HTTP 400 so agy never
     opens a browser sign-in or enters retry backoff. Sends three turns (plain ASCII on a fresh agent
     before ``root_conversation`` exists, a quoted multiline prompt with Unicode, and a Unicode-only
     prompt that exercises the short-needle fallback) and asserts each confirms well under the 90s
-    timeout and lands in the raw transcript alongside its error.
+    timeout, lands in the raw transcript alongside its error, and records ``kind:FAILED`` in ``turn_end``.
     """
     if shutil.which("agy") is None:
         pytest.skip("Release test requires the `agy` binary on PATH.")
@@ -639,12 +639,13 @@ def test_antigravity_message_confirms_promptly_when_model_refuses_immediately(tm
     agent_name = f"antigravity-refused-{get_short_random_string()}"
     drift = (
         f"(agy version: {read_installed_agy_version()}; consumer: AntigravityAgent._build_submission_evidence_probes "
-        "raw-transcript USER_INPUT probe + decode_agy_transcript.py)"
+        "raw-transcript USER_INPUT probe + decode_agy_transcript.py + turn_end_hook.sh)"
     )
 
     with _refusing_gemini_api_server() as base_url, mngr_agent_cleanup(agent_name, env=dict(env)):
         _create_offline_agent(env, work_dir, agent_name, base_url)
         state_dir = agent_state_dir(host_dir)
+        turn_end_path = state_dir / "turn_end"
 
         prompts = (
             f"refused prompt turn 1 {get_short_random_string()}",
@@ -652,6 +653,7 @@ def test_antigravity_message_confirms_promptly_when_model_refuses_immediately(tm
             "日本語のテスト",
         )
         for turn_index, prompt in enumerate(prompts, start=1):
+            turn_end_path.unlink(missing_ok=True)
             started_at = time.monotonic()
             result = run_mngr_subprocess(
                 "message",
@@ -670,13 +672,16 @@ def test_antigravity_message_confirms_promptly_when_model_refuses_immediately(tm
                 f"turn {turn_index} took {elapsed:.1f}s to confirm (expected < {_REFUSED_SEND_MAX_ELAPSED_SECONDS:.0f}s) "
                 f"{drift}"
             )
-            raw_records = _read_raw_antigravity_records(state_dir)
-            assert any(
-                record.get("type") == "USER_INPUT"
-                and record.get("source") == "USER_EXPLICIT"
-                and record.get("content") == prompt
-                for record in raw_records
-            ), f"turn {turn_index} confirmed without a matching USER_INPUT record in raw transcript {drift}"
+            assert poll_until(
+                lambda expected_prompt=prompt: any(
+                    record.get("type") == "USER_INPUT"
+                    and record.get("source") == "USER_EXPLICIT"
+                    and record.get("content") == expected_prompt
+                    for record in _read_raw_antigravity_records(state_dir)
+                ),
+                timeout=10.0,
+                poll_interval=0.5,
+            ), f"turn {turn_index} produced no matching USER_INPUT record in raw transcript {drift}"
             assert poll_until(
                 lambda expected=turn_index: sum(
                     1 for record in _read_raw_antigravity_records(state_dir) if record.get("type") == "ERROR_MESSAGE"
@@ -685,13 +690,11 @@ def test_antigravity_message_confirms_promptly_when_model_refuses_immediately(tm
                 timeout=10.0,
                 poll_interval=0.5,
             ), f"turn {turn_index} produced no ERROR_MESSAGE step in raw transcript {drift}"
-
-        turn_end_path = state_dir / "turn_end"
-        assert poll_until(
-            lambda: turn_end_path.exists() and "kind:FAILED native_type:ERROR" in turn_end_path.read_text(),
-            timeout=10.0,
-            poll_interval=0.5,
-        ), f"final turn {len(prompts)} did not record kind:FAILED native_type:ERROR in turn_end {drift}"
+            assert poll_until(
+                lambda: turn_end_path.exists() and "kind:FAILED native_type:ERROR" in turn_end_path.read_text(),
+                timeout=10.0,
+                poll_interval=0.5,
+            ), f"turn {turn_index} did not record kind:FAILED native_type:ERROR in turn_end {drift}"
 
 
 _SESSION_TITLE_TIMEOUT_SECONDS: Final[float] = 60.0

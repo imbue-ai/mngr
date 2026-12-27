@@ -758,10 +758,8 @@ class AntigravityAgent(
         so an immediate refusal confirms promptly while an earlier turn ending
         (or a subagent step) cannot false-confirm a later send. Both artifacts
         exist on agents created by older mngr versions. ``turn_end`` is
-        deliberately not probed: it carries no
-        message identity (so an earlier turn finishing mid-send would
-        false-confirm) and is not written on a fresh agent's first turn if
-        ``Stop`` fires before ``statusline.sh`` records ``root_conversation``.
+        deliberately not probed: it carries no message identity, so an earlier
+        turn finishing mid-send would false-confirm.
 
         A slash command such as ``/model`` runs without agy going busy or
         writing a ``USER_INPUT`` step; agy re-runs ``statusLine`` afterwards,

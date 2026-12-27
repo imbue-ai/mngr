@@ -22,9 +22,16 @@ _payload_field() {
         || true
 }
 
-# A subagent's payload names its own conversation, not the root that statusline.sh records.
+# Until statusline.sh records the root conversation, a payload naming no parent and no other root is the root's.
 conversation_id=$(_payload_field conversationId)
-root_conversation=$(cat "$MNGR_AGENT_STATE_DIR/root_conversation" 2>/dev/null || true)
+if [ -e "$MNGR_AGENT_STATE_DIR/root_conversation" ]; then
+    root_conversation=$(cat "$MNGR_AGENT_STATE_DIR/root_conversation" 2>/dev/null || true)
+elif [ -z "$(_payload_field parentConversationId)" ]; then
+    root_conversation=$(_payload_field rootConversationId)
+    root_conversation=${root_conversation:-$conversation_id}
+else
+    exit 0
+fi
 if [ -z "$conversation_id" ] || [ "$conversation_id" != "$root_conversation" ]; then
     exit 0
 fi

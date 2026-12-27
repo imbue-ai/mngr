@@ -4,6 +4,7 @@ import importlib.resources
 import json
 import os
 import subprocess
+from collections.abc import Mapping
 from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
@@ -21,6 +22,7 @@ from imbue.mngr_antigravity.resources.testing import agent_env
 _SCRIPT_PATH: Final[Path] = Path(__file__).parent / "turn_end_hook.sh"
 _ROOT: Final[str] = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
 _SUBAGENT: Final[str] = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+_SUBAGENT_LINEAGE: Final[Mapping[str, str]] = {"parentConversationId": _ROOT, "rootConversationId": _ROOT}
 _CLOCK_SLACK: Final[timedelta] = timedelta(seconds=5)
 
 
@@ -51,12 +53,12 @@ def _stop(conversation_id: str, termination_reason: str, **fields: object) -> st
     return _payload("Stop", conversation_id, **{**stop_fields, **fields})
 
 
-def _invocation(conversation_id: str) -> str:
-    return _payload("PreInvocation", conversation_id, initialNumSteps=1, invocationNum=0)
+def _invocation(conversation_id: str, **fields: object) -> str:
+    return _payload("PreInvocation", conversation_id, **{"initialNumSteps": 1, "invocationNum": 0, **fields})
 
 
 def _make_state_dir(tmp_path: Path, *, is_root_known: bool = True, is_library_installed: bool = True) -> Path:
-    """An agy agent's state dir after statusline.sh has recorded ``_ROOT`` as its root conversation."""
+    """An agy agent's state dir, with ``_ROOT`` recorded as its root conversation when ``is_root_known``."""
     state_dir = tmp_path / "state"
     (state_dir / "commands").mkdir(parents=True)
     if is_root_known:
@@ -164,11 +166,14 @@ def test_a_subagent_stop_leaves_the_root_turn_end_alone(tmp_path: Path) -> None:
     assert turn_end.kind is TurnEndKind.COMPLETED
 
 
-def test_a_root_invocation_removes_the_last_turn_end_and_a_subagent_invocation_does_not(tmp_path: Path) -> None:
-    state_dir = _make_state_dir(tmp_path)
+@pytest.mark.parametrize("is_root_known", [True, False])
+def test_a_root_invocation_removes_the_last_turn_end_and_a_subagent_invocation_does_not(
+    tmp_path: Path, is_root_known: bool
+) -> None:
+    state_dir = _make_state_dir(tmp_path, is_root_known=is_root_known)
     _run(state_dir, "Stop", _stop(_ROOT, "NO_TOOL_CALL"))
 
-    _run(state_dir, "PreInvocation", _invocation(_SUBAGENT))
+    _run(state_dir, "PreInvocation", _invocation(_SUBAGENT, **_SUBAGENT_LINEAGE))
     assert read_turn_end_in(state_dir) is not None
 
     _run(state_dir, "PreInvocation", _invocation(_ROOT))
@@ -176,13 +181,40 @@ def test_a_root_invocation_removes_the_last_turn_end_and_a_subagent_invocation_d
 
 
 @pytest.mark.parametrize(
-    ("is_root_known", "is_library_installed"),
-    [pytest.param(False, True, id="root_conversation_not_yet_recorded"), pytest.param(True, False, id="no_library")],
+    "lineage", [pytest.param({}, id="no_lineage"), pytest.param({"rootConversationId": _ROOT}, id="own_root")]
 )
-def test_a_root_stop_records_nothing_without_what_it_needs(
-    tmp_path: Path, is_root_known: bool, is_library_installed: bool
+def test_a_root_stop_before_the_root_conversation_is_recorded_records_the_turn_end(
+    tmp_path: Path, lineage: Mapping[str, str]
 ) -> None:
-    state_dir = _make_state_dir(tmp_path, is_root_known=is_root_known, is_library_installed=is_library_installed)
+    state_dir = _make_state_dir(tmp_path, is_root_known=False)
+
+    _run(state_dir, "Stop", _stop(_ROOT, "ERROR", **lineage))
+
+    turn_end = read_turn_end_in(state_dir)
+    assert turn_end is not None
+    assert (turn_end.kind, turn_end.native_type) == (TurnEndKind.FAILED, "ERROR")
+
+
+@pytest.mark.parametrize(
+    "lineage",
+    [
+        pytest.param(_SUBAGENT_LINEAGE, id="parent_and_root"),
+        pytest.param({"parentConversationId": _ROOT}, id="parent"),
+        pytest.param({"rootConversationId": _ROOT}, id="other_root"),
+    ],
+)
+def test_a_subagent_stop_before_the_root_conversation_is_recorded_records_nothing(
+    tmp_path: Path, lineage: Mapping[str, str]
+) -> None:
+    state_dir = _make_state_dir(tmp_path, is_root_known=False)
+
+    _run(state_dir, "Stop", _stop(_SUBAGENT, "NO_TOOL_CALL", **lineage))
+
+    assert not (state_dir / "turn_end").exists()
+
+
+def test_a_root_stop_records_nothing_without_the_background_task_library(tmp_path: Path) -> None:
+    state_dir = _make_state_dir(tmp_path, is_library_installed=False)
 
     _run(state_dir, "Stop", _stop(_ROOT, "NO_TOOL_CALL"))
 
