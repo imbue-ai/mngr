@@ -133,10 +133,11 @@ def _format_usd(value: float) -> str:
 
 @pure
 def _format_age_phrase(seconds: int) -> str:
-    """Render ``seconds`` as a relative-time phrase: ``2m ago`` / ``just now``."""
+    """Render an age, in whole minutes from a minute up: ``37m ago`` / ``45s ago`` / ``just now``."""
     if seconds <= 1:
         return "just now"
-    return f"{_format_duration(seconds)} ago"
+    shown_seconds = seconds - seconds % 60 if seconds >= 60 else seconds
+    return f"{_format_duration(shown_seconds)} ago"
 
 
 @pure
@@ -160,53 +161,22 @@ def _format_cost_line(
     aggregate_cost: CostSnapshot,
     session_count: int,
     since_seconds: int,
-    latest_event_at: int,
-    now: int,
 ) -> str | None:
-    """Render one cost line under each source header for a single [[cost-mode]].
+    """Render one [[cost-mode]]'s cost line, or None when the mode has no USD cost in the window.
 
-    Caller contract: only invoke when there's at least one session of
-    this mode (``session_count >= 1``), so ``latest_event_at`` is always
-    a real timestamp -- the freshest session's last event for this mode.
-    ``_UsageRenderModel`` enforces this pairing by construction (its
-    per-mode ``latest_*_event_at`` property is ``int | None`` and is
-    ``None`` iff the mode has zero sessions); callers in
-    ``_format_source_section`` gate on the timestamp being present.
+    ``mode_suffix`` is appended verbatim to ``mode_label``::
 
-    ``mode_label`` is the human-display tag for this mode's cost (e.g.
-    ``"subscription cost"`` or ``"api cost"``); ``mode_suffix`` is
-    appended verbatim to the label. Use ``""`` when the mode's semantics
-    don't need a callout (api cost), and a leading-space parenthetical
-    like ``" (imputed)"`` when they do (subscription cost). The
-    ``in last <since>`` suffix is rendered through ``_format_duration``
-    -- the default 24h plugin config thus prints ``in last 1d``. The
-    combination yields lines like:
-
-      subscription cost (imputed): $0.42 (2m ago)            (N == 1)
       subscription cost (imputed): $5.43 across 3 sessions in last 1d
-      api cost: $0.42 (2m ago)
-      api cost: $5.43 across 3 sessions in last 1d
-
-    Two shapes:
-    - One session: ``... $0.42 (2m ago)``. The aggregate is the only
-      session, so we show its cost with an age annotation from
-      ``latest_event_at``.
-    - Multiple sessions: ``... $5.43 across N sessions in last <since>``.
-      The age annotation would be ambiguous (which session?) so we drop
-      it in favor of the breakdown.
-
-    Returns None when this mode's aggregate has no ``total_cost_usd``
-    (sessions exist but the writer never emitted a USD cost field) --
-    the caller skips the line entirely.
+      api cost: $0.42 across 1 session in last 1d
     """
     total = aggregate_cost.total_cost_usd
     if total is None:
         return None
-    prefix = f"{mode_label}{mode_suffix}"
-    if session_count == 1:
-        age_seconds = max(0, now - latest_event_at)
-        return f"{prefix}: {_format_usd(total)} ({_format_age_phrase(age_seconds)})"
-    return f"{prefix}: {_format_usd(total)} across {session_count} sessions in last {_format_duration(since_seconds)}"
+    session_noun = "session" if session_count == 1 else "sessions"
+    return (
+        f"{mode_label}{mode_suffix}: {_format_usd(total)} across {session_count} {session_noun} "
+        f"in last {_format_duration(since_seconds)}"
+    )
 
 
 _SESSION_DETAIL_ID_PREFIX_LEN = 8
@@ -273,6 +243,7 @@ def _window_to_template_values(window: WindowSnapshot, now: int) -> dict[str, st
         "elapsed_seconds": "" if elapsed_seconds is None else str(elapsed_seconds),
         "elapsed_percentage": "" if elapsed_percentage is None else f"{elapsed_percentage:.2f}",
         "is_present": "true" if window_has_data(window) else "false",
+        "observed_at": "" if window.observed_at is None else str(window.observed_at),
     }
 
 
@@ -373,16 +344,12 @@ class _UsageRenderModel(FrozenModel):
         return self.is_age_stale or self.has_past_reset
 
     @property
-    def latest_subscription_event_at(self) -> int | None:
-        """Timestamp of the freshest subscription session's last event, or None."""
-        subs = self.snapshot.subscription_sessions
-        return subs[0].last_event_at if subs else None
+    def subscription_last_event_at(self) -> int | None:
+        return self.snapshot.subscription_last_event_at
 
     @property
-    def latest_api_event_at(self) -> int | None:
-        """Timestamp of the freshest api_key session's last event, or None."""
-        apis = self.snapshot.api_sessions
-        return apis[0].last_event_at if apis else None
+    def api_last_event_at(self) -> int | None:
+        return self.snapshot.api_last_event_at
 
 
 def _build_render_model(snapshot: UsageSnapshot, stale_after: int, now: int) -> _UsageRenderModel:
@@ -430,11 +397,13 @@ def _render_one_source_for_json(model: _UsageRenderModel, now: int, detail: bool
         "subscription_cost": {
             **model.subscription_cost.model_dump(),
             "is_estimated": model.is_subscription_cost_estimated,
+            "last_event_at": model.subscription_last_event_at,
         },
         "subscription_tokens": model.subscription_tokens.model_dump(),
         "api_cost": {
             **model.api_cost.model_dump(),
             "is_estimated": model.is_api_cost_estimated,
+            "last_event_at": model.api_last_event_at,
         },
         "api_tokens": model.api_tokens.model_dump(),
     }
@@ -475,51 +444,59 @@ def _flatten_primary_for_template(model: _UsageRenderModel, now: int) -> dict[st
         flat[f"subscription_cost.{cost_field}"] = _stringify_for_template(cost_value)
     for cost_field, cost_value in model.api_cost.model_dump().items():
         flat[f"api_cost.{cost_field}"] = _stringify_for_template(cost_value)
+    flat["subscription_cost.last_event_at"] = _stringify_for_template(model.subscription_last_event_at)
+    flat["api_cost.last_event_at"] = _stringify_for_template(model.api_last_event_at)
     for key, snap in model.windows.items():
         for sub_key, value in _window_to_template_values(snap, now).items():
             flat[f"{key}.{sub_key}"] = value
     return flat
 
 
+class _DatedLine(FrozenModel):
+    """One cost or window line of a source's section, and when the data it shows was read."""
+
+    text: str
+    read_at: int
+
+
 @pure
-def _format_source_section(model: _UsageRenderModel, now: int, header: str, detail: bool) -> tuple[str, ...]:
+def _format_source_section(model: _UsageRenderModel, now: int, detail: bool) -> tuple[str, ...]:
     """Render one source's section: header, per-mode cost lines, optional per-session breakdown, window lines.
 
-    Default layout (subscription + api both contribute -- rare; usually one mode)::
+    Layout when every cost line and window line renders the same age phrase::
 
-      [source]
-      subscription cost (imputed): $0.42 (2m ago)               when N == 1
+      [source] (<age>)
       subscription cost (imputed): $5.43 across N sessions in last <since>
-      api cost: $0.42 (2m ago)
       api cost: $1.23 across N sessions in last <since>
       <window-label>: <pct>% used, resets in <duration>       one per current window
 
+    Otherwise the header is ``[source]`` and each of those lines ends with its own ``(<age>)``.
+
+    A cost line's age is that of the newest event among its mode's sessions.
+    A window line's age is that of the event the window was read from, or of
+    the source's newest event for a window with no ``observed_at``.
+
     A cost line is emitted per [[cost-mode]] only if that mode contributed
-    cost in the window. So an API-key-only user sees a single ``api cost``
-    line; a subscription-only user sees a single ``subscription cost
-    (imputed)`` line; both render under the rare case where one agent
-    swaps auth mode within the window.
+    cost in the window.
 
     With ``detail=True`` and at least two sessions total (counting both
     modes together), indented per-session lines are inserted between the
     cost lines and the window lines (newest first, matching
-    ``sessions[]`` order). For a single session the cost line already
-    names that session's reading so the breakdown is suppressed to avoid
-    duplication.
+    ``sessions[]`` order). A single session's line would repeat the cost
+    line, so it is left out.
 
     Per-session lines are skipped individually when that session has no
     usable cost.
 
     Returns ``()`` when there is no cost line and no current window.
     """
-    lines = [header]
-    any_renderable = False
+    cost_lines: list[_DatedLine] = []
     # Subscription line first (imputed cost is informational; rendering it
     # before real spend keeps the eye-line "more important info further down").
-    # Gate on the per-mode latest-event-at: it's None iff there are zero
+    # Gate on the per-mode last-event-at: it's None iff there are zero
     # sessions of this mode, in which case there's nothing to format.
-    sub_latest = model.latest_subscription_event_at
-    if sub_latest is not None:
+    subscription_last_event_at = model.subscription_last_event_at
+    if subscription_last_event_at is not None:
         subscription_line = _format_cost_line(
             mode_label="subscription cost",
             # "imputed" already marks it informational; add "estimated" when the
@@ -529,14 +506,11 @@ def _format_source_section(model: _UsageRenderModel, now: int, header: str, deta
             aggregate_cost=model.subscription_cost,
             session_count=model.subscription_session_count,
             since_seconds=model.since_seconds,
-            latest_event_at=sub_latest,
-            now=now,
         )
         if subscription_line is not None:
-            lines.append(subscription_line)
-            any_renderable = True
-    api_latest = model.latest_api_event_at
-    if api_latest is not None:
+            cost_lines.append(_DatedLine(text=subscription_line, read_at=subscription_last_event_at))
+    api_last_event_at = model.api_last_event_at
+    if api_last_event_at is not None:
         api_line = _format_cost_line(
             mode_label="api cost",
             # Flag token-derived dollars so a reader doesn't read an estimate as billed.
@@ -544,21 +518,33 @@ def _format_source_section(model: _UsageRenderModel, now: int, header: str, deta
             aggregate_cost=model.api_cost,
             session_count=model.api_session_count,
             since_seconds=model.since_seconds,
-            latest_event_at=api_latest,
-            now=now,
         )
         if api_line is not None:
-            lines.append(api_line)
-            any_renderable = True
+            cost_lines.append(_DatedLine(text=api_line, read_at=api_last_event_at))
+    window_lines = [
+        _DatedLine(
+            text=_format_human_line(snap.label or key, snap, now),
+            read_at=snap.observed_at if snap.observed_at is not None else model.snapshot_updated_at,
+        )
+        for key, snap in model.current_windows.items()
+    ]
+    dated_lines = cost_lines + window_lines
+    if not dated_lines:
+        return ()
+    session_lines: list[str] = []
     if detail and model.session_count > 1:
         for session in model.sessions:
             session_line = _format_session_detail_line(session, now)
             if session_line is not None:
-                lines.append(session_line)
-    for key, snap in model.current_windows.items():
-        lines.append(_format_human_line(snap.label or key, snap, now))
-        any_renderable = True
-    return tuple(lines) if any_renderable else ()
+                session_lines.append(session_line)
+    age_phrases = [_format_age_phrase(max(0, now - line.read_at)) for line in dated_lines]
+    is_one_age_for_every_line = len(set(age_phrases)) == 1
+    header = f"[{model.source_name}] ({age_phrases[0]})" if is_one_age_for_every_line else f"[{model.source_name}]"
+    line_texts = [
+        line.text if is_one_age_for_every_line else f"{line.text} ({age_phrase})"
+        for line, age_phrase in zip(dated_lines, age_phrases, strict=True)
+    ]
+    return (header, *line_texts[: len(cost_lines)], *session_lines, *line_texts[len(cost_lines) :])
 
 
 def _emit_output(
@@ -605,9 +591,8 @@ def _emit_output(
             if not snapshots_with_models:
                 return
             any_renderable_anywhere = False
-            age_stale_sources: list[tuple[str, int]] = []
             for _, model in snapshots_with_models:
-                section_lines = _format_source_section(model, now, f"[{model.source_name}]", detail)
+                section_lines = _format_source_section(model, now, detail)
                 if not section_lines:
                     continue
                 if any_renderable_anywhere:
@@ -615,16 +600,8 @@ def _emit_output(
                 for line in section_lines:
                     write_human_line(line)
                 any_renderable_anywhere = True
-                if model.is_age_stale and model.current_windows:
-                    age_stale_sources.append((model.source_name, max(0, now - model.snapshot_updated_at)))
             if not any_renderable_anywhere:
                 logger.warning(_NO_CURRENT_DATA_HINT)
-            for source_name, age_seconds in age_stale_sources:
-                logger.warning(
-                    "[{}] snapshot last updated {} ago",
-                    source_name,
-                    _format_duration(age_seconds),
-                )
         case _ as unreachable:
             assert_never(unreachable)
 
@@ -680,9 +657,9 @@ def _reject_group_options_when_subcommand_invoked(ctx: click.Context) -> None:
 @optgroup.option(
     "--stale-after",
     default=None,
-    help="Warn when a shown rate-limit window comes from a snapshot older than this (e.g. '300', '5m', "
-    "'2h'). Display warning only -- it does not change which events are aggregated (use --since for "
-    "that). Default: from plugin config.",
+    help="Report a source as stale once its newest usage event is older than this (e.g. '300', '5m', "
+    "'2h'). Only sets `is_stale` in JSON, JSONL and format-template output; it changes neither the human "
+    "output nor which events are aggregated (use --since for that). Default: from plugin config.",
 )
 @optgroup.option(
     "--detail",
@@ -815,13 +792,25 @@ Per-source aggregation:
   misleading.
 - The JSON output's ``sessions[]`` array is ordered newest-first; consumers
   that want a specific session's reading can index ``sessions[0]``. Each
-  session carries a ``cost_mode`` field ("SUBSCRIPTION" or "API_KEY").""",
+  session carries a ``cost_mode`` field ("SUBSCRIPTION" or "API_KEY").
+
+Age of the data:
+
+- A cost line is as old as the newest usage event among its sessions; a
+  window line is as old as the reading it came from.
+- When the cost and window lines of a section all show the same age, the
+  header carries it once, as in ``[<source>] (37m ago)``, and they carry none.
+- Otherwise the header carries none and each of them ends with its own:
+  ``api cost: $0.75 across 1 session in last 1d (10s ago)``.""",
     examples=(
         ("Show current usage", "mngr usage"),
         ("Local agents only", "mngr usage --local"),
         ("Specific providers", "mngr usage --provider local --provider modal"),
         ("Aggregate cost across the last week", "mngr usage --since 7d"),
-        ("Treat the snapshot as stale after 60s (warning only)", "mngr usage --stale-after 60"),
+        (
+            "Report a source as stale in JSON once its newest event is over 60s old",
+            "mngr usage --format json --stale-after 60",
+        ),
         ("Per-session breakdown (human + JSON, mode-tagged)", "mngr usage --detail"),
         ("Machine-readable output", "mngr usage --format json"),
         (
@@ -1062,6 +1051,7 @@ json``'s ``sources`` array. Window fields (under each window key, e.g.
 - ``elapsed_seconds`` / ``elapsed_percentage``: derived from
   ``window_seconds`` and ``seconds_until_reset``; absent when
   ``window_seconds`` isn't emitted.
+- ``observed_at``: when the window was read (Unix seconds).
 
 Source-level fields:
 
@@ -1073,6 +1063,8 @@ Source-level fields:
 - ``api_cost.total_cost_usd`` / ``api_cost.total_duration_ms`` / ... :
   aggregate across the recency window of sessions whose Claude Code process
   was on a direct ANTHROPIC_API_KEY. Cost is **real** billable spend.
+- ``subscription_cost.last_event_at`` / ``api_cost.last_event_at``: time of
+  the newest usage event among that mode's sessions (Unix seconds).
 - ``subscription_session_count`` / ``api_session_count``: number of sessions
   in each mode contributing to the corresponding aggregate. ``session_count``
   is the total across both modes.

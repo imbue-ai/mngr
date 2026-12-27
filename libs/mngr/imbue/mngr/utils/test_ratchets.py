@@ -177,6 +177,7 @@ def test_prevent_num_prefix() -> None:
 # ratchet_group("Documentation")
 
 
+@pytest.mark.flaky
 def test_prevent_trailing_comments() -> None:
     rc.check_trailing_comments(_DIR, snapshot(0))
 

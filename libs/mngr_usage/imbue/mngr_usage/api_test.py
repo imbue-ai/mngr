@@ -3,7 +3,8 @@
 Pipeline tests (``gather_usage_snapshots``, ``_RawEventsCollector``,
 ``aggregate_events_to_snapshots``) are covered end-to-end in
 ``cli_test.py`` through the planted-events fixtures. The tests here focus
-on the bits the wait subcommand depends on directly: ``derive_elapsed``
+on the timestamps every aggregation strategy dates a snapshot by, and on the
+bits the wait subcommand depends on directly: ``derive_elapsed``
 arithmetic, ``window_render_dict`` / ``build_source_cel_context`` shape
 (which is the CEL surface), and the ``wait_for_usage`` polling loop (driven
 with an injected ``poll_fn`` and short real intervals).
@@ -11,14 +12,22 @@ with an injected ``poll_fn`` and short real intervals).
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from collections.abc import Sequence
+from datetime import datetime
+from datetime import timezone
+from typing import Any
 
 import pytest
 
 from imbue.mngr.errors import MngrError
 from imbue.mngr.utils.cel_utils import compile_cel_filters
+from imbue.mngr_usage.api import aggregate_process_cumulative
+from imbue.mngr_usage.api import aggregate_session_cumulative
+from imbue.mngr_usage.api import aggregate_session_incremental
 from imbue.mngr_usage.api import build_source_cel_context
 from imbue.mngr_usage.api import derive_elapsed
+from imbue.mngr_usage.api import parse_usage_events
 from imbue.mngr_usage.api import wait_for_usage
 from imbue.mngr_usage.api import window_render_dict
 from imbue.mngr_usage.data_types import CostMode
@@ -29,9 +38,81 @@ from imbue.mngr_usage.data_types import TokenSnapshot
 from imbue.mngr_usage.data_types import UsageSnapshot
 from imbue.mngr_usage.data_types import WindowSnapshot
 
-# =============================================================================
-# derive_elapsed
-# =============================================================================
+_AGGREGATION_NOW = 2_000_000_000
+
+_AGGREGATION_STRATEGIES = (
+    aggregate_process_cumulative,
+    aggregate_session_cumulative,
+    aggregate_session_incremental,
+)
+
+
+def _usage_event(
+    session_id: str,
+    *,
+    age_seconds: int,
+    cost_usd: float,
+    rate_limits: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """A raw cost event ``age_seconds`` before ``_AGGREGATION_NOW``."""
+    timestamp = datetime.fromtimestamp(_AGGREGATION_NOW - age_seconds, tz=timezone.utc)
+    event: dict[str, Any] = {
+        "timestamp": timestamp.strftime("%Y-%m-%dT%H:%M:%S.000000000Z"),
+        "session_id": session_id,
+        "event_id": f"evt-{session_id}",
+        "cost": {"total_cost_usd": cost_usd},
+    }
+    if rate_limits is not None:
+        event["rate_limits"] = rate_limits
+    return event
+
+
+def test_parse_usage_events_stamps_each_window_with_its_event_time_whatever_the_writer_supplies() -> None:
+    rate_limits = {
+        "five_hour": {"used_percentage": 40.0, "resets_at": _AGGREGATION_NOW + 7200},
+        "seven_day": {"used_percentage": 12.0, "resets_at": _AGGREGATION_NOW + 500000, "observed_at": 12345},
+        "overage": {"used_percentage": 0.0, "observed_at": "yesterday"},
+    }
+    raw_event = _usage_event("windows-session", age_seconds=600, cost_usd=1.0, rate_limits=rate_limits)
+    (event,) = parse_usage_events([raw_event], "some-source")
+    assert {key: window.observed_at for key, window in event.windows.items()} == {
+        "five_hour": _AGGREGATION_NOW - 600,
+        "seven_day": _AGGREGATION_NOW - 600,
+        "overage": _AGGREGATION_NOW - 600,
+    }
+
+
+@pytest.mark.parametrize("aggregate", _AGGREGATION_STRATEGIES)
+@pytest.mark.parametrize("is_newer_event_from_the_same_agent", [True, False])
+def test_aggregate_dates_windows_by_the_event_they_were_read_from(
+    aggregate: Callable[..., UsageSnapshot | None],
+    is_newer_event_from_the_same_agent: bool,
+) -> None:
+    """A newer event without rate limits moves ``updated_at`` but not the windows' ``observed_at``."""
+    rate_limits = {
+        "five_hour": {"used_percentage": 40.0, "resets_at": _AGGREGATION_NOW + 7200},
+        "seven_day": {"used_percentage": 12.0, "resets_at": _AGGREGATION_NOW + 500000},
+    }
+    windows_event = _usage_event("windows-session", age_seconds=10800, cost_usd=1.0, rate_limits=rate_limits)
+    newer_event = _usage_event("no-windows-session", age_seconds=10, cost_usd=0.25)
+    raw_events_by_agent = (
+        {"agent-with-windows": [windows_event, newer_event]}
+        if is_newer_event_from_the_same_agent
+        else {"agent-with-windows": [windows_event], "agent-without-windows": [newer_event]}
+    )
+    snapshot = aggregate(
+        "some-source",
+        {agent: parse_usage_events(events, "some-source") for agent, events in raw_events_by_agent.items()},
+        since_seconds=86400,
+        now=_AGGREGATION_NOW,
+    )
+    assert snapshot is not None
+    assert snapshot.updated_at == _AGGREGATION_NOW - 10
+    assert snapshot.windows["five_hour"].used_percentage == 40.0
+    assert {key: window.observed_at for key, window in snapshot.windows.items()} == {
+        "five_hour": _AGGREGATION_NOW - 10800,
+        "seven_day": _AGGREGATION_NOW - 10800,
+    }
 
 
 def test_derive_elapsed_returns_none_when_window_seconds_missing() -> None:
@@ -78,11 +159,6 @@ def test_derive_elapsed_clamps_to_window_size_when_resets_at_in_past() -> None:
     assert elapsed_percentage == 100.0
 
 
-# =============================================================================
-# window_render_dict / build_source_cel_context
-# =============================================================================
-
-
 def test_window_render_dict_surfaces_derived_fields_when_window_seconds_present() -> None:
     """The dict the wait CEL evaluates against must include the derived elapsed_* keys."""
     snap = WindowSnapshot(used_percentage=42.0, resets_at=15400, window_seconds=18000)
@@ -95,6 +171,7 @@ def test_window_render_dict_surfaces_derived_fields_when_window_seconds_present(
     assert rendered["elapsed_percentage"] is not None
     assert abs(rendered["elapsed_percentage"] - 20.0) < 0.001
     assert rendered["is_present"] is True
+    assert rendered["observed_at"] is None
 
 
 def test_window_render_dict_elapsed_fields_are_none_without_window_seconds() -> None:
@@ -118,13 +195,17 @@ def test_build_source_cel_context_shape_matches_per_source_json() -> None:
         source_name="claude",
         updated_at=900,
         windows={
-            "five_hour": WindowSnapshot(used_percentage=42.0, resets_at=15400, window_seconds=18000, label="5h"),
+            "five_hour": WindowSnapshot(
+                used_percentage=42.0, resets_at=15400, window_seconds=18000, label="5h", observed_at=700
+            ),
             "seven_day": WindowSnapshot(used_percentage=11.0, resets_at=600000, window_seconds=604800, label="7d"),
         },
     )
     ctx = build_source_cel_context(snapshot, now=1000)
     assert ctx["source"] == "claude"
     assert ctx["updated_at"] == 900
+    assert ctx["five_hour"]["observed_at"] == 700
+    assert ctx["seven_day"]["observed_at"] is None
     assert ctx["five_hour"]["used_percentage"] == 42.0
     assert abs(ctx["five_hour"]["elapsed_percentage"] - 20.0) < 0.001
     assert ctx["seven_day"]["used_percentage"] == 11.0
@@ -165,6 +246,8 @@ def test_build_source_cel_context_exposes_per_mode_aggregates_and_sessions() -> 
     assert ctx["subscription_cost"]["total_duration_ms"] == 12000
     assert ctx["api_cost"]["total_cost_usd"] == pytest.approx(1.00)
     assert ctx["api_cost"]["total_duration_ms"] == 5000
+    assert ctx["subscription_cost"]["last_event_at"] == 2000
+    assert ctx["api_cost"]["last_event_at"] == 1100
     # Per-mode session counts; total session_count is the sum.
     assert ctx["subscription_session_count"] == 1
     assert ctx["api_session_count"] == 1
@@ -197,6 +280,8 @@ def test_build_source_cel_context_no_sessions_has_empty_list_and_all_none_aggreg
     # Per-mode aggregates over no sessions are all-None.
     assert ctx["subscription_cost"]["total_cost_usd"] is None
     assert ctx["api_cost"]["total_cost_usd"] is None
+    assert ctx["subscription_cost"]["last_event_at"] is None
+    assert ctx["api_cost"]["last_event_at"] is None
 
 
 def test_build_source_cel_context_raises_when_window_key_collides_with_reserved_field() -> None:
@@ -208,11 +293,6 @@ def test_build_source_cel_context_raises_when_window_key_collides_with_reserved_
     )
     with pytest.raises(MngrError, match="api_cost"):
         build_source_cel_context(snapshot, now=1000)
-
-
-# =============================================================================
-# wait_for_usage
-# =============================================================================
 
 
 def _make_snapshot(source: str, used: float, resets_at: int, window_seconds: int = 18000) -> UsageSnapshot:
@@ -244,6 +324,22 @@ def test_wait_for_usage_matches_on_first_poll_when_predicate_already_true() -> N
     assert result.is_timed_out is False
     assert result.matched_source == "claude"
     assert len(result.final_snapshots) == 1
+
+
+def test_wait_for_usage_predicate_reads_when_a_window_was_observed() -> None:
+    snapshot = UsageSnapshot(
+        source_name="claude",
+        updated_at=990,
+        windows={"five_hour": WindowSnapshot(used_percentage=10.0, resets_at=2000, observed_at=700)},
+    )
+    result = wait_for_usage(
+        poll_fn=lambda: [snapshot],
+        until_filters=_compile_until(["five_hour.observed_at == 700"]),
+        timeout_seconds=0.02,
+        interval_seconds=0.001,
+        now_fn=lambda: 1000,
+    )
+    assert result.is_matched is True
 
 
 def test_wait_for_usage_polls_until_predicate_flips_true() -> None:
@@ -369,11 +465,6 @@ def test_wait_for_usage_elapsed_percentage_predicate() -> None:
     )
     assert result.is_matched is True
     assert result.matched_source == "claude"
-
-
-# =============================================================================
-# Token aggregates + estimated-cost flag surface (mirror-cost-split)
-# =============================================================================
 
 
 def _api_session(

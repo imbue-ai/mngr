@@ -45,6 +45,15 @@ Per-source aggregation:
   that want a specific session's reading can index ``sessions[0]``. Each
   session carries a ``cost_mode`` field ("SUBSCRIPTION" or "API_KEY").
 
+Age of the data:
+
+- A cost line is as old as the newest usage event among its sessions; a
+  window line is as old as the reading it came from.
+- When the cost and window lines of a section all show the same age, the
+  header carries it once, as in ``[<source>] (37m ago)``, and they carry none.
+- Otherwise the header carries none and each of them ends with its own:
+  ``api cost: $0.75 across 1 session in last 1d (10s ago)``.
+
 **Usage:**
 
 ```text
@@ -56,7 +65,7 @@ mngr usage [OPTIONS] [COMMAND] [ARGS]...
 
 | Name | Type | Description | Default |
 | ---- | ---- | ----------- | ------- |
-| `--stale-after` | text | Warn when a shown rate-limit window comes from a snapshot older than this (e.g. '300', '5m', '2h'). Display warning only -- it does not change which events are aggregated (use --since for that). Default: from plugin config. | None |
+| `--stale-after` | text | Report a source as stale once its newest usage event is older than this (e.g. '300', '5m', '2h'). Only sets `is_stale` in JSON, JSONL and format-template output; it changes neither the human output nor which events are aggregated (use --since for that). Default: from plugin config. | None |
 | `--detail` | boolean | Expand summary view: show per-session breakdown lines under each source's cost lines (human, tagged with `[sub]` or `[api]`), and include the `sessions[]` array under each source (JSON, each session carrying `cost_mode`). Default omits the per-session breakdown for terseness; the per-mode cost lines and window lines are unchanged. | `False` |
 
 ## Filtering
@@ -115,6 +124,7 @@ json``'s ``sources`` array. Window fields (under each window key, e.g.
 - ``elapsed_seconds`` / ``elapsed_percentage``: derived from
   ``window_seconds`` and ``seconds_until_reset``; absent when
   ``window_seconds`` isn't emitted.
+- ``observed_at``: when the window was read (Unix seconds).
 
 Source-level fields:
 
@@ -126,6 +136,8 @@ Source-level fields:
 - ``api_cost.total_cost_usd`` / ``api_cost.total_duration_ms`` / ... :
   aggregate across the recency window of sessions whose Claude Code process
   was on a direct ANTHROPIC_API_KEY. Cost is **real** billable spend.
+- ``subscription_cost.last_event_at`` / ``api_cost.last_event_at``: time of
+  the newest usage event among that mode's sessions (Unix seconds).
 - ``subscription_session_count`` / ``api_session_count``: number of sessions
   in each mode contributing to the corresponding aggregate. ``session_count``
   is the total across both modes.
@@ -257,10 +269,10 @@ $ mngr usage --provider local --provider modal
 $ mngr usage --since 7d
 ```
 
-**Treat the snapshot as stale after 60s (warning only)**
+**Report a source as stale in JSON once its newest event is over 60s old**
 
 ```bash
-$ mngr usage --stale-after 60
+$ mngr usage --format json --stale-after 60
 ```
 
 **Per-session breakdown (human + JSON, mode-tagged)**

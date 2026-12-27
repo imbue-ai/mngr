@@ -279,10 +279,14 @@ def test_quota_events_give_the_source_the_freshest_windows_and_leave_its_session
     snapshot = _aggregate(request_events + quota_events)
 
     assert snapshot.sessions == _aggregate(request_events).sessions
-    assert snapshot.windows["five_hour"] == WindowSnapshot(
-        used_percentage=9.5, resets_at=_NOW + 3600, window_seconds=18000, label="gemini 5h"
-    )
     assert snapshot.updated_at == _aggregate([_quota_event(7, 9.5)]).updated_at
+    assert snapshot.windows["five_hour"] == WindowSnapshot(
+        used_percentage=9.5,
+        resets_at=_NOW + 3600,
+        window_seconds=18000,
+        label="gemini 5h",
+        observed_at=snapshot.updated_at,
+    )
 
 
 def test_quota_events_alone_give_the_source_windows_and_no_session() -> None:

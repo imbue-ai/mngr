@@ -80,7 +80,7 @@ def test_mngr_usage_shows_the_gemini_windows_agy_reports_in_the_antigravity_sect
 
     assert result.exit_code == 0, result.output
     output_lines = result.stdout.splitlines()
-    section_start = output_lines.index("[antigravity]")
+    (section_start,) = [idx for idx, line in enumerate(output_lines) if line.startswith("[antigravity] (")]
     assert output_lines[section_start + 1 :] == [
         "gemini 5h: 2% used, resets in 3h 30m",
         "gemini 7d: 51% used, resets in 2d 12h",

@@ -66,14 +66,9 @@ class UsagePluginConfig(PluginConfig):
 
     stale_after_seconds: int = Field(
         default=300,
-        description="Snapshot freshness threshold in seconds. When `mngr usage` shows a "
-        "rate-limit window from a snapshot whose updated_at is older than this, it prints a "
-        "stale-snapshot warning. "
-        "Display warning only -- it does not change which events are aggregated. "
-        "Reader-only -- this plugin doesn't capture data, it walks events files "
-        "produced by writer plugins (one event per provisioned agent's render) and "
-        "aggregates them per-source (rate-limit windows reduce freshest-wins; "
-        "cost is grouped per session_id and filtered to a recency window).",
+        description="Age in seconds of a source's newest usage event past which `mngr usage` reports "
+        "the source as stale. Only sets `is_stale` in JSON, JSONL and format-template output; it "
+        "changes neither the human output nor which events are aggregated.",
     )
     since_seconds: int = Field(
         default=86400,
@@ -192,6 +187,10 @@ class WindowSnapshot(FrozenModel):
     label: str | None = Field(default=None, description="Human-display label; falls back to the window key.")
     status: str | None = Field(default=None)
     is_using_overage: bool | None = Field(default=None)
+    observed_at: int | None = Field(
+        default=None,
+        description="Unix timestamp of the event this window was read from. Set by the reader, never by a writer.",
+    )
 
 
 class SessionCostRecord(FrozenModel):
@@ -271,7 +270,8 @@ class UsageEvent(FrozenModel):
         default=None, description="Parsed tokens block, or None when absent/malformed."
     )
     windows: dict[str, WindowSnapshot] = Field(
-        default_factory=dict, description="Parsed rate_limits payload (empty when absent)."
+        default_factory=dict,
+        description="Parsed rate_limits payload (empty when absent); each window's observed_at is timestamp_unix.",
     )
     model: str | None = Field(default=None, description="Canonical '<provider>/<model>', or None.")
     cost_mode_hint: CostMode | None = Field(default=None, description="Writer-declared cost_mode hint, or None.")
@@ -417,9 +417,7 @@ class UsageSnapshot(FrozenModel):
     """
 
     source_name: str = Field(description="Writer-chosen source identifier")
-    updated_at: int = Field(
-        description="Unix timestamp of the freshest event seen for this source. Drives the staleness warning."
-    )
+    updated_at: int = Field(description="Unix timestamp of the newest event seen for this source.")
     windows: dict[str, WindowSnapshot] = Field(
         default_factory=dict,
         description="Per-window state, keyed by writer-chosen window names (insertion-order preserved). "
@@ -446,6 +444,16 @@ class UsageSnapshot(FrozenModel):
     def api_sessions(self) -> tuple[SessionCostRecord, ...]:
         """Sessions whose Claude Code process was on a direct API key. Cost here is real billable spend."""
         return tuple(s for s in self.sessions if s.cost_mode == CostMode.API_KEY)
+
+    @property
+    def subscription_last_event_at(self) -> int | None:
+        """Unix timestamp of the newest event among subscription sessions; None when there are none."""
+        return max((s.last_event_at for s in self.subscription_sessions), default=None)
+
+    @property
+    def api_last_event_at(self) -> int | None:
+        """Unix timestamp of the newest event among api_key sessions; None when there are none."""
+        return max((s.last_event_at for s in self.api_sessions), default=None)
 
     @property
     def subscription_cost(self) -> CostSnapshot:

@@ -32,6 +32,7 @@ from imbue.mngr_usage.cli import _NO_CURRENT_DATA_HINT
 from imbue.mngr_usage.cli import _build_render_model
 from imbue.mngr_usage.cli import _emit_output
 from imbue.mngr_usage.cli import _flatten_primary_for_template
+from imbue.mngr_usage.cli import _format_age_phrase
 from imbue.mngr_usage.cli import _format_cost_line
 from imbue.mngr_usage.cli import _format_duration
 from imbue.mngr_usage.cli import _format_human_line
@@ -129,6 +130,21 @@ def test_format_duration_hits_each_branch() -> None:
     assert _format_duration(360000) == "4d 4h"
 
 
+@pytest.mark.parametrize(
+    ("age_seconds", "expected_phrase"),
+    [
+        (0, "just now"),
+        (1, "just now"),
+        (45, "45s ago"),
+        (60, "1m ago"),
+        (2224, "37m ago"),
+        (9659, "2h 40m ago"),
+    ],
+)
+def test_format_age_phrase_gives_whole_minutes_from_a_minute_up(age_seconds: int, expected_phrase: str) -> None:
+    assert _format_age_phrase(age_seconds) == expected_phrase
+
+
 def test_format_human_line_renders_time_until_reset() -> None:
     snap = WindowSnapshot(used_percentage=11.0, resets_at=1500)
     assert _format_human_line("5h", snap, now=1000) == "5h: 11% used, resets in 8m 20s"
@@ -140,13 +156,7 @@ def test_format_human_line_no_data_drops_reset_suffix() -> None:
 
 
 def test_format_cost_line_returns_none_when_aggregate_has_no_cost() -> None:
-    """Sessions exist but writer never emitted a USD cost field -> caller drops the line.
-
-    Real call sites guarantee ``session_count >= 1`` and a real
-    ``latest_event_at`` (gated in ``_format_source_section``); this test
-    pins the ``total_cost_usd is None`` early-return that fires when the
-    writer left out cost data despite having sessions of the mode.
-    """
+    """Sessions exist but the writer never emitted a USD cost field -> the caller drops the line."""
     assert (
         _format_cost_line(
             mode_label="api cost",
@@ -154,56 +164,31 @@ def test_format_cost_line_returns_none_when_aggregate_has_no_cost() -> None:
             aggregate_cost=CostSnapshot(),
             session_count=1,
             since_seconds=86400,
-            latest_event_at=2000,
-            now=2000,
         )
         is None
     )
 
 
-def test_format_cost_line_single_session_shape_uses_age_phrase() -> None:
-    """One session in the aggregate -> render the age phrase (not the session count).
-
-    Both empty and non-empty ``mode_suffix`` are exercised here: subscription
-    appends ` (imputed)` after the label; api appends nothing.
-    """
+def test_format_cost_line_counts_a_single_session_in_the_singular() -> None:
     sub_line = _format_cost_line(
         mode_label="subscription cost",
         mode_suffix=" (imputed)",
         aggregate_cost=CostSnapshot(total_cost_usd=0.4275),
         session_count=1,
         since_seconds=86400,
-        latest_event_at=1880,
-        now=2000,
     )
-    assert sub_line == "subscription cost (imputed): $0.43 (2m ago)"
-    api_line = _format_cost_line(
-        mode_label="api cost",
-        mode_suffix="",
-        aggregate_cost=CostSnapshot(total_cost_usd=1.23),
-        session_count=1,
-        since_seconds=86400,
-        latest_event_at=2000,
-        now=2000,
-    )
-    assert api_line == "api cost: $1.23 (just now)"
+    assert sub_line == "subscription cost (imputed): $0.43 across 1 session in last 1d"
 
 
-def test_format_cost_line_multi_session_shape_uses_since_suffix() -> None:
-    """Multiple sessions -> render the session count + ``in last <since>`` suffix.
-
-    Drops the age annotation because it would be ambiguous (which session?).
-    """
+def test_format_cost_line_counts_several_sessions_in_the_plural() -> None:
     line = _format_cost_line(
         mode_label="api cost",
         mode_suffix="",
         aggregate_cost=CostSnapshot(total_cost_usd=5.43),
         session_count=3,
-        since_seconds=86400,
-        latest_event_at=2000,
-        now=2000,
+        since_seconds=7200,
     )
-    assert line == "api cost: $5.43 across 3 sessions in last 1d"
+    assert line == "api cost: $5.43 across 3 sessions in last 2h"
 
 
 def _estimated_subscription_snapshot(provenance: CostProvenance) -> UsageSnapshot:
@@ -232,14 +217,14 @@ def test_subscription_cost_line_flags_estimated_dollars() -> None:
     estimated_model = _build_render_model(
         _estimated_subscription_snapshot(CostProvenance.ESTIMATED), stale_after=300, now=1000
     )
-    estimated_lines = _format_source_section(estimated_model, now=1000, header="[codex]", detail=False)
-    assert "subscription cost (imputed, estimated): $0.30 (just now)" in estimated_lines
+    estimated_lines = _format_source_section(estimated_model, now=1000, detail=False)
+    assert "subscription cost (imputed, estimated): $0.30 across 1 session in last 1d" in estimated_lines
 
     reported_model = _build_render_model(
         _estimated_subscription_snapshot(CostProvenance.REPORTED), stale_after=300, now=1000
     )
-    reported_lines = _format_source_section(reported_model, now=1000, header="[codex]", detail=False)
-    assert "subscription cost (imputed): $0.30 (just now)" in reported_lines
+    reported_lines = _format_source_section(reported_model, now=1000, detail=False)
+    assert "subscription cost (imputed): $0.30 across 1 session in last 1d" in reported_lines
     assert not any("estimated" in line for line in reported_lines)
 
 
@@ -280,7 +265,7 @@ def test_format_session_detail_line_renders_tag_truncated_id_and_age() -> None:
         cost=CostSnapshot(total_cost_usd=0.42),
         cost_mode=CostMode.SUBSCRIPTION,
         first_event_at=1800,
-        last_event_at=1880,
+        last_event_at=1875,
     )
     line = _format_session_detail_line(session, now=2000)
     assert line == "  [sub] deadbeef: $0.42 (2m ago)"
@@ -730,6 +715,9 @@ def test_flatten_for_template_always_includes_per_mode_cost_keys() -> None:
     assert flat["session_count"] == "0"
     assert flat["subscription_session_count"] == "0"
     assert flat["api_session_count"] == "0"
+    assert flat["five_hour.observed_at"] == ""
+    assert flat["subscription_cost.last_event_at"] == ""
+    assert flat["api_cost.last_event_at"] == ""
     # No combined `cost.*` key -- subscription and api stay distinct.
     assert "cost.total_cost_usd" not in flat
     # Per-session paths are intentionally not exposed in the format-template surface.
@@ -802,6 +790,8 @@ def test_flatten_for_template_aggregates_only_within_each_mode() -> None:
     # api_cost sums only api_key sessions; subscription_cost only subscription.
     assert flat["api_cost.total_cost_usd"] == "1.42"
     assert flat["subscription_cost.total_cost_usd"] == "0.1"
+    assert flat["api_cost.last_event_at"] == "1900"
+    assert flat["subscription_cost.last_event_at"] == "2000"
     assert flat["session_count"] == "3"
     assert flat["api_session_count"] == "2"
     assert flat["subscription_session_count"] == "1"
@@ -814,11 +804,13 @@ def test_flatten_for_template_emits_only_present_windows() -> None:
     snapshot = UsageSnapshot(
         source_name="claude",
         updated_at=900,
-        windows={"five_hour": WindowSnapshot(used_percentage=42.0, resets_at=1500)},
+        windows={"five_hour": WindowSnapshot(used_percentage=42.0, resets_at=1500, observed_at=850)},
     )
     model = _build_render_model(snapshot, stale_after=300, now=1000)
     flat = _flatten_primary_for_template(model, now=1000)
     assert flat["source"] == "claude"
+    assert flat["updated_at"] == "900"
+    assert flat["five_hour.observed_at"] == "850"
     assert flat["five_hour.used_percentage"] == "42.00"
     assert flat["five_hour.resets_at"] == "1500"
     assert flat["five_hour.seconds_until_reset"] == "500"
@@ -852,6 +844,30 @@ def _current_claude_snapshot() -> UsageSnapshot:
     )
 
 
+def _iso(unix_timestamp: int) -> str:
+    return datetime.fromtimestamp(unix_timestamp, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000000000Z")
+
+
+_FIVE_HOUR_RATE_LIMITS = {"five_hour": {"used_percentage": 40.0, "resets_at": _RESET_TEST_NOW + 7200, "label": "5h"}}
+
+
+def _claude_snapshot_from_events(events_by_agent: dict[str, list[dict[str, Any]]]) -> UsageSnapshot:
+    (snapshot,) = aggregate_events_to_snapshots({"claude": events_by_agent}, since_seconds=86400, now=_RESET_TEST_NOW)
+    return snapshot
+
+
+def _mixed_auth_claude_snapshot(subscription_event_age: int, api_key_event_age: int) -> UsageSnapshot:
+    """A claude source with one subscription agent, whose event carries the windows, and one API-key agent."""
+    subscription_event = _cost_event(
+        _iso(_RESET_TEST_NOW - subscription_event_age),
+        session_id="subscription-session",
+        cost_usd=2.5,
+        rate_limits=_FIVE_HOUR_RATE_LIMITS,
+    )
+    api_key_event = _cost_event(_iso(_RESET_TEST_NOW - api_key_event_age), session_id="api-key-session", cost_usd=0.4)
+    return _claude_snapshot_from_events({"subscription-agent": [subscription_event], "api-key-agent": [api_key_event]})
+
+
 def _emit_and_capture(
     snapshots: list[UsageSnapshot],
     output_format: OutputFormat,
@@ -869,7 +885,7 @@ def test_human_output_omits_source_whose_windows_all_reset_and_has_no_cost(
     log_warnings: list[str],
 ) -> None:
     out = _emit_and_capture([_reset_codex_snapshot(), _current_claude_snapshot()], OutputFormat.HUMAN, None, capsys)
-    assert out == "[claude]\n5h: 34% used, resets in 2h\n"
+    assert out == "[claude] (1m ago)\n5h: 34% used, resets in 2h\n"
     assert log_warnings == []
 
 
@@ -882,12 +898,10 @@ def test_human_output_logs_no_current_data_hint_when_every_source_is_omitted(
     assert log_warnings == [_NO_CURRENT_DATA_HINT]
 
 
-def test_human_output_hides_window_resetting_now_and_warns_on_stale_snapshot(
+def test_human_output_hides_window_resetting_now_and_logs_no_warning_for_an_old_reading(
     capsys: pytest.CaptureFixture[str],
     log_warnings: list[str],
 ) -> None:
-    """A window whose reset time is exactly now is hidden; the section still shows its other
-    window, so the snapshot-age warning fires for it."""
     snapshot = UsageSnapshot(
         source_name="claude",
         updated_at=_RESET_TEST_NOW - 3600,
@@ -897,15 +911,15 @@ def test_human_output_hides_window_resetting_now_and_warns_on_stale_snapshot(
         },
     )
     out = _emit_and_capture([snapshot], OutputFormat.HUMAN, None, capsys)
-    assert out == "[claude]\n7d: 51% used, resets in 1d\n"
-    assert log_warnings == ["[claude] snapshot last updated 1h ago"]
+    assert out == "[claude] (1h ago)\n7d: 51% used, resets in 1d\n"
+    assert log_warnings == []
 
 
-def test_human_output_cost_only_section_has_no_snapshot_age_warning(
+def test_human_output_heads_a_cost_only_section_with_the_age_of_its_newest_event(
     capsys: pytest.CaptureFixture[str],
     log_warnings: list[str],
 ) -> None:
-    """A stale snapshot whose windows all reset still prints its cost line, without the age warning."""
+    """The windows of the section all reset, so the cost line is its only line."""
     snapshot = UsageSnapshot(
         source_name="codex",
         updated_at=_RESET_TEST_NOW - 3600,
@@ -922,8 +936,200 @@ def test_human_output_cost_only_section_has_no_snapshot_age_warning(
         since_seconds=86400,
     )
     out = _emit_and_capture([snapshot], OutputFormat.HUMAN, None, capsys)
-    assert out == "[codex]\napi cost: $1.23 (1h ago)\n"
+    assert out == "[codex] (1h ago)\napi cost: $1.23 across 1 session in last 1d\n"
     assert log_warnings == []
+
+
+def test_human_output_heads_a_windows_only_section_with_the_age_of_the_windows_reading(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    observed_at = _RESET_TEST_NOW - 2224
+    snapshot = UsageSnapshot(
+        source_name="codex",
+        updated_at=observed_at,
+        windows={
+            "five_hour": WindowSnapshot(
+                used_percentage=2.0, resets_at=_RESET_TEST_NOW + 9600, label="5h", observed_at=observed_at
+            ),
+            "seven_day": WindowSnapshot(
+                used_percentage=0.0, resets_at=_RESET_TEST_NOW + 594000, label="7d", observed_at=observed_at
+            ),
+        },
+    )
+    out = _emit_and_capture([snapshot], OutputFormat.HUMAN, None, capsys)
+    assert out == "[codex] (37m ago)\n5h: 2% used, resets in 2h 40m\n7d: 0% used, resets in 6d 21h\n"
+
+
+def test_human_output_heads_a_section_whose_cost_and_windows_came_from_one_event_with_its_age(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    event = _cost_event(
+        _iso(_RESET_TEST_NOW - 2224), session_id="only-session", cost_usd=2.5, rate_limits=_FIVE_HOUR_RATE_LIMITS
+    )
+    out = _emit_and_capture([_claude_snapshot_from_events({"only-agent": [event]})], OutputFormat.HUMAN, None, capsys)
+    assert out == (
+        "[claude] (37m ago)\n"
+        "subscription cost (imputed): $2.50 across 1 session in last 1d\n"
+        "5h: 40% used, resets in 2h\n"
+    )
+
+
+def test_human_output_ends_each_line_with_its_own_age_when_another_agent_reported_after_the_windows_reading(
+    capsys: pytest.CaptureFixture[str],
+    log_warnings: list[str],
+) -> None:
+    snapshot = _mixed_auth_claude_snapshot(subscription_event_age=10800, api_key_event_age=10)
+    out = _emit_and_capture([snapshot], OutputFormat.HUMAN, None, capsys)
+    assert out == (
+        "[claude]\n"
+        "subscription cost (imputed): $2.50 across 1 session in last 1d (3h ago)\n"
+        "api cost: $0.40 across 1 session in last 1d (10s ago)\n"
+        "5h: 40% used, resets in 2h (3h ago)\n"
+    )
+    assert log_warnings == []
+
+
+def test_human_output_ends_each_line_with_its_own_age_when_the_same_agent_reported_after_the_windows_reading(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    windows_event = _cost_event(
+        _iso(_RESET_TEST_NOW - 10800), session_id="only-session", cost_usd=2.5, rate_limits=_FIVE_HOUR_RATE_LIMITS
+    )
+    newer_event = _cost_event(_iso(_RESET_TEST_NOW - 10), session_id="only-session", cost_usd=2.9)
+    snapshot = _claude_snapshot_from_events({"only-agent": [windows_event, newer_event]})
+    out = _emit_and_capture([snapshot], OutputFormat.HUMAN, None, capsys)
+    assert out == (
+        "[claude]\n"
+        "subscription cost (imputed): $2.90 across 1 session in last 1d (10s ago)\n"
+        "5h: 40% used, resets in 2h (3h ago)\n"
+    )
+
+
+def test_human_output_folds_ages_twenty_seconds_apart_that_read_alike(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    snapshot = _mixed_auth_claude_snapshot(subscription_event_age=1230, api_key_event_age=1210)
+    out = _emit_and_capture([snapshot], OutputFormat.HUMAN, None, capsys)
+    assert out == (
+        "[claude] (20m ago)\n"
+        "subscription cost (imputed): $2.50 across 1 session in last 1d\n"
+        "api cost: $0.40 across 1 session in last 1d\n"
+        "5h: 40% used, resets in 2h\n"
+    )
+
+
+def test_human_output_does_not_fold_ages_twenty_seconds_apart_that_read_differently(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    snapshot = _mixed_auth_claude_snapshot(subscription_event_age=1210, api_key_event_age=1190)
+    out = _emit_and_capture([snapshot], OutputFormat.HUMAN, None, capsys)
+    assert out == (
+        "[claude]\n"
+        "subscription cost (imputed): $2.50 across 1 session in last 1d (20m ago)\n"
+        "api cost: $0.40 across 1 session in last 1d (19m ago)\n"
+        "5h: 40% used, resets in 2h (20m ago)\n"
+    )
+
+
+def test_human_output_ages_a_cost_line_over_several_sessions_by_the_newest_of_their_events(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    older_event = _cost_event(_iso(_RESET_TEST_NOW - 7200), session_id="older-session", cost_usd=1.0)
+    newer_event = _cost_event(_iso(_RESET_TEST_NOW - 30), session_id="newer-session", cost_usd=0.3)
+    snapshot = _claude_snapshot_from_events({"older-agent": [older_event], "newer-agent": [newer_event]})
+    out = _emit_and_capture([snapshot], OutputFormat.HUMAN, None, capsys)
+    assert out == "[claude] (30s ago)\napi cost: $1.30 across 2 sessions in last 1d\n"
+
+
+def test_format_source_section_keeps_detail_session_lines_as_they_are_between_aged_cost_and_window_lines() -> None:
+    snapshot = _mixed_auth_claude_snapshot(subscription_event_age=10800, api_key_event_age=10)
+    model = _build_render_model(snapshot, stale_after=300, now=_RESET_TEST_NOW)
+    assert _format_source_section(model, now=_RESET_TEST_NOW, detail=True) == (
+        "[claude]",
+        "subscription cost (imputed): $2.50 across 1 session in last 1d (3h ago)",
+        "api cost: $0.40 across 1 session in last 1d (10s ago)",
+        "  [api] api-key-: $0.40 (10s ago)",
+        "  [sub] subscrip: $2.50 (3h ago)",
+        "5h: 40% used, resets in 2h (3h ago)",
+    )
+
+
+def test_format_source_section_folds_on_cost_and_window_lines_whatever_ages_the_detail_session_lines_carry() -> None:
+    older_event = _cost_event(_iso(_RESET_TEST_NOW - 7200), session_id="older-session", cost_usd=1.0)
+    newer_event = _cost_event(_iso(_RESET_TEST_NOW - 720), session_id="newer-session", cost_usd=0.3)
+    snapshot = _claude_snapshot_from_events({"older-agent": [older_event], "newer-agent": [newer_event]})
+    model = _build_render_model(snapshot, stale_after=300, now=_RESET_TEST_NOW)
+    assert _format_source_section(model, now=_RESET_TEST_NOW, detail=True) == (
+        "[claude] (12m ago)",
+        "api cost: $1.30 across 2 sessions in last 1d",
+        "  [api] newer-se: $0.30 (12m ago)",
+        "  [api] older-se: $1.00 (2h ago)",
+    )
+
+
+def test_human_output_header_says_just_now_for_data_read_this_second(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    snapshot = UsageSnapshot(
+        source_name="claude",
+        updated_at=_RESET_TEST_NOW,
+        windows={"five_hour": WindowSnapshot(used_percentage=34.0, resets_at=_RESET_TEST_NOW + 7200, label="5h")},
+    )
+    out = _emit_and_capture([snapshot], OutputFormat.HUMAN, None, capsys)
+    assert out == "[claude] (just now)\n5h: 34% used, resets in 2h\n"
+
+
+def test_human_output_ages_a_window_with_no_observed_at_by_the_newest_event_of_its_source(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    snapshot = UsageSnapshot(
+        source_name="claude",
+        updated_at=_RESET_TEST_NOW - 600,
+        windows={"five_hour": WindowSnapshot(used_percentage=34.0, resets_at=_RESET_TEST_NOW + 7200, label="5h")},
+        sessions=(
+            SessionCostRecord(
+                session_id="older-session",
+                cost=CostSnapshot(total_cost_usd=1.23),
+                cost_mode=CostMode.SUBSCRIPTION,
+                first_event_at=_RESET_TEST_NOW - 7200,
+                last_event_at=_RESET_TEST_NOW - 3600,
+            ),
+        ),
+        since_seconds=86400,
+    )
+    out = _emit_and_capture([snapshot], OutputFormat.HUMAN, None, capsys)
+    assert out == (
+        "[claude]\n"
+        "subscription cost (imputed): $1.23 across 1 session in last 1d (1h ago)\n"
+        "5h: 34% used, resets in 2h (10m ago)\n"
+    )
+
+
+def test_json_output_dates_each_cost_block_and_window_and_judges_staleness_by_the_newest_event(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    snapshot = _mixed_auth_claude_snapshot(subscription_event_age=10800, api_key_event_age=10)
+    out = _emit_and_capture([snapshot], OutputFormat.JSON, None, capsys)
+    (source,) = json.loads(out)["sources"]
+    assert set(source) == {
+        "source",
+        "updated_at",
+        "is_stale",
+        "since_seconds",
+        "session_count",
+        "subscription_session_count",
+        "api_session_count",
+        "subscription_cost",
+        "subscription_tokens",
+        "api_cost",
+        "api_tokens",
+        "five_hour",
+    }
+    assert source["updated_at"] == _RESET_TEST_NOW - 10
+    assert source["subscription_cost"]["last_event_at"] == _RESET_TEST_NOW - 10800
+    assert source["api_cost"]["last_event_at"] == _RESET_TEST_NOW - 10
+    assert source["five_hour"]["observed_at"] == _RESET_TEST_NOW - 10800
+    assert source["is_stale"] is False
 
 
 def test_json_output_keeps_windows_that_already_reset(capsys: pytest.CaptureFixture[str]) -> None:
@@ -998,7 +1204,6 @@ def test_usage_command_human_format(
             "source": "claude/usage",
             "type": "cost_snapshot",
             "event_id": "evt-1",
-            # Timestamp in the future so the snapshot won't be stale-by-age in the test
             "timestamp": "2056-05-08T10:00:00.000000000Z",
             "session_id": "human-format-session",
             "rate_limits": {
@@ -1008,6 +1213,8 @@ def test_usage_command_human_format(
     )
     result = cli_runner.invoke(usage, ["--stale-after", "300"], obj=plugin_manager, catch_exceptions=False)
     assert result.exit_code == 0, result.output
+    # The event is dated in the future, which reads as zero age.
+    assert "[claude] (just now)" in result.output
     # Writer emitted label="5h", so the line uses "5h:" rather than the literal key.
     assert "5h:" in result.output
     assert "73% used" in result.output
@@ -1082,6 +1289,61 @@ def test_usage_command_includes_preserved_by_default_and_excludes_with_flag(
     # No live agents and preserved excluded -> the no-data hint is logged ahead
     # of the JSON line; parse just the JSON object.
     assert _parse_json_payload(excluded_result.output)["sources"] == []
+
+
+def test_usage_command_gives_each_line_its_own_age_when_an_api_key_agent_reports_after_the_windows_reading(
+    cli_runner: CliRunner,
+    plugin_manager: pluggy.PluginManager,
+    local_host: Host,
+    cli_profile_dir: Path,
+) -> None:
+    """Each age and the time to reset sit 30 seconds inside their minute."""
+    now_s = int(datetime.now(timezone.utc).timestamp())
+    windows_observed_at = now_s - 10830
+    newest_event_at = now_s - 90
+    _plant_preserved_usage_agent(
+        local_host,
+        AgentId.generate(),
+        "subscription-agent",
+        {
+            "source": "claude/usage",
+            "type": "cost_snapshot",
+            "event_id": "evt-subscription",
+            "timestamp": _iso(windows_observed_at),
+            "session_id": "subscription-session",
+            "cost": {"total_cost_usd": 2.5},
+            "rate_limits": {"five_hour": {"used_percentage": 40.0, "resets_at": now_s + 7230, "label": "5h"}},
+        },
+    )
+    _plant_preserved_usage_agent(
+        local_host,
+        AgentId.generate(),
+        "api-key-agent",
+        {
+            "source": "claude/usage",
+            "type": "cost_snapshot",
+            "event_id": "evt-api-key",
+            "timestamp": _iso(newest_event_at),
+            "session_id": "api-key-session",
+            "cost": {"total_cost_usd": 0.4},
+        },
+    )
+
+    human_result = cli_runner.invoke(usage, [], obj=plugin_manager, catch_exceptions=False)
+    assert human_result.exit_code == 0, human_result.output
+    assert human_result.stdout.splitlines() == [
+        "[claude]",
+        "subscription cost (imputed): $2.50 across 1 session in last 1d (3h ago)",
+        "api cost: $0.40 across 1 session in last 1d (1m ago)",
+        "5h: 40% used, resets in 2h (3h ago)",
+    ]
+
+    json_result = cli_runner.invoke(usage, ["--format", "json"], obj=plugin_manager, catch_exceptions=False)
+    assert json_result.exit_code == 0, json_result.output
+    (source,) = _parse_json_payload(json_result.output)["sources"]
+    assert source["updated_at"] == newest_event_at
+    assert source["five_hour"]["observed_at"] == windows_observed_at
+    assert source["is_stale"] is False
 
 
 @pytest.mark.tmux
@@ -1316,7 +1578,7 @@ def test_usage_command_human_output_shows_only_windows_that_have_not_reset(
     local_host: Host,
     cli_profile_dir: Path,
 ) -> None:
-    """A fresh snapshot whose 5h window already reset prints only its 7d window, with no warning."""
+    """A fresh snapshot whose 5h window already reset prints only its 7d window."""
     now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000000000Z")
     _plant_preserved_usage_agent(
         local_host,
@@ -1340,8 +1602,6 @@ def test_usage_command_human_output_shows_only_windows_that_have_not_reset(
     assert "7d: 64% used, resets in" in result.output
     assert "5h:" not in result.output
     assert "37%" not in result.output
-    assert "snapshot last updated" not in result.output
-    assert "already reset" not in result.output
 
 
 @pytest.mark.tmux

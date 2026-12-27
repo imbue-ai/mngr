@@ -91,11 +91,6 @@ _USAGE_SOURCE_SUFFIX = f"/{USAGE_DIR_NAME}"
 _EVENTS_JSONL_FILENAME = EVENTS_JSONL_FILENAME
 
 
-# =============================================================================
-# Event parsing
-# =============================================================================
-
-
 @pure
 def parse_events_from_content(content: str, source_for_warnings: str) -> list[UsageEvent]:
     """Parse a JSONL events file's content into typed ``UsageEvent``s.
@@ -132,12 +127,14 @@ def _parse_iso_timestamp(value: Any) -> int | None:
 
 
 @pure
-def _windows_from_event(event: dict[str, Any]) -> dict[str, WindowSnapshot]:
+def _windows_from_event(event: dict[str, Any], event_timestamp_unix: int) -> dict[str, WindowSnapshot]:
     """Reshape an event's ``rate_limits`` payload into UsageSnapshot windows.
 
     Window keys and their order are entirely up to the writer; we preserve
     JSONL insertion order. Per-window ``label`` (optional) is what the
     human renderer uses; missing labels fall back to the window key.
+    Each window's ``observed_at`` is the event's timestamp, whatever the
+    payload holds under that key.
 
     Writer/reader versions are assumed to be lockstep (both live in the
     same monorepo). If a window dict has an unexpected field or a value
@@ -153,7 +150,9 @@ def _windows_from_event(event: dict[str, Any]) -> dict[str, WindowSnapshot]:
         if not isinstance(window_value, dict):
             continue
         try:
-            windows[str(window_key)] = WindowSnapshot.model_validate(window_value)
+            windows[str(window_key)] = WindowSnapshot.model_validate(
+                {**window_value, "observed_at": event_timestamp_unix}
+            )
         except ValidationError as e:
             logger.debug("Skipping window {}: {}", window_key, e)
     return windows
@@ -268,7 +267,7 @@ def _parse_usage_event(raw: dict[str, Any], source_name: str) -> UsageEvent | No
         message_id=_str_field_from_event(raw, "message_id"),
         cost=_cost_from_event(raw),
         tokens=_tokens_from_event(raw),
-        windows=_windows_from_event(raw),
+        windows=_windows_from_event(raw, timestamp_unix),
         model=_model_from_event(raw),
         cost_mode_hint=_cost_mode_hint_from_event(raw),
     )
@@ -308,9 +307,6 @@ def _message_key_for_event(event: UsageEvent) -> str | None:
     return event.message_id if event.message_id is not None else event.event_id
 
 
-# =============================================================================
-# Per-source aggregation
-#
 # Cost-field interpretation: writers emit cost cumulatively for the Claude
 # Code process's lifetime -- ``cost.total_cost_usd`` keeps growing on every
 # render until the user quits and relaunches (verified empirically; /clear
@@ -331,7 +327,6 @@ def _message_key_for_event(event: UsageEvent) -> str | None:
 # boundaries would fire constantly (each agent's cost is independent), so
 # we keep agent identity through to the aggregator and detect boundaries
 # only within an agent's own stream.
-# =============================================================================
 
 
 class _AccumulatingSession(MutableModel):
@@ -982,11 +977,6 @@ def _combine_agent_walks(
     )
 
 
-# =============================================================================
-# Derived window fields
-# =============================================================================
-
-
 @pure
 def window_has_data(window: WindowSnapshot) -> bool:
     """Return True if the window has any writer-supplied content worth rendering.
@@ -1086,15 +1076,18 @@ def build_source_cel_context(snapshot: UsageSnapshot, now: int) -> dict[str, Any
         "since_seconds": snapshot.since_seconds,
         # ``is_estimated`` rides inside each cost block: true when any contributing
         # session's dollars were reader-derived from tokens (vs harness-reported).
+        # ``last_event_at`` rides there too: the newest event among the mode's sessions.
         "subscription_cost": {
             **snapshot.subscription_cost.model_dump(),
             "is_estimated": snapshot.is_subscription_cost_estimated,
+            "last_event_at": snapshot.subscription_last_event_at,
         },
         "subscription_tokens": snapshot.subscription_tokens.model_dump(),
         "subscription_session_count": snapshot.subscription_session_count,
         "api_cost": {
             **snapshot.api_cost.model_dump(),
             "is_estimated": snapshot.is_api_cost_estimated,
+            "last_event_at": snapshot.api_last_event_at,
         },
         "api_tokens": snapshot.api_tokens.model_dump(),
         "api_session_count": snapshot.api_session_count,
@@ -1113,11 +1106,6 @@ def build_source_cel_context(snapshot: UsageSnapshot, now: int) -> dict[str, Any
             )
         ctx[key] = window_render_dict(window, now)
     return ctx
-
-
-# =============================================================================
-# Per-agent reading
-# =============================================================================
 
 
 def _events_per_source_for_agent(mngr_ctx: MngrContext, agent: AgentDetails) -> dict[str, list[UsageEvent]]:
@@ -1341,11 +1329,6 @@ def gather_usage_snapshots(
             provider_names=provider_names,
         )
     return _aggregate_via_dispatch(mngr_ctx.pm, collector.events_by_source, since_seconds=since_seconds, now=now)
-
-
-# =============================================================================
-# Wait primitive
-# =============================================================================
 
 
 class WaitForUsageResult(FrozenModel):
