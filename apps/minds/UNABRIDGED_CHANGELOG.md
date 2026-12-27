@@ -4,6 +4,12 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-26
+
+The smoke suite's signup test and the deployment tests' signup test receive their verification email in a Postmark inbox, the inbound address of the ci tier's server, in place of a mail.tm mailbox: mail.tm has offered no domain since at least 2026-12-23, and both tests were skipped while their jobs passed.
+
+Both now fail when the inbox cannot be reached, and the smoke suite fails when a run names a handoff its setup never wrote. `docs/testing-overview.md` ("The test inbox") says where the token is kept.
+
 ## 2026-12-23
 
 Imbue Studio draws its icons from the new house icon set: one weight, drawn on a 16px grid as filled outlines that take the text's colour. Every icon in the app's shared set is redrawn (Slack's and Discord's marks stay as they are), and so are the marks that were drawn in place: the status marks on a workspace's Updates tab, the workspace menu's stopped, starting and unknown marks, the crash page's error mark, the check on a permission switch and the chevron on a select.
