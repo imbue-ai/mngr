@@ -128,6 +128,9 @@ from imbue.mngr_claude import resources as _claude_resources
 from imbue.mngr_claude.claude_config import ClaudeDirectoryNotTrustedError
 from imbue.mngr_claude.claude_config import ClaudeEffortCalloutNotDismissedError
 from imbue.mngr_claude.claude_config import ClaudeOnboardingNotCompletedError
+from imbue.mngr_claude.claude_config import ClaudeSettingsQueryError
+from imbue.mngr_claude.claude_config import ClaudeSettingsSource
+from imbue.mngr_claude.claude_config import GET_SETTINGS_REQUEST_LINE
 from imbue.mngr_claude.claude_config import KEYBINDINGS_FILENAME
 from imbue.mngr_claude.claude_config import MANAGED_SETTINGS_RELATIVE_PATH
 from imbue.mngr_claude.claude_config import MARK_ACTIVE_AND_EMIT_ACTIVITY_EVENT
@@ -156,6 +159,7 @@ from imbue.mngr_claude.claude_config import has_mngr_hook_entry
 from imbue.mngr_claude.claude_config import is_effort_callout_dismissed
 from imbue.mngr_claude.claude_config import is_onboarding_completed
 from imbue.mngr_claude.claude_config import is_source_directory_trusted
+from imbue.mngr_claude.claude_config import parse_settings_sources
 from imbue.mngr_claude.claude_config import read_claude_config
 from imbue.mngr_claude.claude_config import rebuild_hooks_keeping_agent_options
 from imbue.mngr_claude.claude_config import remove_claude_trust_for_path
@@ -687,13 +691,27 @@ def _build_resumable_session_gate(encoded_project_dir: str, session_id_expressio
     )
 
 
-def _has_settings_flag(args: Sequence[str]) -> bool:
-    """True if ``args`` contains a claude ``--settings`` flag (``--settings X`` or ``--settings=X``).
+@pure
+def _split_shell_words(shell_text: str) -> tuple[str, ...]:
+    """The words a shell reads from ``shell_text``; its whitespace-separated pieces when its quoting does not parse."""
+    try:
+        return tuple(shlex.split(shell_text))
+    except ValueError:
+        return tuple(shell_text.split())
 
-    Detection only looks at the flag token, so it works for both the quote-retaining
-    ``cli_args`` tokens and the raw ``agent_args`` argv.
+
+@pure
+def _is_user_settings_flag_passed(command: str, cli_args: Sequence[str], agent_args: Sequence[str]) -> bool:
+    """Whether a launch of ``command`` with these args carries a claude ``--settings`` flag (``--settings X`` or ``--settings=X``).
+
+    ``command`` and ``cli_args`` are shell text; ``agent_args`` are raw argv.
     """
-    return any(arg == "--settings" or arg.startswith("--settings=") for arg in args)
+    launch_words = (
+        *_split_shell_words(command),
+        *(word for cli_arg in cli_args for word in _split_shell_words(cli_arg)),
+        *agent_args,
+    )
+    return any(word == "--settings" or word.startswith("--settings=") for word in launch_words)
 
 
 class ProvisioningContext(FrozenModel):
@@ -785,10 +803,25 @@ an mngr agent rather than in the user's persistent ~/.claude/ directory.
 
 # The ``--settings`` flag passed to claude at launch (see ``assemble_command``),
 # pointing at the per-agent managed settings file via the runtime
-# $MNGR_AGENT_STATE_DIR. Loading mngr's hooks this way keeps them out of the
-# project's settings.local.json. See ``get_managed_settings_path``.
+# $MNGR_AGENT_STATE_DIR. See ``get_managed_settings_path``.
+_MANAGED_SETTINGS_SHELL_DIR: Final[str] = f"$MNGR_AGENT_STATE_DIR/{'/'.join(MANAGED_SETTINGS_RELATIVE_PATH[:-1])}"
 _MANAGED_SETTINGS_SHELL_PATH: Final[str] = f"$MNGR_AGENT_STATE_DIR/{'/'.join(MANAGED_SETTINGS_RELATIVE_PATH)}"
 MANAGED_SETTINGS_LAUNCH_ARG: Final[str] = f'--settings "{_MANAGED_SETTINGS_SHELL_PATH}"'
+
+# Writes an empty managed settings file when the agent has none; claude exits when its --settings file is missing.
+_MANAGED_SETTINGS_ENSURE: Final[str] = (
+    f'{{ [ -e "{_MANAGED_SETTINGS_SHELL_PATH}" ]'
+    f' || {{ mkdir -p "{_MANAGED_SETTINGS_SHELL_DIR}" && echo \'{{}}\' > "{_MANAGED_SETTINGS_SHELL_PATH}" ; }} ; }}'
+)
+
+# How mngr asks claude for the settings it resolves: one request on stdin, answered on stdout. --bare keeps the
+# project's hooks from running.
+_GET_SETTINGS_FLAGS: Final[str] = (
+    "--bare -p --no-session-persistence --input-format stream-json --output-format stream-json --verbose"
+)
+_GET_SETTINGS_TIMEOUT_SECONDS: Final[float] = 30.0
+# Printed in place of claude's answer when the host has no claude to ask.
+_NO_CLAUDE_MARKER: Final[str] = "mngr-no-claude"
 
 # Where a claude harness's stderr is captured, in the agent's state dir -- shared by
 # the interactive launch below and the headless agent. The bug-report collector picks
@@ -1650,11 +1683,21 @@ _LAUNCH_MARKER_CLEAR_WITHOUT_MAIN_PID_CLAIM: Final[str] = (
 
 
 @pure
-def _get_hook_settings_relative_path(agent_data_content: str | None) -> Path:
-    """The settings file holding the agent's hooks: the managed file when its stored launch command loads it, else its own config dir's."""
-    if MANAGED_SETTINGS_LAUNCH_ARG in read_stored_launch_command(agent_data_content):
+def _get_hook_settings_relative_path(input_content_by_path: Mapping[Path, str | None]) -> Path:
+    """The settings file holding the agent's hooks: the managed file when its stored launch command loads it, unless only its own config dir's settings hold a hook of mngr's."""
+    if MANAGED_SETTINGS_LAUNCH_ARG not in read_stored_launch_command(input_content_by_path[AGENT_DATA_RELATIVE_PATH]):
+        return _CONFIG_DIR_SETTINGS_RELATIVE_PATH
+    managed_settings = _parse_live_hook_settings(
+        _MANAGED_SETTINGS_RELATIVE_PATH, input_content_by_path[_MANAGED_SETTINGS_RELATIVE_PATH]
+    )
+    if has_mngr_hook_entry(managed_settings.get("hooks", {})):
         return _MANAGED_SETTINGS_RELATIVE_PATH
-    return _CONFIG_DIR_SETTINGS_RELATIVE_PATH
+    config_dir_settings = _parse_live_hook_settings(
+        _CONFIG_DIR_SETTINGS_RELATIVE_PATH, input_content_by_path[_CONFIG_DIR_SETTINGS_RELATIVE_PATH]
+    )
+    if has_mngr_hook_entry(config_dir_settings.get("hooks", {})):
+        return _CONFIG_DIR_SETTINGS_RELATIVE_PATH
+    return _MANAGED_SETTINGS_RELATIVE_PATH
 
 
 @pure
@@ -1853,20 +1896,39 @@ class ClaudeCoreAgent(
             return get_agent_claude_config_dir(self._get_agent_dir())
         return resolve_shared_claude_config_dir()
 
-    def get_settings_file_paths_by_precedence(self) -> tuple[Path, ...]:
-        """Return the Claude settings files this agent's claude reads, highest precedence first.
+    def is_managed_settings_file_loaded(self) -> bool:
+        """Whether this agent's launch command passes the managed ``--settings`` file to claude."""
+        return MANAGED_SETTINGS_LAUNCH_ARG in self.get_command()
 
-        Shared mode leads with the managed ``--settings`` file mngr passes at launch.
+    def read_settings_sources(self, host: OnlineHostInterface) -> tuple[ClaudeSettingsSource, ...] | None:
+        """Ask claude which settings it resolves in this agent's work dir and env, per source, lowest precedence first.
+
+        The managed ``--settings`` file is among them when the launch loads it; a ``--settings`` of the user's never is.
+        None when the host has no ``claude`` to ask.
         """
-        project_claude_dir = self.work_dir / ".claude"
-        project_and_user_settings_paths = (
-            project_claude_dir / "settings.local.json",
-            project_claude_dir / "settings.json",
-            self.get_claude_config_dir() / "settings.json",
+        query = f"printf '%s\\n' {shlex.quote(GET_SETTINGS_REQUEST_LINE)} | claude {_GET_SETTINGS_FLAGS}"
+        if self.is_managed_settings_file_loaded():
+            # A missing managed file reads as no settings, as an isolated-mode launch writes an empty one in its place.
+            managed_settings_path = shlex.quote(str(get_managed_settings_path(self._get_agent_dir())))
+            query = (
+                f"if [ -e {managed_settings_path} ]; then {query} --settings {managed_settings_path}; else {query}; fi"
+            )
+        result = host.execute_idempotent_command(
+            f"{host.build_source_env_prefix(self)}"
+            # IS_SANDBOX lets a root claude start, as the launch sets it on remote hosts. The installer's
+            # directory is not on a non-interactive shell's PATH.
+            f'export IS_SANDBOX=1 PATH="$PATH:{CLAUDE_INSTALL_PATH}" && '
+            f"{{ command -v claude >/dev/null 2>&1 || {{ echo {_NO_CLAUDE_MARKER} ; exit 0 ; }} ; }} && {query}",
+            cwd=self.work_dir,
+            timeout_seconds=_GET_SETTINGS_TIMEOUT_SECONDS,
         )
-        if self._is_isolated_config_dir():
-            return project_and_user_settings_paths
-        return (get_managed_settings_path(self._get_agent_dir()), *project_and_user_settings_paths)
+        if not result.success:
+            raise ClaudeSettingsQueryError(
+                f"claude failed to answer the get_settings request for agent {self.name}: {result.stderr.strip()}"
+            )
+        if result.stdout.strip() == _NO_CLAUDE_MARKER:
+            return None
+        return parse_settings_sources(result.stdout)
 
     def _is_isolated_config_dir(self) -> bool:
         """Whether this agent uses a per-agent (isolated) Claude config dir.
@@ -2346,13 +2408,12 @@ class ClaudeCoreAgent(
             if self._is_isolated_config_dir():
                 self._setup_per_agent_config_dir(host, options, mngr_ctx)
 
-            # Configure mngr's hooks. In isolated mode they are baked into the
-            # per-agent config-dir settings.json by _setup_per_agent_config_dir
-            # (-> _build_settings_json) above. In shared mode there is no per-agent
-            # config dir, so write the managed --settings file instead. Keyed off the
-            # resolved predicate (not the deprecated use_env_config_dir alias) so it
-            # also fires when shared mode is set via isolate_local_config_dir=False.
-            if not self._is_isolated_config_dir():
+            # Isolated mode's hooks are in the per-agent config-dir settings.json, so its
+            # managed --settings file starts empty. Shared mode has no per-agent config
+            # dir, so its hooks go into the managed file.
+            if self._is_isolated_config_dir():
+                write_json_dict_via_host(host, get_managed_settings_path(self._get_agent_dir()), {})
+            else:
                 self._configure_agent_hooks(host)
 
             # should be done by now, just wanted to do in parallel for latency reasons
@@ -3280,8 +3341,8 @@ class ClaudeAgent(
         )
 
     def get_upgrade_unsupported_detail(self, input_content_by_path: Mapping[Path, str | None]) -> str | None:
-        """None when the stored launch command loads the managed settings file, or the settings of the agent's own Claude config dir hold a hook of mngr's; raises InvalidUpgradeInputError when those settings are malformed."""
-        hook_settings_path = _get_hook_settings_relative_path(input_content_by_path[AGENT_DATA_RELATIVE_PATH])
+        """None when the stored launch command loads the managed settings file, or the settings of the agent's own Claude config dir hold a hook of mngr's; raises InvalidUpgradeInputError when a settings file it reads is malformed."""
+        hook_settings_path = _get_hook_settings_relative_path(input_content_by_path)
         if hook_settings_path == _MANAGED_SETTINGS_RELATIVE_PATH:
             return None
         config_dir_settings = _parse_live_hook_settings(hook_settings_path, input_content_by_path[hook_settings_path])
@@ -3291,7 +3352,7 @@ class ClaudeAgent(
 
     def build_upgraded_files(self, input_content_by_path: Mapping[Path, str | None]) -> dict[Path, HarnessFileSpec]:
         """mngr's shared libs and scripts, an optional script only where the agent has it, and the settings file holding its hooks when they differ."""
-        hook_settings_path = _get_hook_settings_relative_path(input_content_by_path[AGENT_DATA_RELATIVE_PATH])
+        hook_settings_path = _get_hook_settings_relative_path(input_content_by_path)
         live_settings = _parse_live_hook_settings(hook_settings_path, input_content_by_path[hook_settings_path])
         command_scripts = self._build_command_scripts(
             is_common_transcript_written=any(
@@ -3376,12 +3437,8 @@ class ClaudeAgent(
         # Build the additional arguments (cli_args from config + agent_args from CLI).
         # cli_args arrive already shell-safe; agent_args are raw argv and must be quoted
         # before being spliced into this shell-evaluated command (see ``quote_agent_args``).
-        # A user ``--settings`` passes through verbatim: in normal mode mngr injects no
-        # ``--settings`` of its own (its hooks live in the config-dir settings.json, which
-        # Claude layers under the user's command-line ``--settings``), so there is nothing
-        # to collide with. In use_env_config_dir mode mngr does inject its own ``--settings``
-        # (see ``mngr_settings_arg`` below); a user ``--settings`` then collides with it
-        # (Claude is last-wins) -- the accepted, documented limitation of that mode.
+        # A user ``--settings`` passes through verbatim; claude honors only the last
+        # ``--settings`` it is given (see ``mngr_settings_arg`` below).
         cli_args = self.agent_config.cli_args
         all_extra_args = cli_args + quote_agent_args(agent_args)
         # Role-contributed system-prompt blocks, joined into a single flag (see
@@ -3411,12 +3468,17 @@ class ClaudeAgent(
         # the host-resolved work dir with the same encoder as session adoption
         # and the submission-evidence probes, matching where claude itself
         # files (and looks up) this agent's sessions.
-        # mngr injects its own --settings only in shared mode (the managed hooks file
-        # written by _configure_agent_hooks). In isolated mode the hooks are baked into
-        # the config-dir settings.json, so mngr adds no --settings here. Keyed off the
-        # resolved predicate (not the deprecated use_env_config_dir alias) so it matches
-        # the write gate in provision() for shared mode set via isolate_local_config_dir=False.
-        mngr_settings_arg = f" {MANAGED_SETTINGS_LAUNCH_ARG}" if not self._is_isolated_config_dir() else ""
+        # mngr passes the managed settings file with --settings: always in shared mode,
+        # where it holds mngr's hooks (a user --settings is rejected there), and in
+        # isolated mode unless the launch carries a --settings of the user's, which claude
+        # would honor in its place.
+        is_isolated = self._is_isolated_config_dir()
+        is_managed_settings_loaded = not is_isolated or not _is_user_settings_flag_passed(base, cli_args, agent_args)
+        mngr_settings_arg = f" {MANAGED_SETTINGS_LAUNCH_ARG}" if is_managed_settings_loaded else ""
+        # Shared mode's managed file holds mngr's hooks, so a missing one must stay an error there.
+        managed_settings_ensure = (
+            f" && {_MANAGED_SETTINGS_ENSURE}" if is_isolated and is_managed_settings_loaded else ""
+        )
         encoded_project_dir = encode_claude_project_dir_name(self._resolve_work_dir_on_host())
         marker_gate = _build_resumable_session_gate(encoded_project_dir, "$MAIN_CLAUDE_SESSION_ID")
         uuid_gate = _build_resumable_session_gate(encoded_project_dir, agent_uuid)
@@ -3481,7 +3543,7 @@ class ClaudeAgent(
         stderr_redirect = build_stderr_tee_redirect(f'"$MNGR_AGENT_STATE_DIR/{STDERR_LOG_NAME}"')
         return CommandString(
             f"{background_cmd} {env_exports}"
-            f" && {_LAUNCH_MARKER_CLEAR}"
+            f" && {_LAUNCH_MARKER_CLEAR}{managed_settings_ensure}"
             f" && {{ {{ {resume_cmd} ; }} || {{ {resume_uuid_cmd} ; }} || {{ {create_cmd} ; }} ; }}"
             f" {stderr_redirect}"
         )
@@ -3530,13 +3592,14 @@ class ClaudeAgent(
         # mngr can't reliably merge them -- a `--settings` value may be inline JSON, not a file --
         # so fail fast and point at the supported alternatives. Remote agents are always isolated,
         # so this never applies to them.
-        if not self._is_isolated_config_dir() and (
-            _has_settings_flag(config.cli_args) or _has_settings_flag(options.agent_args)
+        launch_command = options.command if options.command is not None else config.command
+        if not self._is_isolated_config_dir() and _is_user_settings_flag_passed(
+            str(launch_command) if launch_command is not None else "", config.cli_args, options.agent_args
         ):
             raise UserInputError(
                 "Sharing the Claude config dir (isolate_local_config_dir=False) passes mngr's own "
                 "`--settings` to claude (to load its hooks), which collides with the `--settings` you "
-                "supplied via cli_args/agent_args. Put those settings in the agent type's "
+                "supplied via the command, cli_args or agent_args. Put those settings in the agent type's "
                 "`settings_overrides`, or set isolate_local_config_dir=True so mngr provisions a per-agent "
                 "config dir and claude layers your `--settings` natively."
             )

@@ -1,8 +1,8 @@
 # imbue-mngr-claude-usage
 
 Claude data provider for `mngr usage`. It installs a tiny statusline shim into
-each Claude agent so every render records usage. The `mngr usage` CLI reads and
-aggregates that data (see `imbue-mngr-usage`).
+each interactive Claude agent so every render records usage. The `mngr usage`
+CLI reads and aggregates that data (see `imbue-mngr-usage`).
 
 ## Your own status line keeps working
 
@@ -13,19 +13,51 @@ settings -- and runs that command with the same JSON on stdin, so its output is
 what the status line shows. Other keys of that `statusLine` block, such as
 `padding` and `refreshInterval`, carry over.
 
-The shim goes into the agent's highest-precedence settings file: the
-mngr-managed `--settings` file in shared mode (`isolate_local_config_dir =
-false`), so it also outranks a `statusLine` set through `settings_overrides`,
-and the project's `.claude/settings.local.json` otherwise. Shared mode leaves
-`.claude/settings.local.json` untouched. In a local git worktree, Claude Code
-reads the main checkout's `.claude/settings.local.json` over the worktree's, so
-in isolated mode a `statusLine` there takes the shim's place.
+mngr learns which `statusLine` that is from Claude itself: at provision it runs
+`claude` once on the agent's host, in the agent's work dir, with a query that
+sends no prompt and fires no hooks. If `claude` is there but fails to answer,
+provisioning fails with an error that says how to turn the recorder off.
 
-Each provision (`mngr create`, including `--reuse --update`) works the wrapped
-`statusLine` out afresh, so a `statusLine` you change or remove takes effect
-then. When the shim takes the place of your own `statusLine` in
-`.claude/settings.local.json`, mngr keeps that block in the agent's state dir
-and wraps it again on the next provision.
+The shim goes into the `--settings` file mngr passes to Claude (see "mngr's own
+`--settings` file" in the `imbue-mngr-claude` README). mngr passes that file
+always in shared mode (`isolate_local_config_dir = false`), and in isolated mode
+(`isolate_local_config_dir = true`, the default) unless you pass a `--settings`
+of your own. Claude ranks the file above your user settings and the project's
+settings files. That includes the main checkout's `.claude/settings.local.json`,
+which Claude Code reads over the worktree's own for an agent in a git worktree.
+With the shim there, the project's `.claude/settings.local.json` stays
+untouched.
+
+Each provision (`mngr create`, including `--reuse --update`) works out afresh
+which `statusLine` to wrap and where the shim goes, so a `statusLine` you change
+or remove takes effect then. An agent created by an older mngr has its shim in
+the work dir's `.claude/settings.local.json`.
+`mngr create <name> --reuse --update` puts the shim in mngr's file, which
+outranks that one, and leaves the old entry there for you to remove.
+
+## When usage is not recorded
+
+`mngr usage` can miss an agent in two cases:
+
+- **An isolated-mode agent launched with your own `--settings`** (in the
+  command, in `cli_args`, or after `--` on `mngr create`). Claude honors only
+  the last `--settings` it is given, so mngr leaves its file out of the launch
+  and the shim goes into the work dir's `.claude/settings.local.json` instead.
+  Two things stop it recording there:
+  - `.claude/settings.local.json` (the work dir's or, for a git worktree, the
+    main checkout's) already sets a `statusLine`. mngr leaves it in place,
+    installs no shim and logs a warning that names the agent.
+  - Your `--settings` sets a `statusLine`. Claude runs that one, never the shim.
+
+  To record usage, put the settings in the agent type's `settings_overrides`
+  instead of `--settings`; the shim then goes into mngr's file.
+- **A host where mngr finds no `claude` at provision.** It looks on the `PATH`
+  and in `~/.local/bin`, where the Claude Code installer puts it. With no Claude
+  to ask, mngr installs no shim and logs a warning that names the agent. Install
+  Claude Code on the host, then run `mngr create <name> --reuse --update`.
+
+Headless agents (`headless_claude`, which `mngr ask` runs) render no status
+line, so they get no shim and record no usage.
 
 ## What gets captured under each auth mode
 

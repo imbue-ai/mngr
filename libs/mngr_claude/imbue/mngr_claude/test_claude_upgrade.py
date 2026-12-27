@@ -23,6 +23,7 @@ from imbue.mngr.hosts.host import write_shared_shell_libs
 from imbue.mngr.interfaces.host import CreateAgentOptions
 from imbue.mngr.primitives import AgentLifecycleState
 from imbue.mngr.primitives import AgentTypeName
+from imbue.mngr.primitives import CommandString
 from imbue.mngr.providers.local.instance import LocalProviderInstance
 from imbue.mngr.utils.testing import ExecOnlyParamikoServer
 from imbue.mngr.utils.testing import init_git_repo
@@ -38,6 +39,8 @@ from imbue.mngr_claude.claude_config import has_permission_auto_allow_hook
 from imbue.mngr_claude.claude_config import merge_hooks_config
 from imbue.mngr_claude.plugin import ClaudeAgent
 from imbue.mngr_claude.plugin import ClaudeAgentConfig
+from imbue.mngr_claude.plugin import MANAGED_SETTINGS_LAUNCH_ARG
+from imbue.mngr_claude.plugin import _MANAGED_SETTINGS_ENSURE
 from imbue.mngr_claude.plugin_test import make_claude_agent
 
 _COMMON_TRANSCRIPT_SCRIPT_NAMES: Final[tuple[str, ...]] = ("common_transcript.sh", "common_transcript_convert.py")
@@ -68,6 +71,9 @@ _HOME_SETTINGS: Final[dict[str, Any]] = {
     "statusLine": {"type": "command", "command": "echo home-status-line-62017"},
     "hooks": _HOME_HOOKS,
 }
+_ONLY_A_STATUS_LINE_SETTINGS_TEXT: Final[str] = (
+    json.dumps({"statusLine": {"type": "command", "command": "echo managed-status-line-62017"}}, indent=2) + "\n"
+)
 
 _SHARED_CONFIG: Final[ClaudeAgentConfig] = ClaudeAgentConfig(
     check_installation=False,
@@ -149,6 +155,18 @@ def _create_claude_agent(
     if agent_config.isolate_local_config_dir:
         return _create_isolated_config_claude_agent(local_provider, tmp_path, temp_mngr_ctx, agent_config)
     return _create_shared_config_claude_agent(local_provider, tmp_path, temp_mngr_ctx, monkeypatch, agent_config)
+
+
+def _drop_the_managed_settings_file_from_the_launch(agent: ClaudeAgent) -> None:
+    """Leave the agent with a stored launch command that does not load the managed settings file, and without that file."""
+    command_not_loading_the_managed_file = (
+        agent.get_command()
+        .replace(f" && {_MANAGED_SETTINGS_ENSURE}", "")
+        .replace(f" {MANAGED_SETTINGS_LAUNCH_ARG}", "")
+    )
+    assert _MANAGED_SETTINGS_PATH.name not in command_not_loading_the_managed_file
+    agent.set_command(CommandString(command_not_loading_the_managed_file))
+    get_managed_settings_path(agent._get_agent_dir()).unlink()
 
 
 def _as_loaded_under_config(agent: ClaudeAgent, agent_config: ClaudeAgentConfig) -> ClaudeAgent:
@@ -261,6 +279,7 @@ def test_upgrade_finds_a_just_created_agent_with_its_own_config_dir_and_the_user
 
     assert outcome == make_current_outcome(agent)
     assert settings_path.read_bytes() == created_settings_bytes
+    assert json.loads(get_managed_settings_path(agent._get_agent_dir()).read_text()) == {}
     # The file holds the user's hooks first, then mngr's, then the config's own.
     readiness_hooks = build_readiness_hooks_config(is_permission_auto_allow_enabled=False)["hooks"]
     assert created_hooks["SubagentStop"] == _HOME_HOOKS["SubagentStop"]
@@ -274,15 +293,47 @@ def test_upgrade_finds_a_just_created_agent_with_its_own_config_dir_and_the_user
     ]
 
 
-@pytest.mark.tmux
 @pytest.mark.rsync
-def test_upgrade_restores_mngrs_script_and_its_hooks_among_the_users_in_an_agents_own_config_dir(
+def test_upgrade_finds_a_just_created_agent_with_its_own_config_dir_and_a_status_line_in_its_managed_settings_file_current(
     local_provider: LocalProviderInstance,
     tmp_path: Path,
     temp_mngr_ctx: MngrContext,
 ) -> None:
     agent = _create_isolated_config_claude_agent(local_provider, tmp_path, temp_mngr_ctx, _ISOLATED_CONFIG)
+    managed_settings_path = get_managed_settings_path(agent._get_agent_dir())
+    managed_settings_path.write_text(_ONLY_A_STATUS_LINE_SETTINGS_TEXT)
+    settings_path = _get_hook_settings_path(agent)
+    created_settings_bytes = settings_path.read_bytes()
+
+    outcome = run_upgrade_as_cli(agent)
+
+    assert outcome == make_current_outcome(agent)
+    assert settings_path.read_bytes() == created_settings_bytes
+    assert managed_settings_path.read_text() == _ONLY_A_STATUS_LINE_SETTINGS_TEXT
+
+
+@pytest.mark.tmux
+@pytest.mark.rsync
+@pytest.mark.parametrize(
+    "is_managed_settings_file_loaded",
+    [
+        pytest.param(True, id="launch_loading_a_managed_file_with_only_a_status_line"),
+        pytest.param(False, id="launch_not_loading_the_managed_file"),
+    ],
+)
+def test_upgrade_restores_mngrs_script_and_its_hooks_among_the_users_in_an_agents_own_config_dir(
+    local_provider: LocalProviderInstance,
+    tmp_path: Path,
+    temp_mngr_ctx: MngrContext,
+    is_managed_settings_file_loaded: bool,
+) -> None:
+    agent = _create_isolated_config_claude_agent(local_provider, tmp_path, temp_mngr_ctx, _ISOLATED_CONFIG)
     state_dir = agent._get_agent_dir()
+    managed_settings_path = get_managed_settings_path(state_dir)
+    if is_managed_settings_file_loaded:
+        managed_settings_path.write_text(_ONLY_A_STATUS_LINE_SETTINGS_TEXT)
+    else:
+        _drop_the_managed_settings_file_from_the_launch(agent)
     stop_hook_path = state_dir / "commands" / "wait_for_stop_hook.sh"
     created_stop_hook = stop_hook_path.read_text()
     stop_hook_path.write_text("echo old-stop-hook-48213\n")
@@ -314,7 +365,9 @@ def test_upgrade_restores_mngrs_script_and_its_hooks_among_the_users_in_an_agent
     assert upgraded_settings == {**created_settings, "fastMode": True}
     assert upgraded_settings["statusLine"] == _HOME_SETTINGS["statusLine"]
     assert list(upgraded_settings["hooks"])[: len(_HOME_HOOKS)] == list(_HOME_HOOKS)
-    assert not get_managed_settings_path(state_dir).exists()
+    assert (managed_settings_path.read_text() if managed_settings_path.exists() else None) == (
+        _ONLY_A_STATUS_LINE_SETTINGS_TEXT if is_managed_settings_file_loaded else None
+    )
     assert not (state_dir / UPGRADE_STAGING_DIR_NAME).exists()
 
 
@@ -338,6 +391,10 @@ def test_upgrade_rewrites_the_settings_file_the_agent_loads_under_a_config_of_th
     agent = _create_claude_agent(local_provider, tmp_path, temp_mngr_ctx, monkeypatch, created_config)
     state_dir = agent._get_agent_dir()
     settings_path = _get_hook_settings_path(agent)
+    other_settings_path = state_dir / (
+        _MANAGED_SETTINGS_PATH if created_config.isolate_local_config_dir else _CONFIG_DIR_SETTINGS_PATH
+    )
+    created_other_settings_bytes = other_settings_path.read_bytes() if other_settings_path.exists() else None
     created_settings = json.loads(settings_path.read_text())
     settings_path.write_text(json.dumps({**created_settings, "hooks": {"Stop": [_STALE_MNGR_HOOK_GROUP]}}) + "\n")
     agent_under_running_config = _as_loaded_under_config(agent, running_config)
@@ -351,8 +408,7 @@ def test_upgrade_rewrites_the_settings_file_the_agent_loads_under_a_config_of_th
         **created_settings,
         "hooks": build_readiness_hooks_config(is_permission_auto_allow_enabled=False)["hooks"],
     }
-    settings_paths_under_state_dir = {state_dir / _MANAGED_SETTINGS_PATH, state_dir / _CONFIG_DIR_SETTINGS_PATH}
-    assert {path for path in settings_paths_under_state_dir if path.exists()} == {settings_path}
+    assert (other_settings_path.read_bytes() if other_settings_path.exists() else None) == created_other_settings_bytes
 
 
 @pytest.mark.parametrize(
@@ -362,13 +418,14 @@ def test_upgrade_rewrites_the_settings_file_the_agent_loads_under_a_config_of_th
         pytest.param(json.dumps(_HOME_SETTINGS), id="no_mngr_hook"),
     ],
 )
-def test_upgrade_leaves_an_agent_whose_own_config_dir_holds_no_hook_of_mngrs_unsupported_until_recreated(
+def test_upgrade_leaves_an_agent_whose_launch_loads_no_managed_file_and_whose_own_config_dir_holds_no_hook_of_mngrs_unsupported_until_recreated(
     local_provider: LocalProviderInstance,
     tmp_path: Path,
     temp_mngr_ctx: MngrContext,
     settings_text: str | None,
 ) -> None:
     agent = _create_isolated_config_claude_agent(local_provider, tmp_path, temp_mngr_ctx, _ISOLATED_CONFIG)
+    _drop_the_managed_settings_file_from_the_launch(agent)
     state_dir = agent._get_agent_dir()
     settings_path = _get_hook_settings_path(agent)
     if settings_text is None:

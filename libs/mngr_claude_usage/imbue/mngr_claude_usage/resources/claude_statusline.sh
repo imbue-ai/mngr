@@ -1,8 +1,8 @@
 #!/bin/bash
 # Statusline shim provisioned by mngr_claude_usage's on_after_provisioning hookimpl.
 #
-# Claude Code calls statusLine.command on every render. The entry lives in the agent's
-# highest-precedence Claude settings file. This shim lives at a host-stable path --
+# Claude Code calls statusLine.command on every render. The entry lives in one of the
+# agent's Claude settings files. This shim lives at a host-stable path --
 # <host_dir>/commands/claude_statusline.sh -- so that entry stays valid across agent
 # lifecycles, even after every agent that wrote it has been destroyed.
 #

@@ -38,19 +38,41 @@ When isolation is disabled (shared mode):
   The user is still responsible for logging in (credentials).
 - The repo-settings sync fields (`sync_repo_settings`, `override_settings_folder`)
   are silently ignored since shared mode has no per-agent dir to write into.
-- Reduced settings support (a scoped, documented limitation of this mode). In
-  normal mode mngr bakes its hooks and `settings_overrides` into the per-agent
-  config-dir `settings.json`, and a user `--settings` passes through so Claude
-  layers it natively. With no per-agent config dir here, instead:
-  - mngr writes its hooks **and** the resolved `settings_overrides` patch into the
-    managed `claude --settings` file, which Claude layers (highest precedence) over
-    the user's shared config. The fold's base is only mngr's hooks, not the shared
-    config (Claude layers that itself), and an override never removes those, so
-    nothing here can narrow.
-  - a user-supplied `--settings` (in `cli_args`/`agent_args`) is **rejected** at
-    provision: mngr already uses `--settings` here and can't reliably merge a second
-    one (its value may be inline JSON, not a file). Put those settings in
-    `settings_overrides`, or set `isolate_local_config_dir=True`.
+- Reduced settings support (a scoped, documented limitation of this mode). With
+  no per-agent config dir to hold mngr's hooks and `settings_overrides`:
+  - mngr writes its hooks **and** the resolved `settings_overrides` patch into
+    [its own `--settings` file](#mngrs-own---settings-file), which Claude layers
+    (highest precedence) over the user's shared config. The fold's base is only
+    mngr's hooks, not the shared config (Claude layers that itself), and an
+    override never removes those, so nothing here can narrow.
+  - a user-supplied `--settings` (in the command, `cli_args` or `agent_args`) is
+    **rejected** at provision: mngr already uses `--settings` here and can't reliably
+    merge a second one (its value may be inline JSON, not a file). Put those settings
+    in `settings_overrides`, or set `isolate_local_config_dir=True`.
+
+## mngr's own `--settings` file
+
+mngr launches a Claude agent with a `--settings` file it owns,
+`$MNGR_AGENT_STATE_DIR/plugin/claude/mngr_managed_settings.json`, and writes that
+file afresh on every provision. Claude layers a `--settings` file over your user
+settings and the project's `.claude/settings.json` and
+`.claude/settings.local.json`, and honors only the last `--settings` it is given.
+What the file holds, and what happens to a `--settings` of your own (in the
+command, in `cli_args`, or after `--` on `mngr create`), depends on the mode:
+
+- Isolated mode (`isolate_local_config_dir = true`, the default, and every
+  remote agent): the file is empty apart from what plugins put there, such as
+  the usage recorder of `imbue-mngr-claude-usage`. mngr's hooks and
+  `settings_overrides` are in the per-agent config dir's `settings.json`. When
+  you pass a `--settings` of your own, mngr leaves its file out of the launch:
+  Claude uses yours, and nothing in mngr's file applies. To keep both, put your
+  settings in `settings_overrides` instead; they then sit in the per-agent
+  `settings.json`, which the project's settings files outrank.
+- Shared mode (`isolate_local_config_dir = false`): the file holds mngr's hooks
+  and `settings_overrides`, and a `--settings` of your own is rejected (see
+  [Config dir isolation](#config-dir-isolation-isolate_local_config_dir)).
+
+A headless agent (`headless_claude`) is launched without the file.
 
 ## Merge intent in `settings_overrides` (`__mngr_merge`)
 

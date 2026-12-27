@@ -20,6 +20,7 @@ from typing import Final
 from urllib.parse import urlsplit
 
 import httpx2
+import pytest
 from pydantic import Field
 from pydantic import PrivateAttr
 
@@ -37,9 +38,12 @@ from imbue.mngr.utils.testing import agent_primary_window_target
 from imbue.mngr.utils.testing import get_short_random_string
 from imbue.mngr.utils.testing import get_subprocess_test_env
 from imbue.mngr.utils.testing import init_git_repo
+from imbue.mngr.utils.testing import link_executables_on_path_except
 from imbue.mngr.utils.testing import run_git_command
 from imbue.mngr.utils.testing import run_mngr_subprocess
 from imbue.mngr.utils.testing import send_tmux_keys_to_agent
+from imbue.mngr.utils.testing import write_executable_script
+from imbue.mngr_claude.claude_config import GET_SETTINGS_REQUEST_ID
 from imbue.mngr_claude.claude_config import get_agent_claude_config_dir
 from imbue.mngr_claude.dialogs import INPUT_PROMPT_GLYPH
 from imbue.mngr_claude.dialogs import get_pane_text_without_input_row_hints
@@ -159,6 +163,52 @@ BACKGROUND_SLEEP_PROMPT: Final[str] = (
     f"Use the Bash tool with run_in_background set to true to run exactly: sleep {BACKGROUND_SLEEP_SECONDS} "
     "-- do not wait for it or check on it, and then reply with just OK."
 )
+
+
+def put_fake_claude_on_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script_body: str) -> None:
+    """Put a ``claude`` first on PATH that runs ``script_body`` under sh."""
+    fake_bin_dir = tmp_path / "fake_claude_bin"
+    fake_bin_dir.mkdir()
+    write_executable_script(fake_bin_dir / "claude", f"#!/bin/sh\n{script_body}\n")
+    monkeypatch.setenv("PATH", f"{fake_bin_dir}{os.pathsep}{os.environ['PATH']}")
+
+
+def take_claude_off_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Replace PATH with one dir of links to every executable on it except ``claude``."""
+    bin_dir = tmp_path / "bin-without-claude"
+    link_executables_on_path_except(bin_dir, "claude")
+    monkeypatch.setenv("PATH", str(bin_dir))
+
+
+def build_get_settings_answer_line(request_id: str, answer: Mapping[str, Any]) -> str:
+    """A stream-json ``control_response`` line answering ``request_id`` with ``answer``."""
+    return json.dumps({"type": "control_response", "response": {"request_id": request_id, **answer}})
+
+
+def put_fake_claude_reporting_settings_sources_on_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sources: Sequence[Mapping[str, Any]]
+) -> Path:
+    """Put a ``claude`` first on PATH that answers a get_settings request with ``sources``.
+
+    Returns the log each run appends its ``argv=``, ``cwd=``, ``config_dir=``, ``is_sandbox=`` and ``stdin=`` lines to.
+    """
+    invocation_log = tmp_path / "fake_claude_invocations.log"
+    answer = build_get_settings_answer_line(
+        GET_SETTINGS_REQUEST_ID,
+        {"subtype": "success", "response": {"effective": {}, "sources": list(sources), "applied": {}}},
+    )
+    put_fake_claude_on_path(
+        tmp_path,
+        monkeypatch,
+        f"log={shlex.quote(str(invocation_log))}\n"
+        'printf \'argv=%s\\n\' "$*" >> "$log"\n'
+        'printf \'cwd=%s\\n\' "$(pwd)" >> "$log"\n'
+        'printf \'config_dir=%s\\n\' "${CLAUDE_CONFIG_DIR:-}" >> "$log"\n'
+        'printf \'is_sandbox=%s\\n\' "${IS_SANDBOX:-}" >> "$log"\n'
+        'printf \'stdin=%s\\n\' "$(cat)" >> "$log"\n'
+        f"printf '%s\\n' {shlex.quote(answer)}",
+    )
+    return invocation_log
 
 
 def get_login_home() -> Path:

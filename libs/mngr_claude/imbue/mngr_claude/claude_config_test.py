@@ -18,6 +18,9 @@ from imbue.mngr.utils.testing import FAILED_TURN_END_LINE
 from imbue.mngr_claude.claude_config import COMPACTING_MARKER_FILENAME
 from imbue.mngr_claude.claude_config import ClaudeDirectoryNotTrustedError
 from imbue.mngr_claude.claude_config import ClaudeEffortCalloutNotDismissedError
+from imbue.mngr_claude.claude_config import ClaudeSettingsQueryError
+from imbue.mngr_claude.claude_config import ClaudeSettingsSource
+from imbue.mngr_claude.claude_config import GET_SETTINGS_REQUEST_ID
 from imbue.mngr_claude.claude_config import HOOK_BACKGROUND_TASK_NAME_PREFIX
 from imbue.mngr_claude.claude_config import LAST_COMPACTION_FILENAME
 from imbue.mngr_claude.claude_config import MAIN_SESSION_ONLY_GUARD
@@ -49,9 +52,11 @@ from imbue.mngr_claude.claude_config import is_mngr_hook_entry
 from imbue.mngr_claude.claude_config import is_source_directory_trusted
 from imbue.mngr_claude.claude_config import is_tap_binding_active
 from imbue.mngr_claude.claude_config import mark_claude_agent_idle
+from imbue.mngr_claude.claude_config import parse_settings_sources
 from imbue.mngr_claude.claude_config import rebuild_hooks_keeping_agent_options
 from imbue.mngr_claude.claude_config import remove_claude_trust_for_path
 from imbue.mngr_claude.claude_config import resolve_shared_claude_config_dir
+from imbue.mngr_claude.testing import build_get_settings_answer_line
 
 
 def test_find_project_config_exact_match() -> None:
@@ -1963,3 +1968,132 @@ def test_rebuild_hooks_is_idempotent_and_leaves_its_input_alone(live_hooks: dict
     assert rebuilt_again_hooks == rebuilt_hooks
     assert list(rebuilt_again_hooks) == list(rebuilt_hooks)
     assert live_hooks == live_hooks_before
+
+
+_STREAM_INIT_LINE = json.dumps({"type": "system", "subtype": "init", "session_id": "session-80342"})
+_STREAM_RESULT_LINE = json.dumps({"type": "result", "subtype": "success", "result": ""})
+_SETTINGS_VALUE = "settings-value-80342"
+_USER_SETTINGS: dict[str, Any] = {"model": _SETTINGS_VALUE}
+_USER_SETTINGS_SOURCE: dict[str, Any] = {"source": "userSettings", "settings": _USER_SETTINGS}
+
+
+def _build_get_settings_success_line(resolved_settings: Any) -> str:
+    return build_get_settings_answer_line(
+        GET_SETTINGS_REQUEST_ID, {"subtype": "success", "response": resolved_settings}
+    )
+
+
+def test_parse_settings_sources_returns_the_sources_of_its_answer_among_other_stream_lines_in_order() -> None:
+    sources: list[dict[str, Any]] = [
+        _USER_SETTINGS_SOURCE,
+        {"source": "projectSettings", "settings": {}},
+        {
+            "source": "localSettings",
+            "settings": {"statusLine": {"type": "command", "command": "echo local-status-line-80342"}},
+        },
+        {"source": "flagSettings", "settings": {"hooks": {"Stop": []}}},
+    ]
+    answer_to_another_request = build_get_settings_answer_line(
+        "another-request-80342",
+        {"subtype": "success", "response": {"sources": [{"source": "policySettings", "settings": {}}]}},
+    )
+    output_lines = [
+        _STREAM_INIT_LINE,
+        "",
+        answer_to_another_request,
+        _build_get_settings_success_line({"effective": {"model": "opus"}, "sources": sources, "applied": {}}),
+        _STREAM_RESULT_LINE,
+    ]
+
+    parsed_sources = parse_settings_sources("\n".join(output_lines) + "\n")
+
+    assert parsed_sources == tuple(
+        ClaudeSettingsSource(source=source["source"], settings=source["settings"]) for source in sources
+    )
+
+
+@pytest.mark.parametrize(
+    ("get_settings_output", "expected_message"),
+    [
+        pytest.param(
+            build_get_settings_answer_line(
+                GET_SETTINGS_REQUEST_ID,
+                {"subtype": "error", "error": "Unsupported control request subtype: get_settings"},
+            ),
+            "claude refused the get_settings request: 'Unsupported control request subtype: get_settings'",
+            id="error_answer",
+        ),
+        pytest.param(
+            "\n".join(
+                [
+                    _STREAM_INIT_LINE,
+                    _build_get_settings_success_line({"sources": [_USER_SETTINGS_SOURCE]})[:-2],
+                    _build_get_settings_success_line({"sources": []}),
+                ]
+            ),
+            "claude printed a line that is not JSON",
+            id="cut_off_line_before_the_answer",
+        ),
+        pytest.param(
+            build_get_settings_answer_line(
+                "another-request-80342", {"subtype": "success", "response": {"sources": [_USER_SETTINGS_SOURCE]}}
+            ),
+            "claude printed no answer to the get_settings request (output lines: 1)",
+            id="answer_to_another_request_only",
+        ),
+        pytest.param("", "claude printed no answer to the get_settings request (output lines: 0)", id="no_output"),
+        pytest.param(
+            "\n".join([_STREAM_INIT_LINE, _STREAM_RESULT_LINE]),
+            "claude printed no answer to the get_settings request (output lines: 2)",
+            id="no_answer_among_the_stream_lines",
+        ),
+        pytest.param(
+            _build_get_settings_success_line({"effective": {}, "sources": {"userSettings": _USER_SETTINGS}}),
+            "claude's get_settings answer lists no settings sources",
+            id="sources_is_an_object",
+        ),
+        pytest.param(
+            _build_get_settings_success_line({"effective": {}, "sources": "userSettings"}),
+            "claude's get_settings answer lists no settings sources",
+            id="sources_is_a_string",
+        ),
+        pytest.param(
+            _build_get_settings_success_line({"effective": {}}),
+            "claude's get_settings answer lists no settings sources",
+            id="sources_is_missing",
+        ),
+        pytest.param(
+            _build_get_settings_success_line(None),
+            "claude's get_settings answer lists no settings sources",
+            id="resolved_settings_are_missing",
+        ),
+        pytest.param(
+            _build_get_settings_success_line({"sources": [_USER_SETTINGS_SOURCE, {"settings": _USER_SETTINGS}]}),
+            "claude listed a settings source without a name and settings; its keys: ['settings']",
+            id="source_without_a_name",
+        ),
+        pytest.param(
+            _build_get_settings_success_line({"sources": [{"source": "userSettings"}]}),
+            "claude listed a settings source without a name and settings; its keys: ['source']",
+            id="source_without_settings",
+        ),
+        pytest.param(
+            _build_get_settings_success_line({"sources": [{"source": "userSettings", "settings": [_SETTINGS_VALUE]}]}),
+            "claude listed a settings source without a name and settings; its keys: ['settings', 'source']",
+            id="source_settings_are_a_list",
+        ),
+        pytest.param(
+            _build_get_settings_success_line({"sources": [_SETTINGS_VALUE]}),
+            "claude listed a settings source that is not an object but a str",
+            id="source_is_a_string",
+        ),
+    ],
+)
+def test_parse_settings_sources_raises_without_quoting_the_settings_when_claude_does_not_answer_with_its_sources(
+    get_settings_output: str, expected_message: str
+) -> None:
+    with pytest.raises(ClaudeSettingsQueryError) as exc_info:
+        parse_settings_sources(get_settings_output)
+
+    assert expected_message in str(exc_info.value)
+    assert _SETTINGS_VALUE not in str(exc_info.value)

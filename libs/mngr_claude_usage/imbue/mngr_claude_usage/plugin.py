@@ -7,10 +7,10 @@ and chains to any user-defined ``statusLine.command``.
 
 The shim itself lives at ``<host_dir>/commands/claude_statusline.sh`` (one
 shared copy per host) so the ``statusLine.command`` entry written into the
-agent's highest-precedence settings file stays valid across the entire
-lifetime of the host -- it does not point at any one agent's state dir. The
-per-agent state still drives the actual event-emit destination
-(``$MNGR_AGENT_STATE_DIR``) and the captured "user statusline" sidecar
+agent's settings stays valid across the entire lifetime of the host -- it does
+not point at any one agent's state dir. The per-agent state still drives the
+actual event-emit destination (``$MNGR_AGENT_STATE_DIR``) and the captured
+"user statusline" sidecar
 (``$MNGR_AGENT_STATE_DIR/commands/user_statusline_cmd``); the shim reads both
 from the environment at render time. If ``MNGR_AGENT_STATE_DIR`` is unset --
 e.g. claude is invoked standalone, outside of an mngr agent -- the shim exits
@@ -36,16 +36,25 @@ from collections.abc import Mapping
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
+from typing import Final
 
+from loguru import logger
+
+from imbue.imbue_common.logging import log_span
+from imbue.imbue_common.pure import pure
 from imbue.mngr import hookimpl
 from imbue.mngr.config.data_types import MngrContext
+from imbue.mngr.errors import PluginMngrError
 from imbue.mngr.hosts.common import get_agent_state_dir_path
 from imbue.mngr.hosts.host import install_packaged_script_on_host
 from imbue.mngr.hosts.host import read_json_dict_via_host
 from imbue.mngr.hosts.host import write_json_dict_via_host
 from imbue.mngr.interfaces.agent import AgentInterface
 from imbue.mngr.interfaces.host import OnlineHostInterface
-from imbue.mngr_claude.plugin import ClaudeCoreAgent
+from imbue.mngr_claude.claude_config import ClaudeSettingsQueryError
+from imbue.mngr_claude.claude_config import ClaudeSettingsSource
+from imbue.mngr_claude.claude_config import get_managed_settings_path
+from imbue.mngr_claude.plugin import ClaudeAgent
 from imbue.mngr_claude_usage import resources as _resources
 from imbue.mngr_usage.api import aggregate_process_cumulative
 from imbue.mngr_usage.data_types import UsageEvent
@@ -58,7 +67,9 @@ _CLAUDE_USAGE_SOURCE_NAME = "claude"
 _USAGE_WRITER_SCRIPT = "claude_usage_writer.sh"
 _STATUSLINE_SHIM_SCRIPT = "claude_statusline.sh"
 _USER_STATUSLINE_CMD_FILE = "user_statusline_cmd"
-_DISPLACED_STATUSLINE_FILE = "displaced_statusline.json"
+
+# Claude's name for the settings source read from ``.claude/settings.local.json``.
+_LOCAL_SETTINGS_SOURCE: Final[str] = "localSettings"
 
 # Host-stable subdirectory of <host_dir> where mngr_claude_usage installs the
 # shim and writer scripts. Single copy per host; shared by every claude agent
@@ -77,42 +88,33 @@ def _stable_shim_path(host_dir: Path) -> Path:
     return _host_commands_dir(host_dir) / _STATUSLINE_SHIM_SCRIPT
 
 
-def _is_mngr_shim(command: str, host_dir: Path) -> bool:
+def _is_mngr_shim(command: Any, host_dir: Path) -> bool:
     """True if ``command`` runs this host's statusline shim."""
-    return Path(command.strip()) == _stable_shim_path(host_dir)
+    return isinstance(command, str) and Path(command.strip()) == _stable_shim_path(host_dir)
 
 
-def _read_statusline(host: OnlineHostInterface, settings_path: Path) -> dict[str, Any] | None:
-    """Return the ``statusLine`` block in ``settings_path``, or None when it has no command."""
-    statusline = read_json_dict_via_host(host, settings_path).get("statusLine")
-    if not isinstance(statusline, dict):
-        return None
-    command = statusline.get("command")
-    if not isinstance(command, str) or not command.strip():
-        return None
-    return statusline
+@pure
+def _find_user_statusline(sources: Sequence[ClaudeSettingsSource], host_dir: Path) -> dict[str, Any] | None:
+    """Return the ``statusLine`` claude renders from ``sources`` (lowest precedence first) without the shim's own blocks.
 
-
-def _find_user_statusline(host: OnlineHostInterface, settings_paths: Sequence[Path]) -> dict[str, Any] | None:
-    """Return the first ``statusLine`` in ``settings_paths`` (highest precedence first) that is not the shim."""
-    for settings_path in settings_paths:
-        statusline = _read_statusline(host, settings_path)
-        if statusline is not None and not _is_mngr_shim(statusline["command"], host.host_dir):
-            return statusline
-    return None
-
-
-def _find_displaced_statusline(
-    host: OnlineHostInterface, settings_path: Path, displaced_record_path: Path
-) -> dict[str, Any] | None:
-    """Return the user's ``statusLine`` block in ``settings_path``, the file the shim goes into.
-
-    Once the shim holds that block's place, it is the block recorded at ``displaced_record_path``.
+    None when that leaves no command to run.
     """
-    statusline = _read_statusline(host, settings_path)
-    if statusline is None or not _is_mngr_shim(statusline["command"], host.host_dir):
-        return statusline
-    return read_json_dict_via_host(host, displaced_record_path) or None
+    statusline: dict[str, Any] = {}
+    for source in sources:
+        block = source.settings.get("statusLine")
+        if isinstance(block, Mapping) and not _is_mngr_shim(block.get("command"), host_dir):
+            statusline.update(block)
+    command = statusline.get("command")
+    return statusline if isinstance(command, str) and command.strip() else None
+
+
+@pure
+def _is_local_statusline_set(sources: Sequence[ClaudeSettingsSource], host_dir: Path) -> bool:
+    """Whether claude's ``.claude/settings.local.json`` source carries a ``statusLine`` other than the shim."""
+    return any(
+        source.source == _LOCAL_SETTINGS_SOURCE and _find_user_statusline((source,), host_dir) is not None
+        for source in sources
+    )
 
 
 def _install_statusline_shim(
@@ -131,12 +133,12 @@ def _install_statusline_shim(
     write_json_dict_via_host(host, settings_path, {**settings, "statusLine": statusline})
 
 
-def _provision_statusline_shim(host: OnlineHostInterface, state_dir: Path, settings_paths: Sequence[Path]) -> None:
-    """Install shim+writer at the host-stable commands dir and point the highest-precedence settings file at the shim.
+def _provision_statusline_shim(
+    host: OnlineHostInterface, state_dir: Path, settings_path: Path, user_statusline: Mapping[str, Any] | None
+) -> None:
+    """Install shim+writer at the host-stable commands dir and point ``settings_path`` at the shim.
 
-    ``settings_paths`` are the Claude settings files the agent's claude reads,
-    highest precedence first. Records the wrapped ``statusLine``'s command for the
-    shim, and the block the shim replaces in the first file for the next run.
+    ``user_statusline`` is the ``statusLine`` claude would otherwise render; its command is recorded for the shim.
     """
     host_commands_dir = _host_commands_dir(host.host_dir)
     shim_path = str(_stable_shim_path(host.host_dir))
@@ -154,50 +156,48 @@ def _provision_statusline_shim(host: OnlineHostInterface, state_dir: Path, setti
         dest=host_commands_dir / _USAGE_WRITER_SCRIPT,
     )
 
-    agent_commands_dir = state_dir / "commands"
-    displaced_record_path = agent_commands_dir / _DISPLACED_STATUSLINE_FILE
-    displaced_statusline = _find_displaced_statusline(host, settings_paths[0], displaced_record_path)
-    user_statusline = (
-        displaced_statusline if displaced_statusline is not None else _find_user_statusline(host, settings_paths[1:])
-    )
-    write_json_dict_via_host(host, displaced_record_path, displaced_statusline or {})
     user_command = str(user_statusline["command"]) if user_statusline is not None else ""
-    host.write_file(agent_commands_dir / _USER_STATUSLINE_CMD_FILE, user_command.encode())
+    host.write_file(state_dir / "commands" / _USER_STATUSLINE_CMD_FILE, user_command.encode())
 
-    _install_statusline_shim(host, settings_paths[0], shim_path, user_statusline)
+    _install_statusline_shim(host, settings_path, shim_path, user_statusline)
 
 
 @hookimpl
 def on_after_provisioning(agent: AgentInterface, host: OnlineHostInterface, mngr_ctx: MngrContext) -> None:
-    """Provision the usage statusline shim for Claude agents on any host.
+    """Provision the usage statusline shim for interactive Claude agents on any host.
 
-    Runs after provisioning because the agent's settings files -- including the
-    managed ``--settings`` file written in shared mode -- must already hold their
-    final ``statusLine`` blocks.
-
-    Steps:
-    1. Install the shim and the writer into ``<host_dir>/commands/`` (host-stable;
-       a single copy shared by every claude agent on this host).
-    2. Record the ``statusLine.command`` Claude would otherwise render (if any)
-       in ``<state_dir>/commands/user_statusline_cmd`` (per-agent sidecar that
-       the shim reads at render time via ``$MNGR_AGENT_STATE_DIR``).
-    3. Point the agent's highest-precedence settings file's ``statusLine.command``
-       at the stable shim.
-
-    All writes go through ``host.write_file`` so the provisioner works for local
-    and remote agents the same way. Skips non-Claude agents only; the
-    ``isinstance`` check is against ``ClaudeCoreAgent`` (the shared base of every
-    Claude agent), so it covers ``claude``, ``headless_claude``, and user-defined
-    agent types whose ``parent_type`` chain reaches ``claude`` (e.g.
-    config-defined templates like a custom ``coder``).
+    Runs after provisioning because the agent's settings files must already hold
+    their final ``statusLine`` blocks. Headless agents render no status line, so
+    they get no shim.
     """
-    if not isinstance(agent, ClaudeCoreAgent):
+    if not isinstance(agent, ClaudeAgent):
         return
-    _provision_statusline_shim(
-        host,
-        get_agent_state_dir_path(host.host_dir, agent.id),
-        agent.get_settings_file_paths_by_precedence(),
-    )
+    try:
+        with log_span("Asking claude for the settings sources of agent {}", agent.name):
+            sources = agent.read_settings_sources(host)
+    except ClaudeSettingsQueryError as e:
+        raise PluginMngrError(
+            f"mngr usage could not learn agent {agent.name}'s statusLine from claude ({e}). Update Claude Code, "
+            "or turn the usage recorder off with `mngr plugin disable claude_usage`."
+        ) from e
+    if sources is None:
+        logger.warning(
+            "mngr usage will not record agent {}: its host has no claude to ask for its statusLine", agent.name
+        )
+        return
+    state_dir = get_agent_state_dir_path(host.host_dir, agent.id)
+    if agent.is_managed_settings_file_loaded():
+        settings_path = get_managed_settings_path(state_dir)
+    elif _is_local_statusline_set(sources, host.host_dir):
+        logger.warning(
+            "mngr usage will not record agent {}: its launch passes its own --settings, and "
+            ".claude/settings.local.json already sets a statusLine, which mngr leaves in place",
+            agent.name,
+        )
+        return
+    else:
+        settings_path = agent.work_dir / ".claude" / "settings.local.json"
+    _provision_statusline_shim(host, state_dir, settings_path, _find_user_statusline(sources, host.host_dir))
 
 
 @hookimpl

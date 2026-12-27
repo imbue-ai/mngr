@@ -15,11 +15,14 @@ from typing import Any
 from typing import Final
 
 from loguru import logger
+from pydantic import Field
 
 from imbue.concurrency_group.subprocess_utils import run_local_command_modern_version
+from imbue.imbue_common.frozen_model import FrozenModel
 from imbue.imbue_common.pure import pure
 from imbue.mngr.agents.upgrade import rebuild_hook_groups_keeping_other_entries
 from imbue.mngr.errors import ConfigError
+from imbue.mngr.errors import PluginMngrError
 from imbue.mngr.hosts.background_tasks import BACKGROUND_TASK_DIR_NAME
 from imbue.mngr.utils.file_utils import atomic_write
 
@@ -686,16 +689,8 @@ def encode_claude_project_dir_name(path: Path) -> str:
 # ``get_agent_claude_plugin_dir`` keeps those call sites from drifting.
 _AGENT_CLAUDE_PLUGIN_SUBPATH: Final[tuple[str, ...]] = ("plugin", "claude")
 
-# Filename of the file holding all of mngr's Claude hooks, loaded via
-# ``claude --settings``. Now used only in ``use_env_config_dir`` mode: there is no
-# per-agent config dir to bake hooks into, so mngr loads them from this file
-# instead. (In normal mode the hooks live in the per-agent config-dir
-# ``settings.json`` -- the "user" layer Claude reads -- and this file is unused.)
-# It lives in the agent's private state dir rather than the project's
-# ``.claude/settings.local.json``, which every claude session in that directory
-# reads (including plain non-mngr ones) -- so mngr's hooks take effect only inside
-# the agent and never run in a plain ``claude`` session. mngr owns the file
-# outright and rewrites it fresh each provision.
+# Filename of the settings file mngr passes to claude with ``--settings``, the one
+# layer that outranks the project's settings.
 MANAGED_SETTINGS_FILENAME: Final[str] = "mngr_managed_settings.json"
 MANAGED_SETTINGS_RELATIVE_PATH: Final[tuple[str, ...]] = (*_AGENT_CLAUDE_PLUGIN_SUBPATH, MANAGED_SETTINGS_FILENAME)
 
@@ -744,6 +739,67 @@ def get_agent_hook_settings_path(agent_state_dir: Path, *, use_env_config_dir: b
     if use_env_config_dir:
         return get_managed_settings_path(agent_state_dir)
     return get_agent_claude_config_dir(agent_state_dir) / "settings.json"
+
+
+class ClaudeSettingsQueryError(PluginMngrError):
+    """Claude did not answer a ``get_settings`` request with its settings sources."""
+
+
+class ClaudeSettingsSource(FrozenModel):
+    """One source of the settings claude resolves, as its ``get_settings`` answer lists it."""
+
+    source: str = Field(description="Claude's name for the source, e.g. `localSettings`")
+    settings: Mapping[str, Any] = Field(description="The settings this source contributes")
+
+
+GET_SETTINGS_REQUEST_ID: Final[str] = "mngr-get-settings"
+GET_SETTINGS_REQUEST_LINE: Final[str] = json.dumps(
+    {"type": "control_request", "request_id": GET_SETTINGS_REQUEST_ID, "request": {"subtype": "get_settings"}}
+)
+
+
+# The errors below describe claude's answer without quoting it: it holds the user's settings, secrets included.
+@pure
+def _parse_settings_source(raw_source: Any) -> ClaudeSettingsSource:
+    if not isinstance(raw_source, Mapping):
+        raise ClaudeSettingsQueryError(
+            f"claude listed a settings source that is not an object but a {type(raw_source).__name__}"
+        )
+    source = raw_source.get("source")
+    settings = raw_source.get("settings")
+    if not isinstance(source, str) or not isinstance(settings, Mapping):
+        raise ClaudeSettingsQueryError(
+            f"claude listed a settings source without a name and settings; its keys: {sorted(raw_source)}"
+        )
+    return ClaudeSettingsSource(source=source, settings=settings)
+
+
+@pure
+def parse_settings_sources(get_settings_output: str) -> tuple[ClaudeSettingsSource, ...]:
+    """The settings sources in claude's stream-json answer to ``GET_SETTINGS_REQUEST_LINE``, lowest precedence first."""
+    output_lines = get_settings_output.splitlines()
+    for line in output_lines:
+        if not line.strip():
+            continue
+        try:
+            message = json.loads(line)
+        except json.JSONDecodeError as e:
+            raise ClaudeSettingsQueryError("claude printed a line that is not JSON") from e
+        if not isinstance(message, Mapping) or message.get("type") != "control_response":
+            continue
+        answer = message.get("response")
+        if not isinstance(answer, Mapping) or answer.get("request_id") != GET_SETTINGS_REQUEST_ID:
+            continue
+        if answer.get("subtype") != "success":
+            raise ClaudeSettingsQueryError(f"claude refused the get_settings request: {answer.get('error')!r}")
+        resolved_settings = answer.get("response")
+        raw_sources = resolved_settings.get("sources") if isinstance(resolved_settings, Mapping) else None
+        if not isinstance(raw_sources, Sequence) or isinstance(raw_sources, str):
+            raise ClaudeSettingsQueryError("claude's get_settings answer lists no settings sources")
+        return tuple(_parse_settings_source(raw_source) for raw_source in raw_sources)
+    raise ClaudeSettingsQueryError(
+        f"claude printed no answer to the get_settings request (output lines: {len(output_lines)})"
+    )
 
 
 # Readiness Hooks Configuration

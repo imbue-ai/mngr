@@ -15,14 +15,18 @@ from imbue.mngr.agents.agent_release_testing import agent_state_dir
 from imbue.mngr.agents.agent_release_testing import send_expecting_success
 from imbue.mngr.utils.polling import poll_until
 from imbue.mngr.utils.testing import get_short_random_string
+from imbue.mngr_claude.claude_config import get_managed_settings_path
 from imbue.mngr_claude.testing import AGENT_DESTROY_TIMEOUT_SECONDS
 from imbue.mngr_claude.testing import ClaudeReleaseProfile
+from imbue.mngr_claude.testing import append_project_settings
 from imbue.mngr_claude.testing import build_payload_saving_command
 from imbue.mngr_claude.testing import commit_project_claude_settings
 from imbue.mngr_claude.testing import created_agent
 from imbue.mngr_claude.testing import drift_note
 from imbue.mngr_claude.testing import read_saved_payloads
+from imbue.mngr_claude.testing import read_session_records
 from imbue.mngr_claude.testing import wait_for_turn_to_end
+from imbue.mngr_claude_usage.plugin import _stable_shim_path
 from imbue.mngr_usage.data_types import CostSnapshot
 
 _PAYLOAD_TIMEOUT_SECONDS: Final[float] = 90.0
@@ -37,6 +41,11 @@ _WRITER_CONSUMER: Final[str] = "claude_usage_writer.sh's session_id and cost rea
 _READER_CONSUMERS: Final[str] = (
     "mngr_usage.api._parse_usage_event, _cost_from_event, _walk_agent_events and _classify_process"
 )
+_SETTINGS_SOURCES_CONSUMERS: Final[str] = (
+    "ClaudeCoreAgent.read_settings_sources, mngr_claude.claude_config.parse_settings_sources "
+    "and mngr_claude_usage.plugin._find_user_statusline"
+)
+_GET_SETTINGS_DRIFT_SUBJECT: Final[str] = "claude's get_settings answer"
 
 
 def _total_cost_usd(payload: Mapping[str, Any]) -> float:
@@ -97,8 +106,8 @@ def test_claude_statusline_cost_reaches_mngr_usage_as_api_spend(tmp_path: Path) 
     with created_agent(profile, ctx, agent_name, destroy_timeout=AGENT_DESTROY_TIMEOUT_SECONDS):
         state_dir = agent_state_dir(ctx.host_dir)
         assert (state_dir / _USER_STATUSLINE_CMD_RELPATH).read_text() == statusline_command, (
-            "mngr did not capture the project's statusLine command as the shim's chained user command; "
-            "consumer: mngr_claude_usage.plugin._find_user_statusline"
+            "mngr did not capture the project's statusLine command as the shim's chained user command "
+            f"{drift_note(ctx, _GET_SETTINGS_DRIFT_SUBJECT)}; consumers: {_SETTINGS_SOURCES_CONSUMERS}"
         )
 
         send_expecting_success(profile, ctx, agent_name, _TURN_PROMPT)
@@ -156,5 +165,79 @@ def test_claude_statusline_cost_reaches_mngr_usage_as_api_spend(tmp_path: Path) 
             f"cost.total_cost_usd of {last_view.get('expected')}, although the raw statusline checks passed {drift}; "
             f"last view: {last_view.get('view')}; usage events tail:\n{_events_tail(ctx)}\n"
             f"consumers: {_WRITER_CONSUMER}, {_READER_CONSUMERS}, "
-            "and claude honouring the shim's settings.local.json statusLine over the project's"
+            "and claude honouring the managed --settings file's statusLine over the project's"
+        )
+
+
+@pytest.mark.release
+@pytest.mark.harness_internals(harness="claude")
+@pytest.mark.tmux
+@pytest.mark.rsync
+@pytest.mark.timeout(1500)
+def test_claude_usage_is_recorded_in_a_worktree_whose_main_checkout_sets_a_local_statusline(tmp_path: Path) -> None:
+    """An isolated agent in a git worktree records usage under a statusLine in the main checkout's settings.local.json.
+
+    Pins claude's ``get_settings`` answer listing that statusLine for the worktree, and the ``--settings`` file's
+    statusLine outranking it.
+    """
+    profile = ClaudeReleaseProfile()
+    reason = profile.unavailable_reason()
+    if reason is not None:
+        pytest.skip(reason)
+
+    ctx = profile.setup(tmp_path)
+    append_project_settings(ctx, "\n[agent_types.claude]\nisolate_local_config_dir = true\n")
+    dump_dir = tmp_path / "statusline-payloads"
+    dump_dir.mkdir()
+    statusline_command = f"{build_payload_saving_command(dump_dir)}; echo mngr-usage-probe"
+    main_checkout_claude_dir = ctx.project_dir / ".claude"
+    main_checkout_claude_dir.mkdir(exist_ok=True)
+    (main_checkout_claude_dir / "settings.local.json").write_text(
+        json.dumps({"statusLine": {"type": "command", "command": statusline_command}})
+    )
+    agent_name = f"claude-usage-{get_short_random_string()}"
+    drift = drift_note(ctx, f"{_GET_SETTINGS_DRIFT_SUBJECT} or the precedence of its --settings file")
+    with created_agent(profile, ctx, agent_name, destroy_timeout=AGENT_DESTROY_TIMEOUT_SECONDS):
+        state_dir = agent_state_dir(ctx.host_dir)
+        work_dir = Path(json.loads((state_dir / "data.json").read_text())["work_dir"])
+        assert (work_dir / ".git").is_file(), (
+            f"the agent's work dir {work_dir} is not a git worktree, so its claude does not read the "
+            f"settings.local.json of the main checkout {ctx.project_dir}"
+        )
+        assert (state_dir / _USER_STATUSLINE_CMD_RELPATH).read_text() == statusline_command, (
+            "mngr did not capture the statusLine command of the main checkout's settings.local.json as the shim's "
+            f"chained user command {drift}; consumers: {_SETTINGS_SOURCES_CONSUMERS}"
+        )
+        managed_statusline = json.loads(get_managed_settings_path(state_dir).read_text()).get("statusLine", {})
+        shim_path = _stable_shim_path(ctx.host_dir)
+        assert Path(str(managed_statusline.get("command"))).resolve() == shim_path.resolve(), (
+            f"the statusLine of the managed --settings file does not run the usage shim {shim_path}: "
+            f"{managed_statusline}; consumers: ClaudeCoreAgent.is_managed_settings_file_loaded and "
+            "mngr_claude_usage.plugin.on_after_provisioning"
+        )
+
+        send_expecting_success(profile, ctx, agent_name, _TURN_PROMPT)
+        wait_for_turn_to_end(profile, ctx, _TURN_PROMPT, drift)
+        session_id = (state_dir / "claude_session_id").read_text().strip()
+        events_path = state_dir / _USAGE_EVENTS_RELPATH
+
+        def is_session_usage_recorded() -> bool:
+            return events_path.exists() and any(
+                event.get("session_id") == session_id for event in read_session_records(events_path)
+            )
+
+        assert poll_until(is_session_usage_recorded, timeout=_USAGE_TIMEOUT_SECONDS, poll_interval=2.0), (
+            f"no usage event carries the agent's session_id {session_id}, so claude did not render the usage shim "
+            f"from the managed --settings file {drift}; usage events tail:\n{_events_tail(ctx)}\n"
+            f"consumers: {_SETTINGS_SOURCES_CONSUMERS}, and claude_statusline.sh"
+        )
+        assert poll_until(
+            lambda: any(payload.get("session_id") == session_id for payload in read_saved_payloads(dump_dir)),
+            timeout=_PAYLOAD_TIMEOUT_SECONDS,
+            poll_interval=2.0,
+        ), (
+            f"the main checkout's statusLine command received no payload for session {session_id} {drift}; "
+            f"session_ids seen: {sorted({str(p.get('session_id')) for p in read_saved_payloads(dump_dir)})}; "
+            "consumer: claude_statusline.sh, which replays each payload to the command in "
+            f"{_USER_STATUSLINE_CMD_RELPATH}"
         )

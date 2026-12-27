@@ -42,6 +42,8 @@ from imbue.mngr.api.message import _send_message_to_agent
 from imbue.mngr.api.preservation import get_local_preserved_agent_dir
 from imbue.mngr.api.preservation import preserve_agent_data
 from imbue.mngr.api.testing import FakeHost
+from imbue.mngr.api.testing import InProcessSshHost
+from imbue.mngr.api.testing import make_in_process_ssh_host
 from imbue.mngr.config.data_types import AgentTypeConfig
 from imbue.mngr.config.data_types import EnvVar
 from imbue.mngr.config.data_types import MngrConfig
@@ -92,6 +94,7 @@ from imbue.mngr.providers.local.instance import LocalProviderInstance
 from imbue.mngr.providers.mock_provider_test import MockProviderInstance
 from imbue.mngr.providers.mock_provider_test import make_local_volume_provider
 from imbue.mngr.providers.mock_provider_test import make_offline_host_with_volume
+from imbue.mngr.utils.testing import ExecOnlyParamikoServer
 from imbue.mngr.utils.testing import capture_loguru
 from imbue.mngr.utils.testing import init_git_repo
 from imbue.mngr.utils.testing import make_command_agent
@@ -102,6 +105,10 @@ from imbue.mngr.utils.testing import put_fake_cli_reporting_version_on_path
 from imbue.mngr.utils.testing import write_executable_script
 from imbue.mngr_claude.claude_config import ClaudeDirectoryNotTrustedError
 from imbue.mngr_claude.claude_config import ClaudeEffortCalloutNotDismissedError
+from imbue.mngr_claude.claude_config import ClaudeSettingsQueryError
+from imbue.mngr_claude.claude_config import ClaudeSettingsSource
+from imbue.mngr_claude.claude_config import GET_SETTINGS_REQUEST_ID
+from imbue.mngr_claude.claude_config import GET_SETTINGS_REQUEST_LINE
 from imbue.mngr_claude.claude_config import MAIN_SESSION_ONLY_GUARD
 from imbue.mngr_claude.claude_config import MARK_ACTIVE_AND_EMIT_ACTIVITY_EVENT
 from imbue.mngr_claude.claude_config import PERMISSIONS_WAITING_FILENAME
@@ -111,6 +118,7 @@ from imbue.mngr_claude.claude_config import build_permission_auto_allow_hooks_co
 from imbue.mngr_claude.claude_config import build_readiness_hooks_config
 from imbue.mngr_claude.claude_config import encode_claude_project_dir_name
 from imbue.mngr_claude.claude_config import fold_hook_configs
+from imbue.mngr_claude.claude_config import get_agent_claude_config_dir
 from imbue.mngr_claude.claude_config import get_agent_hook_settings_path
 from imbue.mngr_claude.claude_config import get_managed_settings_path
 from imbue.mngr_claude.dialogs import BypassPermissionsWarning
@@ -129,6 +137,7 @@ from imbue.mngr_claude.plugin import DialogDetectedError
 from imbue.mngr_claude.plugin import MANAGED_SETTINGS_LAUNCH_ARG
 from imbue.mngr_claude.plugin import ProvisioningContext
 from imbue.mngr_claude.plugin import STDERR_LOG_NAME
+from imbue.mngr_claude.plugin import _MANAGED_SETTINGS_ENSURE
 from imbue.mngr_claude.plugin import _build_claude_install_command
 from imbue.mngr_claude.plugin import _build_claude_json
 from imbue.mngr_claude.plugin import _build_install_command_hint
@@ -163,10 +172,14 @@ from imbue.mngr_claude.testing import BYPASS_PERMISSIONS_WARNING_PANE
 from imbue.mngr_claude.testing import CapturedPanePlatform
 from imbue.mngr_claude.testing import STYLED_EMPTY_SHELL_ROW_WITH_TRY_HINT
 from imbue.mngr_claude.testing import STYLED_TYPED_SHELL_ROW_READING_LIKE_THE_HINT
+from imbue.mngr_claude.testing import build_get_settings_answer_line
 from imbue.mngr_claude.testing import build_styled_prompt_pane
 from imbue.mngr_claude.testing import build_styled_shell_mode_pane
+from imbue.mngr_claude.testing import put_fake_claude_on_path
+from imbue.mngr_claude.testing import put_fake_claude_reporting_settings_sources_on_path
 from imbue.mngr_claude.testing import read_agent_list_capture
 from imbue.mngr_claude.testing import show_message_as_a_turn_above_the_input_box
+from imbue.mngr_claude.testing import take_claude_off_path
 from imbue.overlay.markers import StaticList
 
 # Test Helpers
@@ -420,26 +433,27 @@ def test_claude_agent_config_merge_uses_override_cli_args_when_base_empty() -> N
 class _ParsedAssembleCommand:
     """Structural view of an assembled claude command, parsed via shlex.
 
-    The assembled command has the shape (normal mode, no mngr --settings)::
+    The assembled command has the shape::
 
-        <bg> <exports> && rm -rf .../session_started .../claude_main_pid
-            && { <gate> && <base> --resume "$SID" <args> ; }
-            || { [ "$SID" != <uuid> ] && <gate> && export ... && <base> --resume <uuid> <args> ; }
-            || { export ... && <base> --session-id <uuid> <args> ; }
+        <bg> <exports> && rm -rf .../session_started .../claude_main_pid [&& <ensure the managed settings file>]
+            && { <gate> && <base> [--settings <path>] --resume "$SID" <args> ; }
+            || { [ "$SID" != <uuid> ] && <gate> && export ... && <base> [--settings <path>] --resume <uuid> <args> ; }
+            || { export ... && <base> [--settings <path>] --session-id <uuid> <args> ; }
 
-    In use_env_config_dir mode, mngr injects its own ``--settings <path>``
-    immediately after ``<base>`` in every branch.
+    mngr passes its managed ``--settings <path>`` immediately after ``<base>``
+    in every branch, except to an agent with its own config dir whose user
+    passes a ``--settings`` of their own.
 
     shlex.split tokenizes shell operators (``&&``, ``||``, ``{``, ``;``, ``}``)
     as their own tokens, so the three branches are anchored by their launch flags:
     the first ``--resume`` (tracking-file branch), the second ``--resume``
     (agent-UUID fallback branch), and ``--session-id`` (create branch). Each
     branch exposes the base command, the (optional) managed-settings path, and
-    the trailing args; ``mngr_injects_settings`` selects the layout, and in
-    normal mode the ``*_settings`` attributes are None.
+    the trailing args; ``mngr_injects_settings`` selects the layout, and
+    without it the ``*_settings`` attributes are None.
     """
 
-    def __init__(self, command: str, mngr_injects_settings: bool = False) -> None:
+    def __init__(self, command: str, mngr_injects_settings: bool = True) -> None:
         self.tokens = shlex.split(command)
         resume_idx = self.tokens.index("--resume")
         resume_fallback_idx = self.tokens.index("--resume", resume_idx + 1)
@@ -508,9 +522,6 @@ def test_claude_agent_assemble_command_with_no_args(
     assert parsed.create_args == []
     # Local hosts should NOT have IS_SANDBOX set
     assert not parsed.has_is_sandbox
-    # In normal mode mngr injects no --settings of its own (its hooks live in the
-    # config-dir settings.json), so no --settings token appears at all.
-    assert "--settings" not in parsed.tokens
 
 
 def test_claude_agent_assemble_command_with_agent_args(
@@ -591,12 +602,7 @@ def test_claude_agent_assemble_command_auto_disable_questions_off_by_default(
 def test_claude_agent_assemble_command_passes_user_settings_through(
     local_provider: LocalProviderInstance, tmp_path: Path, temp_mngr_ctx: MngrContext
 ) -> None:
-    """In normal mode a user ``--settings`` (cli_args or agent_args) passes through verbatim.
-
-    mngr injects no ``--settings`` of its own (its hooks live in the config-dir
-    settings.json, which Claude layers under the user's command-line ``--settings``),
-    so the user's flag reaches claude unmodified and there is nothing to collide.
-    """
+    """A user ``--settings`` in both cli_args and agent_args reaches an agent with its own config dir verbatim."""
     agent, host = make_claude_agent(
         local_provider,
         tmp_path,
@@ -610,10 +616,12 @@ def test_claude_agent_assemble_command_passes_user_settings_through(
         host=host, agent_args=("--settings", '{"hooks": {}}', "--model", "opus"), command_override=None
     )
 
-    parsed = _ParsedAssembleCommand(str(command))
+    parsed = _ParsedAssembleCommand(str(command), mngr_injects_settings=False)
     # mngr added no --settings of its own.
     assert parsed.resume_settings is None
     assert parsed.create_settings is None
+    assert MANAGED_SETTINGS_LAUNCH_ARG not in command
+    assert _MANAGED_SETTINGS_ENSURE not in command
     # Both the cli_args and agent_args user --settings appear verbatim in the args.
     assert parsed.resume_args == [
         "--settings",
@@ -625,6 +633,163 @@ def test_claude_agent_assemble_command_passes_user_settings_through(
         "opus",
     ]
     assert parsed.create_args == parsed.resume_args
+
+
+def test_claude_agent_assemble_command_passes_and_ensures_the_managed_settings_file_for_an_agent_with_its_own_config_dir(
+    local_provider: LocalProviderInstance, tmp_path: Path, temp_mngr_ctx: MngrContext
+) -> None:
+    agent, host = make_claude_agent(
+        local_provider,
+        tmp_path,
+        temp_mngr_ctx,
+        agent_config=ClaudeAgentConfig(check_installation=False, isolate_local_config_dir=True),
+    )
+
+    command = agent.assemble_command(host=host, agent_args=("--model", "opus"), command_override=None)
+
+    parsed = _ParsedAssembleCommand(str(command), mngr_injects_settings=True)
+    expected_settings = shlex.split(MANAGED_SETTINGS_LAUNCH_ARG)[1]
+    assert parsed.resume_settings == expected_settings
+    assert parsed.resume_fallback_settings == expected_settings
+    assert parsed.create_settings == expected_settings
+    assert parsed.tokens.count("--settings") == 3
+    assert f" && {_MANAGED_SETTINGS_ENSURE} && " in command
+    assert command.index(_MANAGED_SETTINGS_ENSURE) < command.index(MANAGED_SETTINGS_LAUNCH_ARG)
+
+
+@pytest.mark.parametrize(
+    ("cli_args", "agent_args"),
+    [
+        pytest.param(("--settings", "/tmp/user-settings.json"), (), id="cli_args_separate_value"),
+        pytest.param(("--settings=/tmp/user-settings.json",), (), id="cli_args_joined_value"),
+        pytest.param((), ("--settings", "/tmp/user-settings.json"), id="agent_args_separate_value"),
+        pytest.param((), ("--settings=/tmp/user-settings.json",), id="agent_args_joined_value"),
+    ],
+)
+def test_claude_agent_assemble_command_leaves_out_the_managed_settings_file_when_the_user_passes_settings_to_an_agent_with_its_own_config_dir(
+    local_provider: LocalProviderInstance,
+    tmp_path: Path,
+    temp_mngr_ctx: MngrContext,
+    cli_args: tuple[str, ...],
+    agent_args: tuple[str, ...],
+) -> None:
+    agent, host = make_claude_agent(
+        local_provider,
+        tmp_path,
+        temp_mngr_ctx,
+        agent_config=ClaudeAgentConfig(cli_args=cli_args, check_installation=False, isolate_local_config_dir=True),
+    )
+
+    command = agent.assemble_command(host=host, agent_args=agent_args, command_override=None)
+
+    parsed = _ParsedAssembleCommand(str(command), mngr_injects_settings=False)
+    user_args = [*cli_args, *agent_args]
+    assert parsed.resume_args == user_args
+    assert parsed.resume_fallback_args == user_args
+    assert parsed.create_args == user_args
+    assert MANAGED_SETTINGS_LAUNCH_ARG not in command
+    assert _MANAGED_SETTINGS_ENSURE not in command
+
+
+@pytest.mark.parametrize(
+    ("command", "cli_args", "command_override"),
+    [
+        pytest.param("claude --settings /tmp/user-settings.json", (), None, id="in_the_agent_types_command"),
+        pytest.param("claude", ("--settings /tmp/user-settings.json",), None, id="in_one_cli_args_entry"),
+        pytest.param("claude", (), "claude --settings=/tmp/user-settings.json", id="in_the_command_override"),
+        pytest.param("claude", ("--settings /tmp/user-settings.json 'unclosed",), None, id="beside_an_unclosed_quote"),
+    ],
+)
+def test_claude_agent_assemble_command_leaves_out_the_managed_settings_file_wherever_the_launch_carries_user_settings(
+    local_provider: LocalProviderInstance,
+    tmp_path: Path,
+    temp_mngr_ctx: MngrContext,
+    command: str,
+    cli_args: tuple[str, ...],
+    command_override: str | None,
+) -> None:
+    agent, host = make_claude_agent(
+        local_provider,
+        tmp_path,
+        temp_mngr_ctx,
+        agent_config=ClaudeAgentConfig(
+            command=CommandString(command), cli_args=cli_args, check_installation=False, isolate_local_config_dir=True
+        ),
+    )
+
+    assembled_command = agent.assemble_command(
+        host=host,
+        agent_args=(),
+        command_override=CommandString(command_override) if command_override is not None else None,
+    )
+
+    assert MANAGED_SETTINGS_LAUNCH_ARG not in assembled_command
+    assert _MANAGED_SETTINGS_ENSURE not in assembled_command
+    assert "/tmp/user-settings.json" in assembled_command
+
+
+@pytest.mark.parametrize(
+    ("command", "cli_args"),
+    [
+        pytest.param(
+            "claude", ("--append-system-prompt", "'Never pass --settings to claude'"), id="in_a_quoted_cli_arg"
+        ),
+        pytest.param("claude --append-system-prompt 'no --settings here'", (), id="in_a_quoted_word_of_the_command"),
+    ],
+)
+def test_claude_agent_assemble_command_passes_the_managed_settings_file_when_settings_is_only_mentioned_in_quoted_text(
+    local_provider: LocalProviderInstance,
+    tmp_path: Path,
+    temp_mngr_ctx: MngrContext,
+    command: str,
+    cli_args: tuple[str, ...],
+) -> None:
+    agent, host = make_claude_agent(
+        local_provider,
+        tmp_path,
+        temp_mngr_ctx,
+        agent_config=ClaudeAgentConfig(
+            command=CommandString(command), cli_args=cli_args, check_installation=False, isolate_local_config_dir=True
+        ),
+    )
+
+    assembled_command = agent.assemble_command(host=host, agent_args=(), command_override=None)
+
+    assert assembled_command.count(MANAGED_SETTINGS_LAUNCH_ARG) == 3
+
+
+def _run_managed_settings_ensure(state_dir: Path) -> subprocess.CompletedProcess[str]:
+    """Run the launch command's managed-settings step under sh, for an agent whose state dir is ``state_dir``."""
+    return subprocess.run(
+        ["sh", "-c", _MANAGED_SETTINGS_ENSURE],
+        env={"PATH": os.environ["PATH"], "MNGR_AGENT_STATE_DIR": str(state_dir)},
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+
+
+def test_managed_settings_ensure_writes_an_empty_settings_file_for_an_agent_that_has_none(tmp_path: Path) -> None:
+    state_dir = tmp_path / "agent-state"
+    state_dir.mkdir()
+
+    result = _run_managed_settings_ensure(state_dir)
+
+    assert result.returncode == 0, f"stdout={result.stdout!r} stderr={result.stderr!r}"
+    assert json.loads(get_managed_settings_path(state_dir).read_text()) == {}
+
+
+def test_managed_settings_ensure_leaves_the_content_of_an_existing_settings_file_alone(tmp_path: Path) -> None:
+    state_dir = tmp_path / "agent-state"
+    managed_settings_path = get_managed_settings_path(state_dir)
+    managed_settings_path.parent.mkdir(parents=True)
+    existing_text = json.dumps({"statusLine": {"type": "command", "command": "echo status-line-40913"}})
+    managed_settings_path.write_text(existing_text)
+
+    result = _run_managed_settings_ensure(state_dir)
+
+    assert result.returncode == 0, f"stdout={result.stdout!r} stderr={result.stderr!r}"
+    assert managed_settings_path.read_text() == existing_text
 
 
 def test_claude_agent_assemble_command_injects_mngr_settings_in_env_config_dir_mode(
@@ -659,10 +824,12 @@ def test_claude_agent_assemble_command_injects_mngr_settings_in_env_config_dir_m
     # mngr's managed-settings launch arg is present...
     expected_settings = shlex.split(MANAGED_SETTINGS_LAUNCH_ARG)[1]
     assert parsed.resume_settings == expected_settings
+    assert parsed.resume_fallback_settings == expected_settings
     assert parsed.create_settings == expected_settings
     # ...and the user's own --settings also passes through (the collision).
     assert parsed.resume_args == ["--settings", '{"model": "opus"}']
     assert parsed.create_args == ["--settings", '{"model": "opus"}']
+    assert _MANAGED_SETTINGS_ENSURE not in command
 
 
 def test_claude_agent_assemble_command_injects_mngr_settings_for_isolate_false_flag(
@@ -692,49 +859,256 @@ def test_claude_agent_assemble_command_injects_mngr_settings_for_isolate_false_f
     parsed = _ParsedAssembleCommand(str(command), mngr_injects_settings=True)
     expected_settings = shlex.split(MANAGED_SETTINGS_LAUNCH_ARG)[1]
     assert parsed.resume_settings == expected_settings
+    assert parsed.resume_fallback_settings == expected_settings
     assert parsed.create_settings == expected_settings
+    assert _MANAGED_SETTINGS_ENSURE not in command
 
 
-def test_get_settings_file_paths_by_precedence_leads_with_managed_file_in_shared_mode(
+def _store_launch_command_and_env_as_create_does(agent: ClaudeAgent, host: Host, agent_args: tuple[str, ...]) -> None:
+    """Give the agent the stored launch command and the env file `mngr create` writes before it provisions."""
+    agent.set_command(agent.assemble_command(host=host, agent_args=agent_args, command_override=None))
+    options = CreateAgentOptions(agent_type=AgentTypeName("claude"), agent_args=agent_args)
+    host._write_agent_env_file(agent, host._collect_agent_env_vars(agent, options))
+
+
+@pytest.mark.parametrize(
+    ("isolate_local_config_dir", "cli_args", "agent_args", "expected_is_loaded"),
+    [
+        pytest.param(True, (), (), True, id="own_config_dir"),
+        pytest.param(
+            True, ("--settings", "/tmp/user-settings.json"), (), False, id="own_config_dir_with_settings_in_cli_args"
+        ),
+        pytest.param(
+            True, (), ("--settings=/tmp/user-settings.json",), False, id="own_config_dir_with_settings_in_agent_args"
+        ),
+        pytest.param(False, (), (), True, id="shared_config_dir"),
+        pytest.param(
+            False,
+            ("--settings", "/tmp/user-settings.json"),
+            (),
+            True,
+            id="shared_config_dir_with_settings_in_cli_args",
+        ),
+    ],
+)
+def test_is_managed_settings_file_loaded_reads_the_stored_launch_command(
+    local_provider: LocalProviderInstance,
+    tmp_path: Path,
+    temp_mngr_ctx: MngrContext,
+    isolate_local_config_dir: bool,
+    cli_args: tuple[str, ...],
+    agent_args: tuple[str, ...],
+    expected_is_loaded: bool,
+) -> None:
+    agent, host = make_claude_agent(
+        local_provider,
+        tmp_path,
+        temp_mngr_ctx,
+        agent_config=ClaudeAgentConfig(
+            cli_args=cli_args, check_installation=False, isolate_local_config_dir=isolate_local_config_dir
+        ),
+    )
+    agent.set_command(agent.assemble_command(host=host, agent_args=agent_args, command_override=None))
+
+    assert agent.is_managed_settings_file_loaded() is expected_is_loaded
+
+
+_REPORTED_SETTINGS_SOURCES: tuple[dict[str, Any], ...] = (
+    {"source": "userSettings", "settings": {"model": "opus"}},
+    {"source": "projectSettings", "settings": {}},
+    {
+        "source": "localSettings",
+        "settings": {"statusLine": {"type": "command", "command": "echo local-status-line-58120"}},
+    },
+    {"source": "flagSettings", "settings": {}},
+)
+_PARSED_SETTINGS_SOURCES: tuple[ClaudeSettingsSource, ...] = tuple(
+    ClaudeSettingsSource(source=source["source"], settings=source["settings"]) for source in _REPORTED_SETTINGS_SOURCES
+)
+_GET_SETTINGS_ARGV = (
+    "--bare -p --no-session-persistence --input-format stream-json --output-format stream-json --verbose"
+)
+
+
+def _write_empty_managed_settings_file(agent: ClaudeAgent) -> Path:
+    managed_settings_path = get_managed_settings_path(agent._get_agent_dir())
+    managed_settings_path.parent.mkdir(parents=True, exist_ok=True)
+    managed_settings_path.write_text("{}\n")
+    return managed_settings_path
+
+
+@pytest.mark.parametrize(
+    ("isolate_local_config_dir", "agent_args", "is_managed_settings_file_passed"),
+    [
+        pytest.param(True, (), True, id="own_config_dir"),
+        pytest.param(True, ("--settings", "/tmp/user-settings.json"), False, id="own_config_dir_with_user_settings"),
+        pytest.param(False, (), True, id="shared_config_dir"),
+    ],
+)
+def test_read_settings_sources_asks_claude_in_the_agents_work_dir_and_env_with_the_settings_file_its_launch_loads(
+    local_provider: LocalProviderInstance,
+    tmp_path: Path,
+    temp_mngr_ctx: MngrContext,
+    monkeypatch: pytest.MonkeyPatch,
+    isolate_local_config_dir: bool,
+    agent_args: tuple[str, ...],
+    is_managed_settings_file_passed: bool,
+) -> None:
+    shared_config_dir = tmp_path / "shared-claude-config"
+    shared_config_dir.mkdir()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(shared_config_dir))
+    invocation_log = put_fake_claude_reporting_settings_sources_on_path(
+        tmp_path, monkeypatch, _REPORTED_SETTINGS_SOURCES
+    )
+    agent, host = make_claude_agent(
+        local_provider,
+        tmp_path,
+        temp_mngr_ctx,
+        agent_config=ClaudeAgentConfig(check_installation=False, isolate_local_config_dir=isolate_local_config_dir),
+    )
+    _store_launch_command_and_env_as_create_does(agent, host, agent_args)
+    managed_settings_path = _write_empty_managed_settings_file(agent)
+
+    sources = agent.read_settings_sources(host)
+
+    assert sources == _PARSED_SETTINGS_SOURCES
+    state_dir = agent._get_agent_dir()
+    expected_settings_arg = f" --settings {managed_settings_path}"
+    expected_config_dir = get_agent_claude_config_dir(state_dir) if isolate_local_config_dir else shared_config_dir
+    assert invocation_log.read_text().splitlines() == [
+        f"argv={_GET_SETTINGS_ARGV}{expected_settings_arg if is_managed_settings_file_passed else ''}",
+        f"cwd={agent.work_dir}",
+        f"config_dir={expected_config_dir}",
+        "is_sandbox=1",
+        f"stdin={GET_SETTINGS_REQUEST_LINE}",
+    ]
+
+
+def test_read_settings_sources_asks_claude_over_ssh(
+    paramiko_ssh_host_factory: tuple[Callable[[str], Host], ExecOnlyParamikoServer],
     local_provider: LocalProviderInstance,
     tmp_path: Path,
     temp_mngr_ctx: MngrContext,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Shared mode launches with the managed --settings file, so it outranks the project and user settings."""
-    shared_dir = tmp_path / "shared"
-    shared_dir.mkdir()
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(shared_dir))
-    agent, _ = make_claude_agent(
-        local_provider,
-        tmp_path,
-        temp_mngr_ctx,
-        agent_config=ClaudeAgentConfig(check_installation=False, isolate_local_config_dir=False),
+    create_ssh_host, _ = paramiko_ssh_host_factory
+    invocation_log = put_fake_claude_reporting_settings_sources_on_path(
+        tmp_path, monkeypatch, _REPORTED_SETTINGS_SOURCES
     )
+    created_agent, local_host = make_claude_agent(local_provider, tmp_path, temp_mngr_ctx)
+    _store_launch_command_and_env_as_create_does(created_agent, local_host, ())
+    _write_empty_managed_settings_file(created_agent)
+    remote_host = make_in_process_ssh_host(create_ssh_host, InProcessSshHost)
+    agent = created_agent.model_copy_update(to_update(created_agent.field_ref().host, remote_host))
 
-    assert agent.get_settings_file_paths_by_precedence() == (
-        agent._get_agent_dir() / "plugin" / "claude" / "mngr_managed_settings.json",
-        agent.work_dir / ".claude" / "settings.local.json",
-        agent.work_dir / ".claude" / "settings.json",
-        shared_dir / "settings.json",
-    )
+    sources = agent.read_settings_sources(remote_host)
+
+    assert not remote_host.is_local
+    assert sources == _PARSED_SETTINGS_SOURCES
+    state_dir = agent._get_agent_dir()
+    assert invocation_log.read_text().splitlines() == [
+        f"argv={_GET_SETTINGS_ARGV} --settings {get_managed_settings_path(state_dir)}",
+        f"cwd={agent.work_dir}",
+        f"config_dir={get_agent_claude_config_dir(state_dir)}",
+        "is_sandbox=1",
+        f"stdin={GET_SETTINGS_REQUEST_LINE}",
+    ]
 
 
-def test_get_settings_file_paths_by_precedence_ends_with_per_agent_settings_in_isolated_mode(
-    local_provider: LocalProviderInstance, tmp_path: Path, temp_mngr_ctx: MngrContext
+def test_read_settings_sources_asks_claude_without_a_managed_settings_file_that_does_not_exist(
+    local_provider: LocalProviderInstance,
+    tmp_path: Path,
+    temp_mngr_ctx: MngrContext,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Isolated mode has no managed --settings file; its user layer is the per-agent config dir."""
-    agent, _ = make_claude_agent(
-        local_provider,
-        tmp_path,
-        temp_mngr_ctx,
-        agent_config=ClaudeAgentConfig(check_installation=False, isolate_local_config_dir=True),
+    invocation_log = put_fake_claude_reporting_settings_sources_on_path(
+        tmp_path, monkeypatch, _REPORTED_SETTINGS_SOURCES
+    )
+    agent, host = make_claude_agent(local_provider, tmp_path, temp_mngr_ctx)
+    _store_launch_command_and_env_as_create_does(agent, host, ())
+    assert agent.is_managed_settings_file_loaded()
+    assert not get_managed_settings_path(agent._get_agent_dir()).exists()
+
+    sources = agent.read_settings_sources(host)
+
+    assert sources is not None
+    assert invocation_log.read_text().splitlines()[0] == f"argv={_GET_SETTINGS_ARGV}"
+
+
+def test_read_settings_sources_is_none_on_a_host_without_claude(
+    local_provider: LocalProviderInstance,
+    tmp_path: Path,
+    temp_mngr_ctx: MngrContext,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    take_claude_off_path(tmp_path, monkeypatch)
+    agent, host = make_claude_agent(local_provider, tmp_path, temp_mngr_ctx)
+    _store_launch_command_and_env_as_create_does(agent, host, ())
+
+    assert agent.read_settings_sources(host) is None
+
+
+def test_read_settings_sources_finds_a_claude_that_is_only_in_the_installers_directory(
+    local_provider: LocalProviderInstance,
+    tmp_path: Path,
+    temp_mngr_ctx: MngrContext,
+    tmp_home_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    take_claude_off_path(tmp_path, monkeypatch)
+    put_fake_claude_reporting_settings_sources_on_path(tmp_path, monkeypatch, _REPORTED_SETTINGS_SOURCES)
+    fake_claude_path = shutil.which("claude")
+    assert fake_claude_path is not None
+    installer_bin_dir = tmp_home_dir / ".local" / "bin"
+    installer_bin_dir.mkdir(parents=True)
+    shutil.move(fake_claude_path, installer_bin_dir / "claude")
+    assert shutil.which("claude") is None
+    agent, host = make_claude_agent(local_provider, tmp_path, temp_mngr_ctx)
+    _store_launch_command_and_env_as_create_does(agent, host, ())
+
+    sources = agent.read_settings_sources(host)
+
+    assert sources == _PARSED_SETTINGS_SOURCES
+
+
+def test_read_settings_sources_raises_when_claude_exits_with_an_error(
+    local_provider: LocalProviderInstance,
+    tmp_path: Path,
+    temp_mngr_ctx: MngrContext,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    put_fake_claude_on_path(
+        tmp_path, monkeypatch, 'cat > /dev/null\necho "Settings file not found: 31846" >&2\nexit 1'
+    )
+    agent, host = make_claude_agent(local_provider, tmp_path, temp_mngr_ctx)
+    _store_launch_command_and_env_as_create_does(agent, host, ())
+
+    with pytest.raises(ClaudeSettingsQueryError) as exc_info:
+        agent.read_settings_sources(host)
+
+    assert str(exc_info.value) == (
+        "claude failed to answer the get_settings request for agent test-agent: Settings file not found: 31846"
     )
 
-    assert agent.get_settings_file_paths_by_precedence() == (
-        agent.work_dir / ".claude" / "settings.local.json",
-        agent.work_dir / ".claude" / "settings.json",
-        agent._get_agent_dir() / "plugin" / "claude" / "anthropic" / "settings.json",
+
+def test_read_settings_sources_raises_when_claude_answers_the_request_with_an_error(
+    local_provider: LocalProviderInstance,
+    tmp_path: Path,
+    temp_mngr_ctx: MngrContext,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    error_answer = build_get_settings_answer_line(
+        GET_SETTINGS_REQUEST_ID, {"subtype": "error", "error": "Unsupported control request subtype: get_settings"}
+    )
+    put_fake_claude_on_path(tmp_path, monkeypatch, f"cat > /dev/null\nprintf '%s\\n' {shlex.quote(error_answer)}")
+    agent, host = make_claude_agent(local_provider, tmp_path, temp_mngr_ctx)
+    _store_launch_command_and_env_as_create_does(agent, host, ())
+
+    with pytest.raises(ClaudeSettingsQueryError) as exc_info:
+        agent.read_settings_sources(host)
+
+    assert str(exc_info.value) == (
+        "claude refused the get_settings request: 'Unsupported control request subtype: get_settings'"
     )
 
 
@@ -802,14 +1176,16 @@ def test_claude_agent_assemble_command_sets_is_sandbox_for_remote_host(
         f'( test -s "${{CLAUDE_CONFIG_DIR:-$HOME/.claude}}/projects/{encoded}/{uuid}.jsonl"'
         f' || find {projects} -name "{uuid}.jsonl" -size +0c 2>/dev/null | grep -q . )'
     )
+    claude_with_settings = f"claude {MANAGED_SETTINGS_LAUNCH_ARG}"
     # Remote hosts SHOULD have IS_SANDBOX set
     assert command == CommandString(
         f"{background_cmd} export IS_SANDBOX=1 && {sid_export}"
         f" && rm -rf $MNGR_AGENT_STATE_DIR/session_started $MNGR_AGENT_STATE_DIR/claude_main_pid"
-        f' && {{ {{ {marker_gate} && claude --resume "$MAIN_CLAUDE_SESSION_ID" ; }}'
+        f" && {_MANAGED_SETTINGS_ENSURE}"
+        f' && {{ {{ {marker_gate} && {claude_with_settings} --resume "$MAIN_CLAUDE_SESSION_ID" ; }}'
         f' || {{ [ "$MAIN_CLAUDE_SESSION_ID" != "{uuid}" ] && {uuid_gate}'
-        f" && export MAIN_CLAUDE_SESSION_ID={uuid} && claude --resume {uuid} ; }}"
-        f" || {{ export MAIN_CLAUDE_SESSION_ID={uuid} && claude --session-id {uuid} ; }} ; }}"
+        f" && export MAIN_CLAUDE_SESSION_ID={uuid} && {claude_with_settings} --resume {uuid} ; }}"
+        f" || {{ export MAIN_CLAUDE_SESSION_ID={uuid} && {claude_with_settings} --session-id {uuid} ; }} ; }}"
         f' 2> >(tee -i "$MNGR_AGENT_STATE_DIR/stderr.log" >&2)'
     )
 
@@ -974,7 +1350,8 @@ def test_claude_agent_assemble_command_falls_back_to_agent_uuid_when_marker_sess
     foreign_sid = "f0e1d2c3-dead-beef-0000-111122223333"
     stub_body = (
         'printf \'%s \' "$@" >> "$MNGR_CLAUDE_STUB_LOG"; echo >> "$MNGR_CLAUDE_STUB_LOG"\n'
-        f'if [ "$2" = "{foreign_sid}" ]; then echo "No conversation found with session ID: $2" >&2; exit 1; fi\n'
+        f'case " $* " in *" --resume {foreign_sid} "*)'
+        f' echo "No conversation found with session ID: {foreign_sid}" >&2; exit 1;; esac\n'
         "exit 0"
     )
     config_dir, state_dir, invocation_log, env = _set_up_assemble_command_pipeline(tmp_path, stub_body)
@@ -995,9 +1372,10 @@ def test_claude_agent_assemble_command_falls_back_to_agent_uuid_when_marker_sess
 
     assert result.returncode == 0, f"pipeline failed: stdout={result.stdout!r} stderr={result.stderr!r}"
     invocations = invocation_log.read_text().splitlines()
+    settings_arg = f"--settings {get_managed_settings_path(state_dir)}"
     assert invocations == [
-        f"--resume {foreign_sid} ",
-        f"--resume {agent_uuid} ",
+        f"{settings_arg} --resume {foreign_sid} ",
+        f"{settings_arg} --resume {agent_uuid} ",
     ], f"Expected foreign resume to fire and fail, then the UUID fallback, got {invocations!r}"
     # The failing branch's own stderr is what says why the fallback happened. It must
     # reach the pane (the process's stderr here), and it must still be in the file after
@@ -1043,9 +1421,35 @@ def test_claude_agent_assemble_command_skips_blank_marker_session_without_launch
 
     assert result.returncode == 0, f"pipeline failed: stdout={result.stdout!r} stderr={result.stderr!r}"
     invocations = invocation_log.read_text().splitlines()
-    assert invocations == [f"--resume {agent_uuid} "], (
+    assert invocations == [f"--settings {get_managed_settings_path(state_dir)} --resume {agent_uuid} "], (
         f"Expected the blank marker session to be skipped without a launch, got {invocations!r}"
     )
+
+
+def test_claude_agent_assemble_command_launches_an_agent_that_has_no_managed_settings_file_with_an_empty_one(
+    local_provider: LocalProviderInstance, tmp_path: Path, temp_mngr_ctx: MngrContext
+) -> None:
+    agent, host = make_claude_agent(local_provider, tmp_path, temp_mngr_ctx)
+    agent_uuid = str(agent.id.get_uuid())
+
+    # The stub claude exits as the real one does when the file its --settings names is missing.
+    stub_body = (
+        'printf \'%s \' "$@" >> "$MNGR_CLAUDE_STUB_LOG"; echo >> "$MNGR_CLAUDE_STUB_LOG"\n'
+        'if [ "$1" = "--settings" ] && [ ! -e "$2" ]; then echo "Settings file not found: $2" >&2; exit 1; fi\n'
+        "exit 0"
+    )
+    _, state_dir, invocation_log, env = _set_up_assemble_command_pipeline(tmp_path, stub_body)
+    managed_settings_path = get_managed_settings_path(state_dir)
+    assert not managed_settings_path.exists()
+
+    command = agent.assemble_command(host=host, agent_args=(), command_override=None)
+    result = subprocess.run(["bash", "-c", str(command)], env=env, capture_output=True, text=True, timeout=30)
+
+    assert result.returncode == 0, f"pipeline failed: stdout={result.stdout!r} stderr={result.stderr!r}"
+    assert invocation_log.read_text().splitlines() == [
+        f"--settings {managed_settings_path} --session-id {agent_uuid} "
+    ]
+    assert json.loads(managed_settings_path.read_text()) == {}
 
 
 def test_claude_agent_assemble_command_clears_stale_main_pid_claim(
@@ -1200,6 +1604,59 @@ def test_on_before_provisioning_rejects_user_settings_flag_in_agent_args_for_env
 
     with pytest.raises(UserInputError, match="isolate_local_config_dir"):
         agent.on_before_provisioning(host=host, options=options, mngr_ctx=temp_mngr_ctx)
+
+
+@pytest.mark.parametrize(
+    ("command", "cli_args", "command_override"),
+    [
+        pytest.param("claude --settings /tmp/custom.json", (), None, id="in_the_agent_types_command"),
+        pytest.param("claude", ("--settings /tmp/custom.json",), None, id="in_one_cli_args_entry"),
+        pytest.param("claude", (), "claude --settings=/tmp/custom.json", id="in_the_command_override"),
+    ],
+)
+def test_on_before_provisioning_rejects_user_settings_wherever_a_shared_config_dir_launch_carries_them(
+    local_provider: LocalProviderInstance,
+    tmp_path: Path,
+    temp_mngr_ctx: MngrContext,
+    command: str,
+    cli_args: tuple[str, ...],
+    command_override: str | None,
+) -> None:
+    agent, host = make_claude_agent(
+        local_provider,
+        tmp_path,
+        temp_mngr_ctx,
+        agent_config=ClaudeAgentConfig(
+            command=CommandString(command), cli_args=cli_args, check_installation=False, isolate_local_config_dir=False
+        ),
+    )
+    options = CreateAgentOptions(
+        agent_type=AgentTypeName("claude"),
+        command=CommandString(command_override) if command_override is not None else None,
+    )
+
+    with pytest.raises(UserInputError, match="settings_overrides"):
+        agent.on_before_provisioning(host=host, options=options, mngr_ctx=temp_mngr_ctx)
+
+
+def test_on_before_provisioning_accepts_a_shared_config_dir_launch_that_only_mentions_settings_in_quoted_text(
+    local_provider: LocalProviderInstance, tmp_path: Path, temp_mngr_ctx: MngrContext
+) -> None:
+    agent, host = make_claude_agent(
+        local_provider,
+        tmp_path,
+        temp_mngr_ctx,
+        agent_config=ClaudeAgentConfig(
+            check_installation=False,
+            isolate_local_config_dir=False,
+            auto_dismiss_dialogs_at_startup=True,
+            cli_args=("--append-system-prompt", "'Never pass --settings to claude'"),
+        ),
+    )
+
+    agent.on_before_provisioning(
+        host=host, options=CreateAgentOptions(agent_type=AgentTypeName("claude")), mngr_ctx=temp_mngr_ctx
+    )
 
 
 def test_get_provision_file_transfers_returns_empty_when_no_local_settings(
@@ -3078,6 +3535,9 @@ _COMMON_TRANSCRIPT_SCRIPT_NAMES = ("common_transcript.sh", "common_transcript_co
 _OPTIONAL_SCRIPT_NAMES = (*_COMMON_TRANSCRIPT_SCRIPT_NAMES, "stream_snapshot.py")
 _STALE_MNGR_HOOK_GROUP = {"hooks": [{"type": "command", "command": SESSION_GUARD + "echo stale-mngr-hook-27465"}]}
 _USER_HOOK_GROUP = {"hooks": [{"type": "command", "command": "echo user-hook-27465"}]}
+_ONLY_A_STATUS_LINE_SETTINGS = {"statusLine": {"type": "command", "command": "echo status-line-27465"}}
+_COMMAND_LOADING_THE_MANAGED_FILE = f"claude {MANAGED_SETTINGS_LAUNCH_ARG}"
+_COMMAND_NOT_LOADING_THE_MANAGED_FILE = "claude"
 
 
 def _make_upgrade_inputs(
@@ -3111,15 +3571,12 @@ def test_get_upgrade_input_paths_names_the_record_both_settings_files_and_the_op
 _NO_OWN_HOOKS_FILE_DETAIL = "created before mngr kept its hooks in a file of its own; first remove the hooks mngr left in .claude/settings.local.json in its work dir"
 
 
-@pytest.mark.parametrize(
-    ("isolate_local_config_dir", "expected_detail"), [(False, None), (True, _NO_OWN_HOOKS_FILE_DETAIL)]
-)
+@pytest.mark.parametrize("isolate_local_config_dir", [False, True])
 def test_get_upgrade_unsupported_detail_is_none_when_the_stored_command_loads_the_managed_settings_file(
     local_provider: LocalProviderInstance,
     tmp_path: Path,
     temp_mngr_ctx: MngrContext,
     isolate_local_config_dir: bool,
-    expected_detail: str | None,
 ) -> None:
     agent, host = make_claude_agent(
         local_provider,
@@ -3129,7 +3586,46 @@ def test_get_upgrade_unsupported_detail_is_none_when_the_stored_command_loads_th
     )
     stored_command = str(agent.assemble_command(host, (), None))
 
-    assert agent.get_upgrade_unsupported_detail(_make_upgrade_inputs(agent, stored_command, {}, ())) == expected_detail
+    assert agent.get_upgrade_unsupported_detail(_make_upgrade_inputs(agent, stored_command, {}, ())) is None
+
+
+@pytest.mark.parametrize(
+    ("managed_settings", "config_dir_settings"),
+    [
+        pytest.param(
+            {"hooks": {"Stop": [_STALE_MNGR_HOOK_GROUP]}},
+            {"hooks": {"Stop": [_USER_HOOK_GROUP]}},
+            id="mngr_hook_in_the_managed_file",
+        ),
+        pytest.param(
+            _ONLY_A_STATUS_LINE_SETTINGS,
+            {"hooks": {"Stop": [_USER_HOOK_GROUP, _STALE_MNGR_HOOK_GROUP]}},
+            id="mngr_hook_in_the_own_config_dir_only",
+        ),
+        pytest.param(
+            _ONLY_A_STATUS_LINE_SETTINGS, {"hooks": {"Stop": [_USER_HOOK_GROUP]}}, id="mngr_hook_in_neither_file"
+        ),
+    ],
+)
+def test_get_upgrade_unsupported_detail_is_none_for_a_stored_command_loading_the_managed_file_wherever_mngrs_hooks_are(
+    local_provider: LocalProviderInstance,
+    tmp_path: Path,
+    temp_mngr_ctx: MngrContext,
+    managed_settings: dict[str, Any],
+    config_dir_settings: dict[str, Any],
+) -> None:
+    agent, _ = make_claude_agent(local_provider, tmp_path, temp_mngr_ctx)
+    inputs = _make_upgrade_inputs(
+        agent,
+        _COMMAND_LOADING_THE_MANAGED_FILE,
+        {
+            _MANAGED_SETTINGS_PATH: json.dumps(managed_settings),
+            _CONFIG_DIR_SETTINGS_PATH: json.dumps(config_dir_settings),
+        },
+        (),
+    )
+
+    assert agent.get_upgrade_unsupported_detail(inputs) is None
 
 
 @pytest.mark.parametrize(
@@ -3146,14 +3642,14 @@ def test_get_upgrade_unsupported_detail_is_none_when_the_stored_command_loads_th
         pytest.param(json.dumps(build_permission_auto_allow_hooks_config()), None, id="only_the_auto_allow_hook"),
     ],
 )
-def test_get_upgrade_unsupported_detail_for_an_agent_with_its_own_config_dir_needs_a_mngr_hook_in_its_settings(
+def test_get_upgrade_unsupported_detail_for_a_stored_command_not_loading_the_managed_file_needs_a_mngr_hook_in_the_agents_own_config_dir(
     local_provider: LocalProviderInstance,
     tmp_path: Path,
     temp_mngr_ctx: MngrContext,
     config_dir_settings_text: str | None,
     expected_detail: str | None,
 ) -> None:
-    agent, host = make_claude_agent(
+    agent, _ = make_claude_agent(
         local_provider,
         tmp_path,
         temp_mngr_ctx,
@@ -3162,7 +3658,7 @@ def test_get_upgrade_unsupported_detail_for_an_agent_with_its_own_config_dir_nee
     settings_text_by_path = (
         {} if config_dir_settings_text is None else {_CONFIG_DIR_SETTINGS_PATH: config_dir_settings_text}
     )
-    inputs = _make_upgrade_inputs(agent, str(agent.assemble_command(host, (), None)), settings_text_by_path, ())
+    inputs = _make_upgrade_inputs(agent, _COMMAND_NOT_LOADING_THE_MANAGED_FILE, settings_text_by_path, ())
 
     assert agent.get_upgrade_unsupported_detail(inputs) == expected_detail
 
@@ -3183,25 +3679,28 @@ def test_get_upgrade_unsupported_detail_for_an_agent_with_its_own_config_dir_nee
         ),
     ],
 )
+@pytest.mark.parametrize(
+    "stored_command",
+    [
+        pytest.param(_COMMAND_LOADING_THE_MANAGED_FILE, id="command_loading_the_managed_file"),
+        pytest.param(_COMMAND_NOT_LOADING_THE_MANAGED_FILE, id="command_not_loading_the_managed_file"),
+    ],
+)
 def test_get_upgrade_unsupported_detail_refuses_malformed_settings_in_an_agents_own_config_dir(
     local_provider: LocalProviderInstance,
     tmp_path: Path,
     temp_mngr_ctx: MngrContext,
+    stored_command: str,
     config_dir_settings_text: str,
     expected_problem: str,
 ) -> None:
-    agent, host = make_claude_agent(
+    agent, _ = make_claude_agent(
         local_provider,
         tmp_path,
         temp_mngr_ctx,
         agent_config=ClaudeAgentConfig(check_installation=False, isolate_local_config_dir=True),
     )
-    inputs = _make_upgrade_inputs(
-        agent,
-        str(agent.assemble_command(host, (), None)),
-        {_CONFIG_DIR_SETTINGS_PATH: config_dir_settings_text},
-        (),
-    )
+    inputs = _make_upgrade_inputs(agent, stored_command, {_CONFIG_DIR_SETTINGS_PATH: config_dir_settings_text}, ())
 
     with pytest.raises(InvalidUpgradeInputError) as exc_info:
         agent.get_upgrade_unsupported_detail(inputs)
@@ -3209,13 +3708,21 @@ def test_get_upgrade_unsupported_detail_refuses_malformed_settings_in_an_agents_
     assert str(exc_info.value) == f"{_CONFIG_DIR_SETTINGS_PATH} {expected_problem}"
 
 
+def test_get_upgrade_unsupported_detail_refuses_a_managed_settings_file_that_is_not_json(
+    local_provider: LocalProviderInstance, tmp_path: Path, temp_mngr_ctx: MngrContext
+) -> None:
+    agent, _ = make_claude_agent(local_provider, tmp_path, temp_mngr_ctx)
+    inputs = _make_upgrade_inputs(agent, _COMMAND_LOADING_THE_MANAGED_FILE, {_MANAGED_SETTINGS_PATH: "{not json"}, ())
+
+    with pytest.raises(InvalidUpgradeInputError, match=f"{_MANAGED_SETTINGS_PATH} is not valid JSON"):
+        agent.get_upgrade_unsupported_detail(inputs)
+
+
 def test_build_upgraded_files_refuses_a_managed_settings_file_that_is_not_json(
     local_provider: LocalProviderInstance, tmp_path: Path, temp_mngr_ctx: MngrContext
 ) -> None:
     agent, _ = make_claude_agent(local_provider, tmp_path, temp_mngr_ctx)
-    inputs = _make_upgrade_inputs(
-        agent, f"claude {MANAGED_SETTINGS_LAUNCH_ARG}", {_MANAGED_SETTINGS_PATH: "{not json"}, ()
-    )
+    inputs = _make_upgrade_inputs(agent, _COMMAND_LOADING_THE_MANAGED_FILE, {_MANAGED_SETTINGS_PATH: "{not json"}, ())
 
     with pytest.raises(InvalidUpgradeInputError, match=f"{_MANAGED_SETTINGS_PATH} is not valid JSON"):
         agent.build_upgraded_files(inputs)
@@ -3244,29 +3751,46 @@ def test_build_upgraded_files_leaves_out_a_settings_file_whose_hooks_already_mat
 
 
 @pytest.mark.parametrize(
-    ("stored_command", "settings_path", "other_settings_path"),
+    ("stored_command", "settings_path", "other_settings_path", "other_settings"),
     [
         pytest.param(
-            f"claude {MANAGED_SETTINGS_LAUNCH_ARG}", _MANAGED_SETTINGS_PATH, _CONFIG_DIR_SETTINGS_PATH, id="managed"
+            _COMMAND_LOADING_THE_MANAGED_FILE,
+            _MANAGED_SETTINGS_PATH,
+            _CONFIG_DIR_SETTINGS_PATH,
+            {"hooks": {"Stop": [_STALE_MNGR_HOOK_GROUP]}},
+            id="managed",
         ),
-        pytest.param("claude", _CONFIG_DIR_SETTINGS_PATH, _MANAGED_SETTINGS_PATH, id="own_config_dir"),
+        pytest.param(
+            _COMMAND_NOT_LOADING_THE_MANAGED_FILE,
+            _CONFIG_DIR_SETTINGS_PATH,
+            _MANAGED_SETTINGS_PATH,
+            {"hooks": {"Stop": [_STALE_MNGR_HOOK_GROUP]}},
+            id="own_config_dir",
+        ),
+        pytest.param(
+            _COMMAND_LOADING_THE_MANAGED_FILE,
+            _CONFIG_DIR_SETTINGS_PATH,
+            _MANAGED_SETTINGS_PATH,
+            _ONLY_A_STATUS_LINE_SETTINGS,
+            id="own_config_dir_beside_a_loaded_managed_file_without_a_mngr_hook",
+        ),
     ],
 )
-def test_build_upgraded_files_rebuilds_the_hooks_of_the_settings_file_the_stored_command_loads(
+def test_build_upgraded_files_rebuilds_the_hooks_of_the_settings_file_holding_the_agents_hooks(
     local_provider: LocalProviderInstance,
     tmp_path: Path,
     temp_mngr_ctx: MngrContext,
     stored_command: str,
     settings_path: Path,
     other_settings_path: Path,
+    other_settings: dict[str, Any],
 ) -> None:
     agent, _ = make_claude_agent(local_provider, tmp_path, temp_mngr_ctx)
     stale_settings = {"model": "sonnet", "hooks": {"Stop": [_STALE_MNGR_HOOK_GROUP, _USER_HOOK_GROUP]}}
-    other_settings_text = json.dumps({"hooks": {"Stop": [_STALE_MNGR_HOOK_GROUP]}})
     inputs = _make_upgrade_inputs(
         agent,
         stored_command,
-        {settings_path: json.dumps(stale_settings), other_settings_path: other_settings_text},
+        {settings_path: json.dumps(stale_settings), other_settings_path: json.dumps(other_settings)},
         (),
     )
 
@@ -3282,6 +3806,29 @@ def test_build_upgraded_files_rebuilds_the_hooks_of_the_settings_file_the_stored
     }
     assert upgraded_settings_file.mode == "0644"
     assert other_settings_path not in agent.build_upgraded_files(inputs)
+
+
+def test_build_upgraded_files_writes_mngrs_hooks_into_a_loaded_managed_settings_file_when_neither_settings_file_holds_one(
+    local_provider: LocalProviderInstance, tmp_path: Path, temp_mngr_ctx: MngrContext
+) -> None:
+    agent, _ = make_claude_agent(local_provider, tmp_path, temp_mngr_ctx)
+    inputs = _make_upgrade_inputs(
+        agent,
+        _COMMAND_LOADING_THE_MANAGED_FILE,
+        {
+            _MANAGED_SETTINGS_PATH: json.dumps(_ONLY_A_STATUS_LINE_SETTINGS),
+            _CONFIG_DIR_SETTINGS_PATH: json.dumps({"hooks": {"Stop": [_USER_HOOK_GROUP]}}),
+        },
+        (),
+    )
+
+    upgraded_files = agent.build_upgraded_files(inputs)
+
+    assert json.loads(upgraded_files[_MANAGED_SETTINGS_PATH].content) == {
+        **_ONLY_A_STATUS_LINE_SETTINGS,
+        "hooks": build_readiness_hooks_config(is_permission_auto_allow_enabled=False)["hooks"],
+    }
+    assert _CONFIG_DIR_SETTINGS_PATH not in upgraded_files
 
 
 @pytest.mark.parametrize("is_enabled_by_running_config", [True, False])
@@ -3607,10 +4154,7 @@ def test_configure_agent_hooks_does_not_add_permission_auto_allow_by_default(
 def test_provision_configures_readiness_hooks(
     local_provider: LocalProviderInstance, tmp_path: Path, temp_mngr_ctx: MngrContext
 ) -> None:
-    """Normal mode bakes mngr's hooks into the per-agent config-dir settings.json.
-
-    No managed --settings file and no project settings.local.json are written.
-    """
+    """An agent with its own config dir gets mngr's hooks in that dir's settings.json and an empty managed file."""
     # check_installation=False avoids running `claude --version` which would fail in test env
     agent, host = make_claude_agent(
         local_provider,
@@ -3631,10 +4175,31 @@ def test_provision_configures_readiness_hooks(
     assert "hooks" in settings
     assert "SessionStart" in settings["hooks"]
 
-    # The managed --settings file is NOT written in normal mode, and neither is
-    # the project settings.local.json.
-    assert not get_managed_settings_path(agent._get_agent_dir()).exists()
+    assert json.loads(get_managed_settings_path(agent._get_agent_dir()).read_text()) == {}
     assert not (agent.work_dir / ".claude" / "settings.local.json").exists()
+
+
+def test_provision_empties_a_managed_settings_file_that_held_settings_for_an_agent_with_its_own_config_dir(
+    local_provider: LocalProviderInstance, tmp_path: Path, temp_mngr_ctx: MngrContext
+) -> None:
+    agent, host = make_claude_agent(
+        local_provider,
+        tmp_path,
+        temp_mngr_ctx,
+        agent_config=ClaudeAgentConfig(check_installation=False),
+    )
+    _init_git_with_gitignore(agent.work_dir)
+    _write_all_dialogs_dismissed(agent.work_dir)
+    managed_settings_path = get_managed_settings_path(agent._get_agent_dir())
+    managed_settings_path.parent.mkdir(parents=True)
+    managed_settings_path.write_text(
+        json.dumps({**_ONLY_A_STATUS_LINE_SETTINGS, "hooks": {"Stop": [_STALE_MNGR_HOOK_GROUP]}})
+    )
+
+    agent.provision(host=host, options=CreateAgentOptions(agent_type=AgentTypeName("claude")), mngr_ctx=temp_mngr_ctx)
+
+    assert json.loads(managed_settings_path.read_text()) == {}
+    assert "SessionStart" in json.loads((agent.get_claude_config_dir() / "settings.json").read_text())["hooks"]
 
 
 def test_provision_configures_readiness_hooks_in_env_config_dir_mode(
