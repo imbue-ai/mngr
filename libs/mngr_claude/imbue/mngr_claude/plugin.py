@@ -687,6 +687,18 @@ def _build_resumable_session_gate(encoded_project_dir: str, session_id_expressio
     )
 
 
+@pure
+def _fresh_session_guard(agent_uuid: str) -> str:
+    """Allow creation only when neither a prior session nor a successful start claimed the launch."""
+    projects_root = '"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects"'
+    return (
+        f'test ! -e "$MNGR_AGENT_STATE_DIR/{_SESSION_STARTED_MARKER_NAME}"'
+        f" && ! find {projects_root}"
+        rf' \( -name "{agent_uuid}.jsonl"'
+        r' -o -name "$MAIN_CLAUDE_SESSION_ID.jsonl" -size +0c \) 2>/dev/null | grep -q .'
+    )
+
+
 def _has_settings_flag(args: Sequence[str]) -> bool:
     """True if ``args`` contains a claude ``--settings`` flag (``--settings X`` or ``--settings=X``).
 
@@ -3264,11 +3276,15 @@ class ClaudeAgent(
         command_reading_session_name = upgrade_literal_session_name_argument(
             command, f"( $MNGR_AGENT_STATE_DIR/commands/{_CLAUDE_BACKGROUND_TASKS_SCRIPT_NAME}"
         )
-        return CommandString(
-            command_reading_session_name.replace(
-                f"{_LAUNCH_MARKER_CLEAR_WITHOUT_MAIN_PID_CLAIM} &&", f"{_LAUNCH_MARKER_CLEAR} &&"
-            )
+        command_clearing_stale_pid = command_reading_session_name.replace(
+            f"{_LAUNCH_MARKER_CLEAR_WITHOUT_MAIN_PID_CLAIM} &&", f"{_LAUNCH_MARKER_CLEAR} &&"
         )
+        agent_uuid = str(self.id.get_uuid())
+        legacy_create_branch = f"; }} || {{ export MAIN_CLAUDE_SESSION_ID={agent_uuid} && "
+        guarded_create_branch = (
+            f"; }} || {{ {_fresh_session_guard(agent_uuid)} && export MAIN_CLAUDE_SESSION_ID={agent_uuid} && "
+        )
+        return CommandString(command_clearing_stale_pid.replace(legacy_create_branch, guarded_create_branch, 1))
 
     def get_upgrade_input_paths(self) -> tuple[Path, ...]:
         return (
@@ -3336,20 +3352,18 @@ class ClaudeAgent(
 
         The command format is a three-branch chain:
 
-            'claude --resume $SID || claude --resume UUID || claude --session-id UUID'
+            'resume tracked session || resume first session || create an unused session'
 
         where each resume branch is gated on its target session actually being
         resumable (see ``_build_resumable_session_gate``) and UUID is the agent's
         own id -- its first session. $MAIN_CLAUDE_SESSION_ID resolves at runtime
         from the session tracking file (falling back to the agent UUID on first
-        run). The middle branch exists because the final ``--session-id`` branch
-        can never succeed once the UUID session exists (claude refuses to create
-        a session whose id is already in use): without it, a tracking file
+        run). Creation is gated on there being no saved conversation and no
+        existing file claiming the agent UUID. The middle branch lets a tracking file
         pointing at an unresumable session (clobbered by a nested claude,
-        blank/deleted session file) deadlocks every subsequent launch. Falling
-        back to the agent's own first session explicitly at least resumes *this*
-        agent's conversation, and the SessionStart hook then heals the tracking
-        file. Each fallback branch re-exports MAIN_CLAUDE_SESSION_ID to the id
+        blank/deleted session file) fall back to the agent's own first session.
+        The SessionStart hook then heals the tracking file. Each fallback
+        branch re-exports MAIN_CLAUDE_SESSION_ID to the id
         it actually launches so the hooks and env stay truthful.
 
         This chain also lets users hit 'up' and 'enter' in tmux to re-run the
@@ -3434,7 +3448,8 @@ class ClaudeAgent(
             f" && {base}{mngr_settings_arg} --resume {agent_uuid}"
         )
         create_cmd = (
-            f"export MAIN_CLAUDE_SESSION_ID={agent_uuid} && {base}{mngr_settings_arg} --session-id {agent_uuid}"
+            f"{_fresh_session_guard(agent_uuid)} && export MAIN_CLAUDE_SESSION_ID={agent_uuid}"
+            f" && {base}{mngr_settings_arg} --session-id {agent_uuid}"
         )
 
         # Append additional args to all launch branches if present
