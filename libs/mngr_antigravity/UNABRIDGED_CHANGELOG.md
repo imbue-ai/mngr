@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-27
+
+An antigravity agent's first turn records its `turn_end` (`COMPLETED`, `FAILED` or `INTERRUPTED`) even when it ends before mngr's statusLine script has recorded the root conversation, as an immediate refusal, a quota error or a very fast reply can; that turn's `turn_end` used to stay null. Existing agents get the updated hook via `mngr upgrade`.
+
 ## 2026-12-22
 
 mngr's statusLine script writes agy's account quota windows (the statusLine payload's `quota`, which agy sends under a Google sign-in) to the agent's `antigravity_quota.json` whenever they change, without the countdown agy recomputes on every render. `imbue-mngr-antigravity-usage` reads it to show the windows in `mngr usage`. Existing agents get the updated script via `mngr upgrade`.

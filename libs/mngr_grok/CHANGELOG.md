@@ -14,6 +14,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 ### Changed
 
 - Changed: The grok release-test profile and stub-model fixtures (`GrokReleaseProfile`, `running_grok_profile`, `register_grok_agent_environment_fixtures`) moved into `imbue.mngr_grok.testing` for other packages' release tests.
+- Changed: A grok agent's terminal title no longer includes a spinner, which made tmux's status line and the terminal tab redraw constantly, unless `settings_overrides` sets `[ui.notifications.title] items`. Existing agents pick it up on `mngr create <name> --reuse --update`.
 
 ## [v0.1.0] - 2026-12-14
 

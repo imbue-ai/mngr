@@ -19,6 +19,7 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 ### Fixed
 
 - Fixed: `mngr message` to an antigravity agent confirms promptly when the model refuses a prompt without entering a busy state, instead of timing out after 90s.
+- Fixed: An antigravity agent's first turn records its `turn_end` even when it ends almost at once (an immediate refusal, a quota error, a very fast reply); existing agents need `mngr upgrade`.
 
 ## [v0.3.0] - 2026-12-14
 

@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-27
+
+Updated the Modal acceptance test for the Claude usage statusline shim to pass the settings file the shim goes into and the `statusLine` it wraps, matching the provisioner's new signature.
+
 ## 2026-12-22
 
 The README says discovery keeps re-checking a provider whose Modal profile is missing on this machine, instead of contrasting it with a provider whose discovery poller ends: since `mngr observe` keeps every missing-credentials provider polling, none ends.

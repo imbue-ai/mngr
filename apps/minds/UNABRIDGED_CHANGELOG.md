@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-27
+
+`ops/services.md` names the ssh-agent a share relay deploy uses: the one in `SSH_AUTH_SOCK`, even when `~/.ssh/config` sets another `IdentityAgent`.
+
 ## 2026-12-26
 
 The smoke suite's signup test and the deployment tests' signup test receive their verification email in a Postmark inbox, the inbound address of the ci tier's server, in place of a mail.tm mailbox: mail.tm has offered no domain since at least 2026-12-23, and both tests were skipped while their jobs passed.

@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-27
+
+Test-only: the quota-window tests follow `mngr usage`, whose section header carries the age its lines share and whose windows each carry `observed_at`.
+
 ## 2026-12-22
 
 `mngr usage` shows agy's account quota windows in the `[antigravity]` section. Under a Google sign-in, the writer reports agy's 5-hour and weekly windows whenever they change, as a `rate_limits` event that carries no tokens or cost.

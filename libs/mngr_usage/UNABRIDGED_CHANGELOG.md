@@ -4,6 +4,14 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-27
+
+`mngr usage`'s human output gives every cost line and window line the age of its own data, for every source: a cost line is as old as the newest usage event among its mode's sessions, a window line as old as the reading it came from. When those lines of a section all show the same age, the section header carries it once (`[codex] (37m ago)`); otherwise the header carries none and each of them ends with its own (`api cost: $0.75 across 1 session in last 1d (10s ago)`). A cost line has one form for any session count (`... across 1 session in last 1d`), and the "snapshot last updated X ago" warning is gone. An age of a minute or more is given in whole minutes, also on `--detail` session lines (`37m ago`, not `37m 1s ago`).
+
+JSON, JSONL and format-template output and the `mngr usage wait` context carry the same times: `observed_at` inside each window, which the reader sets from the event the window was read from, and `last_event_at` inside `subscription_cost` and `api_cost`. `updated_at` and `is_stale` keep their meaning, and `--stale-after` and `stale_after_seconds` now set `is_stale` and nothing else.
+
+The README's link to the cron recipes points at the file's current path.
+
 ## 2026-12-22
 
 Added: Pricing for `anthropic/claude-opus-5-6` ($4/$20 per MTok, the Opus 5.5 rates) and `anthropic/claude-sonnet-5-6` ($2/$10), the models Claude Code 2.1.355's `opus` and `sonnet` aliases resolve to, so token-only usage on them is priced. Neither offers fast mode, so a fast-mode request on either stays unpriced.

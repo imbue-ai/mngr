@@ -4,6 +4,14 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-27
+
+mngr passes Claude its own `--settings` file in isolated mode (`isolate_local_config_dir = true`, the default) as well as in shared mode. In isolated mode the file starts empty at each provision, for plugins such as `mngr_claude_usage` to add to; mngr's hooks and `settings_overrides` stay in the per-agent config dir's `settings.json`. A launch with a `--settings` of your own passes only yours, as before, since Claude honors only the last one. An isolated-mode launch writes an empty file when the agent has none, because Claude exits when its `--settings` file is missing. Shared mode's rejection of a `--settings` of your own now also covers one inside the agent type's `command` or a single `cli_args` entry. Existing agents pick this up on `mngr create <name> --reuse --update`.
+
+`ClaudeCoreAgent` gains `is_managed_settings_file_loaded()` (whether the launch passes that file) and `read_settings_sources(host)`, which asks the host's `claude` for the settings it resolves, source by source (`None` when the host has no `claude`). `get_settings_file_paths_by_precedence()`, added since the last release, is removed.
+
+`mngr upgrade` finds the file holding an agent's hooks from the files' contents, so an isolated-mode agent launched with mngr's file has them rewritten in its config dir's `settings.json`.
+
 ## 2026-12-23
 
 Fixed: the live view of a reply Claude is writing works with Claude Code 2.1.355, which draws its own status lines in a lighter gray. Until now, with that version, the reply disappeared from the live view while a message was queued under it, and a tool summary such as "Ran 3 shell commands" could be read as part of the reply. Older versions' gray is still recognized.

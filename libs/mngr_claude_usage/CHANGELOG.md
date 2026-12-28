@@ -9,10 +9,13 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 ### Changed
 
 - Changed: The usage shim wraps a `statusLine` from your Claude settings instead of replacing it (keeping keys such as `padding` and `refreshInterval`), and is re-derived on each provision; provisioning moved to `on_after_provisioning`. Existing agents pick this up on `mngr create <name> --reuse --update`.
+- Changed: The usage shim goes into mngr's `--settings` file in isolated mode too, wrapping the `statusLine` the host's `claude` reports; provisioning fails if `claude` cannot answer. With your own `--settings`, it stays in `.claude/settings.local.json`, and is skipped with a warning if a `statusLine` is already set there.
+- Changed: Headless agents, and hosts with no `claude`, get no usage shim.
 
 ### Fixed
 
 - Fixed: `mngr usage` recorded nothing for Claude agents in shared mode whose `statusLine` came from `settings_overrides`; the shim now goes into the agent's highest-precedence settings file, and shared mode no longer writes the project's `.claude/settings.local.json`.
+- Fixed: `mngr usage` recorded nothing for an isolated-mode agent in a git worktree whose main checkout sets a `statusLine` in `.claude/settings.local.json`; existing agents need `mngr create <name> --reuse --update`.
 
 ## [v0.3.0] - 2026-12-14
 

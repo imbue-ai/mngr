@@ -8,13 +8,15 @@ For the full, unedited changelog entries, see [UNABRIDGED_CHANGELOG.md](UNABRIDG
 
 ### Added
 
-- Added: `ClaudeCoreAgent.get_settings_file_paths_by_precedence()`, listing the Claude settings files an agent reads, highest precedence first.
 - Added: Claude agents report `session_title` (the custom session name, else Claude's generated title), read by the transcript streamer from `custom-title`/`ai-title` records; existing agents need `mngr upgrade`.
+- Added: `ClaudeCoreAgent.read_settings_sources(host)`, the settings the host's `claude` resolves, source by source, and `is_managed_settings_file_loaded()`, whether the launch passes mngr's own `--settings` file.
 
 ### Changed
 
 - Changed: A claude agent's turn ends about 3.5 seconds sooner: the Stop hook no longer sleeps 3 seconds but waits for the final reply and sibling Stop hooks, and the turn-end transcript flush no longer re-reads the whole transcript. `HOOK_GRACE_PERIOD` and `HOOK_POLL_INTERVAL` are replaced by `HOOK_FINAL_MESSAGE_MAX_WAIT`, `HOOK_SIBLING_START_WINDOW` and `HOOK_POLL_SCHEDULE`.
 - Changed: The dialog registry targets Claude Code 2.1.355.
+- Changed: mngr passes Claude its own `--settings` file in isolated mode too, for plugins to add to, unless you pass a `--settings` of your own; hooks and `settings_overrides` stay in the per-agent `settings.json`. Existing agents pick this up on `mngr create <name> --reuse --update`.
+- Changed: Shared mode also rejects a `--settings` of your own inside the agent type's `command` or a single `cli_args` entry.
 
 ### Fixed
 

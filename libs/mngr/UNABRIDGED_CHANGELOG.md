@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-27
+
+The generated `mngr usage` command reference follows the usage plugin's new help text: it describes the age each cost line and window line of the human output carries, folded into the section header when they all agree, the `observed_at` and `last_event_at` fields of `mngr usage wait`, and `--stale-after` as setting `is_stale` only. Test-only: the trailing-comments ratchet test is marked flaky, since it can exceed its 10 s timeout on a loaded CI sandbox.
+
 ## 2026-12-22
 
 One agent record that cannot be read (an empty or field-less `data.json`, as a host crash can leave) no longer makes every command that lists a host's agents fail: `mngr start` and the other commands skip it with a warning. `mngr destroy` still counts such a record as an agent on its host, so destroying the host's other agents never destroys the host with it, and `mngr gc` neither destroys a host that holds one nor collects its work or source directories. `data.json` writes are now flushed to disk, directory entry included, before they return, on a local host and over SSH alike.
