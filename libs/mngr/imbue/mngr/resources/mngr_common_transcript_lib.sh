@@ -120,13 +120,22 @@ mngr_common_transcript_changed_since() {
 _MNGR_POLL_WAIT_FD_OPEN=""
 
 mngr_common_transcript_open_poll_wait() {
-    # Private to this process and unlinked once open, so no FIFO is left in the
-    # state dir for a copy or backup of it to trip over.
-    local fifo="${MNGR_AGENT_STATE_DIR}/.poll_wait.$$.fifo"
+    # Keep the FIFO off the state dir: when that directory is on a FUSE mount
+    # (ascii-lazyfs in the workspace), bash's timed read on the FIFO once it
+    # has been unlinked below blocks forever instead of timing out. The temp
+    # dir is not the state mount, and this still leaves no FIFO in the state
+    # dir for a copy or backup of it to trip over.
+    local fifo="${TMPDIR:-/tmp}/.mngr_poll_wait.$$.fifo"
     _MNGR_POLL_WAIT_FD_OPEN=no
+    # Keep the fallback to sleep when the state dir is not there to anchor the
+    # wait, matching the old behaviour of a FIFO made in that missing dir.
+    [ -n "${MNGR_AGENT_STATE_DIR:-}" ] && [ -d "$MNGR_AGENT_STATE_DIR" ] || return 0
     # Opened read-write, so this process holds a writer and a read can only end
-    # by timing out, never at end-of-file.
-    if mkfifo "$fifo" && exec 7<>"$fifo"; then
+    # by timing out, never at end-of-file. Reuse a FIFO left under this pid.
+    if [ ! -p "$fifo" ]; then
+        mkfifo "$fifo" 2>/dev/null || return 0
+    fi
+    if exec 7<>"$fifo"; then
         _MNGR_POLL_WAIT_FD_OPEN=yes
     fi 2>/dev/null
     rm -f "$fifo"
