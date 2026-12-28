@@ -57,9 +57,9 @@ platforms = ["mac", "linux"]
 mac_minimum_system_version = "22.0.0"
 
 [channels.alpha]
-build_id = "261216ozwk59xqz"
-version = "0.12.0"
-fallback_branch = "minds-v0.12.0"
+build_id = "261223c9hscwj1w"
+version = "0.12.2"
+fallback_branch = "minds-v0.12.2"
 rollout_percentage = 100
 platforms = ["mac", "linux"]
 mac_minimum_system_version = "22.0.0"
@@ -101,13 +101,13 @@ mac_minimum_system_version = "22.0.0"
 # connector deploy.
 
 [web_channels.stable]
-template_ref = "minds-v0.12.0"
+template_ref = "minds-v0.12.2"
 
 [web_channels.beta]
-template_ref = "minds-v0.12.0"
+template_ref = "minds-v0.12.2"
 
 [web_channels.alpha]
-template_ref = "minds-v0.12.0"
+template_ref = "minds-v0.12.2"
 
 # The workspace update pin: the release every workspace on the channel updates
 # to, whether it was created from the desktop or the web. Published as
@@ -129,7 +129,7 @@ template_ref = "minds-v0.12.0"
 template_ref = "minds-v0.12.0"
 
 [workspace_channels.alpha]
-template_ref = "minds-v0.12.0"
+template_ref = "minds-v0.12.2"
 
 # Which release of the doorway (libs/doorway, the `imbue-doorway` package a
 # workspace's machine runs) each channel serves, and the digests of each
