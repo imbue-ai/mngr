@@ -488,8 +488,8 @@ def _connect_pyinfra_host_retrying_transient_handshake_failures(
 
     Setting ``shutdown_event`` closes the attempt in flight, whose handshake then
     fails within a tenth of a second, and stops the retries, including during
-    the backoff between two attempts. An attempt still opening its TCP
-    connection when the event is set has no transport to close yet, so it runs
+    the backoff between two attempts. An attempt whose SSH session has not
+    started when the event is set has no active transport to close, so it runs
     to the end of its own timeouts, handshake included; no attempt follows it.
 
     Raises:

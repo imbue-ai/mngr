@@ -154,25 +154,23 @@ def test_a_connection_dropped_for_a_retry_releases_its_proxy_command_once_the_ou
         )
 
 
+def _census_of_threads_started_since(threads_before: frozenset[threading.Thread]) -> SshTransportCensus:
+    return take_ssh_transport_census([thread for thread in threading.enumerate() if thread not in threads_before])
+
+
 @pytest.mark.timeout(60)
 def test_ssh_transport_census_counts_a_proxy_command_transport_until_its_outer_host_disconnects(
     temp_mngr_ctx: MngrContext, tmp_path: Path
 ) -> None:
     """The in-process sshd's own transport is counted as running too, but not as proxied."""
     with _ssh_config_reaching_a_paramiko_sshd_through_a_proxy_command(tmp_path) as ssh_config_path:
-        threads_before_connecting = set(threading.enumerate())
-
-        def census_of_threads_started_since_connecting() -> SshTransportCensus:
-            return take_ssh_transport_census(
-                [thread for thread in threading.enumerate() if thread not in threads_before_connecting]
-            )
-
+        threads_before_connecting = frozenset(threading.enumerate())
         outer = _make_outer_host_from_ssh_config(ssh_config_path, tmp_path / "known_hosts", temp_mngr_ctx)
         outer.connect()
-        census_while_connected = census_of_threads_started_since_connecting()
+        census_while_connected = _census_of_threads_started_since(threads_before_connecting)
         outer.disconnect()
         is_census_empty_after_disconnect = poll_until(
-            lambda: census_of_threads_started_since_connecting() == _EMPTY_SSH_TRANSPORT_CENSUS,
+            lambda: _census_of_threads_started_since(threads_before_connecting) == _EMPTY_SSH_TRANSPORT_CENSUS,
             timeout=_RELEASE_SETTLE_TIMEOUT_SECONDS,
         )
 
@@ -265,9 +263,13 @@ def test_a_connect_waiting_on_an_ssh_banner_gives_up_as_soon_as_its_concurrency_
             to_update(temp_mngr_ctx.field_ref().concurrency_group, concurrency_group)
         )
         outer = _make_outer_host_from_ssh_config(ssh_config_path, tmp_path / "known_hosts", mngr_ctx)
+        threads_before_connecting = frozenset(threading.enumerate())
         connect_thread = threading.Thread(target=_connect_recording_its_error, args=(outer, errors), daemon=True)
         connect_thread.start()
-        assert poll_until(lambda: len(_proxy_command_children(marker)) == 1, timeout=10)
+        # paramiko closes only a transport whose session has started.
+        assert poll_until(
+            lambda: _census_of_threads_started_since(threads_before_connecting).active_proxied_count == 1, timeout=10
+        )
 
         shutdown_started_at = time.monotonic()
         concurrency_group.shutdown()
