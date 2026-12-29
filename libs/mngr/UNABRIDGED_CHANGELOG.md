@@ -4,6 +4,10 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-28
+
+Fixed a flaky test of abandoning an in-flight SSH connect at shutdown: it now waits for the SSH session it interrupts to start. No behavior change.
+
 ## 2026-12-27
 
 The generated `mngr usage` command reference follows the usage plugin's new help text: it describes the age each cost line and window line of the human output carries, folded into the section header when they all agree, the `observed_at` and `last_event_at` fields of `mngr usage wait`, and `--stale-after` as setting `is_stale` only. Test-only: the trailing-comments ratchet test is marked flaky, since it can exceed its 10 s timeout on a loaded CI sandbox.

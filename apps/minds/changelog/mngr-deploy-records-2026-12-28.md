@@ -1,1 +1,0 @@
-The next-deploy checklist and the 0.12.2 release record name the deploy staging runs since 2026-12-28, and the checklist lists the staging secrets replaced that day and says staging rolls forward only.

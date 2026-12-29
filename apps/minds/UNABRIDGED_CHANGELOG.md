@@ -4,6 +4,16 @@ Full, unedited changelog entries consolidated nightly from individual files in `
 
 For a concise summary, see [CHANGELOG.md](CHANGELOG.md).
 
+## 2026-12-28
+
+The next-deploy checklist and the 0.12.2 release record name the deploy staging runs since 2026-12-28, and the checklist lists the staging secrets replaced that day and says staging rolls forward only.
+
+Promoted minds 0.12.2 on production: the alpha desktop channel serves build `261223c9hscwj1w`, web creates on every channel start at `minds-v0.12.2`, and alpha workspaces update to `minds-v0.12.2`. Beta and stable desktops, and their workspaces' update pins, stay on 0.12.0.
+
+Recorded the minds 0.12.2 release in `docs/deploy/history/minds-v0.12.2.md` (the cut, the staging rehearsal, the production deploy together with LiteLLM 1.108.33, the 120 rows baked at the tag, the 400 surplus 0.12.0 rows retired, the smoke runs and the promotion to alpha and to every channel's web creates) and reset `docs/deploy/next_deploy.md` after its rollout. The services runbook says how to read the commit a live deploy came from in Modal, and that a deploy from a commit with an older LiteLLM than the running one can drop the tables the newer one added.
+
+The next-deployment checklist's wire-compat item (`docs/deploy/next_deploy.md`) leads with the first end date still ahead, 2027-01-07 for the oldest frozen front-end copy, names both tests that fail past an end date, and gives the five pre-0.11 snapshots' new end date, 2027-01-31, with the accounts production still showed on each one's clients in the seven days to 2026-12-28. It no longer lists the removed 0.10.0 snapshot, and it gives the 0.11.2 snapshot's end as the module has it, 2027-01-23.
+
 ## 2026-12-27
 
 `ops/services.md` names the ssh-agent a share relay deploy uses: the one in `SSH_AUTH_SOCK`, even when `~/.ssh/config` sets another `IdentityAgent`.
